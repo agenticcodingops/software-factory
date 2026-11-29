@@ -166,7 +166,10 @@ The held descriptor supplies the block type, whole-disk identity through
 `lseek(SEEK_END)`. The scan therefore covers the held device's full size.
 Probes and write tools use real 0600 block nodes created with `os.mknod` from
 the held descriptors' `st_rdev`, each in a fresh root-only 0700 temporary
-directory under the validated state directory. These nodes are removed on exit.
+directory under the validated state directory. These nodes are
+removed on exit; leftovers from an interrupted boot are removed on the next boot
+only when they are root-owned 0700 directories containing just a `block` block
+device node. Symlinks and other lookalikes are left untouched.
 The LUN-0 link and relevant nodes are checked immediately before and after each
 write. The partition's descriptor-derived sysfs parent must match the scanned
 device. An identity mismatch refuses with `device-changed` (a durable
@@ -184,11 +187,13 @@ See [Noble parted source](https://packages.ubuntu.com/noble/parted),
 [flock](https://man7.org/linux/man-pages/man2/flock.2.html).
 P19 must verify a real first-boot format on the Ubuntu 24.04 Azure image,
 including udev progress and label mounting. On a disposable blank disk, run the
-installed initializer through `strace -f -e trace=openat -s 256 -o /root/p19-data-openat.log /var/lib/cloud/scripts/per-boot/10-sf-data`.
+installed initializer through `strace -f -yy -e trace=openat -s 256 -o /root/p19-data-openat.log /var/lib/cloud/scripts/per-boot/10-sf-data`.
 Record the installed `parted --version` and `mkfs.ext4 -V` output alongside the
 trace. Inspect the parted and mkfs process entries and confirm their writable
 opens use the private `.../.device-*/block` paths, with device numbers matching
-the held disk and partition. Include those opened paths in the P19 evidence;
+the LUN-0 disk and its partition in `lsblk -o NAME,MAJ:MIN`. The `-yy` fd
+decoding prints block major:minor numbers; compare those numbers explicitly.
+Include those opened paths and numbers in the P19 evidence;
 fail the probe if either writer instead opens a reusable `/dev/sdX` pathname.
 
 It creates one GPT partition and ext4 labeled `sf-data`. Before attempting GPT,

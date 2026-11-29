@@ -113,6 +113,21 @@ write_files:
               raise OSError('unsafe state directory')
 
 
+      def cleanup_private_nodes():
+          for directory in STATE.glob('.device-*'):
+              info = directory.lstat()
+              if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                      or stat.S_IMODE(info.st_mode) != 0o700):
+                  continue
+              node = directory / 'block'
+              if list(directory.iterdir()) != [node]:
+                  continue
+              if not stat.S_ISBLK(node.lstat().st_mode):
+                  continue
+              node.unlink()
+              directory.rmdir()
+
+
       def record(outcome, reason):
           state_directory()
           if outcome == 'refused':
@@ -230,6 +245,8 @@ write_files:
       def initialize():
           writing = False
           try:
+              state_directory()
+              cleanup_private_nodes()
               # Labels are intentionally global: retained sf-data may be outside LUN 0.
               if run('blkid', '-L', 'sf-data', codes=(0, 2)):
                   run('mount', '-a')

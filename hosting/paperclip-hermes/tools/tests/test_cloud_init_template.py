@@ -115,6 +115,9 @@ class CloudInitTemplateTests(unittest.TestCase):
         self.assertEqual(contract['scan_timeout_seconds'], 45 * 60)
         self.assertEqual(contract['status_path'], '/var/lib/sf-host-agent/data-disk.json')
         self.assertEqual(contract['status_mode'], '0600')
+        for text in (readme, contract['device_identity']):
+            self.assertIn('removed on exit; leftovers from an interrupted boot are removed on the next boot',
+                          ' '.join(text.split()))
         for phrase in ('whole device', 'first and last MiB', '45 minutes', '64 GiB',
                        'partial-init', 'device-changed', 'outside LUN 0'):
             with self.subTest(phrase=phrase):
@@ -244,6 +247,20 @@ class CloudInitTemplateTests(unittest.TestCase):
                                     'changed-at-parted', 'changed-at-mkfs'))
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_write_adjacent_identity_checks(self):
+        self.run_initializer_cases(('parted-node-window', 'parted-lun-window', 'mkfs-node-window'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_interrupted_boot_node_cleanup(self):
+        self.run_initializer_cases(('leftover-safe', 'leftover-symlink', 'leftover-mode',
+                                    'leftover-owner', 'leftover-extra', 'leftover-regular'))
+
+    def test_p19_trace_includes_device_numbers(self):
+        readme = (BOOT / 'README.md').read_text()
+        self.assertIn('strace -f -yy -e trace=openat', readme)
+        self.assertIn('lsblk -o NAME,MAJ:MIN', readme)
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
     def test_scan_uses_held_device_size(self):
         self.run_initializer_cases(('size-disagreement',))
 
@@ -288,6 +305,19 @@ class CloudInitTemplateTests(unittest.TestCase):
                     untrusted = root / 'state/data-disk.json'
                     untrusted.write_text(json.dumps({'outcome': 'refused', 'reason': 'partial-init'}))
                     untrusted.chmod(0o644)
+                leftover = root / 'state/.device-interrupted'
+                if case.startswith('leftover-'):
+                    leftover.parent.mkdir(mode=0o700)
+                    outside = root / 'outside'
+                    outside.mkdir(mode=0o700)
+                    (outside / 'block').write_bytes(b'untouched')
+                    if case == 'leftover-symlink':
+                        leftover.symlink_to(outside, target_is_directory=True)
+                    else:
+                        leftover.mkdir(mode=0o755 if case == 'leftover-mode' else 0o700)
+                        (leftover / 'block').write_bytes(b'untouched')
+                        if case == 'leftover-extra':
+                            (leftover / 'extra').write_bytes(b'untouched')
                 stub = root / 'stub'
                 stub.write_text('#!/usr/bin/python3\n' + r"""
 import json
@@ -327,7 +357,7 @@ if case == 'udev-lock' and name in ('parted', 'mkfs.ext4'):
             raise AssertionError('write without whole-disk exclusive lock')
 if name == 'blkid':
     if args == ['-L', 'sf-data']:
-        if case in ('label', 'label-mount-failure') or (root / 'labeled').exists():
+        if case.startswith('leftover-') or case in ('label', 'label-mount-failure') or (root / 'labeled').exists():
             print(disk + '1')
         else:
             sys.exit(2)
@@ -375,6 +405,8 @@ elif name == 'lsblk':
             replacement.replace(root / 'disk')
 elif name == 'parted':
     assert args == ['--script', disk, 'mklabel', 'gpt', 'mkpart', 'primary', 'ext4', '1MiB', '100%']
+    if case in ('parted-node-window', 'parted-lun-window'):
+        (root / 'parted-window').touch()
     (root / 'partitioned').touch()
     (root / 'disk1').touch()
     canonical_target = Path(raw_args[1]).resolve()
@@ -400,6 +432,8 @@ elif name == 'mkfs.ext4':
 elif name == 'mount':
     assert args == ['-a']
 elif name == 'udevadm':
+    # Restore the transient identity before later post-settle checks can see it.
+    (root / 'parted-window').unlink(missing_ok=True)
     assert args in (['settle'], ['settle', '--timeout=20'])
     if case == 'udev-lag':
         import subprocess
@@ -436,10 +470,10 @@ else:
 from types import SimpleNamespace
 import os
 import stat
-real_fstat, real_stat, real_lstat = os.fstat, Path.stat, Path.lstat
+real_fstat, real_stat = os.fstat, Path.stat
 fixture_root = Path(DEVICE).parent
-STATE = fixture_root / 'state'
 fixture_case = (fixture_root / 'case').read_text()
+node_lstats = {}
 def block_info(info):
     if stat.S_ISREG(info.st_mode):
         values = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
@@ -448,18 +482,31 @@ def block_info(info):
     return info
 def fixture_stat(path, *args, **kwargs):
     info = real_stat(path, *args, **kwargs)
-    return block_info(info) if path.name in ('disk', 'disk1', 'block') else info
+    info = block_info(info) if path.name in ('disk', 'disk1', 'block') else info
+    if path == Path(DEVICE) and fixture_case == 'parted-lun-window' and (fixture_root / 'parted-window').exists():
+        info.st_rdev += 1
+    return info
 Path.stat = fixture_stat
 def fixture_lstat(path, *args, **kwargs):
-    info = real_lstat(path, *args, **kwargs)
+    # Path.lstat delegates to Path.stat; bypass the patched block metadata.
+    info = real_stat(path, follow_symlinks=False)
+    if path.name in ('disk', 'disk1'):
+        return block_info(info)
     if path.name == 'block':
+        if path.parent.name == '.device-interrupted' and fixture_case == 'leftover-regular':
+            return info
         info = block_info(info)
+        node_lstats[path] = node_lstats.get(path, 0) + 1
+        is_partition = real_stat(path).st_ino == real_stat(fixture_root / 'disk1').st_ino
+        if (fixture_case == 'parted-node-window' and (fixture_root / 'parted-window').exists()
+                or fixture_case == 'mkfs-node-window' and is_partition and node_lstats[path] == 2):
+            info.st_rdev += 1
         if fixture_case == ('partition-node-mismatch' if real_stat(path).st_ino == real_stat(fixture_root / 'disk1').st_ino else 'node-mismatch'):
             info.st_rdev += 1
         return info
-    if path == STATE:
+    if path == STATE or (path.parent == STATE and path.name.startswith('.device-')):
         values = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
-        values['st_uid'] = 0
+        values['st_uid'] = 1 if fixture_case == 'leftover-owner' and path != STATE else 0
         return SimpleNamespace(**values)
     return info
 Path.lstat = fixture_lstat
@@ -537,10 +584,10 @@ initialize()
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
                         calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
                         names = [call[0] for call in calls]
-                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'udev-lag', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure')))
+                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'udev-lag', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure', 'parted-node-window', 'parted-lun-window', 'mkfs-node-window')))
                         self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'udev-lock', 'udev-lag', 'mkfs-failure', 'changed-at-mkfs', 'formatted-mount-failure')))
-                        self.assertEqual(names.count('mount'), boot + 1 if case in ('zero', 'udev-lock', 'udev-lag', 'label', 'label-mount-failure', 'formatted-mount-failure') else (boot if case == 'changed-at-mkfs' else 0))
-                        self.assertEqual(names.count('logger'), 1 if case == 'changed-at-mkfs' else 0 if case in ('zero', 'udev-lock', 'udev-lag', 'label') else boot + 1)
+                        self.assertEqual(names.count('mount'), boot + 1 if case.startswith('leftover-') or case in ('zero', 'udev-lock', 'udev-lag', 'label', 'label-mount-failure', 'formatted-mount-failure') else (boot if case == 'changed-at-mkfs' else 0))
+                        self.assertEqual(names.count('logger'), 1 if case == 'changed-at-mkfs' else 0 if case.startswith('leftover-') or case in ('zero', 'udev-lock', 'udev-lag', 'label') else boot + 1)
                         status = json.loads((root / 'state/data-disk.json').read_text())
                         self.assertEqual((root / 'state/data-disk.json').stat().st_mode & 0o777, 0o600)
                         for call in calls:
@@ -548,7 +595,22 @@ initialize()
                                 target = call[2] if call[0] == 'parted' else call[3]
                                 self.assertEqual(Path(target).parent.parent, root / 'state')
                                 self.assertTrue(Path(target).parent.name.startswith('.device-'), call)
-                        self.assertEqual(list((root / 'state').glob('.device-*')), [])
+                        self.assertEqual(list((root / 'state').glob('.device-*')),
+                                         [leftover] if case.startswith('leftover-') and case != 'leftover-safe' else [])
+                        if case.startswith('leftover-'):
+                            self.assertEqual((outside / 'block').read_bytes(), b'untouched')
+                            if case != 'leftover-safe':
+                                self.assertEqual((leftover / 'block').read_bytes(), b'untouched')
+                                if case == 'leftover-extra':
+                                    self.assertEqual((leftover / 'extra').read_bytes(), b'untouched')
+                        if case in ('parted-node-window', 'parted-lun-window', 'mkfs-node-window'):
+                            self.assertEqual(status, {'outcome': 'refused', 'reason': 'partial-init'})
+                            if boot == 0:
+                                self.assertEqual(calls[-1], ['logger', '-t', 'sf-data',
+                                    'Data disk refused: device-changed; inspect before recovery.'])
+                                self.assertEqual(names[names.index('parted') + 1:],
+                                                 ['logger'] if case != 'mkfs-node-window' else
+                                                 ['udevadm', 'lsblk', 'logger'])
                         if case in ('changed-before-parted', 'changed-before-mkfs'):
                             self.assertEqual(disk.read_bytes(), b'x' + bytes(4 * 1024 * 1024 - 1),
                                              'replacement disk bytes changed')
@@ -566,7 +628,7 @@ initialize()
                                    'label-mount-failure': 'mount-failed', 'formatted-mount-failure': 'partial-init'}
                         if case in ('zero', 'udev-lock', 'udev-lag'):
                             self.assertEqual(status['outcome'], 'formatted' if boot == 0 else 'mounted-existing')
-                        elif case == 'label' or (case == 'changed-at-mkfs' and boot == 1):
+                        elif case.startswith('leftover-') or case == 'label' or (case == 'changed-at-mkfs' and boot == 1):
                             self.assertEqual(status['outcome'], 'mounted-existing')
                         else:
                             self.assertEqual(status['outcome'], 'refused')
@@ -574,7 +636,7 @@ initialize()
                                 self.assertEqual(status['reason'], reasons[case])
                         if case in ('partition', 'blkid-signature', 'wipefs-signature'):
                             self.assertNotIn('SIZE', [arg for call in calls for arg in call])
-                        if case not in ('zero', 'udev-lock', 'udev-lag', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure'):
+                        if case not in ('zero', 'udev-lock', 'udev-lag', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure', 'parted-node-window', 'parted-lun-window', 'mkfs-node-window'):
                             after = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                             self.assertEqual(before, after, 'retained disk bytes changed')
 
