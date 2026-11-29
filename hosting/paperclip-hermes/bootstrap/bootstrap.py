@@ -679,6 +679,16 @@ class Bootstrap:
         receipt = self.load("config/receipts/oidc.json", {})
         require(not receipt or receipt.get("sub_claim_prefix") == prefix, "Gate immutable subject prefix differs")
         result = receipt or {"sub_claim_prefix": prefix, "claims": {}}
+        # Local entry keys may be renamed or reused during a release handoff.
+        # Preserve authorized evidence by its exact ref before adding this run.
+        previous = list(result["claims"].get("plan", {}).values())
+        for key, ref in refs.items():
+            if ref not in gate_refs:
+                continue
+            claim = next((c for c in previous if c.get("job_workflow_ref") == ref and
+                          c.get("sub") == f"{prefix}:environment:plan:job_workflow_ref:{ref}"), None)
+            if claim:
+                result["claims"].setdefault("plan", {})[key] = dict(claim, environment="plan")
         for key, ref in refs.items():
             if ref not in run_refs:
                 continue

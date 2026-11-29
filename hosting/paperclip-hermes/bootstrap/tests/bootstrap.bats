@@ -1691,8 +1691,10 @@ home=Path(os.environ['SF_INSTANCE_DIR'])
 c=json.loads((home/'config/receipts/oidc.json').read_text())
 assert c['claims']['plan']['sf-merge-gate']['job_workflow_ref'].endswith('@'+'a'*40)
 assert 'second-gate' not in c['claims']['plan']
+p=home/'config/instance.tfvars.json'; v=json.loads(p.read_text()); refs=v['workflow_refs']['plan']
+refs['renamed-gate']=refs.pop('sf-merge-gate'); refs['sf-merge-gate']=refs.pop('second-gate'); p.write_text(json.dumps(v))
 p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text())
-cloud['gate_run_refs']=[json.loads((home/'config/instance.tfvars.json').read_text())['workflow_refs']['plan']['second-gate']]; p.write_text(json.dumps(cloud))
+cloud['gate_run_refs']=[refs['sf-merge-gate']]; p.write_text(json.dumps(cloud))
 PY
   run boot --print-subject
   [ "$status" -eq 1 ]
@@ -1706,7 +1708,7 @@ PY
 import json, os
 from pathlib import Path
 c=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/oidc.json').read_text())
-for key, sha in (('sf-merge-gate','a'*40),('second-gate','b'*40)):
+for key, sha in (('renamed-gate','a'*40),('sf-merge-gate','b'*40)):
  assert c['claims']['plan'][key]['job_workflow_ref'].endswith('@'+sha)
 PY
   refute_match 'assignment create|^terraform |GH_BODY' "$CALLS"
