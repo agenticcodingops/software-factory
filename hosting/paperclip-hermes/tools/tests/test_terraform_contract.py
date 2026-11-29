@@ -915,6 +915,26 @@ class TrustGrantTests(unittest.TestCase):
                 plan["resource_changes"][-1]["change"]["after_unknown"] = {field: True}
                 self.assert_grant_rejected(plan, reason)
 
+    def test_null_or_missing_grant_selectors_are_findings(self):
+        for field, reason in (("role_definition_name", "role differs from reviewed grant"),
+                              ("scope", "scope differs from reviewed grant"),
+                              ("principal_id", "principal differs from reviewed input/identity")):
+            for missing in (False, True):
+                with self.subTest(field=field, missing=missing):
+                    plan = self.plan()
+                    if missing:
+                        plan["resource_changes"][-1]["change"]["after"].pop(field)
+                    else:
+                        plan["resource_changes"][-1]["change"]["after"][field] = None
+                    self.assert_grant_rejected(plan, reason)
+
+    def test_write_capable_builtins_are_rejected_outside_reviewed_grants(self):
+        for role in ("Owner", "Contributor", "User Access Administrator", "Managed Identity Contributor",
+                     "Managed Identity Operator", "Managed Identity Federated Identity Credential Contributor",
+                     "Role Based Access Control Administrator"):
+            with self.subTest(role=role):
+                self.assert_grant_rejected(self.plan(role=role), "role differs from reviewed grant")
+
     def test_operator_grants_bind_role_scope_and_input(self):
         for key, role, account, container in (("backups", "Storage Blob Data Reader", "backups", "backups"),
                                                ("staging", "Storage Blob Data Contributor", "staging", "restore-staging")):

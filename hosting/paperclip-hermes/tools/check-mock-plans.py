@@ -499,7 +499,7 @@ def inspect_plan(plan, trust_plan=None):
             if ':environment:ops' in subject:
                 ops_credentials.append(credential)
         if typ == "azurerm_role_assignment":
-            address, scope = resource.get("address", ""), after.get("scope", "")
+            address, scope = resource.get("address", ""), after.get("scope") or ""
             if '["delegation"]' in address and ("/blobServices/" in scope or "/providers/Microsoft.Storage/storageAccounts/" not in scope):
                 errors.append("delegation grant must be at storage-account scope")
             if any(f'["{name}"]' in address for name in ("backup_write", "backup_read", "staging_write", "state_write", "state_read")) and "/blobServices/default/containers/" not in scope:

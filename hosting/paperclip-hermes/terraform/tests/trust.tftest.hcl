@@ -4,6 +4,11 @@ mock_provider "azurerm" {
   mock_resource "azurerm_key_vault" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.KeyVault/vaults/kv-sffixture", vault_uri = "https://kv-sffixture.vault.azure.net/" } }
   mock_resource "azurerm_resource_group" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault" } }
   mock_resource "azurerm_user_assigned_identity" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-fixture", principal_id = "00000000-0000-0000-0000-000000000000", client_id = "00000000-0000-0000-0000-000000000000", tenant_id = "00000000-0000-0000-0000-000000000000" } }
+  # Keep unused computed selectors deterministic after mock apply. Configured
+  # role names/IDs and ABAC versions still take precedence over these defaults.
+  mock_resource "azurerm_role_assignment" {
+    defaults = { role_definition_id = "", role_definition_name = "", condition_version = "" }
+  }
   mock_resource "azurerm_role_definition" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000000", role_definition_id = "00000000-0000-0000-0000-000000000000", role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000000" } }
   mock_data "azurerm_role_definition" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000000", role_definition_id = "00000000-0000-0000-0000-000000000000" } }
 }
@@ -28,6 +33,11 @@ mock_provider "azurerm" {
   override_during = plan
   alias           = "target"
   mock_resource "azurerm_resource_group" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-trust" } }
+  # Keep unused computed selectors deterministic after mock apply. Configured
+  # role names/IDs and ABAC versions still take precedence over these defaults.
+  mock_resource "azurerm_role_assignment" {
+    defaults = { role_definition_id = "", role_definition_name = "", condition_version = "" }
+  }
   mock_resource "azurerm_role_definition" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000000", role_definition_id = "00000000-0000-0000-0000-000000000000", role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/00000000-0000-0000-0000-000000000000" } }
   mock_resource "azurerm_user_assigned_identity" { defaults = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-trust/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-fixture", principal_id = "00000000-0000-0000-0000-000000000000", client_id = "00000000-0000-0000-0000-000000000000", tenant_id = "00000000-0000-0000-0000-000000000000" } }
 }
@@ -530,6 +540,11 @@ override_resource {
 run "role_names_include_instance_prefix" {
   command = plan
   variables { prefix = "sfsecond" }
+  override_resource {
+    target          = module.trust.azurerm_resource_group.drill
+    values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sfsecond-drill" }
+    override_during = plan
+  }
   assert {
     condition     = length(output.authorization.role_names) == 7 && alltrue([for name in values(output.authorization.role_names) : startswith(name, "sfsecond SF ")])
     error_message = "Custom role display names must differ across instance prefixes in the same tenant."
