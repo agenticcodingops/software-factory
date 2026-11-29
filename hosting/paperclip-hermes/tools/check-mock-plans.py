@@ -249,11 +249,11 @@ def inspect_plan(plan):
                 errors.append("data role must be container scoped")
             if '["ops"]' in address and "Cost Management" in str(after.get("role_definition_name")) and after.get("role_definition_name") != "Cost Management Reader":
                 errors.append("ops received cost writes")
-        if typ != "azapi_resource":
+        if typ != "azapi_resource" or is_federated_credential(resource):
             continue
         kind = after.get("type", "").split("@", 1)[0].lower()
         kinds.append(kind)
-        body = azapi_body(after)
+        body = after.get("body") or {}
         props = body.get("properties") or {}
         if kind == "microsoft.network/publicipaddresses":
             if props.get("publicIPAllocationMethod") != "Static" or props.get("publicIPAddressVersion") != "IPv4":
