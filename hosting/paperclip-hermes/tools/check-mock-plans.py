@@ -151,7 +151,10 @@ def trust_grant_findings(plan):
     # independent inputs needed here; ordinary saved plans already carry them.
     inputs = {key: entry.get("value") for key, entry in plan.get("variables", {}).items()}
     if not inputs:
-        inputs = plan.get("output_changes", {}).get("trust_audit_inputs", {}).get("after") or {}
+        outputs = plan.get("output_changes", {})
+        inputs = dict(outputs.get("trust_audit_inputs", {}).get("after") or {})
+        if inputs and "role_home_target" not in inputs:
+            inputs["role_home_target"] = outputs.get("trust_audit_role_home_target", {}).get("after")
     prefix = inputs.get("prefix")
     subscription = "/subscriptions/" + str(inputs.get("vault_subscription_id"))
     vault = subscription + f"/resourceGroups/rg-{prefix}-vault"

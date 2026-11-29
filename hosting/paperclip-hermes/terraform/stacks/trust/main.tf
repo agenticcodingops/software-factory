@@ -73,6 +73,12 @@ output "trust_audit_inputs" {
     state_account_name    = var.state_account_name
     custody               = var.custody
     targets               = var.targets
-    role_home_target      = var.role_home_target
   }
+}
+
+# A failed home validation must not hide the otherwise known operator inputs in
+# an expected-failure partial plan. Keep this separately validated input scalar.
+output "trust_audit_role_home_target" {
+  description = "Trust home input for the mocked-plan grant audit."
+  value       = var.role_home_target
 }
