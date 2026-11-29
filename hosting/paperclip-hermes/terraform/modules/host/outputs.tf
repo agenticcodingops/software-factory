@@ -7,7 +7,7 @@ output "disk" {
   value       = { resource_id = azurerm_managed_disk.data.id, protection_enabled = !local.disk_destroy_enabled }
 }
 output "invariants" {
-  description = "Actual AVM resources used by mock-provider assertions."
+  description = "Actual AVM resources used by mock-provider assertions, plus the bootstrap custom_data and agent_sha256. agent_sha256 is the digest of the agent embedded in freshly rendered custom data, and null when receipt bytes are reused (use the receipt's recorded digest)."
   sensitive   = true
   value = {
     vm                    = var.parked ? null : module.vm[0].resource
