@@ -60,6 +60,53 @@ override_resource {
   values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-drill" }
   override_during = plan
 }
+# Give each credential a resolvable parent instead of the shared id-sf-fixture
+# mock. The plan inspector verifies these IDs independently of module addresses.
+override_resource {
+  target          = module.trust.module.identities["plan"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-plan" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.identities["mint"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-mint" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.identities["deploy"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-deploy" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.identities["restore"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-restore" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.identities["ops"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-ops" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.target_identities["plan"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-trust/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-plan" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.target_identities["deploy"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-trust/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-deploy" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.target_identities["restore"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-trust/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-restore" }
+  override_during = plan
+}
+override_resource {
+  target          = module.trust.module.target_identities["ops"].azurerm_user_assigned_identity.this
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-trust/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-ops" }
+  override_during = plan
+}
 # Plan-only boundary checks precede stateful tenant-migration tests.
 run "mint_has_only_vault_data_grants_same_tenant" {
   command = plan

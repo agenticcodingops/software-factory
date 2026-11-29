@@ -22,6 +22,48 @@ PRODUCTION_WORKFLOW_FILES = {
     "ph-rotate-age.yml", "ph-selftest.yml", "ph-restore.yml",
 }
 IDENTITIES = {"plan", "mint", "deploy", "restore", "ops"}
+FIC_KIND = "microsoft.managedidentity/userassignedidentities/federatedidentitycredentials"
+FIC_ADDRESS = re.compile(
+    r'module\.trust\.module\.(identities|target_identities)\["(plan|mint|deploy|restore|ops)"\]'
+    r'\.azurerm_federated_identity_credential\.this\["[^"\]]+"\]')
+
+
+def is_federated_credential(resource):
+    typ = resource.get("type", "")
+    after = resource.get("change", {}).get("after") or {}
+    # Include resource_action (PUT/PATCH) and any other AzAPI resource that
+    # targets the FIC API, rather than trusting a Terraform resource spelling.
+    return (typ == "azurerm_federated_identity_credential" or
+            (typ.startswith("azapi_") and str(after.get("type", "")).lower().startswith(FIC_KIND)) or
+            (typ == "azapi_resource_action" and
+             str(after.get("type", "")).split("@", 1)[0].lower() == FIC_KIND.rsplit("/", 1)[0] and
+             str(after.get("action", "")).lower().startswith("federatedidentitycredentials/")))
+
+
+def azapi_body(values):
+    body = values.get("body") or {}
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            return {}
+    return body if isinstance(body, dict) else {}
+
+
+def federated_credential_values(resource):
+    after = resource.get("change", {}).get("after") or {}
+    if resource.get("type") == "azurerm_federated_identity_credential":
+        return {**after, "parent_id": after.get("parent_id", after.get("user_assigned_identity_id"))}
+    props = azapi_body(after).get("properties") or {}
+    if not isinstance(props, dict):
+        props = {}
+    parent = after.get("parent_id")
+    # Updates/actions can name the credential by resource_id instead of parent_id.
+    if parent is None and isinstance(after.get("resource_id"), str):
+        match = re.fullmatch(r'(.+)/federatedIdentityCredentials/[^/]+', after["resource_id"], re.IGNORECASE)
+        parent = match[1] if match else after["resource_id"]
+    return {"parent_id": parent, "issuer": props.get("issuer"),
+            "subject": props.get("subject") or "", "audience": props.get("audiences") or []}
 
 
 def state_resources(module):
@@ -44,7 +86,7 @@ def credential_findings(resource, values):
 
 def mint_boundary_findings(plan):
     resources = plan.get("resource_changes", [])
-    if not any(r.get("type") == "azurerm_federated_identity_credential" or
+    if not any(is_federated_credential(r) or
                '["mint"]' in r.get("address", "") for r in resources):
         return []
     fixture = json.loads((Path(__file__).parent / "tests/fixtures/mint-boundary.json").read_text())
@@ -101,18 +143,23 @@ def mint_boundary_findings(plan):
         address = resource.get("address", "")
         if address.startswith('module.trust.module.target_identities["mint"].'):
             errors.append("mint must have no tenant twin")
-        if resource.get("type") == "azurerm_federated_identity_credential":
+        if is_federated_credential(resource):
+            credential = federated_credential_values(resource)
+            location = FIC_ADDRESS.fullmatch(address)
+            if not location or (location[1] == "target_identities" and location[2] == "mint"):
+                errors.append("mint boundary: credential at unexpected address " + address)
             address_identity = re.search(r'\.module\.(?:identities|target_identities)\["([^\"]+)"\]\.', address)
-            parent_identity = re.search(r'/userAssignedIdentities/id-sf-([^/]+)$', after.get("parent_id") or "", re.IGNORECASE)
+            parent = credential.get("parent_id")
+            parent_identity = re.search(r'/userAssignedIdentities/id-sf-([^/]+)$', parent, re.IGNORECASE) if isinstance(parent, str) else None
             identity = parent_identity[1].lower() if parent_identity and parent_identity[1].lower() in IDENTITIES else None
             if identity and address_identity and identity != address_identity[1]:
                 errors.append("mint boundary: credential identity disagrees with address at " + address)
-            if not identity and address_identity and address_identity[1] in IDENTITIES:
+            if not identity and not isinstance(parent, str) and address_identity and address_identity[1] in IDENTITIES:
                 identity = address_identity[1]
             if not identity:
                 errors.append("mint boundary: credential identity unresolved at " + address)
             subject = re.fullmatch(r'.+:environment:([^:]+):job_workflow_ref:[^@]+/([^/@]+)@[0-9a-f]{40}',
-                                   after.get("subject", ""))
+                                   credential.get("subject") or "")
             if identity and (not subject or subject[1] not in allow["identities"].get(identity, {}).get(subject[2], [])):
                 errors.append("mint boundary: workflow/environment not allowed for identity at " + address)
             if subject:
@@ -122,9 +169,9 @@ def mint_boundary_findings(plan):
                         (identity == "ops" and (environment != "ops" or file in PRODUCTION_WORKFLOW_FILES))):
                     errors.append("mint boundary: ops/production plane separation violated at " + address)
             for case in fixture["cases"]:
-                if (any(f'["{identity}"]' in address for identity in case["identities"]) and
-                        after.get("issuer") == fixture["issuer"] and fixture["audience"] in after.get("audience", []) and
-                        after.get("subject") == case["subject"]):
+                if (identity in case["identities"] and
+                        credential.get("issuer") == fixture["issuer"] and fixture["audience"] in (credential.get("audience") or []) and
+                        credential.get("subject") == case["subject"]):
                     errors.append("mint boundary: forbidden subject can exchange " + address)
         if (resource.get("type") == "azurerm_role_assignment" and
                 address.startswith('module.trust.module.identities["mint"].')):
@@ -187,12 +234,13 @@ def inspect_plan(plan):
             errors.append("unexpected inbound/network intermediary")
         if any(key in json.dumps(after) for key in ("private_key_pem", "primary_access_key", "secondary_access_key", "primary_connection_string")):
             errors.append("private key or long-lived storage credential in mocked plan")
-        if typ == "azurerm_federated_identity_credential":
-            subject = after.get("subject", "")
+        if is_federated_credential(resource):
+            credential = federated_credential_values(resource)
+            subject = credential.get("subject") or ""
             if not re.search(r":job_workflow_ref:[^@]+@[0-9a-f]{40}$", subject):
                 errors.append("federation is not bound to an exact workflow identity")
             if ':environment:ops' in subject:
-                ops_credentials.append(after)
+                ops_credentials.append(credential)
         if typ == "azurerm_role_assignment":
             address, scope = resource.get("address", ""), after.get("scope", "")
             if '["delegation"]' in address and ("/blobServices/" in scope or "/providers/Microsoft.Storage/storageAccounts/" not in scope):
@@ -205,7 +253,7 @@ def inspect_plan(plan):
             continue
         kind = after.get("type", "").split("@", 1)[0].lower()
         kinds.append(kind)
-        body = after.get("body") or {}
+        body = azapi_body(after)
         props = body.get("properties") or {}
         if kind == "microsoft.network/publicipaddresses":
             if props.get("publicIPAllocationMethod") != "Static" or props.get("publicIPAddressVersion") != "IPv4":

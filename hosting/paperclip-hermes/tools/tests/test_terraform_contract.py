@@ -228,6 +228,74 @@ class MintBoundaryTests(unittest.TestCase):
         return (f"repo:example@1/instance@2:environment:{environment}:job_workflow_ref:"
                 f"example-org/example-instance/.github/workflows/{file}@" + "b" * 40)
 
+    def azapi_credential(self, identity, subject, typ="azapi_resource", string_body=False):
+        body = {"properties": {"issuer": "https://token.actions.githubusercontent.com",
+                               "audiences": ["api://AzureADTokenExchange"], "subject": subject}}
+        return {"address": f'module.trust.{typ}.extra["pin"]', "type": typ,
+                "change": {"after": {
+                    "type": "MICROSOFT.ManagedIdentity/userAssignedIdentities/FederatedIdentityCredentials@2023-01-31",
+                    "parent_id": "/mock/userAssignedIdentities/id-sf-" + identity,
+                    "body": json.dumps(body) if string_body else body}}}
+
+    def test_azapi_credentials_enforce_every_subject_check(self):
+        fixture = json.loads((BASE.parent / "tools/tests/fixtures/ops-unapproved-release.json").read_text())
+        for typ in ("azapi_resource", "azapi_update_resource", "azapi_resource_action"):
+            for string_body in (False, True):
+                for identity, subject, expected in (
+                    ("mint", self.subject("ph-power.yml", "ops"),
+                     "mint boundary: ops/production plane separation violated at "),
+                    ("plan", self.subject("ph-power.yml", "plan"),
+                     "mint boundary: workflow/environment not allowed for identity at "),
+                    ("mint", "environment:production", "federation is not bound to an exact workflow identity"),
+                    ("ops", fixture["subjects"][0], "unapproved release can exchange an ops credential"),
+                ):
+                    with self.subTest(type=typ, string_body=string_body, identity=identity, subject=subject):
+                        resource = self.azapi_credential(identity, subject, typ, string_body)
+                        findings = inspector.inspect_plan({"resource_changes": [resource]})
+                        self.assertIn(expected + resource["address"] if expected.endswith("at ") else expected, findings)
+
+    def test_credentials_are_confined_to_existing_resource_addresses(self):
+        for typ in ("azurerm_federated_identity_credential", "azapi_resource", "azapi_update_resource"):
+            for address in ('module.trust.EXTRA["mint"]',
+                            'module.trust.module.identities["mint"].TYPE.extra["pin"]',
+                            'module.renamed.TYPE.this["pin"]'):
+                with self.subTest(type=typ, address=address):
+                    resource = (self.credential("mint", self.subject()) if typ.startswith("azurerm_") else
+                                self.azapi_credential("mint", self.subject(), typ, string_body=True))
+                    resource["address"] = address.replace("TYPE", typ)
+                    resource["change"]["after"]["parent_id"] = "/mock/userAssignedIdentities/id-sf-mint"
+                    self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}),
+                                     ["mint boundary: credential at unexpected address " + resource["address"]])
+
+    def test_azapi_malformed_bodies_fail_closed(self):
+        for body in ("invalid JSON", '[]', [], {"properties": None}):
+            with self.subTest(body=body):
+                resource = self.azapi_credential("mint", self.subject())
+                resource["change"]["after"]["body"] = body
+                findings = inspector.inspect_plan({"resource_changes": [resource]})
+                self.assertIn("federation is not bound to an exact workflow identity", findings)
+                self.assertIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"], findings)
+
+    def test_azapi_update_and_action_resolve_resource_id(self):
+        for typ in ("azapi_update_resource", "azapi_resource_action"):
+            with self.subTest(type=typ):
+                resource = self.azapi_credential("mint", self.subject("ph-power.yml", "ops"), typ)
+                after = resource["change"]["after"]
+                after["resource_id"] = after.pop("parent_id") + "/federatedIdentityCredentials/extra"
+                findings = inspector.inspect_plan({"resource_changes": [resource]})
+                self.assertIn("mint boundary: ops/production plane separation violated at " + resource["address"], findings)
+                self.assertNotIn("mint boundary: credential identity unresolved at " + resource["address"], findings)
+
+    def test_azapi_action_cannot_put_a_credential_beneath_a_uami(self):
+        resource = self.azapi_credential("mint", self.subject("ph-power.yml", "ops"), "azapi_resource_action")
+        after = resource["change"]["after"]
+        after.update({"type": "Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31",
+                      "action": "federatedIdentityCredentials/extra", "method": "PUT",
+                      "resource_id": after.pop("parent_id")})
+        findings = inspector.inspect_plan({"resource_changes": [resource]})
+        self.assertIn("mint boundary: ops/production plane separation violated at " + resource["address"], findings)
+        self.assertIn("mint boundary: credential at unexpected address " + resource["address"], findings)
+
     def test_plane_boundary_survives_allowlist_edits(self):
         allow_path = BASE / "modules/trust/federation-allowlist.json"
         original_read = Path.read_text
@@ -237,14 +305,18 @@ class MintBoundaryTests(unittest.TestCase):
             with self.subTest(file=file):
                 allow = json.loads(allow_path.read_text())
                 if replaced:
+                    self.assertNotIn(file, allow["identities"]["mint"], "Expected the original allowlist before swapping a file")
+                    self.assertIn(replaced, allow["identities"]["mint"], "Expected the original file before swapping it")
                     del allow["identities"]["mint"][replaced]
                 allow["identities"]["mint"][file] = ["ops"]
                 def read_text(path, *args, **kwargs):
                     return json.dumps(allow) if path == allow_path else original_read(path, *args, **kwargs)
                 resource = self.credential("mint", self.subject(file, "ops"))
                 with patch.object(Path, "read_text", read_text):
+                    findings = inspector.inspect_plan({"resource_changes": [resource]})
                     self.assertIn("mint boundary: ops/production plane separation violated at " + resource["address"],
-                                  inspector.inspect_plan({"resource_changes": [resource]}))
+                                  findings)
+                    self.assertNotIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"], findings)
 
     def test_plane_boundary_rejects_cross_plane_allowlist_entries(self):
         allow_path = BASE / "modules/trust/federation-allowlist.json"
@@ -266,8 +338,10 @@ class MintBoundaryTests(unittest.TestCase):
                         return json.dumps(allow) if path == allow_path else original_read(path, *args, **kwargs)
                     resource = self.credential(identity, self.subject(file, environment), prefix)
                     with patch.object(Path, "read_text", read_text):
+                        findings = inspector.inspect_plan({"resource_changes": [resource]})
                         self.assertIn("mint boundary: ops/production plane separation violated at " + resource["address"],
-                                      inspector.inspect_plan({"resource_changes": [resource]}))
+                                      findings)
+                        self.assertNotIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"], findings)
 
     def test_credential_identity_resolves_from_parent_and_fails_closed(self):
         for identity in ("plan", "mint", "deploy", "restore", "ops"):
@@ -278,7 +352,8 @@ class MintBoundaryTests(unittest.TestCase):
                 resource["address"] = 'module.renamed.azurerm_federated_identity_credential.this["pin"]'
                 after = resource["change"]["after"]
                 after["parent_id"] = "/mock/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-" + identity
-                self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}), [])
+                self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}),
+                                 ["mint boundary: credential at unexpected address " + resource["address"]])
                 after["subject"] = self.subject("ph-power.yml" if identity != "ops" else "ph-deploy.yml", "production")
                 self.assertIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"],
                               inspector.inspect_plan({"resource_changes": [resource]}))
@@ -289,6 +364,53 @@ class MintBoundaryTests(unittest.TestCase):
                 resource["change"]["after"]["parent_id"] = parent
                 self.assertIn("mint boundary: credential identity unresolved at " + resource["address"],
                               inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_known_invalid_parent_cannot_fall_back_to_module_address(self):
+        for typ in ("azurerm_federated_identity_credential", "azapi_resource", "azapi_update_resource"):
+            for parent in ("", "/mock/unrecognized", "/mock/userAssignedIdentities/id-sf-foo",
+                           "/mock/userAssignedIdentities/id-sf-mint-x", "/mock/userAssignedIdentities/id-sf-mint/extra"):
+                with self.subTest(type=typ, parent=parent):
+                    resource = (self.credential("mint", self.subject()) if typ.startswith("azurerm_") else
+                                self.azapi_credential("mint", self.subject(), typ))
+                    resource["address"] = f'module.trust.module.identities["mint"].{typ}.this["pin"]'
+                    resource["change"]["after"]["parent_id"] = parent
+                    self.assertIn("mint boundary: credential identity unresolved at " + resource["address"],
+                                  inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_absent_and_unknown_parent_can_use_existing_address(self):
+        for parent in ("absent", "null", "unknown"):
+            with self.subTest(parent=parent):
+                resource = self.credential("mint", self.subject())
+                if parent != "absent":
+                    resource["change"]["after"]["parent_id"] = None
+                if parent == "unknown":
+                    resource["change"]["after_unknown"] = {"parent_id": True}
+                self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}), [])
+
+    def test_azurerm_alternate_identity_field_is_checked(self):
+        for identity in ("mint", "foo", "mint-x", "ops"):
+            with self.subTest(identity=identity):
+                resource = self.credential("mint", self.subject())
+                resource["change"]["after"]["user_assigned_identity_id"] = "/mock/userAssignedIdentities/id-sf-" + identity
+                findings = inspector.inspect_plan({"resource_changes": [resource]})
+                if identity == "mint":
+                    self.assertEqual(findings, [])
+                elif identity == "ops":
+                    self.assertIn("mint boundary: credential identity disagrees with address at " + resource["address"], findings)
+                else:
+                    self.assertIn("mint boundary: credential identity unresolved at " + resource["address"], findings)
+
+    def test_fixture_relationships_use_resolved_identity(self):
+        fixture = json.loads((BASE.parent / "tools/tests/fixtures/mint-boundary.json").read_text())
+        for typ in ("azurerm_federated_identity_credential", "azapi_resource", "azapi_update_resource"):
+            for case in fixture["cases"]:
+                for identity in case["identities"]:
+                    with self.subTest(type=typ, identity=identity, subject=case["subject"]):
+                        resource = (self.credential("plan", case["subject"]) if typ.startswith("azurerm_") else
+                                    self.azapi_credential(identity, case["subject"], typ, string_body=True))
+                        resource["change"]["after"]["parent_id"] = "/mock/userAssignedIdentities/id-sf-" + identity
+                        self.assertIn("mint boundary: forbidden subject can exchange " + resource["address"],
+                                      inspector.inspect_plan({"resource_changes": [resource]}))
 
     def test_credential_identity_mismatch_is_rejected(self):
         resource = self.credential("deploy", self.subject())
