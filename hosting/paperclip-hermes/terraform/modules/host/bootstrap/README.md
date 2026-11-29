@@ -87,13 +87,19 @@ surface that diagnostic and use status to reconcile `current`; it must not
 repeat successful preparation just to repair the journal. `last` can be stale.
 If journaling also fails after an original nonzero exit, that exit is preserved,
 including 3, 6 and 7, so the documented recovery mapping still applies.
+`journal_error` is added only when fetch already has a result object. An
+unmounted `/data` (exit 6) and a verify-only journal failure (exit 4) print no JSON.
 If replacement of `current` fails, fetch returns exit 4 without result JSON.
-If replacement succeeds but its directory fsync or subsequent cleanup fails,
+If replacement succeeds but its directory fsync fails,
 fetch keeps exit 4 and prints `prepared: true` with `activation: "durability-uncertain"`; the journal
 phase is `activation-uncertain`. The runtime must stop and reconcile `current`
 through status before considering another preparation. This result confirms
 replacement in the running system, without claiming crash durability. A journal
 failure adds `journal_error: true` to this result as well. No exit code is added.
+If temporary-directory cleanup fails after the activation directory sync has
+completed, fetch returns exit 0 with the normal prepared result plus
+`cleanup_error: true` and journals phase `prepared`. The completed sync is
+tracked separately from replacement; cleanup failure cannot undo that outcome.
 
 ## Runtime ordering and receipt preservation
 
@@ -155,16 +161,35 @@ The initializer keeps the scanned block descriptor open and holds an exclusive
 whole-disk flock during the scan and each write. It releases the lock before
 `udevadm settle --timeout=20` so udev can process disk and partition events;
 it reacquires the lock and rechecks device identity (`st_rdev`) before mkfs.
-It checks the LUN-0 link before each write. Parted and mkfs use inherited
-`/proc/self/fd/` paths to the pinned disk and partition. The partition's parent
-must match the scanned device. An identity mismatch refuses with `device-changed`.
-See [systemd block device locking](https://systemd.io/BLOCK_DEVICE_LOCKING/),
-[Linux open](https://man7.org/linux/man-pages/man2/open.2.html),
-[flock](https://man7.org/linux/man-pages/man2/flock.2.html) and
-[proc fd](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html).
+The held descriptor supplies the block type, whole-disk identity through
+`/sys/dev/block/<major>:<minor>` (no `partition` file), and size through
+`lseek(SEEK_END)`. The scan therefore covers the held device's full size.
+Probes and write tools use real 0600 block nodes created with `os.mknod` from
+the held descriptors' `st_rdev`, each in a fresh root-only 0700 temporary
+directory under the validated state directory. These nodes are removed on exit.
+The LUN-0 link and relevant nodes are checked immediately before and after each
+write. The partition's descriptor-derived sysfs parent must match the scanned
+device. An identity mismatch refuses with `device-changed` (a durable
+`partial-init` already recorded before writing remains authoritative).
+This binds pathname reopens to the verified device number; it assumes no
+privileged tampering or kernel device-number reuse during hot removal.
+GNU parted 3.6 canonicalizes its argument in `ped_device_get` and opens the
+resulting pathname, so an inherited `/proc/self/fd/` path is insufficient.
+E2fsprogs 1.47.0 passes the supplied name through to its Unix I/O manager's
+open call; private nodes give both tools the same stable naming mechanism.
+See [Noble parted source](https://packages.ubuntu.com/noble/parted),
+[e2fsprogs Unix I/O source](https://github.com/tytso/e2fsprogs/blob/v1.47.0/lib/ext2fs/unix_io.c),
+[systemd block device locking](https://systemd.io/BLOCK_DEVICE_LOCKING/),
+[Linux open](https://man7.org/linux/man-pages/man2/open.2.html) and
+[flock](https://man7.org/linux/man-pages/man2/flock.2.html).
 P19 must verify a real first-boot format on the Ubuntu 24.04 Azure image,
-including udev progress, label mounting and descriptor-path compatibility of
-the image's parted and mkfs.
+including udev progress and label mounting. On a disposable blank disk, run the
+installed initializer through `strace -f -e trace=openat -s 256 -o /root/p19-data-openat.log /var/lib/cloud/scripts/per-boot/10-sf-data`.
+Record the installed `parted --version` and `mkfs.ext4 -V` output alongside the
+trace. Inspect the parted and mkfs process entries and confirm their writable
+opens use the private `.../.device-*/block` paths, with device numbers matching
+the held disk and partition. Include those opened paths in the P19 evidence;
+fail the probe if either writer instead opens a reusable `/dev/sdX` pathname.
 
 It creates one GPT partition and ext4 labeled `sf-data`. Before attempting GPT,
 it durably records `partial-init`; a later partition-discovery or mkfs failure
@@ -178,13 +203,16 @@ that the disk is the intended LUN 0 data disk and holds no data to keep;
 wipe it (`wipefs -a` on the partition and then the disk); (3) remove
 `/var/lib/sf-host-agent/data-disk.json` and reboot, so the initializer runs
 again and mounts the label or formats the now-blank disk. On every boot, an existing `sf-data` label is
-mounted without formatting. This label search is intentionally global and can
+mounted without formatting. Both success outcomes require `os.path.ismount('/data')`
+after `mount -a`. An unmounted result refuses with `mount-failed` before a write
+and preserves `partial-init` after a write. This label search is intentionally global and can
 mount a retained filesystem outside LUN 0. All other disks are left untouched.
 The root-only `/var/lib/sf-host-agent/data-disk.json` (0600 in a 0700 directory)
 records `outcome` (`formatted`, `mounted-existing`, `refused`) and a bounded
 `reason`: `blank`, `label`, `signature`, `partition`, `nonzero`, `not-whole-disk`,
 `missing-device`, `scan-timeout`, `partial-init`, `device-changed`, `probe-error`
-or `too-small`. Status exposes the validated record as `data_disk`, or null
+or `too-small`, plus `mount-failed`. Status requires a root-owned regular 0600
+status file, checked on the same open descriptor used to read it, and exposes the validated record as `data_disk`, or null
 when missing or unsafe. A `partial-init` record is kept across later boots, but
 only while it is a trusted root-owned 0600 file; any other previous status is
 replaced. Exclusive locks retry for up to ten seconds, because udevd can hold its

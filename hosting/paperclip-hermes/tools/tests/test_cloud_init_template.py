@@ -238,28 +238,48 @@ class CloudInitTemplateTests(unittest.TestCase):
     def test_data_initializer_scan_timeout(self):
         self.run_initializer_cases(('scan-timeout',))
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_private_nodes_bind_probes_and_writes(self):
+        self.run_initializer_cases(('zero', 'node-mismatch', 'partition-node-mismatch',
+                                    'changed-at-parted', 'changed-at-mkfs'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_scan_uses_held_device_size(self):
+        self.run_initializer_cases(('size-disagreement',))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_mount_must_be_confirmed(self):
+        self.run_initializer_cases(('label-mount-failure', 'formatted-mount-failure'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_initializer_paths_with_apostrophe(self):
+        with tempfile.TemporaryDirectory(prefix="disk-fixture's-") as directory:
+            self.run_initializer_cases(('zero',), directory=directory)
+
     def test_label_scope_is_documented(self):
         for text in (self.config['write_files'][1]['content'], (BOOT / 'README.md').read_text()):
             with self.subTest(source='script' if 'Labels are intentionally global' in text else 'readme'):
                 self.assertIn('outside LUN 0', text)
 
-    def run_initializer_cases(self, cases):
+    def run_initializer_cases(self, cases, directory=None):
         # Execute the shipped control flow with fake block metadata and tooling.
         script = self.config['write_files'][1]['content']
         for case in cases:
-            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(case=case, directory=directory), tempfile.TemporaryDirectory(dir=directory) as temporary:
                 root = Path(temporary)
                 disk = root / 'disk'
                 disk.write_bytes(bytes(4 * 1024 * 1024))
                 offset, payload = {'gpt': (512, b'EFI PART'), 'ext4': (1080, b'\x53\xef'),
                                    'backup-superblock': (4 * 1024 * 1024 - 65536 + 56, b'\x53\xef'),
                                    'end': (4 * 1024 * 1024 - 1, b'x'),
-                                   'start': (0, b'x'), 'interior': (2 * 1024 * 1024, b'x')}.get(case, (0, b''))
+                                   'start': (0, b'x'), 'interior': (2 * 1024 * 1024, b'x'),
+                                   'size-disagreement': (4 * 1024 * 1024 - 1, b'x')}.get(case, (0, b''))
                 with disk.open('r+b') as stream:
                     stream.seek(offset)
                     stream.write(payload)
                 if case == 'missing':
                     disk.unlink()
+                (root / 'disk1').touch()
                 before = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                 (root / 'case').write_text(case)
                 if case == 'unsafe-status':
@@ -271,6 +291,7 @@ class CloudInitTemplateTests(unittest.TestCase):
                 stub = root / 'stub'
                 stub.write_text('#!/usr/bin/python3\n' + r"""
 import json
+import os
 from pathlib import Path
 import sys
 import time
@@ -279,7 +300,19 @@ case = (root / 'case').read_text()
 name, args = Path(sys.argv[0]).name, sys.argv[1:]
 with (root / 'calls').open('a') as stream:
     stream.write(json.dumps([name, *args]) + '\n')
-# Resolve inherited /proc descriptors to the pinned file for stub assertions.
+# Assert tools receive stable nodes under fresh private state directories.
+raw_args = args[:]
+if name in ('parted', 'mkfs.ext4', 'wipefs') or (name == 'blkid' and args[0] == '-p'):
+    target = Path(args[1] if name in ('parted', 'blkid') else args[-1])
+    if not str(target).startswith('/proc/self/fd/'):
+        assert target.parent.parent == root / 'state' and target.parent.name.startswith('.device-')
+        assert target.parent.stat().st_mode & 0o777 == 0o700
+        assert target.stat().st_mode & 0o777 == 0o600
+        assert not target.is_symlink()
+# The fixture nodes are hardlinks with fake block metadata, preserving realpath.
+args = [str(root / ('disk1' if (root / 'disk1').exists() and arg_path.stat().st_ino == (root / 'disk1').stat().st_ino else 'disk'))
+        if (arg_path := Path(arg)).name == 'block' else arg for arg in args]
+# Also understand old inherited descriptors when checking regression failures.
 args = [str(Path(arg).resolve()) if arg.startswith('/proc/self/fd/') else arg for arg in args]
 disk = str(root / 'disk')
 partitioned = (root / 'partitioned').exists()
@@ -294,7 +327,7 @@ if case == 'udev-lock' and name in ('parted', 'mkfs.ext4'):
             raise AssertionError('write without whole-disk exclusive lock')
 if name == 'blkid':
     if args == ['-L', 'sf-data']:
-        if case == 'label' or (root / 'labeled').exists():
+        if case in ('label', 'label-mount-failure') or (root / 'labeled').exists():
             print(disk + '1')
         else:
             sys.exit(2)
@@ -317,7 +350,7 @@ elif name == 'lsblk':
         sys.exit(1)
     column = args[args.index('-o') + 1]
     if column == 'SIZE':
-        print((root / 'disk').stat().st_size)
+        print(2 * 1024 * 1024 if case == 'size-disagreement' else (root / 'disk').stat().st_size)
     elif column == 'PKNAME':
         print(disk)
     elif column == 'TYPE':
@@ -325,10 +358,17 @@ elif name == 'lsblk':
         if '-nr' in args and (case == 'partition' or partitioned):
             print('part')
     else:
-        assert column == 'NAME,TYPE' and partitioned
+        assert column in ('NAME,TYPE', 'NAME,TYPE,MAJ:MIN') and partitioned
         if case == 'partition-failure':
             sys.exit(1)
-        print(disk + ' disk\n' + disk + '1 part')
+        if column == 'NAME,TYPE':
+            print(disk + ' disk\n' + disk + '1 part')
+        else:
+            def number(path):
+                device = Path(path).stat().st_ino
+                return str(os.major(device)) + ':' + str(os.minor(device))
+            # lsblk reports kernel names even when called with a private node.
+            print(disk + ' disk ' + number(disk) + '\n' + disk + '1 part ' + number(disk + '1'))
         if case == 'changed-before-mkfs':
             replacement = root / 'replacement'
             replacement.write_bytes(b'x' + bytes(4 * 1024 * 1024 - 1))
@@ -337,13 +377,24 @@ elif name == 'parted':
     assert args == ['--script', disk, 'mklabel', 'gpt', 'mkpart', 'primary', 'ext4', '1MiB', '100%']
     (root / 'partitioned').touch()
     (root / 'disk1').touch()
-    with (root / 'disk').open('r+b') as stream:
+    canonical_target = Path(raw_args[1]).resolve()
+    if case == 'changed-at-parted':
+        replacement = root / 'replacement'
+        replacement.write_bytes(b'x' + bytes(4 * 1024 * 1024 - 1))
+        replacement.replace(root / 'disk')
+    with canonical_target.open('r+b') as stream:
         stream.seek(512)
         stream.write(b'EFI PART')
 elif name == 'mkfs.ext4':
     assert args == ['-L', 'sf-data', disk + '1'] and partitioned
     if case == 'mkfs-failure':
         sys.exit(1)
+    if case == 'changed-at-mkfs':
+        replacement = root / 'replacement'
+        replacement.write_bytes(b'x' + bytes(4 * 1024 * 1024 - 1))
+        replacement.replace(root / 'disk1')
+    with Path(raw_args[-1]).open('r+b') as stream:
+        stream.write(b'EXT4')
     (root / 'labeled').touch()
     print('fixture mkfs progress', file=sys.stderr)
 elif name == 'mount':
@@ -397,10 +448,15 @@ def block_info(info):
     return info
 def fixture_stat(path, *args, **kwargs):
     info = real_stat(path, *args, **kwargs)
-    return block_info(info) if path.name in ('disk', 'disk1') else info
+    return block_info(info) if path.name in ('disk', 'disk1', 'block') else info
 Path.stat = fixture_stat
 def fixture_lstat(path, *args, **kwargs):
     info = real_lstat(path, *args, **kwargs)
+    if path.name == 'block':
+        info = block_info(info)
+        if fixture_case == ('partition-node-mismatch' if real_stat(path).st_ino == real_stat(fixture_root / 'disk1').st_ino else 'node-mismatch'):
+            info.st_rdev += 1
+        return info
     if path == STATE:
         values = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
         values['st_uid'] = 0
@@ -418,6 +474,25 @@ def fixture_fstat(fd):
         return SimpleNamespace(**values)
     return info
 os.fstat = fixture_fstat
+real_resolve = Path.resolve
+sys_disk = fixture_root / 'sys/disk'
+sys_part = sys_disk / 'disk1'
+sys_part.mkdir(parents=True, exist_ok=True)
+(sys_part / 'partition').touch()
+if fixture_case == 'not-whole':
+    (sys_disk / 'partition').touch()
+def fixture_resolve(path, *args, **kwargs):
+    if str(path).startswith('/sys/dev/block/'):
+        device = os.makedev(*map(int, path.name.split(':')))
+        return sys_part if device == real_stat(fixture_root / 'disk1').st_ino else sys_disk
+    return real_resolve(path, *args, **kwargs)
+Path.resolve = fixture_resolve
+def fixture_mknod(node, mode, device):
+    source = fixture_root / ('disk1' if device == real_stat(fixture_root / 'disk1').st_ino else 'disk')
+    os.link(source, node)
+    os.chmod(node, stat.S_IMODE(mode))
+os.mknod = fixture_mknod
+os.path.ismount = lambda path: fixture_case not in ('label-mount-failure', 'formatted-mount-failure')
 if fixture_case == 'scan-timeout':
     SCAN_SECONDS = 0.000000001
 if fixture_case == 'changed-before-parted':
@@ -445,9 +520,15 @@ initialize()
 """
                 module = ast.parse(script)
                 execution = ast.unparse(module.body.pop())
-                program.write_text(ast.unparse(module).replace(
-                    '/dev/disk/azure/scsi1/lun0', str(disk)).replace(
-                    '/var/lib/sf-host-agent', str(root / 'state')) + harness.rsplit('initialize()', 1)[0] + '\n' + execution)
+                for node in module.body:
+                    if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+                        if node.targets[0].id == 'DEVICE':
+                            node.value = ast.Constant(str(disk))
+                        elif node.targets[0].id == 'STATE':
+                            node.value = ast.Call(func=ast.Name(id='Path', ctx=ast.Load()),
+                                                  args=[ast.Constant(str(root / 'state'))], keywords=[])
+                program.write_text(ast.unparse(ast.fix_missing_locations(module)) +
+                                   harness.rsplit('initialize()', 1)[0] + '\n' + execution)
                 env = dict(os.environ, PATH=str(root) + os.pathsep + os.defpath)
                 for boot in range(2):
                     with self.subTest(boot=boot):
@@ -456,28 +537,36 @@ initialize()
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
                         calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
                         names = [call[0] for call in calls]
-                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'udev-lag', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure')))
-                        self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'udev-lock', 'udev-lag', 'mkfs-failure')))
-                        self.assertEqual(names.count('mount'), boot + 1 if case in ('zero', 'udev-lock', 'udev-lag', 'label') else 0)
-                        self.assertEqual(names.count('logger'), 0 if case in ('zero', 'udev-lock', 'udev-lag', 'label') else boot + 1)
+                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'udev-lag', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure')))
+                        self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'udev-lock', 'udev-lag', 'mkfs-failure', 'changed-at-mkfs', 'formatted-mount-failure')))
+                        self.assertEqual(names.count('mount'), boot + 1 if case in ('zero', 'udev-lock', 'udev-lag', 'label', 'label-mount-failure', 'formatted-mount-failure') else (boot if case == 'changed-at-mkfs' else 0))
+                        self.assertEqual(names.count('logger'), 1 if case == 'changed-at-mkfs' else 0 if case in ('zero', 'udev-lock', 'udev-lag', 'label') else boot + 1)
                         status = json.loads((root / 'state/data-disk.json').read_text())
                         self.assertEqual((root / 'state/data-disk.json').stat().st_mode & 0o777, 0o600)
                         for call in calls:
                             if call[0] in ('parted', 'mkfs.ext4'):
                                 target = call[2] if call[0] == 'parted' else call[3]
-                                self.assertTrue(target.startswith('/proc/self/fd/'), call)
+                                self.assertEqual(Path(target).parent.parent, root / 'state')
+                                self.assertTrue(Path(target).parent.name.startswith('.device-'), call)
+                        self.assertEqual(list((root / 'state').glob('.device-*')), [])
                         if case in ('changed-before-parted', 'changed-before-mkfs'):
                             self.assertEqual(disk.read_bytes(), b'x' + bytes(4 * 1024 * 1024 - 1),
                                              'replacement disk bytes changed')
+                        if case in ('changed-at-parted', 'changed-at-mkfs'):
+                            swapped = disk if case == 'changed-at-parted' else root / 'disk1'
+                            self.assertEqual(swapped.read_bytes(), b'x' + bytes(4 * 1024 * 1024 - 1))
                         reasons = {'partition': 'partition', 'not-whole': 'not-whole-disk',
                                    'missing': 'missing-device', 'scan-timeout': 'scan-timeout',
                                    'changed-before-parted': 'device-changed', 'changed-before-mkfs': 'partial-init',
                                    'partition-failure': 'partial-init', 'mkfs-failure': 'partial-init',
                                    'blkid-signature': 'signature', 'wipefs-signature': 'signature',
-                                   'unsafe-status': 'signature'}
+                                   'unsafe-status': 'signature', 'size-disagreement': 'nonzero',
+                                   'node-mismatch': 'device-changed', 'partition-node-mismatch': 'partial-init',
+                                   'changed-at-parted': 'partial-init', 'changed-at-mkfs': 'partial-init',
+                                   'label-mount-failure': 'mount-failed', 'formatted-mount-failure': 'partial-init'}
                         if case in ('zero', 'udev-lock', 'udev-lag'):
                             self.assertEqual(status['outcome'], 'formatted' if boot == 0 else 'mounted-existing')
-                        elif case == 'label':
+                        elif case == 'label' or (case == 'changed-at-mkfs' and boot == 1):
                             self.assertEqual(status['outcome'], 'mounted-existing')
                         else:
                             self.assertEqual(status['outcome'], 'refused')
@@ -485,7 +574,7 @@ initialize()
                                 self.assertEqual(status['reason'], reasons[case])
                         if case in ('partition', 'blkid-signature', 'wipefs-signature'):
                             self.assertNotIn('SIZE', [arg for call in calls for arg in call])
-                        if case not in ('zero', 'udev-lock', 'udev-lag', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure'):
+                        if case not in ('zero', 'udev-lock', 'udev-lag', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure'):
                             after = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                             self.assertEqual(before, after, 'retained disk bytes changed')
 

@@ -1,6 +1,6 @@
 {
   "path": "/usr/local/sbin/sf-host-agent",
-  "agent_sha256": "4b3cfb50f483092294db947118d6915404fd5a2ae3a757eba202d4c0c1ceedc6",
+  "agent_sha256": "dddd19989b6ea0be645c2cf9c9d6f3cf0a7043bb35ac337b54a4656f79b07c80",
   "commands": {
     "recipient": {
       "argv": [
@@ -16,7 +16,7 @@
         "[--prepare-only]"
       ],
       "lock": true,
-      "stdout": "JSON: fetched, path; prepared: true after prepare; activation: durability-uncertain on exit 4 after replacement; journal_error: true if result journaling failed"
+      "stdout": "JSON: fetched, path; prepared: true after prepare; activation: durability-uncertain on exit 4 after replacement; cleanup_error: true if cleanup failed after completed activation sync; journal_error: true only when a result exists and its journaling failed"
     },
     "status": {
       "argv": [
@@ -79,12 +79,14 @@
       "partial-init",
       "device-changed",
       "probe-error",
-      "too-small"
+      "too-small",
+      "mount-failed"
     ],
     "scan": "whole-device; first and last MiB first",
     "scan_timeout_seconds": 2700,
-    "device_identity": "open block descriptors pinned throughout; exclusive whole-disk flock during scan and writes, released before bounded udev settle; st_rdev rechecked after reacquiring and before inherited /proc/self/fd writes",
-    "partial_init": "refused/partial-init survives later refusals and reboots until formatted, mounted-existing or operator removal after reconciliation"
+    "device_identity": "type, whole-disk sysfs identity and size derived from held block descriptor; probes and writes use 0600 block nodes made from st_rdev in fresh root-only 0700 directories under state; exclusive whole-disk flock during scan and writes, released before bounded udev settle; LUN and node identities rechecked immediately before and after writes; partition parent checked via descriptor-derived sysfs; nodes removed on exit; assumes no privileged tampering or kernel device-number reuse",
+    "partial_init": "refused/partial-init survives later refusals and reboots until formatted, mounted-existing or operator removal after reconciliation",
+    "mount_confirmation": "both success outcomes require /data ismount after mount -a; mount-failed before any write, partial-init after a write; trusted partial-init survives either refusal"
   },
   "fetch_diagnostics": {
     "activation_uncertain": {
@@ -92,8 +94,14 @@
       "activation": "durability-uncertain",
       "phase": "activation-uncertain",
       "prepared": true,
-      "runtime_action": "stop and reconcile current via status; replacement recorded before fsync and cleanup, crash durability is unconfirmed"
+      "runtime_action": "stop and reconcile current via status; replacement completed but directory sync did not complete, so crash durability is unconfirmed"
     },
-    "journal_failure": "preserve original nonzero exit or completed activation; add journal_error to result JSON; verified-only journal failure remains exit 4"
+    "journal_failure": "preserve original nonzero exit or completed activation; add journal_error only when fetch already has a result object; unmounted /data exit 6 and verify-only journal failure exit 4 print no JSON",
+    "cleanup_failure": {
+      "exit": 0,
+      "phase": "prepared",
+      "cleanup_error": true,
+      "condition": "temporary-directory cleanup failed after activation directory sync completed; normal prepared result is preserved"
+    }
   }
 }

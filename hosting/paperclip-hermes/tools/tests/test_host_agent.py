@@ -883,6 +883,56 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
         self.assertEqual((self.install / 'current').resolve(), self.destination / self.agent.KIT)
         self.assertEqual(self.agent.last_status(self.state, self.uid)['phase'], 'activation-uncertain')
 
+    def test_completed_activation_survives_cleanup_failure(self):
+        self.repository()
+        self.private_key()
+        self.assertEqual(self.fetch()[0], 0)
+        real_exit = self.agent.tempfile.TemporaryDirectory.__exit__
+        def cleanup_failure(temporary, *args):
+            real_exit(temporary, *args)
+            raise OSError('cleanup unavailable')
+        with mock.patch.object(self.agent.tempfile.TemporaryDirectory, '__exit__', cleanup_failure), \
+                mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+            code, out, _ = self.fetch(prepare=True)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out), {'fetched': self.sha,
+            'path': str(self.destination / self.agent.KIT), 'prepared': True, 'cleanup_error': True})
+        self.assertEqual((self.install / 'current').resolve(), self.destination / self.agent.KIT)
+        self.assertEqual(self.agent.last_status(self.state, self.uid)['phase'], 'prepared')
+
+    def test_journal_failure_contract_limits_result_diagnostic(self):
+        contract = json.loads((BOOT / 'contract.json').read_text())
+        self.assertIn('only when fetch already has a result object',
+                      contract['fetch_diagnostics']['journal_failure'])
+        self.assertIn('exit 4 print no JSON', contract['fetch_diagnostics']['journal_failure'])
+        readme = (BOOT / 'README.md').read_text()
+        self.assertIn('`journal_error` is added only when fetch already has a result object.', readme)
+        self.assertIn('unmounted `/data` (exit 6) and a verify-only journal failure (exit 4) print no JSON.', readme)
+
+    def test_verify_only_journal_failure_has_no_result(self):
+        self.repository()
+        atomic = self.agent.atomic_json
+        def fail_journal(path, *args):
+            if path.name == 'last.json':
+                raise OSError('journal unavailable')
+            return atomic(path, *args)
+        with mock.patch.object(self.agent, 'atomic_json', side_effect=fail_journal):
+            code, out, _ = self.fetch()
+        self.assertEqual((code, out), (4, ''))
+
+    def test_unmounted_data_and_failed_journal_have_no_result(self):
+        self.repository()
+        self.private_key()
+        atomic = self.agent.atomic_json
+        def fail_journal(path, *args):
+            if path.name == 'last.json':
+                raise OSError('journal unavailable')
+            return atomic(path, *args)
+        with mock.patch.object(self.agent, 'atomic_json', side_effect=fail_journal), \
+                mock.patch.object(self.agent.os.path, 'ismount', return_value=False):
+            code, out, _ = self.fetch(prepare=True)
+        self.assertEqual((code, out), (6, ''))
+
     def test_prepare_gives_children_term_grace_after_normal_exit(self):
         self.private_key()
         terminated = self.root / 'terminated'
@@ -910,11 +960,14 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                  {'outcome': 'refused', 'reason': 'signature'},
                  {'outcome': 'formatted', 'reason': 'blank'},
                  {'outcome': 'mounted-existing', 'reason': 'label'},
-                 {'outcome': 'refused', 'reason': 'partial-init'}]
+                 {'outcome': 'refused', 'reason': 'partial-init'},
+                 {'outcome': 'refused', 'reason': 'mount-failed'}]
         for value in cases:
-            for mode in (0o600, 0o644):
+            for mode in (0o600, 0o400, 0o640, 0o644):
                 with self.subTest(value=value, mode=mode):
                     if value is not None:
+                        if record.exists():
+                            record.chmod(0o600)
                         record.write_text(json.dumps(value))
                         record.chmod(mode)
                     code, out, _ = self.capture(self.agent.status, self.agent_path, self.install,

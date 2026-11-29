@@ -77,6 +77,7 @@ write_files:
     content: |
       #!/usr/bin/python3 -I
       """Initialize only a demonstrably blank LUN-0 disk; retain everything else."""
+      from contextlib import contextmanager
       from pathlib import Path
       import fcntl
       import json
@@ -105,11 +106,15 @@ write_files:
           return result.stdout.strip()
 
 
-      def record(outcome, reason):
+      def state_directory():
           STATE.mkdir(mode=0o700, exist_ok=True)
           info = STATE.lstat()
           if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
               raise OSError('unsafe state directory')
+
+
+      def record(outcome, reason):
+          state_directory()
           if outcome == 'refused':
               # Keep a trusted partial-init record. An unsafe or unreadable previous
               # status is never trusted; it is replaced atomically below.
@@ -168,6 +173,34 @@ write_files:
               raise Refused('device-changed') from None
 
 
+      def device_number(fd):
+          device = os.fstat(fd).st_rdev
+          return str(os.major(device)) + ':' + str(os.minor(device))
+
+
+      def device_sysfs(fd):
+          return Path('/sys/dev/block', device_number(fd)).resolve(strict=True)
+
+
+      def check_node(fd, node):
+          info = Path(node).lstat()
+          if not stat.S_ISBLK(info.st_mode) or info.st_rdev != os.fstat(fd).st_rdev:
+              raise Refused('device-changed')
+
+
+      @contextmanager
+      def private_node(fd):
+          # A real node survives realpath in parted, unlike /proc/self/fd/N.
+          if not stat.S_ISBLK(os.fstat(fd).st_mode):
+              raise Refused('not-whole-disk')
+          state_directory()
+          with tempfile.TemporaryDirectory(prefix='.device-', dir=STATE) as directory:
+              node = str(Path(directory, 'block'))
+              os.mknod(node, stat.S_IFBLK | 0o600, os.fstat(fd).st_rdev)
+              check_node(fd, node)
+              yield node
+
+
       def scan_timeout(*_):
           raise Refused('scan-timeout')
 
@@ -200,35 +233,34 @@ write_files:
               # Labels are intentionally global: retained sf-data may be outside LUN 0.
               if run('blkid', '-L', 'sf-data', codes=(0, 2)):
                   run('mount', '-a')
+                  if not os.path.ismount('/data'):
+                      raise Refused('mount-failed')
                   record('mounted-existing', 'label')
                   return
               try:
                   fd = os.open(DEVICE, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
               except FileNotFoundError:
                   raise Refused('missing-device') from None
-              with os.fdopen(fd, 'rb', buffering=0) as stream:
+              with os.fdopen(fd, 'rb', buffering=0) as stream, private_node(fd) as disk:
                   if not stat.S_ISBLK(os.fstat(fd).st_mode):
                       raise Refused('not-whole-disk')
                   same_device(fd)
-                  disk = str(Path(DEVICE).resolve(strict=True))
-                  # Write tools reopen the held inode, never a reusable kernel name.
-                  pinned = '/proc/self/fd/' + str(fd)
                   run('udevadm', 'settle', '--timeout=20')
                   lock(fd)
                   same_device(fd)
-                  if run('lsblk', '-dn', '-o', 'TYPE', disk) != 'disk':
+                  if (device_sysfs(fd) / 'partition').exists():
                       raise Refused('not-whole-disk')
-                  signature = subprocess.run(['blkid', '-p', pinned], capture_output=True,
-                                             text=True, timeout=30, pass_fds=(fd,))
+                  signature = subprocess.run(['blkid', '-p', disk], capture_output=True,
+                                             text=True, timeout=30)
                   if signature.returncode == 0 or signature.stdout.strip():
                       raise Refused('signature')
                   if signature.returncode != 2 or signature.stderr.strip():
                       raise Refused('probe-error')
-                  if run('wipefs', '-n', '--noheadings', '--output', 'TYPE,OFFSET', pinned, pass_fds=(fd,)):
+                  if run('wipefs', '-n', '--noheadings', '--output', 'TYPE,OFFSET', disk):
                       raise Refused('signature')
                   if run('lsblk', '-nr', '-o', 'TYPE', disk) != 'disk':
                       raise Refused('partition')
-                  size = int(run('lsblk', '-bdn', '-o', 'SIZE', disk))
+                  size = os.lseek(fd, 0, os.SEEK_END)
                   if size < 2 * MIB:
                       raise Refused('too-small')
                   scan(stream, size)
@@ -236,33 +268,49 @@ write_files:
                   # Record intent durably before the first disk write. Never clear signatures.
                   record('refused', 'partial-init')
                   same_device(fd)
+                  check_node(fd, disk)
                   writing = True
-                  run('parted', '--script', pinned, 'mklabel', 'gpt', 'mkpart', 'primary',
-                      'ext4', '1MiB', '100%', pass_fds=(fd,))
+                  try:
+                      run('parted', '--script', disk, 'mklabel', 'gpt', 'mkpart', 'primary',
+                          'ext4', '1MiB', '100%')
+                  finally:
+                      same_device(fd)
+                      check_node(fd, disk)
                   fcntl.flock(fd, fcntl.LOCK_UN)
                   run('udevadm', 'settle', '--timeout=20')
-                  entries = [line.split() for line in run('lsblk', '-nrp', '-o', 'NAME,TYPE', disk).splitlines()]
-                  if len(entries) != 2 or entries[0] != [disk, 'disk'] or entries[1][1:] != ['part']:
+                  entries = [line.split() for line in run('lsblk', '-nrp', '-o', 'NAME,TYPE,MAJ:MIN', disk).splitlines()]
+                  if (len(entries) != 2 or entries[0][1:] != ['disk', device_number(fd)]
+                          or len(entries[1]) != 3 or entries[1][1] != 'part'):
                       raise Refused('partial-init')
                   lock(fd)
                   same_device(fd)
                   part = entries[1][0]
                   with os.fdopen(os.open(part, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), 'rb') as partition:
                       part_info = os.fstat(partition.fileno())
-                      if not stat.S_ISBLK(part_info.st_mode):
+                      if (not stat.S_ISBLK(part_info.st_mode)
+                              or device_number(partition.fileno()) != entries[1][2]):
                           raise Refused('device-changed')
                       lock(partition.fileno())
-                      parent = run('lsblk', '-dn', '-o', 'PKNAME', part)
-                      if Path('/dev', parent).stat().st_rdev != os.fstat(fd).st_rdev:
+                      if device_sysfs(partition.fileno()).parent != device_sysfs(fd):
                           raise Refused('device-changed')
                       same_device(fd)
                       if Path(part).stat().st_rdev != part_info.st_rdev:
                           raise Refused('device-changed')
-                      run('mkfs.ext4', '-L', 'sf-data', '/proc/self/fd/' + str(partition.fileno()),
-                          allow_stderr=True, pass_fds=(partition.fileno(),))
+                      with private_node(partition.fileno()) as target:
+                          same_device(fd)
+                          check_node(partition.fileno(), part)
+                          check_node(partition.fileno(), target)
+                          try:
+                              run('mkfs.ext4', '-L', 'sf-data', target, allow_stderr=True)
+                          finally:
+                              same_device(fd)
+                              check_node(partition.fileno(), target)
+                              check_node(partition.fileno(), part)
                   same_device(fd)
               run('udevadm', 'settle', '--timeout=20')
               run('mount', '-a')
+              if not os.path.ismount('/data'):
+                  raise Refused('mount-failed')
               record('formatted', 'blank')
           except (OSError, ValueError, subprocess.SubprocessError) as exc:
               reason = str(exc) if isinstance(exc, Refused) else 'probe-error'
