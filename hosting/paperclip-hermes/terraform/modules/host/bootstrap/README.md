@@ -102,6 +102,10 @@ failure adds `journal_error: true` to this result as well. No exit code is added
    `bootstrap_render_for_new_vm = true`. Empty protocol tags alone cannot prove
    absence: an existing VM awaiting first health approval also has no tags.
 3. Record `invariants.custom_data` and `invariants.agent_sha256` in the receipt.
+   `agent_sha256` is the digest of the agent embedded in that rendered custom
+   data. It is null on every plan that reuses receipt bytes, because the
+   current source agent may differ from the one the host runs; use the
+   receipt's recorded digest for those hosts.
 4. Poll `status` until ready and verify the agent hash. Run `recipient`, pin its
    output through the runtime's recipient protocol, then
    `fetch <sha> --prepare-only`, then deliveries and `sfctl`.
@@ -167,7 +171,13 @@ it durably records `partial-init`; a later partition-discovery or mkfs failure
 keeps that reason across reboots, even when later probes refuse a signature or
 partition. Only `formatted` or `mounted-existing` replaces `partial-init`; an
 operator may remove the status file after reconciling the disk. Inspect and
-reconcile the disk explicitly; signatures are never cleared automatically. On every boot, an existing `sf-data` label is
+reconcile the disk explicitly; signatures are never cleared automatically.
+To recover from `partial-init`: (1) confirm with `lsblk -f` and `blkid -p`
+that the disk is the intended LUN 0 data disk and holds no data to keep;
+(2) either finish by hand (`mkfs.ext4 -L sf-data` on its single partition) or
+wipe it (`wipefs -a` on the partition and then the disk); (3) remove
+`/var/lib/sf-host-agent/data-disk.json` and reboot, so the initializer runs
+again and mounts the label or formats the now-blank disk. On every boot, an existing `sf-data` label is
 mounted without formatting. This label search is intentionally global and can
 mount a retained filesystem outside LUN 0. All other disks are left untouched.
 The root-only `/var/lib/sf-host-agent/data-disk.json` (0600 in a 0700 directory)

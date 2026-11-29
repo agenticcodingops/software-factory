@@ -80,6 +80,10 @@ run "upgrade_preserves_bootstrap_and_protocol" {
     condition     = alltrue([for key, val in var.protocol_tags : output.invariants.tags[key] == val]) && output.invariants.custom_data == var.bootstrap_custom_data && output.disk.protection_enabled
     error_message = "All current protocol tags and original bootstrap pass unchanged through upgrades/moves."
   }
+  assert {
+    condition     = output.invariants.agent_sha256 == null
+    error_message = "Reused receipt bytes must not report the current source agent digest."
+  }
 }
 run "park_preserves_disk" {
   command = plan

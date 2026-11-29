@@ -5,5 +5,7 @@ locals {
   })
   rendered_custom_data  = base64encode(local.rendered_template)
   bootstrap_custom_data = var.bootstrap_custom_data != null ? var.bootstrap_custom_data : local.rendered_custom_data
-  agent_sha256          = filesha256("${path.module}/bootstrap/sf-host-agent")
+  # Digest of the agent embedded in freshly rendered custom data. Null when
+  # receipt bytes are reused: the receipt keeps the digest it recorded.
+  agent_sha256 = var.bootstrap_custom_data == null ? filesha256("${path.module}/bootstrap/sf-host-agent") : null
 }
