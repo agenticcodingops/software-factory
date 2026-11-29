@@ -1422,6 +1422,9 @@ PY
   [ "$status" -eq 0 ]
   [[ "$output" == *'Preserving existing primary/ph-ops caller'* ]]
   refute_match 'PUT repos/sample/instance/contents/.github/workflows/ph-' "$CALLS"
+  for workflow in ph-ops ph-power ph-cost-guard ph-backup-verify; do
+    [ ! -e "$SF_INSTANCE_DIR/.github/workflows/$workflow.yml" ]
+  done
 }
 
 @test 'WP6 ops authorization refuses a target without an approved tag' {
@@ -1665,4 +1668,91 @@ PY
   done
   refute_match 'vm list --resource-group rg-second' "$CALLS"
   assert_no_trust_mutation
+}
+
+@test 'WP6 fix3 gate handoff collects one authorized pin per run and federation requires both' {
+  wp6_config gate-run
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR'])
+p=home/'config/instance.tfvars.json'; v=json.loads(p.read_text())
+ref=v['workflow_refs']['plan']['sf-merge-gate']; second=ref.rsplit('@',1)[0]+'@'+'b'*40
+v['workflow_refs']['plan']['second-gate']=second; p.write_text(json.dumps(v))
+p=home/'probe-request.json'; request=json.loads(p.read_text()); request['refs']=v['workflow_refs']; p.write_text(json.dumps(request))
+p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text()); cloud['gate_run_refs']=[ref]; p.write_text(json.dumps(cloud))
+PY
+  run boot oidc-probe --gate-run 1 --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR'])
+c=json.loads((home/'config/receipts/oidc.json').read_text())
+assert c['claims']['plan']['sf-merge-gate']['job_workflow_ref'].endswith('@'+'a'*40)
+assert 'second-gate' not in c['claims']['plan']
+p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text())
+cloud['gate_run_refs']=[json.loads((home/'config/instance.tfvars.json').read_text())['workflow_refs']['plan']['second-gate']]; p.write_text(json.dumps(cloud))
+PY
+  run boot --print-subject
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'has no recorded claim; run oidc-probe --gate-run'* ]]
+  refute_match 'assignment create|^terraform |GH_BODY' "$CALLS"
+  run boot oidc-probe --gate-run 1 --apply
+  [ "$status" -eq 0 ]
+  run boot --print-subject
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+c=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/oidc.json').read_text())
+for key, sha in (('sf-merge-gate','a'*40),('second-gate','b'*40)):
+ assert c['claims']['plan'][key]['job_workflow_ref'].endswith('@'+sha)
+PY
+  refute_match 'assignment create|^terraform |GH_BODY' "$CALLS"
+}
+
+@test 'WP6 fix3 callers reuse preflight release after apply even if release reads fail' {
+  wp6_config ops
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text()); cloud['fail_release_after_apply']=True; p.write_text(json.dumps(cloud))
+PY
+  run trust --apply
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '/releases/tags/' "$CALLS")" -eq 1 ]
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR'])
+assert json.loads((home/'config/targets/primary.json').read_text())['status']=='active'
+assert json.loads(Path(os.environ['FAKE_DB']).read_text())['applies']>0
+for workflow in ('ph-ops','ph-power','ph-cost-guard','ph-backup-verify'):
+ text=(home/'.github/workflows'/(workflow+'.yml')).read_text()
+ assert 'uses: example-org/example-instance/.github/workflows/'+workflow+'.yml@'+'a'*40+' # v1.0.0' in text
+PY
+  assert_clean
+}
+
+@test 'WP6 fix3 annotated tag fixture has a distinct object and peels to the approved commit' {
+  wp6_config annotated
+  run gh api repos/example-org/example-instance/git/ref/tags/v1.0.0
+  [ "$status" -eq 0 ]
+  local tag_sha
+  tag_sha=$(python3 -c 'import json,sys; c=json.loads(sys.argv[1]); assert c["object"]["type"]=="tag"; assert c["object"]["sha"]!="a"*40; print(c["object"]["sha"])' "$output")
+  run gh api "repos/example-org/example-instance/git/tags/$tag_sha"
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys; assert json.loads(sys.argv[1])["object"]=={"type":"commit","sha":"a"*40}' "$output"
+  run trust --apply
+  [ "$status" -eq 0 ]
+  grep -F "/git/tags/$tag_sha" "$CALLS"
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text()); cloud['annotated']=False; p.write_text(json.dumps(cloud))
+PY
+  run gh api repos/example-org/example-instance/git/ref/tags/v1.0.0
+  [ "$status" -eq 0 ]
+  python3 -c 'import json,sys; assert json.loads(sys.argv[1])["object"]=={"type":"commit","sha":"a"*40}' "$output"
 }

@@ -662,7 +662,8 @@ class Bootstrap:
         refs = self.load("config/instance.tfvars.json", {}).get("workflow_refs", {}).get("plan", {})
         gate_refs = {ref for ref in refs.values() if workflow_file(ref) == "sf-merge-gate.yml"}
         actual = {entry["path"] for entry in run.get("referenced_workflows", [])}
-        require(gate_refs and gate_refs <= actual, "Gate run does not reference Owner-authorized gate refs")
+        run_refs = gate_refs & actual
+        require(run_refs, "Gate run does not reference Owner-authorized gate refs")
         archive = self.gh(f"repos/{self.repo()}/actions/runs/{run['id']}/logs", raw=True)
         records = []
         with zipfile.ZipFile(io.BytesIO(archive)) as logs:
@@ -679,7 +680,7 @@ class Bootstrap:
         require(not receipt or receipt.get("sub_claim_prefix") == prefix, "Gate immutable subject prefix differs")
         result = receipt or {"sub_claim_prefix": prefix, "claims": {}}
         for key, ref in refs.items():
-            if ref not in gate_refs:
+            if ref not in run_refs:
                 continue
             envs_for("plan", ref)
             found = [c for c in records if c.get("job_workflow_ref") == ref and c.get("environment") == "plan"]
@@ -868,7 +869,7 @@ class Bootstrap:
             targets[target] = {"subscription_resource_id": f"/subscriptions/{sub}", "resource_group_name": self.cfg("resource_group"),
                                "location": self.cfg("location"), "rg_managed_by": owner}
         if self.a.apply:
-            self.validate_ops_refs(variables)
+            releases = self.validate_ops_refs(variables)
             ops_refs = variables.get("workflow_refs", {}).get("ops", {})
             caller_refs = (self.ops_caller_refs(target, ops_refs, variables)
                            if ops_refs and not self.a.remove_target else None)
@@ -1006,7 +1007,7 @@ class Bootstrap:
                                                          plan_inputs={"vault": {"client_id": clients["vault"]["plan"]}, "target": {"target_client_id": clients["target"]["plan"]}}, authorization=auth,
                                                          ops_workflow_refs=ops_refs))
             if caller_refs is not None or self.a.remove_target:
-                self.ops_callers(target, caller_refs or {}, self.a.remove_target, prepared=True)
+                self.ops_callers(target, caller_refs or {}, self.a.remove_target, prepared=True, releases=releases)
         if self.a.close_pilot:
             self.close_pilot(variables, vault)
         usage = self.az("vm", "list-usage", "--location", self.cfg("location"), "--subscription", sub)
@@ -1114,7 +1115,7 @@ class Bootstrap:
             envs_for("ops", ref)
             groups.setdefault(ref.rsplit("@", 1)[1], []).append((key, ref))
         if not groups:
-            return
+            return {}
         expected = set(allowlist()["identities"]["ops"])
         for sha, entries in groups.items():
             require({workflow_file(ref) for _, ref in entries} == expected,
@@ -1140,14 +1141,16 @@ class Bootstrap:
                 remove = "; ".join(f"workflow_refs.ops.{key} = {json.dumps(ref)}" for key, ref in entries)
                 stale.append(f"{sha}: remove {remove}")
         require(not stale, "Stale ops SHAs (no active approved tag or unexpired <=24 h recovery): " + " | ".join(stale))
+        releases = {}
         for sha, entries in groups.items():
             for source in {ref.split("/.github/", 1)[0] for _, ref in entries}:
                 try:
-                    self.release_for_sha(source, sha)
+                    releases[(source, sha)] = self.release_for_sha(source, sha)
                 except Refusal as exc:
                     if str(exc).startswith(f"Ops SHA {sha}:"):
                         raise
                     raise Refusal(f"Ops SHA {sha}: release metadata read failed") from exc
+        return releases
 
     def ops_caller_refs(self, target, refs, variables):
         # Run live-tag refusals before trust mutates Azure or saves state.
@@ -1163,7 +1166,7 @@ class Bootstrap:
                 f"Target {target} live approved SHA {sha} needs all four authorized ops refs")
         return selected
 
-    def ops_callers(self, target, refs, removing, *, prepared=False):
+    def ops_callers(self, target, refs, removing, *, prepared=False, releases=None):
         # Stage a reviewable local change. Never overwrite other targets' current
         # approved refs with stale local copies, and never push callers to main.
         variables = self.load("config/instance.tfvars.json", {})
@@ -1208,7 +1211,7 @@ class Bootstrap:
             else:
                 ref = refs[workflow]
                 source, sha = ref.split("/.github/", 1)[0], ref.rsplit("@", 1)[1]
-                release = self.release_for_sha(source, sha)
+                release = releases[(source, sha)] if prepared else self.release_for_sha(source, sha)
                 stanza = (f"  {key}:\n    if: inputs.target == '{target}'\n    permissions:\n      contents: read\n      id-token: write\n    uses: {ref} # {release}\n    with:\n      target: {target}\n")
                 # Insert before the mapping ends, preserving every other byte,
                 # including comments and each other target's literal workflow SHA.

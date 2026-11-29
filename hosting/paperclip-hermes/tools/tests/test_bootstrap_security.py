@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -27,6 +28,25 @@ class BootstrapSecurityTests(unittest.TestCase):
         self.app = b.Bootstrap(b.parser().parse_args(['init', '--apply', '--instance-dir', str(self.home), '--org', 'sample', '--instance-repo', 'instance']))
         self.app.config['operator_login'] = 'operator'
         self.app.config['source_repo'] = 'example-org/example-instance'
+
+    def test_handoff_guard_detects_a_local_caller_replacement(self):
+        # Exercise the shell guard with the precise regression it must detect:
+        # the preservation message survives, but staging writes a replacement.
+        root = self.home / 'guard/hosting/paperclip-hermes'
+        source = Path(__file__).resolve().parents[2]
+        for directory in ('bootstrap', 'terraform', 'tools'):
+            shutil.copytree(source / directory, root / directory,
+                            ignore=shutil.ignore_patterns('.terraform', '__pycache__'))
+        path = root / 'bootstrap/bootstrap.py'
+        text = path.read_text()
+        marker = '                progress(f"Preserving existing {target}/{workflow} caller'
+        self.assertEqual(text.count(marker), 1)
+        text = text.replace(marker, '                self.save(path, text.replace(existing_ref, refs[workflow]), plain=True)\n' + marker)
+        path.write_text(text)
+        result = subprocess.run(['bats', '--print-output-on-failure', '--filter', '^WP6 caller staging preserves existing target entries during handoff$',
+                                 str(root / 'bootstrap/tests/bootstrap.bats')], text=True, capture_output=True, check=False)
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('[ ! -e ', result.stdout + result.stderr)
 
     def test_ops_refs_and_callers_require_configured_source_before_lookup(self):
         source = "agenticcodingops/software-factory"

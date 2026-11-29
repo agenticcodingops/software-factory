@@ -210,6 +210,7 @@ if exe == 'gh':
             records, seen = [], set()
             for i, entries in request['refs'].items():
                 for key, ref in entries.items():
+                    if state.get('gate_run_refs') is not None and ref not in state['gate_run_refs']: continue
                     file = ref.rsplit('/', 1)[1].split('@')[0]
                     if file == 'sf-merge-gate.yml' and not state.get('gate_producer'): continue
                     if state.get('gate_producer') and (file != 'sf-merge-gate.yml' or state.get('missing_gate_claim')): continue
@@ -227,15 +228,19 @@ if exe == 'gh':
             out(data.getvalue(), raw=True)
         request = json.loads((HOME / 'probe-request.json').read_text())
         out({'id': 1, 'event': 'pull_request' if state.get('gate_producer') else 'workflow_dispatch', 'head_branch': 'main', 'head_sha': SHA,
-             'referenced_workflows': [{'path': ref} for ref in sorted({r for entries in request['refs'].values() for r in entries.values() if state.get('gate_producer') or 'sf-merge-gate.yml@' not in r})], 'path': '.github/workflows/sf-bootstrap-probe.yml', 'conclusion': 'success'})
+             'referenced_workflows': [{'path': ref} for ref in sorted({r for entries in request['refs'].values() for r in entries.values() if (state.get('gate_producer') or 'sf-merge-gate.yml@' not in r) and (state.get('gate_run_refs') is None or r in state['gate_run_refs'])})], 'path': '.github/workflows/sf-bootstrap-probe.yml', 'conclusion': 'success'})
     if path.endswith('/dispatches'): out({})
     if '/tags?' in path: out([{'name': 'v1.0.' + str(n), 'commit': {'sha': sha}} for n, sha in enumerate(state.get('release_shas', [SHA]))])
     if '/git/ref/tags/' in path:
         n = int(path.rsplit('.', 1)[1]); sha = state.get('release_shas', [SHA])[n]
-        out({'object': {'type': 'tag' if state.get('annotated') else 'commit', 'sha': sha}})
-    if '/git/tags/' in path: out({'object': {'type': 'commit', 'sha': path.rsplit('/', 1)[1]}})
+        out({'object': {'type': 'tag' if state.get('annotated') else 'commit',
+                        'sha': hashlib.sha1(('tag:' + sha).encode()).hexdigest() if state.get('annotated') else sha}})
+    if '/git/tags/' in path:
+        commits = {hashlib.sha1(('tag:' + sha).encode()).hexdigest(): sha for sha in state.get('release_shas', [SHA])}
+        out({'object': {'type': 'commit', 'sha': commits[path.rsplit('/', 1)[1]]}})
     if '/releases/tags/' in path:
         status = state.get('release_status', {}).get(path.rsplit('/', 1)[1], 200)
+        if state.get('fail_release_after_apply') and state.get('applies'): status = 503
         if '--include' in args:
             print(f'HTTP/2.0 {status} Status\r\nContent-Type: application/json\r\n\r\n', end='')
         if status != 200:
@@ -391,6 +396,7 @@ if exe == 'terraform':
         values = json.loads(varfile.read_bytes())
         with LOG.open('a') as log: log.write('TF_VARS ' + json.dumps(values) + '\n')
         state['tfvars'] = values
+        if command_args[0] == 'apply': state['applies'] = state.get('applies', 0) + 1
         state.setdefault('tfvars_by_stack', {})[Path(args[0].split('=', 1)[1]).name] = values
         if '-target=module.host.module.workload_rg[0]' in command_args: state['host_rg'] = True
         if command_args[0] == 'plan' and os.environ.get('TF_DRIFT'): sys.exit(2)
