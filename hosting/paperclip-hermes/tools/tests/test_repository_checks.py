@@ -22,45 +22,20 @@ def scan_unittest_only(roots):
         for path in sorted(root.rglob("test*.py")):
             tree = ast.parse(path.read_text(), filename=str(path))
             prefix = str(path) + ": "
-            classes = {node.name: node for node in tree.body if isinstance(node, ast.ClassDef)}
             bindings = {}
-            for node in tree.body:
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        bindings[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    for alias in node.names:
-                        bindings[alias.asname or alias.name] = node.module + "." + alias.name
-                elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                    for target in targets:
-                        if isinstance(target, ast.Name):
-                            bindings[target.id] = node.value
 
-            def binding(base, visiting):
+            def binding(base):
                 if isinstance(base, ast.Name):
-                    if base.id in visiting:
-                        return None
-                    if base.id in bindings:
-                        value = bindings[base.id]
-                        return value if isinstance(value, str) else binding(value, visiting | {base.id})
-                    return base.id
+                    return bindings.get(base.id, base.id)
                 if isinstance(base, ast.Attribute):
-                    parent = binding(base.value, visiting)
-                    return parent + "." + base.attr if parent else None
+                    parent = binding(base.value)
+                    return parent + "." + base.attr if isinstance(parent, str) else None
                 return None
 
-            def testcase_base(base, visiting):
-                if isinstance(base, ast.Name) and base.id in bindings and not isinstance(bindings[base.id], str):
-                    if base.id in visiting:
-                        return None
-                    return testcase_base(bindings[base.id], visiting | {base.id})
-                if isinstance(base, ast.Name) and base.id in classes and base.id not in bindings:
-                    if base.id in visiting:
-                        return None
-                    kinds = [testcase_base(parent, visiting | {base.id}) for parent in classes[base.id].bases]
-                    return "async" if "async" in kinds else "sync" if "sync" in kinds else None
-                name = binding(base, set())
+            def testcase_base(base):
+                name = binding(base)
+                if isinstance(name, tuple):
+                    return name[1]
                 if name in {"unittest.IsolatedAsyncioTestCase", "unittest.async_case.IsolatedAsyncioTestCase"}:
                     return "async"
                 if name in {"unittest.TestCase", "unittest.case.TestCase"}:
@@ -71,20 +46,35 @@ def scan_unittest_only(roots):
                     return "sync"
                 return None
 
+            # Resolve each class/assignment when it is defined. A later rebind
+            # cannot change the bases of an already-created class or alias.
             for node in tree.body:
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        bindings[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    for alias in node.names:
+                        bindings[alias.asname or alias.name] = node.module + "." + alias.name
+                elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+                    value = binding(node.value)
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for target in targets:
+                        if isinstance(target, ast.Name):
+                            bindings[target.id] = value
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
                     findings.append(prefix + "module-level test function " + node.name)
                 if isinstance(node, ast.ClassDef):
                     tests = node.name.startswith("Test") or any(
                         isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) and child.name.startswith("test")
                         for child in node.body)
-                    kinds = [testcase_base(base, {node.name}) for base in node.bases]
+                    kinds = [testcase_base(base) for base in node.bases]
                     if tests and not any(kinds):
                         findings.append(prefix + "test class has no TestCase base: " + node.name)
                     if "async" not in kinds:
                         for child in node.body:
                             if isinstance(child, ast.AsyncFunctionDef) and child.name.startswith("test"):
                                 findings.append(prefix + "async test requires IsolatedAsyncioTestCase: " + node.name + "." + child.name)
+                    bindings[node.name] = ("testcase", "async" if "async" in kinds else "sync") if any(kinds) else None
             pytest_names = set()
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -215,6 +205,16 @@ class RepositoryChecks(unittest.TestCase):
                 self.assertEqual(bool(findings), rejected, findings)
                 if rejected:
                     self.assertTrue(any("async test requires IsolatedAsyncioTestCase" in finding for finding in findings), findings)
+
+    def test_unittest_only_respects_base_binding_order(self):
+        for source, rejected in (
+                ("from unittest import TestCase as HelperTestCase\nclass TestFoo(HelperTestCase): pass\nHelperTestCase = object", False),
+                ("from builtins import object as HelperTestCase\nclass TestFoo(HelperTestCase): pass\nfrom unittest import TestCase as HelperTestCase", True),
+                ("import unittest as ut\nAlias = ut.TestCase\nclass TestFoo(Alias): pass\nut = object", False),
+                ("class TestFoo(FutureTestCase): pass\nfrom unittest import TestCase as FutureTestCase", True)):
+            with self.subTest(source=source):
+                findings = self.unittest_tree(source)
+                self.assertEqual(bool(findings), rejected, findings)
 
     def test_unittest_only_acceptance_missing_init(self):
         source = "import unittest\nclass Tests(unittest.TestCase):\n    def test_y(self): pass"
