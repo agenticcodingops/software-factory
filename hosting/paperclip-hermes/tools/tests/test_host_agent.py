@@ -701,7 +701,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     self.assertEqual(code, 0)
                     value = json.loads(out)
                     self.assertLessEqual(len(out.encode()), 2048)
-                    self.assertEqual(set(value), {'tools', 'agent', 'agent_sha256', 'cloud_init', 'delivery_key', 'data_mount', 'current', 'checkouts', 'last', 'truncated'})
+                    self.assertEqual(set(value), {'data_disk', 'tools', 'agent', 'agent_sha256', 'cloud_init', 'delivery_key', 'data_mount', 'current', 'checkouts', 'last', 'truncated'})
                     self.assertEqual(value['cloud_init'], expected)
                     self.assertEqual(value['delivery_key'], 'ok')
                     self.assertEqual(value['current'], self.sha)
@@ -721,12 +721,191 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                 self.cloud = self.stub('cloud-values', 'print(' + repr(json.dumps({'status': status, 'extended_status': extended})) + ')')
                 self.assertEqual(self.agent.cloud_status(self.cloud), expected)
 
+    def test_prepare_discards_output_without_spooling(self):
+        self.private_key()
+        for code in (0, 1):
+            with self.subTest(code=code), mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
+                    mock.patch.object(self.agent.tempfile, 'TemporaryFile', side_effect=AssertionError('spooled output')), \
+                    mock.patch.object(self.agent.subprocess, 'Popen') as popen, \
+                    mock.patch.object(self.agent.os, 'killpg'):
+                process = popen.return_value
+                process.wait.return_value = code
+                if code:
+                    with self.assertRaises(self.agent.Failure) as failure:
+                        self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                                           self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
+                    self.assertEqual(failure.exception.code, 7)
+                else:
+                    self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                                       self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
+                self.assertEqual(popen.call_args.kwargs['stdout'], subprocess.DEVNULL)
+                self.assertEqual(popen.call_args.kwargs['stderr'], subprocess.DEVNULL)
+
+    def test_prepare_cleanup_has_no_unbounded_wait(self):
+        self.private_key()
+        with mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
+                mock.patch.object(self.agent.subprocess, 'Popen') as popen, \
+                mock.patch.object(self.agent.os, 'killpg') as signals:
+            process = popen.return_value
+            # Old code uses the context manager's process, and __exit__ waits
+            # forever after the final bounded wait raises. Model that explicitly.
+            process.__enter__.return_value = process
+            process.__exit__.side_effect = AssertionError('unbounded Popen.__exit__')
+            process.wait.side_effect = subprocess.TimeoutExpired('fixture', 5)
+            with self.assertRaises(self.agent.Failure) as failure:
+                self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                                   self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
+            self.assertEqual(failure.exception.code, 7)
+            self.assertEqual([call.kwargs['timeout'] for call in process.wait.call_args_list], [3600, 5, 5])
+            self.assertEqual([call.args[1] for call in signals.call_args_list], [signal.SIGTERM, signal.SIGKILL])
+            process.__exit__.assert_not_called()
+
+    def test_prepare_cleans_children_after_normal_exit(self):
+        import fcntl
+        self.private_key()
+        for exit_code in (0, 1):
+            with self.subTest(exit=exit_code):
+                child_lock, ready = self.root / 'child.lock', self.root / 'child.ready'
+                ready.unlink(missing_ok=True)
+                child = self.root / 'orphan.py'
+                child.write_text('import fcntl, os, signal, time\n'
+                                 'signal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                                 'lock = open(' + repr(str(child_lock)) + ', "w")\n'
+                                 'fcntl.flock(lock, fcntl.LOCK_EX)\n'
+                                 'open(' + repr(str(ready)) + ', "w").write(str(os.getpid()))\n'
+                                 'time.sleep(60)\n')
+                (self.root / 'bootstrap.sh').write_text('/usr/bin/python3 ' + str(child) + ' &\n'
+                    'for attempt in {1..3000}; do test -s ' + str(ready) + ' && exit ' + str(exit_code) + '; sleep .01; done\nexit 9\n')
+                try:
+                    with mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                        if exit_code:
+                            with self.assertRaises(self.agent.Failure) as failure:
+                                self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                                    self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
+                            self.assertEqual(failure.exception.code, 7)
+                        else:
+                            self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                                self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
+                    self.assertTrue(ready.exists())
+                    with child_lock.open() as lock:
+                        deadline = time.monotonic() + 5
+                        while True:
+                            try:
+                                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                                break
+                            except BlockingIOError:
+                                if time.monotonic() >= deadline:
+                                    self.fail('child retained bootstrap lock after Bash exited')
+                                time.sleep(.01)
+                finally:
+                    if ready.exists():
+                        try:
+                            os.kill(int(ready.read_text()), signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+
+    def test_fetch_preserves_original_failure_when_journal_fails(self):
+        self.repository()
+        atomic = self.agent.atomic_json
+        for exit_code in (3, 6, 7):
+            for error in (OSError('unavailable'), self.agent.Failure(10)):
+                with self.subTest(exit=exit_code, error=type(error).__name__):
+                    def fail_journal(path, *args):
+                        if path.name == 'last.json':
+                            raise error
+                        return atomic(path, *args)
+                    with mock.patch.object(self.agent, 'prepare', side_effect=self.agent.Failure(exit_code)), \
+                            mock.patch.object(self.agent, 'atomic_json', side_effect=fail_journal):
+                        code, out, _ = self.fetch(prepare=True)
+                    self.assertEqual((code, out), (exit_code, ''))
+                    self.assertFalse((self.install / 'current').exists())
+
+    def test_activation_distinguishes_replace_and_durability_failure(self):
+        self.repository()
+        self.private_key()
+        self.assertEqual(self.fetch()[0], 0)
+        sync, replace = self.agent.sync_directory, self.agent.os.replace
+        for step in ('replace', 'sync'):
+            for journal_error in (False, True):
+                with self.subTest(step=step, journal_error=journal_error):
+                    (self.install / 'current').unlink(missing_ok=True)
+                    def fail_sync(path):
+                        if path == self.install and step == 'sync':
+                            raise OSError('durability unavailable')
+                        return sync(path)
+                    def fail_replace(source, destination):
+                        if Path(destination) == self.install / 'current' and step == 'replace':
+                            raise OSError('replace unavailable')
+                        return replace(source, destination)
+                    atomic = self.agent.atomic_json
+                    def journal(path, *args):
+                        if journal_error and path.name == 'last.json':
+                            raise OSError('journal unavailable')
+                        return atomic(path, *args)
+                    with mock.patch.object(self.agent, 'sync_directory', side_effect=fail_sync), \
+                            mock.patch.object(self.agent.os, 'replace', side_effect=fail_replace), \
+                            mock.patch.object(self.agent, 'atomic_json', side_effect=journal), \
+                            mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                        code, out, _ = self.fetch(prepare=True)
+                    self.assertEqual(code, 4)
+                    if step == 'replace':
+                        self.assertEqual(out, '')
+                        self.assertFalse((self.install / 'current').exists())
+                    else:
+                        result = json.loads(out)
+                        self.assertEqual(result['activation'], 'durability-uncertain')
+                        self.assertTrue(result['prepared'])
+                        self.assertEqual(result.get('journal_error', False), journal_error)
+                        self.assertEqual((self.install / 'current').resolve(), self.destination / self.agent.KIT)
+                        if not journal_error:
+                            self.assertEqual(self.agent.last_status(self.state, self.uid)['phase'], 'activation-uncertain')
+
+    def test_status_data_disk_projection(self):
+        self.state.mkdir(mode=0o700)
+        record = self.state / 'data-disk.json'
+        cases = [None, [], {'outcome': 'refused', 'reason': 'arbitrary content'},
+                 {'outcome': 'refused', 'reason': 'signature'},
+                 {'outcome': 'formatted', 'reason': 'blank'},
+                 {'outcome': 'mounted-existing', 'reason': 'label'},
+                 {'outcome': 'refused', 'reason': 'partial-init'}]
+        for value in cases:
+            for mode in (0o600, 0o644):
+                with self.subTest(value=value, mode=mode):
+                    if value is not None:
+                        record.write_text(json.dumps(value))
+                        record.chmod(mode)
+                    code, out, _ = self.capture(self.agent.status, self.agent_path, self.install,
+                        self.state, self.key, self.key_dir, self.data, self.uid, self.cloud)
+                    self.assertEqual(code, 0)
+                    expected = value if isinstance(value, dict) and value['reason'] != 'arbitrary content' and mode == 0o600 else None
+                    self.assertEqual(json.loads(out)['data_disk'], expected)
+
+    def test_status_rejects_nonexecutable_tools(self):
+        for mode in (0o644, 0o600, 0o000):
+            for link in (False, True):
+                with self.subTest(mode=mode, symlink=link), self.main_paths():
+                    target = self.root / 'real-tool'
+                    target.write_text('fixture\n')
+                    target.chmod(mode)
+                    tool = self.root / 'tool-link'
+                    tool.unlink(missing_ok=True)
+                    tool.symlink_to(target)
+                    with mock.patch.object(self.agent, 'GIT', str(tool if link else target)):
+                        self.assertEqual(self.capture(self.agent.main, ['status'])[0], 10)
+        with self.main_paths():
+            target.chmod(0o755)
+            with mock.patch.object(self.agent, 'GIT', str(tool)):
+                self.assertEqual(self.capture(self.agent.main, ['status'])[0], 0)
+
     def test_contract_json_matches_agent(self):
         value = json.loads((BOOT / 'contract.json').read_text())
         self.assertEqual(value, {'path': str(self.agent.AGENT), 'agent_sha256': hashlib.sha256(AGENT.read_bytes()).hexdigest(),
                                 'commands': self.agent.COMMANDS, 'exit': self.agent.EXIT, 'absent_exit': 127, 'retry_exit': 8,
                                 'runtime_outcome': {**self.agent.RUNTIME_OUTCOME, '127': 'agent-unavailable', 'unknown': 'agent-unavailable'},
-                                'max_runtime_seconds': self.agent.MAX_RUNTIME_SECONDS, 'status_max_bytes': self.agent.STATUS_MAX_BYTES})
+                                'max_runtime_seconds': self.agent.MAX_RUNTIME_SECONDS, 'status_max_bytes': self.agent.STATUS_MAX_BYTES,
+                                'data_disk': value['data_disk'], 'fetch_diagnostics': value['fetch_diagnostics']})
+        self.assertEqual(value['fetch_diagnostics']['activation_uncertain']['exit'], 4)
+        self.assertEqual(value['fetch_diagnostics']['activation_uncertain']['phase'], 'activation-uncertain')
         self.assertEqual(set(value['runtime_outcome']), {str(code) for code in self.agent.EXIT.values()} | {'127', 'unknown'})
         readme = (BOOT / 'README.md').read_text()
         rows = dict(re.findall(r'^\| ([0-9]+) \| [^|]+ \| ([a-z-]+) \|$', readme, re.M))

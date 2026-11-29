@@ -1,5 +1,6 @@
 """Offline checks of the creation-only bootstrap payload and Terraform render."""
 
+import ast
 import base64
 import gzip
 import hashlib
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -49,18 +51,18 @@ class CloudInitTemplateTests(unittest.TestCase):
                      'umask 077', 'tmp=$(mktemp /etc/paperclip-hermes/.delivery.XXXXXX)',
                      'trap \'rm -f "$tmp"\' EXIT', "trap 'exit 1' HUP INT TERM",
                      '/usr/bin/age-keygen >"$tmp" 2>/dev/null', 'chmod 0600 "$tmp"',
-                     'chown root:root "$tmp"', 'ln "$tmp" /etc/paperclip-hermes/delivery.key', 'rm -f "$tmp"'):
+                     'chown root:root "$tmp"', 'ln -T -- "$tmp" /etc/paperclip-hermes/delivery.key', 'rm -f "$tmp"'):
             with self.subTest(part=part):
                 self.assertIn(part, script)
         self.assertIn('set -eu', script)
         self.assertNotIn('mv -n', script)
         self.assertNotIn('.new', script)
-        self.assertLess(script.index('chmod 0600'), script.index('ln "$tmp"'))
+        self.assertLess(script.index('chmod 0600'), script.index('ln -T --'))
 
     def test_delivery_key_synced_before_publication(self):
         script, = self.config['runcmd']
         commands = ['chown root:root "$tmp"', 'sync "$tmp"',
-                    'ln "$tmp" /etc/paperclip-hermes/delivery.key',
+                    'ln -T -- "$tmp" /etc/paperclip-hermes/delivery.key',
                     'sync /etc/paperclip-hermes', 'rm -f "$tmp"\n']
         positions = [script.index(command) for command in commands]
         self.assertEqual(positions, sorted(positions))
@@ -68,15 +70,15 @@ class CloudInitTemplateTests(unittest.TestCase):
         # Failure before publication leaves no key; failure after publication
         # leaves the already-synced key and cleans up the temporary in both cases.
         for failure in ('none', 'file', 'directory'):
-            with self.subTest(sync_failure=failure), tempfile.TemporaryDirectory() as temporary:
+            with self.subTest(sync_failure=failure), tempfile.TemporaryDirectory(prefix='sync fixture ') as temporary:
                 root = Path(temporary)
                 identity = root / 'identity'
                 identity.mkdir(mode=0o700)
                 calls = root / 'calls'
-                rewritten = script.replace('/etc/paperclip-hermes', str(identity))
+                rewritten = script.replace('/etc/paperclip-hermes', shlex.quote(str(identity)))
                 rewritten = rewritten.replace('/usr/bin/age-keygen', 'printf fixture-identity')
                 prefix = ('install() { :; }\nchown() { :; }\n'
-                          'sync() { printf "%s\n" "$1" >> ' + str(calls) + '; '
+                          'sync() { printf "%s\n" "$1" >> ' + shlex.quote(str(calls)) + '; '
                           'if [ "' + failure + '" = file ] && [ -f "$1" ]; then return 1; fi; '
                           'if [ "' + failure + '" = directory ] && [ -d "$1" ]; then return 1; fi; }\n')
                 run = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
@@ -88,6 +90,65 @@ class CloudInitTemplateTests(unittest.TestCase):
                     self.assertEqual(key.read_text(), 'fixture-identity')
                 self.assertEqual(list(identity.glob('.delivery.*')), [])
                 self.assertEqual(len(calls.read_text().splitlines()), 1 if failure == 'file' else 2)
+
+    def test_delivery_key_directory_race_fails_publication(self):
+        script, = self.config['runcmd']
+        with tempfile.TemporaryDirectory(prefix='key fixture ') as temporary:
+            identity = Path(temporary) / 'identity'
+            rewritten = script.replace('/etc/paperclip-hermes', shlex.quote(str(identity)))
+            rewritten = rewritten.replace('/usr/bin/age-keygen', 'printf fixture-identity')
+            prefix = ('chown() { :; }\nsync() { :; }\n'
+                      'ln() { mkdir -- ' + shlex.quote(str(identity / 'delivery.key')) + '; command ln "$@"; }\n')
+            result = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
+                                    capture_output=True, timeout=5)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((identity / 'delivery.key').is_dir())
+            self.assertEqual(list((identity / 'delivery.key').iterdir()), [])
+            self.assertEqual(list(identity.glob('.delivery.*')), [])
+
+    def test_disk_scan_contract_and_label_scope(self):
+        script = self.config['write_files'][1]['content']
+        readme = (BOOT / 'README.md').read_text()
+        contract = json.loads((BOOT / 'contract.json').read_text())['data_disk']
+        self.assertEqual(contract['scan'], 'whole-device; first and last MiB first')
+        self.assertEqual(contract['scan_timeout_seconds'], 45 * 60)
+        self.assertEqual(contract['status_path'], '/var/lib/sf-host-agent/data-disk.json')
+        self.assertEqual(contract['status_mode'], '0600')
+        for phrase in ('whole device', 'first and last MiB', '45 minutes', '64 GiB',
+                       'partial-init', 'device-changed', 'outside LUN 0'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, readme)
+        self.assertIn('Labels are intentionally global', script)
+        self.assertIn('outside LUN 0', script)
+        self.assertIn('SCAN_SECONDS = 45 * 60', script)
+
+    def test_disk_scan_reads_boundaries_then_entire_interior_with_deadline(self):
+        import io
+        from unittest import mock
+        script = self.config['write_files'][1]['content']
+        namespace = {}
+        module = ast.parse(script)
+        module.body = [node for node in module.body if isinstance(node, (ast.Import, ast.ImportFrom, ast.Assign, ast.FunctionDef, ast.ClassDef))]
+        exec(compile(module, '<initializer>', 'exec'), namespace)
+        mib = 1024 * 1024
+        class Traced(io.BytesIO):
+            def read(stream, count):
+                reads.append((stream.tell(), count))
+                return super().read(count)
+        reads = []
+        namespace['scan'](Traced(bytes(7 * mib)), 7 * mib)
+        self.assertEqual(reads, [(0, mib), (6 * mib, mib), (mib, 4 * mib), (5 * mib, mib)])
+        for point in ('before-read', 'after-read'):
+            with self.subTest(point=point):
+                clock = [0, 2700] if point == 'before-read' else [0, 0, 2700]
+                with mock.patch.object(namespace['time'], 'monotonic', side_effect=clock), \
+                        self.assertRaisesRegex(ValueError, '^scan-timeout$'):
+                    namespace['scan'](io.BytesIO(bytes(7 * mib)), 7 * mib)
+        # Signal interruption also bounds a blocked read; restore the prior timer handler.
+        with mock.patch.object(namespace['signal'], 'setitimer') as timer:
+            namespace['scan'](io.BytesIO(bytes(2 * mib)), 2 * mib)
+        self.assertEqual([call.args for call in timer.call_args_list],
+                         [(namespace['signal'].ITIMER_REAL, 2700), (namespace['signal'].ITIMER_REAL, 0)])
 
     def test_age_identity_forbidden_in_receipt_bytes(self):
         pattern = re.search(r'forbidden_pattern\s*=\s*"([^"\n]+)"', (HOST / 'bootstrap.tf').read_text()).group(1)
@@ -107,8 +168,8 @@ class CloudInitTemplateTests(unittest.TestCase):
 
     def test_packages_pinned_exactly(self):
         packages = self.config['packages']
-        self.assertEqual(packages, [['age', '1.1.1-1ubuntu0.24.04.3'], ['tailscale', '1.104.7']])
-        for name, version in packages:
+        self.assertEqual(packages, [['age', '1.1.1-1ubuntu0.24.04.3'], ['tailscale', '1.104.7'], 'parted', 'e2fsprogs'])
+        for name, version in packages[:2]:
             with self.subTest(package=name):
                 self.assertRegex(version, r'^\d[^ *<>=]+$')
         source = self.config['apt']['sources']['tailscale.list']
@@ -136,15 +197,30 @@ class CloudInitTemplateTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
     def test_data_initializer_fails_closed_and_is_idempotent(self):
-        # Execute the shipped script, substituting only the fixed device path.
-        # No block devices, loop mounts, privileges or network are needed.
-        entries = [entry for entry in self.config['write_files']
-                   if entry['path'] == '/var/lib/cloud/scripts/per-boot/10-sf-data']
-        self.assertEqual(len(entries), 1, 'fail-closed disk initializer is missing')
-        script = entries[0]['content']
-        cases = ('zero', 'gpt', 'ext4', 'backup-superblock', 'end', 'start', 'interior',
-                 'partition', 'blkid-signature', 'wipefs-signature', 'blkid-error',
-                 'wipefs-error', 'lsblk-error', 'not-whole', 'missing', 'label')
+        self.run_initializer_cases(('zero', 'gpt', 'ext4', 'backup-superblock', 'end', 'start', 'interior',
+            'partition', 'blkid-signature', 'wipefs-signature', 'blkid-error',
+            'wipefs-error', 'lsblk-error', 'not-whole', 'missing', 'label'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_data_initializer_pins_device_identity(self):
+        self.run_initializer_cases(('changed-before-parted', 'changed-before-mkfs'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_data_initializer_reports_partial_init(self):
+        self.run_initializer_cases(('partition-failure', 'mkfs-failure'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_data_initializer_scan_timeout(self):
+        self.run_initializer_cases(('scan-timeout',))
+
+    def test_label_scope_is_documented(self):
+        for text in (self.config['write_files'][1]['content'], (BOOT / 'README.md').read_text()):
+            with self.subTest(source='script' if 'Labels are intentionally global' in text else 'readme'):
+                self.assertIn('outside LUN 0', text)
+
+    def run_initializer_cases(self, cases):
+        # Execute the shipped control flow with fake block metadata and tooling.
+        script = self.config['write_files'][1]['content']
         for case in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
@@ -171,6 +247,8 @@ case = (root / 'case').read_text()
 name, args = Path(sys.argv[0]).name, sys.argv[1:]
 with (root / 'calls').open('a') as stream:
     stream.write(json.dumps([name, *args]) + '\n')
+# Resolve inherited /proc descriptors to the pinned file for stub assertions.
+args = [str(Path(arg).resolve()) if arg.startswith('/proc/self/fd/') else arg for arg in args]
 disk = str(root / 'disk')
 partitioned = (root / 'partitioned').exists()
 if name == 'blkid':
@@ -199,21 +277,32 @@ elif name == 'lsblk':
     column = args[args.index('-o') + 1]
     if column == 'SIZE':
         print((root / 'disk').stat().st_size)
+    elif column == 'PKNAME':
+        print(disk)
     elif column == 'TYPE':
         print('part' if case == 'not-whole' else 'disk')
         if '-nr' in args and (case == 'partition' or partitioned):
             print('part')
     else:
         assert column == 'NAME,TYPE' and partitioned
+        if case == 'partition-failure':
+            sys.exit(1)
         print(disk + ' disk\n' + disk + '1 part')
+        if case == 'changed-before-mkfs':
+            replacement = root / 'replacement'
+            replacement.write_bytes(b'x' + bytes(4 * 1024 * 1024 - 1))
+            replacement.replace(root / 'disk')
 elif name == 'parted':
     assert args == ['--script', disk, 'mklabel', 'gpt', 'mkpart', 'primary', 'ext4', '1MiB', '100%']
     (root / 'partitioned').touch()
+    (root / 'disk1').touch()
     with (root / 'disk').open('r+b') as stream:
         stream.seek(512)
         stream.write(b'EFI PART')
 elif name == 'mkfs.ext4':
     assert args == ['-L', 'sf-data', disk + '1'] and partitioned
+    if case == 'mkfs-failure':
+        sys.exit(1)
     (root / 'labeled').touch()
     print('fixture mkfs progress', file=sys.stderr)
 elif name == 'mount':
@@ -230,7 +319,56 @@ else:
                                 'udevadm', 'mount', 'logger'):
                     (root / command).symlink_to(stub)
                 program = root / 'initialize'
-                program.write_text(script.replace('/dev/disk/azure/scsi1/lun0', str(disk)))
+                # Only fake block metadata, clock and local paths; execute the shipped
+                # control flow and real flock/read operations against regular files.
+                harness = r"""
+from types import SimpleNamespace
+import os
+import stat
+real_fstat, real_stat = os.fstat, Path.stat
+fixture_root = Path(DEVICE).parent
+fixture_case = (fixture_root / 'case').read_text()
+def block_info(info):
+    if stat.S_ISREG(info.st_mode):
+        values = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
+        values.update(st_mode=stat.S_IFBLK | 0o600, st_rdev=info.st_ino)
+        return SimpleNamespace(**values)
+    return info
+def fixture_stat(path, *args, **kwargs):
+    info = real_stat(path, *args, **kwargs)
+    return block_info(info) if path.name in ('disk', 'disk1') else info
+Path.stat = fixture_stat
+os.fstat = lambda fd: block_info(real_fstat(fd)) if Path('/proc/self/fd/' + str(fd)).resolve().name in ('disk', 'disk1') else real_fstat(fd)
+if fixture_case == 'scan-timeout':
+    SCAN_SECONDS = 0.000000001
+if fixture_case == 'changed-before-parted':
+    import builtins
+    real_open, real_fdopen = builtins.open, os.fdopen
+    def instrument(stream):
+        real_read = stream.read
+        def read(count):
+            data = real_read(count)
+            if stream.tell() == 3 * MIB:
+                replacement = fixture_root / 'replacement'
+                replacement.write_bytes(b'x' + bytes(4 * MIB - 1))
+                replacement.replace(DEVICE)
+            return data
+        stream.read = read
+        return stream
+    def fixture_open(path, *args, **kwargs):
+        stream = real_open(path, *args, **kwargs)
+        return instrument(stream) if str(path) == DEVICE else stream
+    def fixture_fdopen(fd, *args, **kwargs):
+        stream = real_fdopen(fd, *args, **kwargs)
+        return instrument(stream) if Path('/proc/self/fd/' + str(fd)).resolve().name == 'disk' else stream
+    builtins.open, os.fdopen = fixture_open, fixture_fdopen
+initialize()
+"""
+                module = ast.parse(script)
+                module.body = [node for node in module.body if isinstance(node, (ast.Import, ast.ImportFrom, ast.Assign, ast.FunctionDef, ast.ClassDef))]
+                program.write_text(ast.unparse(module).replace(
+                    '/dev/disk/azure/scsi1/lun0', str(disk)).replace(
+                    '/var/lib/sf-host-agent', str(root / 'state')) + harness)
                 env = dict(os.environ, PATH=str(root) + os.pathsep + os.defpath)
                 for boot in range(2):
                     with self.subTest(boot=boot):
@@ -239,11 +377,35 @@ else:
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
                         calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
                         names = [call[0] for call in calls]
-                        self.assertEqual(names.count('parted'), int(case == 'zero'))
-                        self.assertEqual(names.count('mkfs.ext4'), int(case == 'zero'))
+                        self.assertEqual(names.count('parted'), int(case in ('zero', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure')))
+                        self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'mkfs-failure')))
                         self.assertEqual(names.count('mount'), boot + 1 if case in ('zero', 'label') else 0)
                         self.assertEqual(names.count('logger'), 0 if case in ('zero', 'label') else boot + 1)
-                        if case != 'zero':
+                        for call in calls:
+                            if call[0] in ('parted', 'mkfs.ext4'):
+                                target = call[2] if call[0] == 'parted' else call[3]
+                                self.assertTrue(target.startswith('/proc/self/fd/'), call)
+                        if case in ('changed-before-parted', 'changed-before-mkfs'):
+                            self.assertEqual(disk.read_bytes(), b'x' + bytes(4 * 1024 * 1024 - 1),
+                                             'replacement disk bytes changed')
+                        status = json.loads((root / 'state/data-disk.json').read_text())
+                        self.assertEqual((root / 'state/data-disk.json').stat().st_mode & 0o777, 0o600)
+                        reasons = {'partition': 'partition', 'not-whole': 'not-whole-disk',
+                                   'missing': 'missing-device', 'scan-timeout': 'scan-timeout',
+                                   'changed-before-parted': 'device-changed', 'changed-before-mkfs': 'device-changed',
+                                   'partition-failure': 'partial-init', 'mkfs-failure': 'partial-init',
+                                   'blkid-signature': 'signature', 'wipefs-signature': 'signature'}
+                        if case == 'zero':
+                            self.assertEqual(status['outcome'], 'formatted' if boot == 0 else 'mounted-existing')
+                        elif case == 'label':
+                            self.assertEqual(status['outcome'], 'mounted-existing')
+                        else:
+                            self.assertEqual(status['outcome'], 'refused')
+                            if boot == 0 and case in reasons:
+                                self.assertEqual(status['reason'], reasons[case])
+                        if case in ('partition', 'blkid-signature', 'wipefs-signature'):
+                            self.assertNotIn('SIZE', [arg for call in calls for arg in call])
+                        if case not in ('zero', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure'):
                             after = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                             self.assertEqual(before, after, 'retained disk bytes changed')
 

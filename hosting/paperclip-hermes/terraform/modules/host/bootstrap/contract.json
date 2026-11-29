@@ -1,6 +1,6 @@
 {
   "path": "/usr/local/sbin/sf-host-agent",
-  "agent_sha256": "89f1196b7ad3b0ec6b6ef847a92a9c6e8b929e1a316f85ef33c7dc06debce9a0",
+  "agent_sha256": "449401fd94e93493c3de9c99ce90928f5942eff5ec6e377b6228cbfed257f79e",
   "commands": {
     "recipient": {
       "argv": [
@@ -16,7 +16,7 @@
         "[--prepare-only]"
       ],
       "lock": true,
-      "stdout": "JSON: fetched, path (verified); prepared: true also after prepare; journal_error: true if activation succeeded but journaling failed"
+      "stdout": "JSON: fetched, path; prepared: true after prepare; activation: durability-uncertain on exit 4 after replacement; journal_error: true if result journaling failed"
     },
     "status": {
       "argv": [
@@ -57,5 +57,42 @@
     "10": "unsafe-host",
     "127": "agent-unavailable",
     "unknown": "agent-unavailable"
+  },
+  "data_disk": {
+    "status_path": "/var/lib/sf-host-agent/data-disk.json",
+    "status_mode": "0600",
+    "status_field": "data_disk",
+    "outcomes": [
+      "formatted",
+      "mounted-existing",
+      "refused"
+    ],
+    "reasons": [
+      "blank",
+      "label",
+      "signature",
+      "partition",
+      "nonzero",
+      "not-whole-disk",
+      "missing-device",
+      "scan-timeout",
+      "partial-init",
+      "device-changed",
+      "probe-error",
+      "too-small"
+    ],
+    "scan": "whole-device; first and last MiB first",
+    "scan_timeout_seconds": 2700,
+    "device_identity": "open block descriptors held under exclusive flock; st_rdev rechecked before writes; write via inherited /proc/self/fd paths"
+  },
+  "fetch_diagnostics": {
+    "activation_uncertain": {
+      "exit": 4,
+      "activation": "durability-uncertain",
+      "phase": "activation-uncertain",
+      "prepared": true,
+      "runtime_action": "stop and reconcile current via status; crash durability is unconfirmed"
+    },
+    "journal_failure": "preserve original nonzero exit or completed activation; add journal_error to result JSON; verified-only journal failure remains exit 4"
   }
 }

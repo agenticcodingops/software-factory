@@ -3,6 +3,8 @@ package_update: true
 packages:
   - [age, 1.1.1-1ubuntu0.24.04.3]
   - [tailscale, 1.104.7]
+  - parted
+  - e2fsprogs
 apt:
   sources:
     tailscale.list:
@@ -64,7 +66,7 @@ apt:
 write_files:
   - path: /usr/local/sbin/sf-host-agent
     encoding: gz+b64
-    content: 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
+    content: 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
     owner: root:root
     permissions: '0755'
   # P19: verify the LUN-0 link and retained-disk safety on the Azure image.
@@ -76,68 +78,165 @@ write_files:
       #!/usr/bin/python3 -I
       """Initialize only a demonstrably blank LUN-0 disk; retain everything else."""
       from pathlib import Path
+      import fcntl
+      import json
+      import os
+      import signal
+      import stat
       import subprocess
+      import tempfile
+      import time
 
       DEVICE = '/dev/disk/azure/scsi1/lun0'
+      STATE = Path('/var/lib/sf-host-agent')
       MIB = 1024 * 1024
+      SCAN_SECONDS = 45 * 60
 
 
-      def run(*args, codes=(0,), allow_stderr=False):
-          result = subprocess.run(args, capture_output=True, text=True, timeout=30)
+      class Refused(ValueError):
+          pass
+
+
+      def run(*args, codes=(0,), allow_stderr=False, pass_fds=()):
+          result = subprocess.run(args, capture_output=True, text=True, timeout=30, pass_fds=pass_fds)
           if result.returncode not in codes or (result.stderr.strip() and not allow_stderr):
-              raise ValueError('probe failed')
+              raise Refused('probe-error')
           return result.stdout.strip()
 
 
+      def record(outcome, reason):
+          STATE.mkdir(mode=0o700, exist_ok=True)
+          info = STATE.lstat()
+          if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+              raise OSError('unsafe state directory')
+          fd, temporary = tempfile.mkstemp(prefix='.data-disk-', dir=STATE)
+          try:
+              with os.fdopen(fd, 'w') as stream:
+                  os.fchmod(stream.fileno(), 0o600)
+                  json.dump({'outcome': outcome, 'reason': reason}, stream)
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, STATE / 'data-disk.json')
+              directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+              try:
+                  os.fsync(directory)
+              finally:
+                  os.close(directory)
+          finally:
+              Path(temporary).unlink(missing_ok=True)
+
+
+      def same_device(fd):
+          try:
+              info = Path(DEVICE).stat()
+              pinned = os.fstat(fd)
+              if not stat.S_ISBLK(info.st_mode) or info.st_rdev != pinned.st_rdev:
+                  raise Refused('device-changed')
+          except OSError:
+              raise Refused('device-changed') from None
+
+
+      def scan_timeout(*_):
+          raise Refused('scan-timeout')
+
+
+      def scan(stream, size):
+          deadline = time.monotonic() + SCAN_SECONDS
+          previous = signal.signal(signal.SIGALRM, scan_timeout)
+          signal.setitimer(signal.ITIMER_REAL, SCAN_SECONDS)
+          try:
+              # Check the first and last MiB first, then every interior byte.
+              for start, length in ((0, MIB), (size - MIB, MIB), (MIB, size - 2 * MIB)):
+                  stream.seek(start)
+                  while length:
+                      if time.monotonic() >= deadline:
+                          scan_timeout()
+                      data = stream.read(min(4 * MIB, length))
+                      if time.monotonic() >= deadline:
+                          scan_timeout()
+                      if not data or data.count(0) != len(data):
+                          raise Refused('nonzero')
+                      length -= len(data)
+          finally:
+              signal.setitimer(signal.ITIMER_REAL, 0)
+              signal.signal(signal.SIGALRM, previous)
+
+
       def initialize():
-          # A retained filesystem needs no initialization, even on a rebuilt OS disk.
-          if run('blkid', '-L', 'sf-data', codes=(0, 2)):
+          writing = False
+          try:
+              # Labels are intentionally global: retained sf-data may be outside LUN 0.
+              if run('blkid', '-L', 'sf-data', codes=(0, 2)):
+                  run('mount', '-a')
+                  record('mounted-existing', 'label')
+                  return
+              try:
+                  fd = os.open(DEVICE, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+              except FileNotFoundError:
+                  raise Refused('missing-device') from None
+              with os.fdopen(fd, 'rb', buffering=0) as stream:
+                  if not stat.S_ISBLK(os.fstat(fd).st_mode):
+                      raise Refused('not-whole-disk')
+                  fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  same_device(fd)
+                  disk = str(Path(DEVICE).resolve(strict=True))
+                  # Write tools reopen the held inode, never a reusable kernel name.
+                  pinned = '/proc/self/fd/' + str(fd)
+                  run('udevadm', 'settle')
+                  if run('lsblk', '-dn', '-o', 'TYPE', disk) != 'disk':
+                      raise Refused('not-whole-disk')
+                  signature = subprocess.run(['blkid', '-p', pinned], capture_output=True,
+                                             text=True, timeout=30, pass_fds=(fd,))
+                  if signature.returncode == 0 or signature.stdout.strip():
+                      raise Refused('signature')
+                  if signature.returncode != 2 or signature.stderr.strip():
+                      raise Refused('probe-error')
+                  if run('wipefs', '-n', '--noheadings', '--output', 'TYPE,OFFSET', pinned, pass_fds=(fd,)):
+                      raise Refused('signature')
+                  if run('lsblk', '-nr', '-o', 'TYPE', disk) != 'disk':
+                      raise Refused('partition')
+                  size = int(run('lsblk', '-bdn', '-o', 'SIZE', disk))
+                  if size < 2 * MIB:
+                      raise Refused('too-small')
+                  scan(stream, size)
+                  same_device(fd)
+                  # Record intent durably before the first disk write. Never clear signatures.
+                  record('refused', 'partial-init')
+                  same_device(fd)
+                  writing = True
+                  run('parted', '--script', pinned, 'mklabel', 'gpt', 'mkpart', 'primary',
+                      'ext4', '1MiB', '100%', pass_fds=(fd,))
+                  same_device(fd)
+                  run('udevadm', 'settle')
+                  entries = [line.split() for line in run('lsblk', '-nrp', '-o', 'NAME,TYPE', disk).splitlines()]
+                  if len(entries) != 2 or entries[0] != [disk, 'disk'] or entries[1][1:] != ['part']:
+                      raise Refused('partial-init')
+                  part = entries[1][0]
+                  with os.fdopen(os.open(part, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), 'rb') as partition:
+                      part_info = os.fstat(partition.fileno())
+                      if not stat.S_ISBLK(part_info.st_mode):
+                          raise Refused('device-changed')
+                      fcntl.flock(partition.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                      parent = run('lsblk', '-dn', '-o', 'PKNAME', part)
+                      if Path('/dev', parent).stat().st_rdev != os.fstat(fd).st_rdev:
+                          raise Refused('device-changed')
+                      same_device(fd)
+                      if Path(part).stat().st_rdev != part_info.st_rdev:
+                          raise Refused('device-changed')
+                      run('mkfs.ext4', '-L', 'sf-data', '/proc/self/fd/' + str(partition.fileno()),
+                          allow_stderr=True, pass_fds=(partition.fileno(),))
+                  same_device(fd)
               run('mount', '-a')
-              return
-          disk = str(Path(DEVICE).resolve(strict=True))
-          run('udevadm', 'settle')
-          if run('lsblk', '-dn', '-o', 'TYPE', disk) != 'disk':
-              raise ValueError('not a whole disk')
-          if run('blkid', '-p', disk, codes=(2,)):
-              raise ValueError('signature')
-          if run('wipefs', '-n', '--noheadings', '--output', 'TYPE,OFFSET', disk):
-              raise ValueError('signature')
-          if run('lsblk', '-nr', '-o', 'TYPE', disk) != 'disk':
-              raise ValueError('existing children')
-          size = int(run('lsblk', '-bdn', '-o', 'SIZE', disk))
-          if size < 2 * MIB:
-              raise ValueError('too small')
-          with open(disk, 'rb', buffering=0) as stream:
-              for offset in (0, size - MIB):
-                  stream.seek(offset)
-                  data = stream.read(MIB)
-                  if len(data) != MIB or any(data):
-                      raise ValueError('nonzero or unreadable disk')
-              # Also refuse interior data, even if both boundary windows are zero.
-              stream.seek(MIB)
-              remaining = size - 2 * MIB
-              while remaining:
-                  data = stream.read(min(4 * MIB, remaining))
-                  if not data or data.count(0) != len(data):
-                      raise ValueError('nonzero or unreadable disk')
-                  remaining -= len(data)
-          # No disk-writing command is reachable until every independent probe passed.
-          run('parted', '--script', disk, 'mklabel', 'gpt', 'mkpart', 'primary',
-              'ext4', '1MiB', '100%')
-          run('udevadm', 'settle')
-          entries = [line.split() for line in run('lsblk', '-nrp', '-o', 'NAME,TYPE', disk).splitlines()]
-          if len(entries) != 2 or entries[0] != [disk, 'disk'] or entries[1][1:] != ['part']:
-              raise ValueError('partition not ready')
-          run('mkfs.ext4', '-L', 'sf-data', entries[1][0], allow_stderr=True)
-          run('mount', '-a')
+              record('formatted', 'blank')
+          except (OSError, ValueError, subprocess.SubprocessError) as exc:
+              reason = str(exc) if isinstance(exc, Refused) else 'probe-error'
+              if writing and reason != 'device-changed':
+                  reason = 'partial-init'
+              record('refused', reason)
+              run('logger', '-t', 'sf-data', 'Data disk refused: ' + reason + '; inspect before recovery.')
 
 
-      try:
-          initialize()
-      except (OSError, ValueError, subprocess.SubprocessError):
-          subprocess.run(['logger', '-t', 'sf-data',
-                          'Data disk left uninitialized; inspect retained data before recovery.'],
-                         timeout=30, check=False)
+      initialize()
 mounts:
   - [LABEL=sf-data, /data, ext4, 'defaults,nofail', '0', '2']
 runcmd:
@@ -157,7 +256,7 @@ runcmd:
       chmod 0600 "$tmp"
       chown root:root "$tmp"
       sync "$tmp"
-      ln "$tmp" /etc/paperclip-hermes/delivery.key
+      ln -T -- "$tmp" /etc/paperclip-hermes/delivery.key
       sync /etc/paperclip-hermes
       rm -f "$tmp"
       trap - EXIT HUP INT TERM

@@ -38,7 +38,7 @@ EXIT = {'ok': 0, 'internal': 1, 'usage': 2, 'recipient': 3, 'verification': 4,
 COMMANDS = {
     'recipient': {'argv': ['recipient'], 'lock': True, 'stdout': '^age1[02-9ac-hj-np-z]{58}$'},
     'fetch': {'argv': ['fetch', SHA_PATTERN, '[--prepare-only]'], 'lock': True,
-              'stdout': 'JSON: fetched, path (verified); prepared: true also after prepare; journal_error: true if activation succeeded but journaling failed'},
+              'stdout': 'JSON: fetched, path; prepared: true after prepare; activation: durability-uncertain on exit 4 after replacement; journal_error: true if result journaling failed'},
     'status': {'argv': ['status'], 'lock': False, 'stdout': 'JSON status object'},
 }
 MAX_RUNTIME_SECONDS = {'recipient': 60, 'fetch': 4200, 'status': 60}
@@ -84,7 +84,8 @@ def require_runtime(agent, sbin, interpreter, tools, expected_uid, effective_uid
             resolved = path.resolve(strict=True)
             require(resolved.is_relative_to(path.parent.resolve(strict=True)), 'unsafe')
             safe_path(resolved.parent, expected_uid, directory=True)
-            safe_path(resolved, expected_uid)
+            info = safe_path(resolved, expected_uid)
+            require(bool(info.st_mode & 0o111), 'unsafe')
     except (OSError, RuntimeError):
         raise Failure(EXIT['unsafe']) from None
 
@@ -317,35 +318,32 @@ def prepare(kit, key, key_parent, data, expected_uid, bash_tool, env):
     os.close(fd)
     require(os.path.ismount(data), 'data_mount')
     try:
-        # Spool output, retaining at most the tail in memory; never publish it.
-        with tempfile.TemporaryFile(dir=env['HOME']) as out, tempfile.TemporaryFile(dir=env['HOME']) as err:
-            with subprocess.Popen([bash_tool, str(kit / 'bootstrap.sh'), '--non-interactive',
-                                   '--prepare-only', str(data)], cwd=kit, env=env,
-                                  stdin=subprocess.DEVNULL, stdout=out, stderr=err,
-                                  start_new_session=True) as process:
+        process = subprocess.Popen([bash_tool, str(kit / 'bootstrap.sh'), '--non-interactive',
+                                    '--prepare-only', str(data)], cwd=kit, env=env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, start_new_session=True)
+        try:
+            code = process.wait(timeout=3600)
+        finally:
+            # Cleanup also covers children surviving a normal Bash exit. Avoid
+            # Popen.__exit__, which can wait without a bound after SIGKILL.
+            for sig in (signal.SIGTERM, signal.SIGKILL):
                 try:
-                    code = process.wait(timeout=3600)
-                except subprocess.TimeoutExpired:
-                    # Children inherit the kit's lock. Signal the whole session's
-                    # process group, even if Bash exits before its children do.
-                    for sig in (signal.SIGTERM, signal.SIGKILL):
-                        try:
-                            os.killpg(process.pid, sig)
-                        except ProcessLookupError:
-                            pass
-                        if sig == signal.SIGTERM:
-                            try:
-                                process.wait(timeout=5)
-                            except subprocess.TimeoutExpired:
-                                pass
+                    os.killpg(process.pid, sig)
+                except ProcessLookupError:
+                    pass
+                try:
                     process.wait(timeout=5)
-                    raise
-            for stream in (out, err):
-                stream.seek(max(0, stream.tell() - 2048))
-                stream.read(2048)
-            require(code == 0, 'prepare')
+                except subprocess.TimeoutExpired:
+                    pass
+        require(code == 0, 'prepare')
     except (OSError, subprocess.TimeoutExpired):
         raise Failure(EXIT['prepare']) from None
+
+
+class ActivationUncertain(Failure):
+    def __init__(self):
+        super().__init__(EXIT['verification'])
 
 
 def activate(install, kit):
@@ -353,7 +351,10 @@ def activate(install, kit):
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(kit)
     os.replace(temporary, install / 'current')
-    sync_directory(install)
+    try:
+        sync_directory(install)
+    except OSError:
+        raise ActivationUncertain() from None
 
 
 def utc_now():
@@ -366,6 +367,7 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
         return EXIT['usage']
     started = utc_now()
     code, phase = EXIT['verification'], 'failed'
+    result = None
     previous_umask = os.umask(0o022)
     try:
         private_directory(state, expected_uid)
@@ -380,6 +382,10 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
             result = {'fetched': sha, 'path': str(kit)}
             if prepare_only:
                 result['prepared'] = True
+    except ActivationUncertain:
+        code, phase = EXIT['verification'], 'activation-uncertain'
+        result = {'fetched': sha, 'path': str(kit), 'prepared': True,
+                  'activation': 'durability-uncertain'}
     except Failure as exc:
         code = exc.code if exc.code in (EXIT['recipient'], EXIT['data_mount'], EXIT['prepare']) else EXIT['verification']
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired):
@@ -390,12 +396,13 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
         atomic_json(state / 'last.json', {'command': 'fetch', 'sha': sha, 'phase': phase,
                     'exit': code, 'started': started, 'finished': utc_now()}, expected_uid)
     except (OSError, Failure):
-        if code != EXIT['ok'] or not prepare_only:
+        if code == EXIT['ok'] and not prepare_only:
             return EXIT['verification']
-        # Preparation and activation already succeeded. Preserve their result
-        # so callers do not retry a completed host mutation as verification.
-        result['journal_error'] = True
-    if code == EXIT['ok']:
+        # Keep the original outcome, including recipient, mount and prepare
+        # failures. A journal failure must not change the recovery route.
+        if result is not None:
+            result['journal_error'] = True
+    if result is not None:
         print(json.dumps(result, sort_keys=True))
     return code
 
@@ -423,10 +430,23 @@ def last_status(state, expected_uid):
         safe_path(state, expected_uid, directory=True, mode=0o700)
         value = read_json(state / 'last.json', expected_uid)
         require(value['command'] == 'fetch' and re.fullmatch(SHA_PATTERN, value['sha'])
-                and value['phase'] in ('verified', 'prepared', 'failed')
+                and value['phase'] in ('verified', 'prepared', 'failed', 'activation-uncertain')
                 and type(value['exit']) is int and value['exit'] in EXIT.values()
                 and re.fullmatch(r'[0-9T:.Z+\-]{20,40}', value['finished']), 'verification')
         return {key: value[key] for key in ('command', 'sha', 'phase', 'exit', 'finished')}
+    except (OSError, ValueError, KeyError, TypeError, Failure):
+        return None
+
+
+def data_disk_status(state, expected_uid):
+    try:
+        safe_path(state, expected_uid, directory=True, mode=0o700)
+        value = read_json(state / 'data-disk.json', expected_uid)
+        require(value['outcome'] in ('formatted', 'mounted-existing', 'refused')
+                and value['reason'] in ('blank', 'label', 'signature', 'partition', 'nonzero',
+                    'not-whole-disk', 'missing-device', 'scan-timeout', 'partial-init',
+                    'device-changed', 'probe-error', 'too-small'), 'verification')
+        return {key: value[key] for key in ('outcome', 'reason')}
     except (OSError, ValueError, KeyError, TypeError, Failure):
         return None
 
@@ -454,7 +474,8 @@ def status(agent, install, state, key, key_parent, data, expected_uid, cloud_too
         pass
     value = {'agent': 1, 'agent_sha256': file_digest(agent, expected_uid),
              'cloud_init': cloud_status(cloud_tool), 'delivery_key': key_state,
-             'data_mount': os.path.ismount(data), 'current': current,
+             'data_mount': os.path.ismount(data), 'data_disk': data_disk_status(state, expected_uid),
+             'current': current,
              'checkouts': shas[:8], 'last': last_status(state, expected_uid),
              'truncated': len(shas) > 8, 'tools': tools or {}}
     output = json.dumps(value, sort_keys=True, separators=(',', ':'))

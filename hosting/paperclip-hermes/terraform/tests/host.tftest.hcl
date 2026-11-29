@@ -192,6 +192,10 @@ run "rendered_bootstrap_for_new_vm" {
     error_message = "Data disk initialization must fail closed and run on every boot before preparation."
   }
   assert {
+    condition     = strcontains(base64decode(output.invariants.custom_data), "first and last MiB first, then every interior byte") && strcontains(base64decode(output.invariants.custom_data), "SCAN_SECONDS = 45 * 60") && strcontains(base64decode(output.invariants.custom_data), "scan-timeout") && strcontains(base64decode(output.invariants.custom_data), "data-disk.json") && strcontains(base64decode(output.invariants.custom_data), "device-changed") && strcontains(base64decode(output.invariants.custom_data), "partial-init")
+    error_message = "The whole-device scan must have a deadline, pinned identity and operator-visible disk outcomes."
+  }
+  assert {
     condition     = startswith(base64decode(output.invariants.custom_data), "#cloud-config\n") && strcontains(base64decode(output.invariants.custom_data), base64gzip(file("../../modules/host/bootstrap/sf-host-agent")))
     error_message = "New VM creation data installs the fixed compressed agent."
   }

@@ -3,7 +3,7 @@
 Cloud-init installs `sf-host-agent` at `/usr/local/sbin/sf-host-agent`. It prepares
 storage and generates the host delivery identity, without fetching a release.
 The agent never creates or replaces the delivery key. It needs Python 3 and the
-image's Git, Bash and cloud-init, plus the two pinned packages in the template.
+image's Git, Bash and cloud-init, plus the pinned age and Tailscale packages and explicit disk tools in the template.
 There is no configuration file or repository input: the fixed source is
 `https://github.com/agenticcodingops/software-factory.git`, shared with
 `kit-control.py`. Changing either constant requires reviewing both fetch paths.
@@ -15,7 +15,7 @@ stdout formats, lock behavior, exit codes, runtime outcomes and runtime bounds. 
 uses exactly `^[0-9a-f]{40}$`; matching uses fullmatch, including at end of input.
 The agent uses only Python's standard library and runs with isolated Python.
 Root ownership and non-writable-by-others checks cover the agent, its directory,
-interpreter, tools and tool directories. Distribution interpreter symlinks have
+interpreter, tools and tool directories. Resolved tools must have execute permission. Resolved tools must have execute permission. Distribution interpreter symlinks have
 their owner and resolved executable checked. Linux symlink mode bits have no
 access-control meaning; tracked links must resolve within the checkout and their
 targets and parent directories must pass ownership/mode checks.
@@ -32,7 +32,7 @@ targets and parent directories must pass ownership/mode checks.
 | 1 | Internal error, generic stderr only | agent-unavailable |
 | 2 | Usage or invalid SHA | invalid-request |
 | 3 | Missing or unsafe delivery key, or recipient conversion failure | agent-unavailable |
-| 4 | Checkout, release or fetch verification failure | verification-failed |
+| 4 | Verification or activation failure (see durability diagnostic below) | verification-failed |
 | 6 | Data disk is not mounted | recovery-required |
 | 7 | Preparation failed or timed out | prepare-failed |
 | 8 | Lock busy | retry-later |
@@ -68,13 +68,26 @@ installation: status exits 0, and missing cloud-init yields `unknown`. An existi
 unsafe tool still causes exit 10. Recipient requires age-keygen; fetch requires
 Git and adds Bash for preparation. All commands check the agent and interpreter.
 
-Preparation runs in a new session. On timeout the agent signals the process
-group with TERM, then KILL, and waits for Bash so children cannot retain the kit
-lock. See [Python subprocess](https://docs.python.org/3/library/subprocess.html).
+Preparation runs in a new session and discards stdout and stderr directly.
+After any Bash exit or timeout, the agent signals the process group with TERM,
+then KILL, with at most five seconds of waiting after each signal. Even if Bash
+cannot be reaped after KILL, timeout returns exit 7 without an unbounded wait.
+Surviving children receive both signals so they cannot retain the kit lock.
+A process stuck in kernel I/O may remain until the kernel releases it.
+See [Python subprocess](https://docs.python.org/3/library/subprocess.html).
 If preparation and activation succeeded but journaling fails, fetch preserves
 exit 0 and the success JSON and adds `journal_error: true`. The runtime must
 surface that diagnostic and use status to reconcile `current`; it must not
 repeat successful preparation just to repair the journal. `last` can be stale.
+If journaling also fails after an original nonzero exit, that exit is preserved,
+including 3, 6 and 7, so the documented recovery mapping still applies.
+If replacement of `current` fails, fetch returns exit 4 without result JSON.
+If replacement succeeds but its directory fsync fails, fetch keeps exit 4 and
+prints `prepared: true` with `activation: "durability-uncertain"`; the journal
+phase is `activation-uncertain`. The runtime must stop and reconcile `current`
+through status before considering another preparation. This result confirms
+replacement in the running system, without claiming crash durability. A journal
+failure adds `journal_error: true` to this result as well. No exit code is added.
 
 ## Runtime ordering and receipt preservation
 
@@ -99,9 +112,11 @@ this fixed agent. It does not fetch Git, select a release or join a tailnet.
 After a rebuild onto a new OS disk, cloud-init creates a fresh identity and the
 workflows pin it again. A preexisting key or symlink is never overwritten. The
 creation block uses a private temporary, cleanup traps and an exclusive hard
-link so a racing target is preserved. It syncs the completed identity before
+link using `ln -T --` so a racing directory fails publication at the exact
+destination. It syncs the completed identity before
 linking and the containing directory after linking, before reporting success.
-See [GNU sync](https://www.gnu.org/software/coreutils/manual/html_node/sync-invocation.html).
+See [GNU ln](https://www.gnu.org/software/coreutils/manual/html_node/ln-invocation.html)
+and [GNU sync](https://www.gnu.org/software/coreutils/manual/html_node/sync-invocation.html).
 An existing empty key is reported as unsafe and requires operator recovery;
 it is never automatically replaced.
 
@@ -116,15 +131,39 @@ exit 6. See [Azure disk mapping](https://learn.microsoft.com/en-us/azure/virtual
 and [Ubuntu's image notes](https://ubuntu.com/blog/ubuntu-azure-vm-utils-included).
 P19 must confirm the exact link on Ubuntu 24.04 for the chosen `vm_size`,
 including a SCSI default and an NVMe override, and test retained-disk rebuilds.
-The root-only cloud-init per-boot initializer formats only a whole LUN-0 disk
-with no partition table, signatures or partitions, and all-zero first and last
-1 MiB. It also checks every interior byte before writing, so even a disk with
-zeroed boundaries and retained interior data is refused. This full read can
-delay first-boot initialization on large disks. Both `blkid -p` and read-only `wipefs -n` must report no signatures;
-`lsblk` must report only the whole disk. Probe errors refuse initialization.
-It then creates one GPT partition and ext4 labeled `sf-data`. On every boot,
-an existing `sf-data` label is mounted without formatting. All other disks are
-left untouched, `/data` stays unmounted and one journal line requests inspection.
+The root-only cloud-init per-boot initializer scans the whole device, with the
+first and last MiB checked first, then every interior byte. The data disk is a
+fixed 64 GiB; this full read costs one slow first boot. The scan deadline defaults
+to 45 minutes (`SCAN_SECONDS` in the installed script). Expiry refuses with
+`scan-timeout` before any disk write, including when a read returns after the
+deadline. Only a whole LUN-0 disk with no partition table, signatures or
+partitions and all zero bytes can be formatted. Cheap `blkid -p`, read-only
+`wipefs -n` and `lsblk` probes run before reading, refusing retained disks at once.
+Probe errors also refuse initialization.
+
+The initializer holds an open block descriptor and exclusive flock throughout
+the scan and write steps, records its device identity (`st_rdev`), and checks
+the LUN-0 link against it before each write. Parted and mkfs use inherited
+`/proc/self/fd/` paths to the pinned disk and partition. The partition's parent
+must match the scanned device. An identity mismatch refuses with `device-changed`.
+See [Linux open](https://man7.org/linux/man-pages/man2/open.2.html),
+[flock](https://man7.org/linux/man-pages/man2/flock.2.html) and
+[proc fd](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html).
+P19 must verify descriptor-path compatibility of the image's parted and mkfs.
+
+It creates one GPT partition and ext4 labeled `sf-data`. Before attempting GPT,
+it durably records `partial-init`; a later partition-discovery or mkfs failure
+keeps that reason. Inspect and reconcile the disk explicitly; signatures are
+never cleared automatically. On every boot, an existing `sf-data` label is
+mounted without formatting. This label search is intentionally global and can
+mount a retained filesystem outside LUN 0. All other disks are left untouched.
+The root-only `/var/lib/sf-host-agent/data-disk.json` (0600 in a 0700 directory)
+records `outcome` (`formatted`, `mounted-existing`, `refused`) and a bounded
+`reason`: `blank`, `label`, `signature`, `partition`, `nonzero`, `not-whole-disk`,
+`missing-device`, `scan-timeout`, `partial-init`, `device-changed`, `probe-error`
+or `too-small`. Status exposes the validated record as `data_disk`, or null
+when missing or unsafe. Refusals also log one inspection line and keep per-boot
+exit success; operators use `data_disk` to diagnose exit 6 from preparation.
 See [cloud-init per-boot scripts](https://cloudinit.readthedocs.io/en/latest/reference/modules.html#scripts-per-boot),
 [blkid](https://man7.org/linux/man-pages/man8/blkid.8.html),
 [wipefs](https://man7.org/linux/man-pages/man8/wipefs.8.html) and
@@ -158,8 +197,9 @@ its own security follow-up.
 A superseded updates or security version can leave the archive. Installing a
 new VM then fails closed until the pin is raised; existing VMs' creation data
 remains fixed. The same review discipline applies to the exact Tailscale pin
-`1.104.7` from the stable noble index. Only age and tailscale are explicitly
-requested host packages; normal package dependencies remain apt-managed.
+`1.104.7` from the stable noble index. Age and Tailscale retain their exact pins. `parted` and `e2fsprogs` are also
+requested explicitly for the disk initializer; image-compatible disk utilities
+and normal package dependencies remain apt-managed.
 
 The embedded Tailscale armor has this SHA-256 checksum:
 `53c6f7dfbd774839d9f37e6c5022ba952108aba9a0e556a56f292a9eb605d7cf`.
