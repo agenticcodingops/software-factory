@@ -217,6 +217,16 @@ class CloudInitTemplateTests(unittest.TestCase):
                 self.assertIn('--timeout=20', [arg.value for arg in call.args if isinstance(arg, ast.Constant)])
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_data_initializer_waits_for_lingering_udev_lock(self):
+        # udevd may keep its shared lock briefly after settle returns; a blank disk
+        # must still be formatted rather than refused.
+        self.run_initializer_cases(('udev-lag',))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_data_initializer_replaces_untrusted_status_and_logs(self):
+        self.run_initializer_cases(('unsafe-status',))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
     def test_data_initializer_pins_device_identity(self):
         self.run_initializer_cases(('changed-before-parted', 'changed-before-mkfs'))
 
@@ -252,11 +262,18 @@ class CloudInitTemplateTests(unittest.TestCase):
                     disk.unlink()
                 before = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                 (root / 'case').write_text(case)
+                if case == 'unsafe-status':
+                    # A status left editable (0644) must not be trusted or block the refusal record.
+                    (root / 'state').mkdir(mode=0o700)
+                    untrusted = root / 'state/data-disk.json'
+                    untrusted.write_text(json.dumps({'outcome': 'refused', 'reason': 'partial-init'}))
+                    untrusted.chmod(0o644)
                 stub = root / 'stub'
                 stub.write_text('#!/usr/bin/python3\n' + r"""
 import json
 from pathlib import Path
 import sys
+import time
 root = Path(__file__).parent
 case = (root / 'case').read_text()
 name, args = Path(sys.argv[0]).name, sys.argv[1:]
@@ -285,7 +302,7 @@ if name == 'blkid':
         assert args == ['-p', disk]
         if case == 'blkid-error':
             sys.exit(4)
-        if case == 'blkid-signature' or (partitioned and case == 'partition-failure'):
+        if case in ('blkid-signature', 'unsafe-status') or (partitioned and case == 'partition-failure'):
             print('PTTYPE="gpt"')
             sys.exit(0)
         sys.exit(2)
@@ -333,6 +350,18 @@ elif name == 'mount':
     assert args == ['-a']
 elif name == 'udevadm':
     assert args in (['settle'], ['settle', '--timeout=20'])
+    if case == 'udev-lag':
+        import subprocess
+        held = root / 'udev-held'
+        held.unlink(missing_ok=True)
+        holder = 'import fcntl, sys, time; stream = open(sys.argv[1]); fcntl.flock(stream, fcntl.LOCK_SH); open(sys.argv[2], "w").close(); time.sleep(1.5)'
+        subprocess.Popen([sys.executable, '-I', '-c', holder, str(root / 'disk'), str(held)],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+        deadline = time.monotonic() + 10
+        while not held.exists():
+            assert time.monotonic() < deadline, 'fixture holder never locked'
+            time.sleep(0.02)
     if case == 'udev-lock':
         import fcntl
         with (root / 'disk').open() as stream:
@@ -427,10 +456,10 @@ initialize()
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
                         calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
                         names = [call[0] for call in calls]
-                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure')))
-                        self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'udev-lock', 'mkfs-failure')))
-                        self.assertEqual(names.count('mount'), boot + 1 if case in ('zero', 'udev-lock', 'label') else 0)
-                        self.assertEqual(names.count('logger'), 0 if case in ('zero', 'udev-lock', 'label') else boot + 1)
+                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'udev-lag', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure')))
+                        self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'udev-lock', 'udev-lag', 'mkfs-failure')))
+                        self.assertEqual(names.count('mount'), boot + 1 if case in ('zero', 'udev-lock', 'udev-lag', 'label') else 0)
+                        self.assertEqual(names.count('logger'), 0 if case in ('zero', 'udev-lock', 'udev-lag', 'label') else boot + 1)
                         status = json.loads((root / 'state/data-disk.json').read_text())
                         self.assertEqual((root / 'state/data-disk.json').stat().st_mode & 0o777, 0o600)
                         for call in calls:
@@ -444,8 +473,9 @@ initialize()
                                    'missing': 'missing-device', 'scan-timeout': 'scan-timeout',
                                    'changed-before-parted': 'device-changed', 'changed-before-mkfs': 'partial-init',
                                    'partition-failure': 'partial-init', 'mkfs-failure': 'partial-init',
-                                   'blkid-signature': 'signature', 'wipefs-signature': 'signature'}
-                        if case in ('zero', 'udev-lock'):
+                                   'blkid-signature': 'signature', 'wipefs-signature': 'signature',
+                                   'unsafe-status': 'signature'}
+                        if case in ('zero', 'udev-lock', 'udev-lag'):
                             self.assertEqual(status['outcome'], 'formatted' if boot == 0 else 'mounted-existing')
                         elif case == 'label':
                             self.assertEqual(status['outcome'], 'mounted-existing')
@@ -455,7 +485,7 @@ initialize()
                                 self.assertEqual(status['reason'], reasons[case])
                         if case in ('partition', 'blkid-signature', 'wipefs-signature'):
                             self.assertNotIn('SIZE', [arg for call in calls for arg in call])
-                        if case not in ('zero', 'udev-lock', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure'):
+                        if case not in ('zero', 'udev-lock', 'udev-lag', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure'):
                             after = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                             self.assertEqual(before, after, 'retained disk bytes changed')
 

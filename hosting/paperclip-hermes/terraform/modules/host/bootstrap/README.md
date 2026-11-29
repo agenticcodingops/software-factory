@@ -68,7 +68,11 @@ installation: status exits 0, and missing cloud-init yields `unknown`. An existi
 unsafe tool still causes exit 10. Recipient requires age-keygen; fetch requires
 Git and adds Bash for preparation. All commands check the agent and interpreter.
 
-Preparation runs in a new session and discards stdout and stderr directly.
+Preparation runs in a new session and discards stdout and stderr directly, so
+exit 7 carries no cause: kit and third-party tools print output the agent cannot
+filter. To diagnose a failed preparation, the operator reruns the kit's
+`bootstrap.sh --non-interactive --prepare-only` through managed Run Command and
+reads its unfiltered output there; treat that output as sensitive.
 After any Bash exit or timeout, the agent signals the process group with TERM,
 then KILL, giving children at least two seconds to handle TERM even when Bash
 has already exited, with at most five seconds of waiting after each signal.
@@ -171,7 +175,12 @@ records `outcome` (`formatted`, `mounted-existing`, `refused`) and a bounded
 `reason`: `blank`, `label`, `signature`, `partition`, `nonzero`, `not-whole-disk`,
 `missing-device`, `scan-timeout`, `partial-init`, `device-changed`, `probe-error`
 or `too-small`. Status exposes the validated record as `data_disk`, or null
-when missing or unsafe. Refusals also log one inspection line and keep per-boot
+when missing or unsafe. A `partial-init` record is kept across later boots, but
+only while it is a trusted root-owned 0600 file; any other previous status is
+replaced. Exclusive locks retry for up to ten seconds, because udevd can hold its
+shared lock briefly after settle; a lock still held then refuses as `probe-error`
+before any write, or as `partial-init` after one.
+Refusals also log one inspection line and keep per-boot
 exit success; operators use `data_disk` to diagnose exit 6 from preparation.
 See [cloud-init per-boot scripts](https://cloudinit.readthedocs.io/en/latest/reference/modules.html#scripts-per-boot),
 [blkid](https://man7.org/linux/man-pages/man8/blkid.8.html),
