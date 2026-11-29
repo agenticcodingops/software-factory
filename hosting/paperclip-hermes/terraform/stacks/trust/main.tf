@@ -54,3 +54,31 @@ output "workload_resource_groups" {
   description = "Resolved workload RG resources from every subscription."
   value       = {}
 }
+
+output "mint_client_id" {
+  description = "Vault-only production mint identity client ID."
+  value       = module.trust.mint_client_id
+}
+
+# Verbose terraform test plans omit variables; export independent policy inputs
+# so the CI audit can check grants without trusting local.*_grants outputs.
+output "trust_audit_inputs" {
+  description = "Independent inputs for the mocked-plan grant audit."
+  value = {
+    prefix                = var.prefix
+    vault_subscription_id = var.vault_subscription_id
+    vault_tenant_id       = var.vault_tenant_id
+    target_tenant_id      = var.target_tenant_id
+    operator_object_id    = var.operator_object_id
+    state_account_name    = var.state_account_name
+    custody               = var.custody
+    targets               = var.targets
+  }
+}
+
+# A failed home validation must not hide the otherwise known operator inputs in
+# an expected-failure partial plan. Keep this separately validated input scalar.
+output "trust_audit_role_home_target" {
+  description = "Trust home input for the mocked-plan grant audit."
+  value       = var.role_home_target
+}
