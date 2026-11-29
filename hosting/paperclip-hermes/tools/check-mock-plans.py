@@ -15,6 +15,14 @@ spec = importlib.util.spec_from_file_location("policy_lint", Path(__file__).with
 policy_lint = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy_lint)
 
+# ADR 0001's plane boundary is independent of the allowlist Terraform renders.
+OPS_WORKFLOW_FILES = {"ph-ops.yml", "ph-power.yml", "ph-cost-guard.yml", "ph-backup-verify.yml"}
+PRODUCTION_WORKFLOW_FILES = {
+    "ph-deploy.yml", "ph-vault-move.yml", "ph-move.yml", "ph-teardown.yml",
+    "ph-rotate-age.yml", "ph-selftest.yml", "ph-restore.yml",
+}
+IDENTITIES = {"plan", "mint", "deploy", "restore", "ops"}
+
 
 def state_resources(module):
     yield from module.get("resources", [])
@@ -94,11 +102,25 @@ def mint_boundary_findings(plan):
         if address.startswith('module.trust.module.target_identities["mint"].'):
             errors.append("mint must have no tenant twin")
         if resource.get("type") == "azurerm_federated_identity_credential":
-            identity = re.search(r'\.module\.(?:identities|target_identities)\["([^\"]+)"\]\.', address)
+            address_identity = re.search(r'\.module\.(?:identities|target_identities)\["([^\"]+)"\]\.', address)
+            parent_identity = re.search(r'/userAssignedIdentities/id-sf-([^/]+)$', after.get("parent_id") or "", re.IGNORECASE)
+            identity = parent_identity[1].lower() if parent_identity and parent_identity[1].lower() in IDENTITIES else None
+            if identity and address_identity and identity != address_identity[1]:
+                errors.append("mint boundary: credential identity disagrees with address at " + address)
+            if not identity and address_identity and address_identity[1] in IDENTITIES:
+                identity = address_identity[1]
+            if not identity:
+                errors.append("mint boundary: credential identity unresolved at " + address)
             subject = re.fullmatch(r'.+:environment:([^:]+):job_workflow_ref:[^@]+/([^/@]+)@[0-9a-f]{40}',
                                    after.get("subject", ""))
-            if identity and (not subject or subject[1] not in allow["identities"].get(identity[1], {}).get(subject[2], [])):
+            if identity and (not subject or subject[1] not in allow["identities"].get(identity, {}).get(subject[2], [])):
                 errors.append("mint boundary: workflow/environment not allowed for identity at " + address)
+            if subject:
+                environment, file = subject[1], subject[2]
+                if ((identity in {"mint", "deploy", "restore"} and
+                     (environment == "ops" or file in OPS_WORKFLOW_FILES)) or
+                        (identity == "ops" and (environment != "ops" or file in PRODUCTION_WORKFLOW_FILES))):
+                    errors.append("mint boundary: ops/production plane separation violated at " + address)
             for case in fixture["cases"]:
                 if (any(f'["{identity}"]' in address for identity in case["identities"]) and
                         after.get("issuer") == fixture["issuer"] and fixture["audience"] in after.get("audience", []) and

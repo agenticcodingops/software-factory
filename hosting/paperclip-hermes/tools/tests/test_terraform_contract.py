@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import uuid
 
 from test_terraform_guards import module
@@ -201,18 +202,99 @@ class MintBoundaryTests(unittest.TestCase):
         for identity, files in allow.items():
             for file in {file for workflows in allow.values() for file in workflows}:
                 for environment in ("plan", "ops", "production", "restore"):
-                    with self.subTest(identity=identity, file=file, environment=environment):
-                        subject = ("repo:example@1/instance@2:environment:" + environment +
-                                   ":job_workflow_ref:example-org/example-instance/.github/workflows/" + file + "@" + "b" * 40)
-                        resource = {"address": f'module.trust.module.identities["{identity}"].azurerm_federated_identity_credential.this["pin"]',
-                                    "type": "azurerm_federated_identity_credential",
-                                    "change": {"after": {"subject": subject, "issuer": "https://token.actions.githubusercontent.com",
-                                                         "audience": ["api://AzureADTokenExchange"]}}}
-                        findings = inspector.inspect_plan({"resource_changes": [resource]})
-                        if environment in files.get(file, []):
-                            self.assertEqual(findings, [])
-                        else:
-                            self.assertIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"], findings)
+                    for prefix in ("identities", "target_identities") if identity != "mint" else ("identities",):
+                        with self.subTest(identity=identity, file=file, environment=environment, prefix=prefix):
+                            subject = ("repo:example@1/instance@2:environment:" + environment +
+                                       ":job_workflow_ref:example-org/example-instance/.github/workflows/" + file + "@" + "b" * 40)
+                            resource = self.credential(identity, subject, prefix)
+                            findings = inspector.inspect_plan({"resource_changes": [resource]})
+                            if environment in files.get(file, []):
+                                self.assertEqual(findings, [])
+                            else:
+                                self.assertIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"], findings)
+        for prefix in ("identities", "target_identities"):
+            with self.subTest(prefix=prefix, subject="malformed"):
+                resource = self.credential("ops", "malformed", prefix)
+                self.assertIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"],
+                              inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def credential(self, identity, subject, prefix="identities"):
+        return {"address": f'module.trust.module.{prefix}["{identity}"].azurerm_federated_identity_credential.this["pin"]',
+                "type": "azurerm_federated_identity_credential",
+                "change": {"after": {"subject": subject, "issuer": "https://token.actions.githubusercontent.com",
+                                     "audience": ["api://AzureADTokenExchange"]}}}
+
+    def subject(self, file="ph-selftest.yml", environment="production"):
+        return (f"repo:example@1/instance@2:environment:{environment}:job_workflow_ref:"
+                f"example-org/example-instance/.github/workflows/{file}@" + "b" * 40)
+
+    def test_plane_boundary_survives_allowlist_edits(self):
+        allow_path = BASE / "modules/trust/federation-allowlist.json"
+        original_read = Path.read_text
+        # Give the auditor the same corrupted policy Terraform would render.
+        for file, replaced in (("ph-selftest.yml", None), ("ph-deploy.yml", None),
+                               ("ph-power.yml", "ph-selftest.yml")):
+            with self.subTest(file=file):
+                allow = json.loads(allow_path.read_text())
+                if replaced:
+                    del allow["identities"]["mint"][replaced]
+                allow["identities"]["mint"][file] = ["ops"]
+                def read_text(path, *args, **kwargs):
+                    return json.dumps(allow) if path == allow_path else original_read(path, *args, **kwargs)
+                resource = self.credential("mint", self.subject(file, "ops"))
+                with patch.object(Path, "read_text", read_text):
+                    self.assertIn("mint boundary: ops/production plane separation violated at " + resource["address"],
+                                  inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_plane_boundary_rejects_cross_plane_allowlist_entries(self):
+        allow_path = BASE / "modules/trust/federation-allowlist.json"
+        original_read = Path.read_text
+        ops_files = ("ph-ops.yml", "ph-power.yml", "ph-cost-guard.yml", "ph-backup-verify.yml")
+        production_files = ("ph-deploy.yml", "ph-vault-move.yml", "ph-move.yml", "ph-teardown.yml",
+                            "ph-rotate-age.yml", "ph-selftest.yml", "ph-restore.yml")
+        cases = [(identity, file, environment) for identity in ("mint", "deploy", "restore")
+                 for file in ops_files for environment in ("ops", "production", "restore")]
+        cases += [(identity, "ph-selftest.yml", "ops") for identity in ("mint", "deploy", "restore")]
+        cases += [("ops", file, environment) for file in production_files for environment in ("ops", "production", "restore")]
+        cases += [("ops", "ph-ops.yml", environment) for environment in ("plan", "production", "restore")]
+        for identity, file, environment in cases:
+            for prefix in ("identities", "target_identities") if identity != "mint" else ("identities",):
+                with self.subTest(identity=identity, file=file, environment=environment, prefix=prefix):
+                    allow = json.loads(allow_path.read_text())
+                    allow["identities"][identity][file] = [environment]
+                    def read_text(path, *args, **kwargs):
+                        return json.dumps(allow) if path == allow_path else original_read(path, *args, **kwargs)
+                    resource = self.credential(identity, self.subject(file, environment), prefix)
+                    with patch.object(Path, "read_text", read_text):
+                        self.assertIn("mint boundary: ops/production plane separation violated at " + resource["address"],
+                                      inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_credential_identity_resolves_from_parent_and_fails_closed(self):
+        for identity in ("plan", "mint", "deploy", "restore", "ops"):
+            environment = {"plan": "plan", "restore": "restore", "ops": "ops"}.get(identity, "production")
+            file = {"plan": "ph-plan.yml", "restore": "ph-restore.yml", "ops": "ph-ops.yml"}.get(identity, "ph-deploy.yml")
+            with self.subTest(identity=identity):
+                resource = self.credential(identity, self.subject(file, environment))
+                resource["address"] = 'module.renamed.azurerm_federated_identity_credential.this["pin"]'
+                after = resource["change"]["after"]
+                after["parent_id"] = "/mock/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-" + identity
+                self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}), [])
+                after["subject"] = self.subject("ph-power.yml" if identity != "ops" else "ph-deploy.yml", "production")
+                self.assertIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"],
+                              inspector.inspect_plan({"resource_changes": [resource]}))
+        for parent in (None, "/mock/unrecognized", "/mock/userAssignedIdentities/id-sf-unknown"):
+            with self.subTest(parent=parent):
+                resource = self.credential("mint", self.subject())
+                resource["address"] = 'module.renamed.azurerm_federated_identity_credential.this["pin"]'
+                resource["change"]["after"]["parent_id"] = parent
+                self.assertIn("mint boundary: credential identity unresolved at " + resource["address"],
+                              inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_credential_identity_mismatch_is_rejected(self):
+        resource = self.credential("deploy", self.subject())
+        resource["change"]["after"]["parent_id"] = "/mock/userAssignedIdentities/id-sf-ops"
+        self.assertIn("mint boundary: credential identity disagrees with address at " + resource["address"],
+                      inspector.inspect_plan({"resource_changes": [resource]}))
 
     def test_mint_resolved_permissions_match_each_grants_allowed_action_sets(self):
         fragments = json.loads((BASE.parent / "tools/tests/fixtures/mint-boundary.json").read_text())["plan_fragments"]
@@ -245,11 +327,18 @@ class MintBoundaryTests(unittest.TestCase):
     def test_allowlist_is_complete_and_excludes_probe(self):
         allow = json.loads((BASE / "modules/trust/federation-allowlist.json").read_text())
         self.assertEqual(set(allow["identities"]), {"plan", "deploy", "ops", "restore", "mint"})
-        self.assertEqual(set(allow["identities"]["ops"]), {f + ".yml" for f in ("ph-ops", "ph-power", "ph-cost-guard", "ph-backup-verify")})
-        self.assertEqual(len(allow["identities"]["mint"]), 6)
-        for f in ("ph-restore.yml", "ph-move.yml", "ph-vault-move.yml"):
-            self.assertEqual(allow["identities"]["deploy"][f], ["production", "restore"])
-        self.assertEqual(sum(map(len, allow["identities"]["deploy"].values())), 10)
+        expected = {
+            "ops": {f + ".yml": ["ops"] for f in ("ph-ops", "ph-power", "ph-cost-guard", "ph-backup-verify")},
+            "mint": {f + ".yml": ["production"] for f in (
+                "ph-deploy", "ph-vault-move", "ph-move", "ph-teardown", "ph-rotate-age", "ph-selftest")},
+            "deploy": {**{f + ".yml": ["production"] for f in ("ph-deploy", "ph-teardown", "ph-rotate-age", "ph-selftest")},
+                       **{f + ".yml": ["production", "restore"] for f in ("ph-move", "ph-restore", "ph-vault-move")}},
+            "plan": {f + ".yml": ["plan"] for f in ("ph-plan", "ph-tailnet-import", "sf-merge-gate", "ph-selftest")},
+            "restore": {f + ".yml": ["restore"] for f in ("ph-restore", "ph-move", "ph-vault-move")},
+        }
+        for identity, files in expected.items():
+            with self.subTest(identity=identity):
+                self.assertEqual(allow["identities"][identity], files)
         for files in allow["identities"].values():
             self.assertNotIn("sf-oidc-probe.yml", files)
         self.assertNotIn("sf-merge-gate.yml", allow["tailscale"]["plan"])

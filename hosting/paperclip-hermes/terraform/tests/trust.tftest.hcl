@@ -96,6 +96,12 @@ run "mint_has_only_vault_data_grants_same_tenant" {
     error_message = "Mint must have exactly the backup data/delegation grants, no target rights or twin; every allowlisted environment needs one credential."
   }
   assert {
+    condition = alltrue([for credential in values(output.authorization.federations.mint) :
+      !strcontains(credential.subject, ":environment:ops:")
+    ])
+    error_message = "Mint subjects must never authorize the ops environment."
+  }
+  assert {
     condition = alltrue([for file in ["ph_move", "ph_restore", "ph_vault_move"] :
       strcontains(output.authorization.federations.deploy["${file}-restore"].subject, ":environment:restore:") &&
       strcontains(output.authorization.federations.deploy[file].subject, ":environment:production:")
@@ -137,6 +143,12 @@ run "mint_has_only_vault_data_grants_cross_tenant" {
       output.authorization.roles.delegation.actions == ["Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"] &&
     output.mint_client_id != "")
     error_message = "Mint must have exactly the backup data/delegation grants, no target rights or twin; every allowlisted environment needs one credential."
+  }
+  assert {
+    condition = alltrue([for credential in values(output.authorization.federations.mint) :
+      !strcontains(credential.subject, ":environment:ops:")
+    ])
+    error_message = "Mint subjects must never authorize the ops environment."
   }
   assert {
     condition = alltrue([for file in ["ph_move", "ph_restore", "ph_vault_move"] :

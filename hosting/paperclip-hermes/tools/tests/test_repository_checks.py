@@ -46,9 +46,18 @@ def scan_unittest_only(roots):
                     return "sync"
                 return None
 
+            def module_statements(node):
+                # Descend into module-level compound statements, preserving
+                # source order without leaking function or class local bindings.
+                for child in ast.iter_child_nodes(node):
+                    if isinstance(child, ast.stmt):
+                        yield child
+                    if not isinstance(child, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+                        yield from module_statements(child)
+
             # Resolve each class/assignment when it is defined. A later rebind
             # cannot change the bases of an already-created class or alias.
-            for node in tree.body:
+            for node in module_statements(tree):
                 if isinstance(node, ast.Import):
                     for alias in node.names:
                         bindings[alias.asname or alias.name.split(".")[0]] = alias.name if alias.asname else alias.name.split(".")[0]
@@ -212,6 +221,20 @@ class RepositoryChecks(unittest.TestCase):
                 ("from builtins import object as HelperTestCase\nclass TestFoo(HelperTestCase): pass\nfrom unittest import TestCase as HelperTestCase", True),
                 ("import unittest as ut\nAlias = ut.TestCase\nclass TestFoo(Alias): pass\nut = object", False),
                 ("class TestFoo(FutureTestCase): pass\nfrom unittest import TestCase as FutureTestCase", True)):
+            with self.subTest(source=source):
+                findings = self.unittest_tree(source)
+                self.assertEqual(bool(findings), rejected, findings)
+
+    def test_unittest_only_resolves_module_compound_bindings_in_order(self):
+        for source, rejected in (
+                ("try:\n    from unittest import TestCase\nexcept ImportError:\n    raise\nclass TestFoo(TestCase): pass", False),
+                ("if True:\n    import unittest as ut\n    Base = ut.TestCase\nclass TestFoo(Base): pass", False),
+                ("from contextlib import nullcontext\nwith nullcontext():\n    from unittest import TestCase as Base\nclass TestFoo(Base): pass", False),
+                ("from unittest import TestCase as Base\nif True:\n    class TestFoo(Base): pass\nBase = object", False),
+                ("from unittest import TestCase as Base\nwith open(__file__):\n    Base = object\nclass TestFoo(Base): pass", True),
+                ("if True:\n    from builtins import object as Base\n    class TestFoo(Base): pass\nfrom unittest import TestCase as Base", True),
+                ("def helper():\n    from unittest import TestCase\nclass TestFoo(TestCase): pass", True),
+                ("class Helper:\n    from unittest import TestCase\nclass TestFoo(TestCase): pass", True)):
             with self.subTest(source=source):
                 findings = self.unittest_tree(source)
                 self.assertEqual(bool(findings), rejected, findings)
