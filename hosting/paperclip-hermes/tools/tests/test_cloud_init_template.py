@@ -123,6 +123,7 @@ class CloudInitTemplateTests(unittest.TestCase):
         self.assertIn('outside LUN 0', script)
         self.assertIn('SCAN_SECONDS = 45 * 60', script)
 
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux scan signal deadline')
     def test_disk_scan_reads_boundaries_then_entire_interior_with_deadline(self):
         import io
         from unittest import mock
@@ -328,6 +329,7 @@ import os
 import stat
 real_fstat, real_stat, real_lstat = os.fstat, Path.stat, Path.lstat
 fixture_root = Path(DEVICE).parent
+STATE = fixture_root / 'state'
 fixture_case = (fixture_root / 'case').read_text()
 def block_info(info):
     if stat.S_ISREG(info.st_mode):
@@ -374,10 +376,10 @@ if fixture_case == 'changed-before-parted':
 initialize()
 """
                 module = ast.parse(script)
-                module.body = [node for node in module.body if isinstance(node, (ast.Import, ast.ImportFrom, ast.Assign, ast.FunctionDef, ast.ClassDef))]
+                execution = ast.unparse(module.body.pop())
                 program.write_text(ast.unparse(module).replace(
                     '/dev/disk/azure/scsi1/lun0', str(disk)).replace(
-                    '/var/lib/sf-host-agent', str(root / 'state')) + harness)
+                    '/var/lib/sf-host-agent', str(root / 'state')) + harness.rsplit('initialize()', 1)[0] + '\n' + execution)
                 env = dict(os.environ, PATH=str(root) + os.pathsep + os.defpath)
                 for boot in range(2):
                     with self.subTest(boot=boot):
@@ -390,6 +392,8 @@ initialize()
                         self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'mkfs-failure')))
                         self.assertEqual(names.count('mount'), boot + 1 if case in ('zero', 'label') else 0)
                         self.assertEqual(names.count('logger'), 0 if case in ('zero', 'label') else boot + 1)
+                        status = json.loads((root / 'state/data-disk.json').read_text())
+                        self.assertEqual((root / 'state/data-disk.json').stat().st_mode & 0o777, 0o600)
                         for call in calls:
                             if call[0] in ('parted', 'mkfs.ext4'):
                                 target = call[2] if call[0] == 'parted' else call[3]
@@ -397,8 +401,6 @@ initialize()
                         if case in ('changed-before-parted', 'changed-before-mkfs'):
                             self.assertEqual(disk.read_bytes(), b'x' + bytes(4 * 1024 * 1024 - 1),
                                              'replacement disk bytes changed')
-                        status = json.loads((root / 'state/data-disk.json').read_text())
-                        self.assertEqual((root / 'state/data-disk.json').stat().st_mode & 0o777, 0o600)
                         reasons = {'partition': 'partition', 'not-whole': 'not-whole-disk',
                                    'missing': 'missing-device', 'scan-timeout': 'scan-timeout',
                                    'changed-before-parted': 'device-changed', 'changed-before-mkfs': 'device-changed',
