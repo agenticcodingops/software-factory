@@ -369,11 +369,17 @@ write_files:
 
 
       def initialize():
+          locked = False
           try:
               state_directory()
               with initializer_lock():
+                  locked = True
                   initialize_locked()
           except (OSError, ValueError):
+              if locked:
+                  # Failures after the lock is held propagate as before, so a
+                  # failed status record still fails the per-boot script.
+                  raise
               # A competing invocation owns all state and private nodes. On a
               # lock timeout or unsafe lock, leave those files untouched.
               run('logger', '-t', 'sf-data', 'Data disk refused: probe-error; inspect before recovery.')

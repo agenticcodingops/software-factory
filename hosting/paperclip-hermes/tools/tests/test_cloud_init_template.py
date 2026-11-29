@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import stat
 import subprocess
 import sys
 import tempfile
@@ -286,12 +287,18 @@ class CloudInitTemplateTests(unittest.TestCase):
                 path = state / 'data-disk.lock'
                 outside = state / 'outside'
                 outside.write_text('untouched')
+                # A 0600 target passes the mode check, so only O_NOFOLLOW refuses the link.
+                outside.chmod(0o600)
                 if case == 'symlink':
                     path.symlink_to(outside)
                 elif case == 'fifo':
-                    os.mkfifo(path, 0o600)
+                    os.mkfifo(path)
+                    os.chmod(path, 0o600)
                 else:
-                    path.touch(mode=0o644 if case == 'mode' else 0o600)
+                    path.touch()
+                    path.chmod(0o644 if case == 'mode' else 0o600)
+                if case != 'symlink':
+                    self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o644 if case == 'mode' else 0o600)
                 def metadata(fd):
                     info = real_fstat(fd)
                     return SimpleNamespace(st_mode=info.st_mode, st_uid=1 if case == 'owner' else 0)
@@ -307,6 +314,32 @@ class CloudInitTemplateTests(unittest.TestCase):
                             with namespace['initializer_lock']():
                                 self.fail('unsafe lock accepted')
                 self.assertEqual(outside.read_text(), 'untouched')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux flock fixture')
+    def test_initializer_failures_after_lock_propagate(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        namespace = self.initializer_namespace()
+        real_fstat = os.fstat
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            lock_path = state / 'data-disk.lock'
+            lock_path.touch()
+            lock_path.chmod(0o600)
+            namespace['STATE'] = state
+            calls = []
+            namespace['state_directory'] = lambda: None
+            namespace['run'] = lambda *args, **kwargs: calls.append(args)
+            def fail():
+                raise OSError('status record unavailable')
+            namespace['initialize_locked'] = fail
+            def metadata(fd):
+                info = real_fstat(fd)
+                return SimpleNamespace(st_mode=info.st_mode, st_uid=0)
+            with mock.patch.object(os, 'fstat', side_effect=metadata), self.assertRaises(OSError):
+                namespace['initialize']()
+            # Only lock failures are logged as probe-error; later failures fail the script.
+            self.assertEqual(calls, [])
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux flock fixture')
     def test_initializer_concurrent_holder_preserves_live_nodes(self):
@@ -380,7 +413,9 @@ class CloudInitTemplateTests(unittest.TestCase):
                     if case == 'leftover-symlink':
                         leftover.symlink_to(outside, target_is_directory=True)
                     else:
-                        leftover.mkdir(mode=0o755 if case == 'leftover-mode' else 0o700)
+                        leftover.mkdir()
+                        # Set the mode explicitly so the umask cannot change the case.
+                        leftover.chmod(0o755 if case == 'leftover-mode' else 0o700)
                         (leftover / 'block').write_bytes(b'untouched')
                         if case == 'leftover-extra':
                             (leftover / 'extra').write_bytes(b'untouched')

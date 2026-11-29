@@ -214,9 +214,13 @@ reconcile the disk explicitly; signatures are never cleared automatically.
 To recover from `partial-init`: (1) confirm with `lsblk -f` and `blkid -p`
 that the disk is the intended LUN 0 data disk and holds no data to keep;
 (2) either finish by hand (`mkfs.ext4 -L sf-data` on its single partition) or
-reset it with a replacement blank disk or verified full-device zeroing
-(for example `blkdiscard -z` or `dd if=/dev/zero` over the entire device,
-followed by a read-back check that the whole device is all zero).
+reset it with a replacement blank disk or verified full-device zeroing. To
+zero it, first `umount /data` if it is mounted from this disk, resolve the
+target with `dev=$(readlink -f /dev/disk/azure/scsi1/lun0)`, zero only that
+path (`blkdiscard -z "$dev"` or `dd if=/dev/zero of="$dev" bs=1M oflag=direct
+status=progress`), then do a read-back check that the whole device is all zero:
+`cmp -n "$(blockdev --getsize64 "$dev")" "$dev" /dev/zero` must report no
+difference.
 `wipefs -a` clears signatures only; GPT entries and mkfs metadata can remain
 nonzero and the full scan will refuse them. (3) Remove
 `/var/lib/sf-host-agent/data-disk.json` and reboot, so the initializer runs
