@@ -1,5 +1,9 @@
 # Factory adoption plan
 
+> **Later review (2026-11-29).** [factory-adoption-review.md](factory-adoption-review.md) checks this plan and records
+> revised acceptance criteria and the operator's decisions: it rejects A01, A06 and A07, defers A03, accepts A02, A04,
+> A05 and A08 with changes, and accepts immutable releases for challenge 1. This file is kept as the original research.
+
 Research snapshot: 2026-11-28. Product baseline: `27def4e21220b718e18c0b5cd407a9d43c684ed0`, branch `docs/factory-research`. Research only; no implementation or remote changes.
 
 ## Current state and target

@@ -1,5 +1,9 @@
 # Research dossier: open-source software factories and agent harnesses (as of 28 Nov 2026)
 
+> **Later review (2026-11-29).** [factory-adoption-review.md](factory-adoption-review.md) checks this dossier through the adoption plan and records
+> revised acceptance criteria and the operator's decisions: it rejects A01, A06 and A07, defers A03, accepts A02, A04,
+> A05 and A08 with changes, and accepts immutable releases for challenge 1. This file is kept as the original research.
+
 Most of what follows comes from READMEs, docs and template pages. I did not read the source trees directly. Items I could not verify are marked "unverified". Check licenses and file paths against the repo (`LICENSE`, `git ls-files`) before you rely on them.
 
 ## Summary table

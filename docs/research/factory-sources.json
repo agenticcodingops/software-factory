@@ -29,7 +29,7 @@
         "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/02-sdlc-issue-to-pr/factory.yaml#L1-L22"
       },
       {
-        "claim": "Dossier: the validator is a standalone offline schema validator. Refuted: it sends resource bytes to a remote server, with no local fallback.",
+        "claim": "Investigated assumption, not a dossier claim (the dossier only says to run the validator in CI): the validator works offline. Refuted: it sends resource bytes to a remote server, with no local fallback.",
         "status": "refuted",
         "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/validate_factory_files.py#L9-L32"
       },
@@ -730,7 +730,7 @@
         "evidence_permalink": "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/tests/test_harness_factory.py#L95-L110"
       },
       {
-        "claim": "Dossier: swapping provider proves a common sandbox and credential boundary. Not established: the Codex adapter maps permission modes and passes environment options to a separate CLI runner.",
+        "claim": "Investigated assumption, not a dossier claim (the dossier leaves sandbox and credential properties unverified): swapping provider gives a common sandbox and credential boundary. Not established: the Codex adapter maps permission modes and passes environment options to a separate CLI runner.",
         "status": "unverified",
         "evidence_permalink": "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/providers/codex.py#L27-L74"
       },
