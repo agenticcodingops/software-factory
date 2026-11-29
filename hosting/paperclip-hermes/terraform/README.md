@@ -146,8 +146,10 @@ to the trust module, workflows or this checker. Those paths are owned by the ope
 `CODEOWNERS`; changes need operator review.
 
 Residual limits include resources that no test run enables, provisioners, `parent_id` or `resource_id`
-values that AzAPI would reject at plan time, and data sources. The real plan and apply path relies on
-`plan-guard.py` and operator approval. P1 remains the operator's live acceptance gate. This is the
+values that AzAPI would reject at plan time, and data sources. On the real path, host plans and
+applies run `plan-guard.py` in the instance workflows. Trust applies run from the Owner's
+`sf-bootstrap.sh trust --apply` and rely on Owner review and operator approval; `plan-guard.py`
+checks only protected trust deletions and replacements. P1 remains the operator's live acceptance gate. This is the
 final hardening round under this threat model; later re-reviews reopen only for high-severity findings.
 
 ## Policy baseline and hardening
