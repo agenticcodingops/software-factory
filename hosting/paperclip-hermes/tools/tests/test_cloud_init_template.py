@@ -2,6 +2,7 @@
 
 import ast
 import base64
+import fcntl
 import gzip
 import hashlib
 import json
@@ -255,6 +256,71 @@ class CloudInitTemplateTests(unittest.TestCase):
         self.run_initializer_cases(('leftover-safe', 'leftover-symlink', 'leftover-mode',
                                     'leftover-owner', 'leftover-extra', 'leftover-regular'))
 
+    def test_partial_init_reset_requires_verified_blank_device(self):
+        readme = (BOOT / 'README.md').read_text()
+        for phrase in ('replacement blank disk', 'verified full-device zeroing',
+                       'blkdiscard -z', 'dd if=/dev/zero', 'read-back check',
+                       'whole device is all zero', 'wipefs -a` clears signatures only',
+                       'mkfs.ext4 -L sf-data'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, readme)
+        self.assertNotIn('wipe it (`wipefs -a` on the partition and then the disk)', readme)
+
+    def initializer_namespace(self):
+        module = ast.parse(self.config['write_files'][1]['content'])
+        module.body.pop()  # Load definitions without invoking the initializer.
+        namespace = {}
+        exec(compile(module, '<initializer>', 'exec'), namespace)
+        return namespace
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux flock fixture')
+    def test_initializer_lock_validates_inode_and_holds_until_exit(self):
+        from types import SimpleNamespace
+        from unittest import mock
+        namespace = self.initializer_namespace()
+        real_fstat = os.fstat
+        for case in ('regular', 'symlink', 'mode', 'owner', 'fifo'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                state = Path(directory)
+                namespace['STATE'] = state
+                path = state / 'data-disk.lock'
+                outside = state / 'outside'
+                outside.write_text('untouched')
+                if case == 'symlink':
+                    path.symlink_to(outside)
+                elif case == 'fifo':
+                    os.mkfifo(path, 0o600)
+                else:
+                    path.touch(mode=0o644 if case == 'mode' else 0o600)
+                def metadata(fd):
+                    info = real_fstat(fd)
+                    return SimpleNamespace(st_mode=info.st_mode, st_uid=1 if case == 'owner' else 0)
+                with mock.patch.object(os, 'fstat', side_effect=metadata):
+                    if case == 'regular':
+                        with namespace['initializer_lock']():
+                            with path.open() as contender, self.assertRaises(BlockingIOError):
+                                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        with path.open() as contender:
+                            fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    else:
+                        with self.assertRaises((OSError, ValueError)):
+                            with namespace['initializer_lock']():
+                                self.fail('unsafe lock accepted')
+                self.assertEqual(outside.read_text(), 'untouched')
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux flock fixture')
+    def test_initializer_concurrent_holder_preserves_live_nodes(self):
+        self.run_initializer_cases(('initializer-held',))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_existing_partial_marker_requires_directory_sync(self):
+        self.run_initializer_cases(('partial-sync-failure',))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_foreign_data_mount_is_refused(self):
+        self.run_initializer_cases(('label-foreign-mount', 'formatted-foreign-mount',
+                                    'formatted-missing-label'))
+
     def test_p19_trace_includes_device_numbers(self):
         readme = (BOOT / 'README.md').read_text()
         self.assertIn('strace -f -yy -e trace=openat', readme)
@@ -299,15 +365,15 @@ class CloudInitTemplateTests(unittest.TestCase):
                 (root / 'disk1').touch()
                 before = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                 (root / 'case').write_text(case)
-                if case == 'unsafe-status':
+                if case in ('unsafe-status', 'partial-sync-failure', 'initializer-held'):
                     # A status left editable (0644) must not be trusted or block the refusal record.
                     (root / 'state').mkdir(mode=0o700)
                     untrusted = root / 'state/data-disk.json'
                     untrusted.write_text(json.dumps({'outcome': 'refused', 'reason': 'partial-init'}))
-                    untrusted.chmod(0o644)
+                    untrusted.chmod(0o644 if case == 'unsafe-status' else 0o600)
                 leftover = root / 'state/.device-interrupted'
-                if case.startswith('leftover-'):
-                    leftover.parent.mkdir(mode=0o700)
+                if case.startswith('leftover-') or case == 'initializer-held':
+                    leftover.parent.mkdir(mode=0o700, exist_ok=True)
                     outside = root / 'outside'
                     outside.mkdir(mode=0o700)
                     (outside / 'block').write_bytes(b'untouched')
@@ -357,7 +423,7 @@ if case == 'udev-lock' and name in ('parted', 'mkfs.ext4'):
             raise AssertionError('write without whole-disk exclusive lock')
 if name == 'blkid':
     if args == ['-L', 'sf-data']:
-        if case.startswith('leftover-') or case in ('label', 'label-mount-failure') or (root / 'labeled').exists():
+        if case.startswith('leftover-') or case in ('label', 'label-mount-failure', 'label-foreign-mount', 'initializer-held') or ((root / 'labeled').exists() and case != 'formatted-missing-label'):
             print(disk + '1')
         else:
             sys.exit(2)
@@ -474,6 +540,15 @@ real_fstat, real_stat = os.fstat, Path.stat
 fixture_root = Path(DEVICE).parent
 fixture_case = (fixture_root / 'case').read_text()
 node_lstats = {}
+real_os_stat = os.stat
+def fixture_os_stat(path, *args, **kwargs):
+    if str(path) == '/data':
+        return SimpleNamespace(st_dev=real_stat(fixture_root / 'disk1').st_ino +
+                               int(fixture_case in ('label-foreign-mount', 'formatted-foreign-mount')))
+    if str(path) == str(fixture_root / 'disk1'):
+        return block_info(real_os_stat(path, *args, **kwargs))
+    return real_os_stat(path, *args, **kwargs)
+os.stat = fixture_os_stat
 def block_info(info):
     if stat.S_ISREG(info.st_mode):
         values = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
@@ -515,12 +590,24 @@ def fixture_fstat(fd):
     path = Path('/proc/self/fd/' + str(fd)).resolve()
     if path.name in ('disk', 'disk1'):
         return block_info(info)
-    if path == STATE / 'data-disk.json':
+    if path in (STATE / 'data-disk.json', STATE / 'data-disk.lock'):
         values = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
         values['st_uid'] = 0
         return SimpleNamespace(**values)
     return info
 os.fstat = fixture_fstat
+if fixture_case == 'initializer-held':
+    LOCK_SECONDS = 0.2
+if fixture_case == 'partial-sync-failure':
+    real_fsync = os.fsync
+    sync_failed = False
+    def fixture_fsync(fd):
+        global sync_failed
+        if Path('/proc/self/fd/' + str(fd)).resolve() == STATE and not sync_failed:
+            sync_failed = True
+            raise OSError('state directory sync unavailable')
+        return real_fsync(fd)
+    os.fsync = fixture_fsync
 real_resolve = Path.resolve
 sys_disk = fixture_root / 'sys/disk'
 sys_part = sys_disk / 'disk1'
@@ -579,14 +666,30 @@ initialize()
                 env = dict(os.environ, PATH=str(root) + os.pathsep + os.defpath)
                 for boot in range(2):
                     with self.subTest(boot=boot):
-                        result = subprocess.run(['/usr/bin/python3', '-I', str(program)], env=env,
-                                                capture_output=True, timeout=60)
+                        held_fd = None
+                        try:
+                            if case == 'initializer-held':
+                                held_fd = os.open(root / 'state/data-disk.lock', os.O_CREAT | os.O_RDWR, 0o600)
+                                fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                            result = subprocess.run(['/usr/bin/python3', '-I', str(program)], env=env,
+                                                    capture_output=True, timeout=60)
+                        finally:
+                            if held_fd is not None:
+                                os.close(held_fd)
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
                         calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
                         names = [call[0] for call in calls]
-                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'udev-lag', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure', 'parted-node-window', 'parted-lun-window', 'mkfs-node-window')))
-                        self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'udev-lock', 'udev-lag', 'mkfs-failure', 'changed-at-mkfs', 'formatted-mount-failure')))
-                        self.assertEqual(names.count('mount'), boot + 1 if case.startswith('leftover-') or case in ('zero', 'udev-lock', 'udev-lag', 'label', 'label-mount-failure', 'formatted-mount-failure') else (boot if case == 'changed-at-mkfs' else 0))
+                        if case == 'initializer-held':
+                            self.assertEqual(names, ['logger'] * (boot + 1))
+                            self.assertIn('probe-error', calls[-1][-1])
+                            self.assertEqual(json.loads((root / 'state/data-disk.json').read_text()),
+                                             {'outcome': 'refused', 'reason': 'partial-init'})
+                            self.assertEqual((leftover / 'block').read_bytes(), b'untouched')
+                            self.assertEqual(hashlib.sha256(disk.read_bytes()).hexdigest(), before)
+                            continue
+                        self.assertEqual(names.count('parted'), int(case in ('zero', 'udev-lock', 'udev-lag', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure', 'formatted-foreign-mount', 'formatted-missing-label', 'parted-node-window', 'parted-lun-window', 'mkfs-node-window')))
+                        self.assertEqual(names.count('mkfs.ext4'), int(case in ('zero', 'udev-lock', 'udev-lag', 'mkfs-failure', 'changed-at-mkfs', 'formatted-mount-failure', 'formatted-foreign-mount', 'formatted-missing-label')))
+                        self.assertEqual(names.count('mount'), boot + 1 if case.startswith('leftover-') or case in ('zero', 'udev-lock', 'udev-lag', 'label', 'label-mount-failure', 'label-foreign-mount', 'formatted-mount-failure', 'formatted-foreign-mount') else (1 if case == 'formatted-missing-label' else boot if case == 'changed-at-mkfs' else 0))
                         self.assertEqual(names.count('logger'), 1 if case == 'changed-at-mkfs' else 0 if case.startswith('leftover-') or case in ('zero', 'udev-lock', 'udev-lag', 'label') else boot + 1)
                         status = json.loads((root / 'state/data-disk.json').read_text())
                         self.assertEqual((root / 'state/data-disk.json').stat().st_mode & 0o777, 0o600)
@@ -625,7 +728,9 @@ initialize()
                                    'unsafe-status': 'signature', 'size-disagreement': 'nonzero',
                                    'node-mismatch': 'device-changed', 'partition-node-mismatch': 'partial-init',
                                    'changed-at-parted': 'partial-init', 'changed-at-mkfs': 'partial-init',
-                                   'label-mount-failure': 'mount-failed', 'formatted-mount-failure': 'partial-init'}
+                                   'label-mount-failure': 'mount-failed', 'formatted-mount-failure': 'partial-init',
+                                   'label-foreign-mount': 'mount-failed', 'formatted-foreign-mount': 'partial-init',
+                                   'formatted-missing-label': 'partial-init', 'partial-sync-failure': 'partial-init'}
                         if case in ('zero', 'udev-lock', 'udev-lag'):
                             self.assertEqual(status['outcome'], 'formatted' if boot == 0 else 'mounted-existing')
                         elif case.startswith('leftover-') or case == 'label' or (case == 'changed-at-mkfs' and boot == 1):
@@ -634,9 +739,11 @@ initialize()
                             self.assertEqual(status['outcome'], 'refused')
                             if case in reasons and (boot == 0 or case in ('partition-failure', 'mkfs-failure')):
                                 self.assertEqual(status['reason'], reasons[case])
+                        if case == 'partial-sync-failure':
+                            self.assertEqual(status, {'outcome': 'refused', 'reason': 'partial-init'})
                         if case in ('partition', 'blkid-signature', 'wipefs-signature'):
                             self.assertNotIn('SIZE', [arg for call in calls for arg in call])
-                        if case not in ('zero', 'udev-lock', 'udev-lag', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure', 'parted-node-window', 'parted-lun-window', 'mkfs-node-window'):
+                        if case not in ('zero', 'udev-lock', 'udev-lag', 'changed-before-parted', 'changed-before-mkfs', 'partition-failure', 'mkfs-failure', 'partition-node-mismatch', 'changed-at-parted', 'changed-at-mkfs', 'formatted-mount-failure', 'formatted-foreign-mount', 'formatted-missing-label', 'parted-node-window', 'parted-lun-window', 'mkfs-node-window'):
                             after = hashlib.sha256(disk.read_bytes()).hexdigest() if disk.exists() else None
                             self.assertEqual(before, after, 'retained disk bytes changed')
 

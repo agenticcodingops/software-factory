@@ -1,6 +1,6 @@
 {
   "path": "/usr/local/sbin/sf-host-agent",
-  "agent_sha256": "dddd19989b6ea0be645c2cf9c9d6f3cf0a7043bb35ac337b54a4656f79b07c80",
+  "agent_sha256": "df8b10a02d46368e2cc84fae1793d84337e977a181bfa19eed126a356b43235c",
   "commands": {
     "recipient": {
       "argv": [
@@ -85,8 +85,9 @@
     "scan": "whole-device; first and last MiB first",
     "scan_timeout_seconds": 2700,
     "device_identity": "type, whole-disk sysfs identity and size derived from held block descriptor; probes and writes use 0600 block nodes made from st_rdev in fresh root-only 0700 directories under state; exclusive whole-disk flock during scan and writes, released before bounded udev settle; LUN and node identities rechecked immediately before and after writes; partition parent checked via descriptor-derived sysfs; nodes removed on exit; leftovers from an interrupted boot are removed on the next boot only for root-owned 0700 directories containing just a block block-device node; unsafe lookalikes left untouched; assumes no privileged tampering or kernel device-number reuse",
-    "partial_init": "refused/partial-init survives later refusals and reboots until formatted, mounted-existing or operator removal after reconciliation",
-    "mount_confirmation": "both success outcomes require /data ismount after mount -a; mount-failed before any write, partial-init after a write; trusted partial-init survives either refusal"
+    "partial_init": "refused/partial-init survives later refusals and reboots until formatted, mounted-existing or operator removal after reconciliation; fsync state directory before reusing a trusted marker; fsync failure refuses before any write",
+    "mount_confirmation": "both success outcomes require /data ismount after mount -a and st_dev matching st_rdev of the block device resolved by blkid -L sf-data; foreign or absent mount: mount-failed before any write, partial-init after a write; trusted partial-init survives either refusal",
+    "initializer_lock": "exclusive flock on root-owned regular 0600 STATE/data-disk.lock opened with O_NOFOLLOW, held for the whole invocation before leftover cleanup; up to ten seconds wait, then log probe-error and exit without touching status, private nodes or disks; unsafe lock files also refused"
   },
   "fetch_diagnostics": {
     "activation_uncertain": {
@@ -102,6 +103,8 @@
       "phase": "prepared",
       "cleanup_error": true,
       "condition": "temporary-directory cleanup failed after activation directory sync completed; normal prepared result is preserved"
-    }
+    },
+    "preparation_cleanup_failure": "preserve preparation Failure exits 3, 6 and 7 across temporary-directory cleanup errors; empty stdout; original exit in last.json",
+    "data_mount": "before Bash, require ismount and st_dev matching st_rdev of the block device resolved by /usr/sbin/blkid -L sf-data with a ten-second timeout; otherwise exit 6; status data_mount remains a mount-point check"
   }
 }

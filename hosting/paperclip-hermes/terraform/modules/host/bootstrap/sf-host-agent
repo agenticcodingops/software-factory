@@ -25,6 +25,7 @@ GIT = '/usr/bin/git'
 AGE = '/usr/bin/age-keygen'
 CLOUD_INIT = '/usr/bin/cloud-init'
 BASH = '/usr/bin/bash'
+BLKID = '/usr/sbin/blkid'
 KEY_DIR = Path('/etc/paperclip-hermes')
 KEY = KEY_DIR / 'delivery.key'
 INSTALL = Path('/opt/software-factory')
@@ -314,11 +315,26 @@ def checkout(install, state, sha, expected_uid, git_tool, remote, allowed_protoc
             shutil.rmtree(temporary)
 
 
+def data_mount_matches_label(data, env):
+    if not os.path.ismount(data):
+        return False
+    try:
+        result = subprocess.run([BLKID, '-L', 'sf-data'], env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, text=True, timeout=10)
+        if result.returncode != 0 or not result.stdout.strip():
+            return False
+        device = os.stat(result.stdout.strip())
+        return stat.S_ISBLK(device.st_mode) and os.stat(data).st_dev == device.st_rdev
+    except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
+        return False
+
+
 def prepare(kit, key, key_parent, data, expected_uid, bash_tool, env):
     # Recheck immediately before the kit's create-if-absent branch can run.
     fd = private_descriptor(key, key_parent, expected_uid)
     os.close(fd)
-    require(os.path.ismount(data), 'data_mount')
+    require(data_mount_matches_label(data, env), 'data_mount')
     try:
         process = subprocess.Popen([bash_tool, str(kit / 'bootstrap.sh'), '--non-interactive',
                                     '--prepare-only', str(data)], cwd=kit, env=env,
@@ -371,6 +387,7 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
     code, phase = EXIT['verification'], 'failed'
     result = None
     activation = {'replaced': False, 'synced': False}
+    preparation_failure = None
     previous_umask = os.umask(0o022)
     try:
         private_directory(state, expected_uid)
@@ -378,7 +395,11 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
             env = cleared_env(home)
             kit = checkout(install, state, sha, expected_uid, git_tool, remote, allowed_protocol, env)
             if prepare_only:
-                prepare(kit, key, key_parent, data, expected_uid, bash_tool, env)
+                try:
+                    prepare(kit, key, key_parent, data, expected_uid, bash_tool, env)
+                except Failure as exc:
+                    preparation_failure = exc
+                    raise
                 activate(install, kit, activation)
             phase = 'prepared' if prepare_only else 'verified'
             code = EXIT['ok']
@@ -391,6 +412,8 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
         code = EXIT['verification']
     finally:
         os.umask(previous_umask)
+    if preparation_failure is not None:
+        code = preparation_failure.code
     if activation['synced'] and code != EXIT['ok']:
         code, phase = EXIT['ok'], 'prepared'
         result['cleanup_error'] = True
@@ -496,7 +519,7 @@ def main(argv=None):
         require_runtime(AGENT, SBIN, PYTHON, (), 0, os.geteuid())
         if args == ['status']:
             tools = {}
-            for tool in (GIT, AGE, CLOUD_INIT, BASH):
+            for tool in (GIT, AGE, CLOUD_INIT, BASH, BLKID):
                 if not os.path.lexists(tool):
                     tools[Path(tool).name] = 'missing'
                 else:
@@ -510,7 +533,7 @@ def main(argv=None):
         if len(args) in (2, 3) and args[0] == 'fetch' and (len(args) == 2 or args[2] == '--prepare-only'):
             if re.fullmatch(SHA_PATTERN, args[1]) is None:
                 return EXIT['usage']
-            require_runtime(AGENT, SBIN, PYTHON, (GIT, BASH) if len(args) == 3 else (GIT,), 0, os.geteuid())
+            require_runtime(AGENT, SBIN, PYTHON, (GIT, BASH, BLKID) if len(args) == 3 else (GIT,), 0, os.geteuid())
             with exclusive_lock(LOCK, 0):
                 return fetch(args[1], len(args) == 3, INSTALL, STATE, KEY, KEY_DIR, DATA,
                              0, GIT, BASH, SOURCE_REMOTE, 'https')

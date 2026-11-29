@@ -66,13 +66,20 @@ Status reports `tools` as an executable-name map with `ok` or `missing` values.
 Missing package tools do not prevent polling during boot or after failed package
 installation: status exits 0, and missing cloud-init yields `unknown`. An existing
 unsafe tool still causes exit 10. Recipient requires age-keygen; fetch requires
-Git and adds Bash for preparation. All commands check the agent and interpreter.
+Git and adds Bash and blkid for preparation. All commands check the agent and interpreter.
 
+Preparation requires `/data` to be a mount whose `st_dev` matches the block
+device `st_rdev` resolved by `/usr/sbin/blkid -L sf-data`; a foreign mount or an
+unavailable label returns exit 6 before Bash runs. The label probe is bounded to
+ten seconds. Status's `data_mount` field reports only whether `/data` is mounted.
 Preparation runs in a new session and discards stdout and stderr directly, so
 exit 7 carries no cause: kit and third-party tools print output the agent cannot
-filter. To diagnose a failed preparation, the operator reruns the kit's
-`bootstrap.sh --non-interactive --prepare-only` through managed Run Command and
-reads its unfiltered output there; treat that output as sensitive.
+filter. To diagnose a failed preparation, use managed Run Command to enter the
+verified checkout of the failed SHA under the install directory:
+`/opt/software-factory/kit-<failed-sha>/hosting/paperclip-hermes/kit`.
+From that directory run `bash bootstrap.sh --non-interactive --prepare-only /data`.
+Do not run from `current`, which may still point at the previous release.
+Read the unfiltered output there; treat that output as sensitive.
 After any Bash exit or timeout, the agent signals the process group with TERM,
 then KILL, giving children at least two seconds to handle TERM even when Bash
 has already exited, with at most five seconds of waiting after each signal.
@@ -87,6 +94,8 @@ surface that diagnostic and use status to reconcile `current`; it must not
 repeat successful preparation just to repair the journal. `last` can be stale.
 If journaling also fails after an original nonzero exit, that exit is preserved,
 including 3, 6 and 7, so the documented recovery mapping still applies.
+Temporary-directory cleanup failures also preserve preparation exits 3, 6 and 7,
+with empty stdout and the original exit recorded in `last.json`.
 `journal_error` is added only when fetch already has a result object. An
 unmounted `/data` (exit 6) and a verify-only journal failure (exit 4) print no JSON.
 If replacement of `current` fails, fetch returns exit 4 without result JSON.
@@ -205,11 +214,16 @@ reconcile the disk explicitly; signatures are never cleared automatically.
 To recover from `partial-init`: (1) confirm with `lsblk -f` and `blkid -p`
 that the disk is the intended LUN 0 data disk and holds no data to keep;
 (2) either finish by hand (`mkfs.ext4 -L sf-data` on its single partition) or
-wipe it (`wipefs -a` on the partition and then the disk); (3) remove
+reset it with a replacement blank disk or verified full-device zeroing
+(for example `blkdiscard -z` or `dd if=/dev/zero` over the entire device,
+followed by a read-back check that the whole device is all zero).
+`wipefs -a` clears signatures only; GPT entries and mkfs metadata can remain
+nonzero and the full scan will refuse them. (3) Remove
 `/var/lib/sf-host-agent/data-disk.json` and reboot, so the initializer runs
 again and mounts the label or formats the now-blank disk. On every boot, an existing `sf-data` label is
 mounted without formatting. Both success outcomes require `os.path.ismount('/data')`
-after `mount -a`. An unmounted result refuses with `mount-failed` before a write
+after `mount -a` and the mount's `st_dev` must match the block device `st_rdev`
+resolved by `blkid -L sf-data`. A foreign or unmounted result refuses with `mount-failed` before a write
 and preserves `partial-init` after a write. This label search is intentionally global and can
 mount a retained filesystem outside LUN 0. All other disks are left untouched.
 The root-only `/var/lib/sf-host-agent/data-disk.json` (0600 in a 0700 directory)
@@ -220,7 +234,14 @@ or `too-small`, plus `mount-failed`. Status requires a root-owned regular 0600
 status file, checked on the same open descriptor used to read it, and exposes the validated record as `data_disk`, or null
 when missing or unsafe. A `partial-init` record is kept across later boots, but
 only while it is a trusted root-owned 0600 file; any other previous status is
-replaced. Exclusive locks retry for up to ten seconds, because udevd can hold its
+replaced. Before reusing a trusted `partial-init` marker, the initializer fsyncs
+the state directory again; failure refuses before any write.
+A dedicated exclusive flock on `STATE/data-disk.lock` covers the whole initializer
+invocation, including leftover cleanup and recording. The root-owned regular
+0600 lock file is opened with `O_NOFOLLOW`; it is separate from the disk lock.
+A second invocation waits up to ten seconds, then logs `probe-error` and exits
+without touching status, private nodes or disks. Unsafe lock files are also refused.
+Exclusive disk locks retry for up to ten seconds, because udevd can hold its
 shared lock briefly after settle; a lock still held then refuses as `probe-error`
 before any write, or as `partial-init` after one.
 Refusals also log one inspection line and keep per-boot

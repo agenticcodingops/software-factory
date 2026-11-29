@@ -140,7 +140,8 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
     @contextlib.contextmanager
     def main_paths(self, lock=None):
         paths = {'AGENT': self.agent_path, 'SBIN': self.root, 'PYTHON': Path(self.stub('python3', 'pass')),
-                 'GIT': self.stub('git', 'pass'), 'BASH': self.stub('bash', 'pass'), 'AGE': self.age,
+                 'GIT': self.stub('git', 'pass'), 'BASH': self.stub('bash', 'pass'),
+                 'BLKID': self.stub('blkid', 'pass'), 'AGE': self.age,
                  'CLOUD_INIT': self.cloud, 'INSTALL': self.install, 'STATE': self.state,
                  'KEY': self.key, 'KEY_DIR': self.key_dir, 'DATA': self.data,
                  'LOCK': lock or self.root / 'agent.lock'}
@@ -162,12 +163,12 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             yield
 
     def test_status_missing_tools_remains_diagnostic(self):
-        for missing in ('age-keygen', 'git', 'bash', 'cloud-init'):
+        for missing in ('age-keygen', 'git', 'bash', 'cloud-init', 'blkid'):
             for cloud_state in ('running', 'error'):
                 with self.subTest(missing=missing, cloud=cloud_state):
                     self.cloud = self.stub('cloud-init', 'print(' + repr(json.dumps({'status': cloud_state})) + ')')
                     with self.main_paths(), mock.patch.object(self.agent,
-                            {'age-keygen': 'AGE', 'git': 'GIT', 'bash': 'BASH', 'cloud-init': 'CLOUD_INIT'}[missing],
+                            {'age-keygen': 'AGE', 'git': 'GIT', 'bash': 'BASH', 'cloud-init': 'CLOUD_INIT', 'blkid': 'BLKID'}[missing],
                             str(self.root / 'absent' / missing)):
                         code, out, _ = self.capture(self.agent.main, ['status'])
                     self.assertEqual(code, 0)
@@ -179,7 +180,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
     def test_commands_require_only_used_tools(self):
         for command, tools in ((['recipient'], ('age-keygen',)),
                                (['fetch', 'a' * 40], ('git',)),
-                               (['fetch', 'a' * 40, '--prepare-only'], ('git', 'bash'))):
+                               (['fetch', 'a' * 40, '--prepare-only'], ('git', 'bash', 'blkid'))):
             with self.subTest(command=command), self.main_paths(), \
                     mock.patch.object(self.agent, 'require_runtime') as runtime, \
                     mock.patch.object(self.agent, 'recipient', return_value=0), \
@@ -340,7 +341,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     'if "ls-remote" in sys.argv:\n    print(' + repr(value) + ', end=""); sys.exit(0)\n'
                     'os.execv("/usr/bin/git", ["/usr/bin/git"] + sys.argv[1:])\n')
                 self.private_key()
-                with mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
                     self.assertEqual(self.fetch(prepare=True, git_tool=wrapper)[0], 4)
                 self.assertFalse(self.destination.exists())
                 self.assertEqual(list(self.install.glob('.kit-*')), [])
@@ -420,7 +421,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                 timeout = 0.5
             return wait(process, timeout=0.1 if timeout == 5 else timeout)
         try:
-            with mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
+            with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True), \
                     mock.patch.object(subprocess.Popen, 'wait', autospec=True, side_effect=short_wait), \
                     mock.patch.object(self.agent.os, 'killpg', wraps=killpg) as signals:
                 self.assertEqual(self.fetch(prepare=True)[0], 7)
@@ -507,7 +508,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                         raise failure
                     return atomic(path, *args)
                 with mock.patch.object(self.agent, 'atomic_json', side_effect=fail_journal), \
-                        mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                        mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
                     code, out, _ = self.fetch(prepare=True)
                 self.assertEqual(code, 0)
                 self.assertEqual(json.loads(out), {'fetched': self.sha,
@@ -541,7 +542,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
     def test_prepare_runs_after_verification(self):
         self.repository()
         self.private_key()
-        with mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+        with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
             self.assertEqual(self.fetch(prepare=True)[0], 0)
         kit = self.destination / self.agent.KIT
         self.assertEqual(self.marker.read_text().splitlines(), [str(kit), '--non-interactive', '--prepare-only', '/data'])
@@ -555,7 +556,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
 
     def test_prepare_refuses_without_key(self):
         self.repository()
-        with mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+        with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
             self.assertEqual(self.fetch(prepare=True)[0], 3)
         self.assertFalse(self.marker.exists())
         self.assertFalse(self.key.exists())
@@ -665,7 +666,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             self.assertEqual(self.recipient()[0], 3)
             self.assertEqual(self.fetch(git_tool=hang)[0], 4)
             self.assertEqual(self.agent.cloud_status(hang), 'unknown')
-            with mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
+            with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True), \
                     mock.patch.object(subprocess.Popen, 'wait', autospec=True, side_effect=short_wait), \
                     self.assertRaises(self.agent.Failure) as failure:
                 self.agent.prepare(self.source / self.agent.KIT, self.key, self.key_dir,
@@ -724,7 +725,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
     def test_prepare_discards_output_without_spooling(self):
         self.private_key()
         for code in (0, 1):
-            with self.subTest(code=code), mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
+            with self.subTest(code=code), mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True), \
                     mock.patch.object(self.agent.tempfile, 'TemporaryFile', side_effect=AssertionError('spooled output')), \
                     mock.patch.object(self.agent.subprocess, 'Popen') as popen, \
                     mock.patch.object(self.agent.os, 'killpg'):
@@ -743,7 +744,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
 
     def test_prepare_cleanup_has_no_unbounded_wait(self):
         self.private_key()
-        with mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
+        with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True), \
                 mock.patch.object(self.agent.subprocess, 'Popen') as popen, \
                 mock.patch.object(self.agent.os, 'killpg') as signals:
             process = popen.return_value
@@ -777,7 +778,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                 (self.root / 'bootstrap.sh').write_text('/usr/bin/python3 ' + str(child) + ' &\n'
                     'for attempt in {1..3000}; do test -s ' + str(ready) + ' && exit ' + str(exit_code) + '; sleep .01; done\nexit 9\n')
                 try:
-                    with mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                    with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
                         if exit_code:
                             with self.assertRaises(self.agent.Failure) as failure:
                                 self.agent.prepare(self.root, self.key, self.key_dir, self.data,
@@ -845,7 +846,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     with mock.patch.object(self.agent, 'sync_directory', side_effect=fail_sync), \
                             mock.patch.object(self.agent.os, 'replace', side_effect=fail_replace), \
                             mock.patch.object(self.agent, 'atomic_json', side_effect=journal), \
-                            mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                            mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
                         code, out, _ = self.fetch(prepare=True)
                     self.assertEqual(code, 4)
                     if step == 'replace':
@@ -859,6 +860,67 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                         self.assertEqual((self.install / 'current').resolve(), self.destination / self.agent.KIT)
                         if not journal_error:
                             self.assertEqual(self.agent.last_status(self.state, self.uid)['phase'], 'activation-uncertain')
+
+    def test_prepare_diagnostic_uses_failed_checkout_and_data(self):
+        readme = (BOOT / 'README.md').read_text()
+        for phrase in ('verified checkout of the failed SHA',
+                       '/opt/software-factory/kit-<failed-sha>/hosting/paperclip-hermes/kit',
+                       'bash bootstrap.sh --non-interactive --prepare-only /data',
+                       'Do not run from `current`', 'output as sensitive'):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, readme)
+
+    def test_preparation_failure_survives_cleanup_failure(self):
+        self.repository()
+        real_exit = self.agent.tempfile.TemporaryDirectory.__exit__
+        def cleanup_failure(temporary, *args):
+            real_exit(temporary, *args)
+            raise OSError('cleanup unavailable')
+        for exit_code in (3, 6, 7):
+            with self.subTest(exit=exit_code), \
+                    mock.patch.object(self.agent, 'prepare', side_effect=self.agent.Failure(exit_code)), \
+                    mock.patch.object(self.agent.tempfile.TemporaryDirectory, '__exit__', cleanup_failure):
+                code, out, err = self.fetch(prepare=True)
+                self.assertEqual((code, out, err), (exit_code, '', ''))
+                last = json.loads((self.state / 'last.json').read_text())
+                self.assertEqual((last['exit'], last['phase']), (exit_code, 'failed'))
+                self.assertFalse((self.install / 'current').exists())
+
+    def test_prepare_confirms_sf_data_mount_identity(self):
+        from types import SimpleNamespace
+        self.repository()
+        self.private_key()
+        real_stat = self.agent.os.stat
+        device = '/dev/fixture-sf-data'
+        def metadata(path, *args, **kwargs):
+            if str(path) == device:
+                return SimpleNamespace(st_mode=stat.S_IFBLK | 0o600, st_rdev=123)
+            if Path(path) == self.data:
+                return SimpleNamespace(st_dev=mounted_device)
+            return real_stat(path, *args, **kwargs)
+        for mounted_device, label in ((456, device), (123, ''), (123, device)):
+            with self.subTest(mounted_device=mounted_device, label=bool(label)), \
+                    mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
+                    mock.patch.object(self.agent.os, 'stat', side_effect=metadata), \
+                    mock.patch.object(self.agent.subprocess, 'run', return_value=
+                                      subprocess.CompletedProcess([], 0 if label else 2, label + '\n')) as probe, \
+                    mock.patch.object(self.agent.subprocess, 'Popen') as process, \
+                    mock.patch.object(self.agent.os, 'killpg'), \
+                    mock.patch.object(self.agent.time, 'sleep'):
+                process.return_value.wait.return_value = 0
+                if mounted_device == 123 and label:
+                    self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                                       self.uid, '/usr/bin/bash', {})
+                    process.assert_called_once()
+                else:
+                    with self.assertRaises(self.agent.Failure) as failure:
+                        self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                                           self.uid, '/usr/bin/bash', {})
+                    self.assertEqual(failure.exception.code, 6)
+                    process.assert_not_called()
+                self.assertIsNotNone(probe.call_args, 'sf-data label was not probed')
+                self.assertEqual(probe.call_args.args[0], ['/usr/sbin/blkid', '-L', 'sf-data'])
+                self.assertEqual(probe.call_args.kwargs['timeout'], 10)
 
     def test_activation_uncertain_survives_cleanup_failure(self):
         self.repository()
@@ -875,7 +937,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             return real_sync(path)
         with mock.patch.object(self.agent.tempfile.TemporaryDirectory, '__exit__', cleanup_failure), \
                 mock.patch.object(self.agent, 'sync_directory', side_effect=sync_failure), \
-                mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
             code, out, _ = self.fetch(prepare=True)
         self.assertEqual(code, 4)
         self.assertEqual(json.loads(out)['activation'], 'durability-uncertain')
@@ -892,7 +954,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             real_exit(temporary, *args)
             raise OSError('cleanup unavailable')
         with mock.patch.object(self.agent.tempfile.TemporaryDirectory, '__exit__', cleanup_failure), \
-                mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+                mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
             code, out, _ = self.fetch(prepare=True)
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(out), {'fetched': self.sha,
@@ -948,7 +1010,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             'time.sleep(60)\n')
         (self.root / 'bootstrap.sh').write_text('/usr/bin/python3 ' + str(child) + ' &\n'
             'for attempt in {1..3000}; do test -f ' + str(ready) + ' && exit 0; sleep .01; done\nexit 9\n')
-        with mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+        with mock.patch.object(self.agent, 'data_mount_matches_label', return_value=True):
             self.agent.prepare(self.root, self.key, self.key_dir, self.data,
                 self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
         self.assertTrue(terminated.exists(), 'SIGKILL interrupted the child TERM handler')
