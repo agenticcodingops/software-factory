@@ -290,9 +290,11 @@
                   ]
                 }
               ],
-              "name": "sffixture SF Backup Writer"
+              "name": "sffixture SF Backup Writer",
+              "scope": "/subscriptions/00000000-0000-0000-0000-000000000000"
             }
-          }
+          },
+          "address": "module.trust.azurerm_role_definition.vault[\"backup_writer\"]"
         },
         {
           "type": "azurerm_role_definition",
@@ -306,9 +308,11 @@
                     "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"
                   ]
                 }
-              ]
+              ],
+              "scope": "/subscriptions/00000000-0000-0000-0000-000000000000"
             }
-          }
+          },
+          "address": "module.trust.azurerm_role_definition.vault[\"delegation\"]"
         },
         {
           "address": "module.trust.module.identities[\"mint\"].azurerm_role_assignment.this[\"backup_write\"]",

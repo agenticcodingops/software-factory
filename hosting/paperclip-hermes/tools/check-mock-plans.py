@@ -28,6 +28,74 @@ FIC_ADDRESS = re.compile(
     r'\.azurerm_federated_identity_credential\.this\["[^"\]]+"\]')
 
 
+# Closed inventory of terraform/modules/trust and its pinned AVMs, checked against
+# all 23 rendered test_plan events in terraform/tests/trust.tftest.hcl. Each row
+# binds Terraform type, ARM kind (case-insensitive, without API version), mode,
+# and the complete address. New module resources require an explicit review here.
+_IDENTITY_MODULE = (r'module\.trust\.module\.(?:identities\["(?:plan|mint|deploy|restore|ops)"\]'
+                    r'|target_identities\["(?:plan|deploy|restore|ops)"\])')
+_KEY = r'\["[^"\]]+"\]'
+_SUBSCRIPTION_MODULE = r'module\.workload_rg_subscription_[0-9a-f]{8}(?:_[0-9a-f]{4}){3}_[0-9a-f]{12}'
+_STORAGE_MODULE = r'module\.trust\.module\.(?:backups|staging|state)'
+TRUST_RESOURCES = [
+    # modules/trust/main.tf: direct resources (including optional tenant twins).
+    ("azurerm_resource_group", "", "managed", r'module\.trust\.azurerm_resource_group\.(?:vault|drill|target_identities\[0\])'),
+    ("azurerm_role_definition", "", "managed", r'module\.trust\.azurerm_role_definition\.target\["(?:host_operator|deallocator|authorization_reader|prerequisite_reader)"\]'),
+    ("azurerm_role_definition", "", "managed", r'module\.trust\.azurerm_role_definition\.vault\["(?:backup_writer|delegation|vault_authorization_reader)"\]'),
+    ("azurerm_role_definition", "", "managed", r'module\.trust\.azurerm_role_definition\.migration_writer'),
+    ("azurerm_role_assignment", "", "managed", r'module\.trust\.azurerm_role_assignment\.operator\["(?:backups|staging)"\]'),
+    ("terraform_data", "", "managed", r'module\.trust\.terraform_data\.(?:workload_rg_ready|trust_home|federation_contract)'),
+    # modules/trust/main.tf: managedidentity-userassignedidentity AVM 0.6.0/main.tf.
+    ("azurerm_user_assigned_identity", "", "managed", _IDENTITY_MODULE + r'\.azurerm_user_assigned_identity\.this'),
+    ("azurerm_federated_identity_credential", "", "managed", _IDENTITY_MODULE + r'\.azurerm_federated_identity_credential\.this' + _KEY),
+    ("azurerm_role_assignment", "", "managed", _IDENTITY_MODULE + r'\.azurerm_role_assignment\.this' + _KEY),
+    # modules/trust/storage.tf: direct vault and optional container policy/action.
+    ("azurerm_key_vault", "", "managed", r'module\.trust\.azurerm_key_vault\.this'),
+    ("azapi_resource", "microsoft.storage/storageaccounts/blobservices/containers/immutabilitypolicies", "managed", r'module\.trust\.azapi_resource\.container_retention\[0\]'),
+    ("azapi_resource_action", "microsoft.storage/storageaccounts/blobservices/containers/immutabilitypolicies", "managed", r'module\.trust\.azapi_resource_action\.lock_container_retention\[0\]'),
+    # modules/trust/storage.tf: storage-storageaccount AVM 0.11.0, main*.tf
+    # and modules/{blob_service,container,management_policy}/main.tf.
+    ("azapi_resource", "microsoft.storage/storageaccounts", "managed", _STORAGE_MODULE + r'\.azapi_resource\.this'),
+    ("azapi_resource", "microsoft.authorization/locks", "managed", _STORAGE_MODULE + r'\.azapi_resource\.lock\[0\]'),
+    ("azapi_update_resource", "microsoft.storage/storageaccounts/blobservices", "managed", _STORAGE_MODULE + r'\.module\.blob_service\[0\]\.azapi_update_resource\.this'),
+    ("azapi_resource", "microsoft.storage/storageaccounts/blobservices/containers", "managed", r'module\.trust\.module\.(?:backups\.module\.containers\["(?:backups|staging)"\]|staging\.module\.containers\["staging"\]|state\.module\.containers\["tfstate"\])\.azapi_resource\.this'),
+    ("azapi_resource", "microsoft.storage/storageaccounts/managementpolicies", "managed", r'module\.trust\.module\.(?:backups|staging)\.module\.management_policy\[0\]\.azapi_resource\.this'),
+    # tools/render-trust.py and modules/workload-rg/main.tf: resourcegroup AVM
+    # 0.5.0/main.tf plus the host-owned RG read in the composition wrapper.
+    ("azapi_resource", "microsoft.resources/resourcegroups", "managed", _SUBSCRIPTION_MODULE + r'\.module\.workload_rg' + _KEY + r'\.azapi_resource\.this\[0\]'),
+    ("azapi_resource", "microsoft.resources/resourcegroups", "data", _SUBSCRIPTION_MODULE + r'\.data\.azapi_resource\.host_owned' + _KEY),
+]
+TRUST_RESOURCES = [(typ, kind, mode, re.compile(address)) for typ, kind, mode, address in TRUST_RESOURCES]
+
+
+def trust_resource_findings(plan):
+    """Reject every trust resource outside the reviewed module inventory."""
+    errors = []
+    for resource in plan.get("resource_changes", []):
+        typ, address = resource.get("type", ""), resource.get("address", "")
+        change = resource.get("change") or {}
+        values = change.get("after") if change.get("after") is not None else change.get("before")
+        values = values or {}
+        unknown = change.get("after_unknown") or {}
+        arm_type = values.get("type")
+        kind = arm_type.split("@", 1)[0].lower() if isinstance(arm_type, str) else ""
+        if typ.startswith("azapi_") and (not kind or unknown is True or unknown.get("type")):
+            errors.append(address + ": missing/unknown ARM resource type")
+        if not any(typ == allowed_type and (kind if typ.startswith("azapi_") else "") == allowed_kind and
+                   resource.get("mode", "managed") == mode and pattern.fullmatch(address)
+                   for allowed_type, allowed_kind, mode, pattern in TRUST_RESOURCES):
+            errors.append(f"{address}: trust resource outside allowlist ({typ}, {kind})")
+        # Only storage.tf's exact POST lock action may execute in this stack.
+        # Paths, dot segments, alternate methods and unknown selectors fail closed.
+        if typ == "azapi_resource_action" and (
+                address != "module.trust.azapi_resource_action.lock_container_retention[0]" or
+                values.get("method") != "POST" or values.get("action") != "lock" or
+                values.get("when", "apply") != "apply" or unknown is True or
+                any(unknown.get(key) for key in ("method", "action", "when"))):
+            errors.append(f"{address}: trust resource outside allowlist ({typ} action/method)")
+    return errors
+
+
 def is_federated_credential(resource):
     typ = resource.get("type", "")
     after = resource.get("change", {}).get("after") or {}
@@ -221,8 +289,12 @@ def credential_address_findings(plan):
     return errors
 
 
-def inspect_plan(plan):
-    errors = mint_boundary_findings(plan)
+def inspect_plan(plan, trust_plan=None):
+    if trust_plan is None:
+        trust_plan = any(r.get("address", "").startswith(("module.trust.", "module.workload_rg_subscription_"))
+                         for r in plan.get("resource_changes", []))
+    errors = trust_resource_findings(plan) if trust_plan else []
+    errors.extend(mint_boundary_findings(plan))
     ops_credentials = []
     kinds = []
     for resource in state_resources(plan.get("prior_state", {}).get("values", {}).get("root_module", {})):
@@ -254,9 +326,14 @@ def inspect_plan(plan):
                 errors.append("ops received cost writes")
         if typ != "azapi_resource" or is_federated_credential(resource):
             continue
-        kind = after.get("type", "").split("@", 1)[0].lower()
+        kind = str(after.get("type") or "").split("@", 1)[0].lower()
+        if "type" in after and not isinstance(after["type"], str):
+            errors.append(resource.get("address", typ) + ": missing/unknown ARM resource type")
         kinds.append(kind)
         body = after.get("body") or {}
+        if not isinstance(body, dict):
+            errors.append("non-object AzAPI body at " + resource.get("address", typ))
+            continue
         props = body.get("properties") or {}
         if kind == "microsoft.network/publicipaddresses":
             if props.get("publicIPAllocationMethod") != "Static" or props.get("publicIPAddressVersion") != "IPv4":
@@ -353,9 +430,15 @@ def main():
                 plans += 1
                 if event.get("@testrun") == "existing_credential_addresses_and_names":
                     errors.extend(credential_address_findings(event["test_plan"]))
-                errors.extend(inspect_plan(event["test_plan"]))
+                # Select the stack from test-file metadata even if every resource
+                # is renamed or replaced with an unrecognized Terraform type.
+                trust_plan = True if Path(event.get("@testfile", "")).name == "trust.tftest.hcl" else None
+                errors.extend(inspect_plan(event["test_plan"], trust_plan=trust_plan))
                 if event.get("@testrun") in {"trust_storage_and_authorization", "target_tenant_twins"}:
                     errors.extend(trust_read_findings(event["test_plan"]))
+                # The general guard refuses initial immutability/lifecycle setup
+                # in trust's create plans. Keep it on the existing lifecycle deltas;
+                # trust_resource_findings audits every trust test_plan above.
                 if event.get("@testrun") in {"park_guard_accepts_vm_and_state_only_patch_delete", "adding_lexically_first_target_preserves_trust_home"}:
                     spec = importlib.util.spec_from_file_location("plan_guard", Path(__file__).with_name("plan-guard.py"))
                     plan_guard = importlib.util.module_from_spec(spec)

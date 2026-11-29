@@ -255,16 +255,19 @@ class MintBoundaryTests(unittest.TestCase):
                         self.assertIn(expected + resource["address"] if expected.endswith("at ") else expected, findings)
 
     def test_credentials_are_confined_to_existing_resource_addresses(self):
-        for typ in ("azurerm_federated_identity_credential", "azapi_resource", "azapi_update_resource"):
+        for typ in ("azurerm_federated_identity_credential", "azapi_resource", "azapi_update_resource", "azapi_resource_action"):
             for address in ('module.trust.EXTRA["mint"]',
                             'module.trust.module.identities["mint"].TYPE.extra["pin"]',
+                            *(['module.trust.module.identities["mint"].TYPE.this["pin"]'] if typ.startswith("azapi_") else []),
                             'module.renamed.TYPE.this["pin"]'):
                 with self.subTest(type=typ, address=address):
                     resource = (self.credential("mint", self.subject()) if typ.startswith("azurerm_") else
                                 self.azapi_credential("mint", self.subject(), typ, string_body=True))
                     resource["address"] = address.replace("TYPE", typ)
                     resource["change"]["after"]["parent_id"] = "/mock/userAssignedIdentities/id-sf-mint"
-                    self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}),
+                    findings = inspector.inspect_plan({"resource_changes": [resource]})
+                    self.assertIn("mint boundary: credential at unexpected address " + resource["address"], findings)
+                    self.assertEqual([f for f in findings if not f.startswith(resource["address"] + ": trust resource outside allowlist")],
                                      ["mint boundary: credential at unexpected address " + resource["address"]])
 
     def test_azapi_malformed_bodies_fail_closed(self):
@@ -295,6 +298,96 @@ class MintBoundaryTests(unittest.TestCase):
         findings = inspector.inspect_plan({"resource_changes": [resource]})
         self.assertIn("mint boundary: ops/production plane separation violated at " + resource["address"], findings)
         self.assertIn("mint boundary: credential at unexpected address " + resource["address"], findings)
+
+    def assert_trust_resource_rejected(self, resource):
+        findings = inspector.inspect_plan({"resource_changes": [resource]})
+        self.assertTrue(any("trust resource outside allowlist" in finding and
+                            resource["address"] in finding and resource["type"] in finding
+                            for finding in findings), findings)
+
+    def action_bypass(self, kind, resource_id, action):
+        resource = self.azapi_credential("mint", self.subject("ph-power.yml", "ops"), "azapi_resource_action")
+        after = resource["change"]["after"]
+        after.pop("parent_id")
+        after.update(type=kind + "@2023-01-31", resource_id=resource_id, action=action, method="PUT")
+        return resource
+
+    def test_trust_bypass_a_resource_group_action_is_rejected(self):
+        self.assert_trust_resource_rejected(self.action_bypass(
+            "Microsoft.Resources/resourceGroups", "/mock/resourceGroups/rg-fixture",
+            "providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-mint/federatedIdentityCredentials/evil"))
+
+    def test_trust_bypass_b_subscription_action_is_rejected(self):
+        self.assert_trust_resource_rejected(self.action_bypass(
+            "Microsoft.Resources/subscriptions", "/mock/subscription",
+            "providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-mint/federatedIdentityCredentials/evil"))
+
+    def test_trust_bypass_c_path_cleaned_uami_actions_are_rejected(self):
+        for action in ("/federatedIdentityCredentials/evil", "./federatedIdentityCredentials/evil"):
+            with self.subTest(action=action):
+                self.assert_trust_resource_rejected(self.action_bypass(
+                    "Microsoft.ManagedIdentity/userAssignedIdentities", "/mock/userAssignedIdentities/id-sf-mint", action))
+
+    def deployment_template(self):
+        return {"resources": [{"type": "Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials",
+                               "apiVersion": "2023-01-31", "name": "id-sf-mint/evil",
+                               "properties": {"issuer": "https://token.actions.githubusercontent.com",
+                                              "audiences": ["api://AzureADTokenExchange"],
+                                              "subject": self.subject("ph-power.yml", "ops")}}]}
+
+    def test_trust_bypass_d_azapi_nested_template_is_rejected(self):
+        resource = {"address": "module.trust.azapi_resource.evil", "type": "azapi_resource", "change": {"after": {
+            "type": "Microsoft.Resources/deployments@2022-09-01",
+            "body": {"properties": {"template": self.deployment_template(), "mode": "Incremental"}}}}}
+        self.assert_trust_resource_rejected(resource)
+
+    def test_trust_bypass_e_azurerm_json_template_is_rejected(self):
+        for typ in ("azurerm_template_deployment", "azurerm_resource_group_template_deployment",
+                    "azurerm_subscription_template_deployment", "azurerm_management_group_template_deployment",
+                    "azurerm_tenant_template_deployment"):
+            with self.subTest(type=typ):
+                self.assert_trust_resource_rejected({"address": "module.trust." + typ + ".evil", "type": typ,
+                    "change": {"after": {"template_content": json.dumps(self.deployment_template())}}})
+
+    def test_trust_bypass_f_unknown_azapi_type_is_rejected(self):
+        for after in ({}, {"type": None}, {"type": "Microsoft.Storage/storageAccounts@2024-01-01"}):
+            for unknown in ({"type": True}, True):
+                with self.subTest(after=after, unknown=unknown):
+                    resource = {"address": "module.trust.module.backups.azapi_resource.this", "type": "azapi_resource",
+                                "change": {"after": after, "after_unknown": unknown}}
+                    findings = inspector.inspect_plan({"resource_changes": [resource]})
+                    self.assertIn(resource["address"] + ": missing/unknown ARM resource type", findings)
+        resource["change"] = {"after": {}}
+        self.assertIn(resource["address"] + ": missing/unknown ARM resource type",
+                      inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_trust_unlisted_type_at_legitimate_address_is_rejected(self):
+        resource = {"address": 'module.trust.module.identities["mint"].azurerm_user_assigned_identity.this',
+                    "type": "azurerm_resource_group_template_deployment", "change": {"after": {}}}
+        self.assert_trust_resource_rejected(resource)
+
+    def test_non_fic_azapi_string_bodies_never_pass(self):
+        for body in ("invalid JSON", json.dumps({"properties": {"direction": "Inbound", "access": "Allow"}}),
+                     json.dumps({}), json.dumps("unexpected")):
+            with self.subTest(body=body):
+                resource = {"address": "module.network.azapi_resource.rule", "type": "azapi_resource", "change": {"after": {
+                    "type": "microsoft.network/networksecuritygroups/securityrules@2024-01-01", "body": body}}}
+                try:
+                    findings = inspector.inspect_plan({"resource_changes": [resource]})
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                self.assertTrue(findings)
+
+    def test_non_fic_malformed_types_never_pass(self):
+        for kind in (None, True, 1, {}, []):
+            with self.subTest(kind=kind):
+                resource = {"address": "module.network.azapi_resource.rule", "type": "azapi_resource",
+                            "change": {"after": {"type": kind, "body": {}}}}
+                try:
+                    findings = inspector.inspect_plan({"resource_changes": [resource]})
+                except (ValueError, TypeError, AttributeError):
+                    continue
+                self.assertTrue(findings)
 
     def test_plane_boundary_survives_allowlist_edits(self):
         allow_path = BASE / "modules/trust/federation-allowlist.json"
@@ -435,18 +528,19 @@ class MintBoundaryTests(unittest.TestCase):
                     if grant == "backup_read":
                         # Resolve a definition with the built-in reader's documented
                         # permissions, so its name cannot hide an added permission.
-                        plan["resource_changes"].append({"type": "azurerm_role_definition", "change": {"after": {
+                        plan["resource_changes"].append({"address": 'module.trust.azurerm_role_definition.vault["vault_authorization_reader"]',
+                            "type": "azurerm_role_definition", "change": {"after": {
                             "name": "Storage Blob Data Reader", "role_definition_resource_id": "/mock/role/blob-reader",
                             "permissions": [{"actions": ["Microsoft.Storage/storageAccounts/blobServices/containers/read",
                                                          "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"],
                                              "data_actions": ["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"]}]}}})
-                        assignment = next(r for r in plan["resource_changes"] if r.get("address", "").endswith('["backup_read"]'))
+                        assignment = next(r for r in plan["resource_changes"] if r["type"] == "azurerm_role_assignment" and r.get("address", "").endswith('["backup_read"]'))
                         assignment["change"]["after"]["role_definition_id"] = "/mock/role/blob-reader"
                         self.assertEqual(inspector.inspect_plan(plan), [])
                     definition = next(r["change"]["after"] for r in plan["resource_changes"]
                                       if r["type"] == "azurerm_role_definition" and r["change"]["after"]["role_definition_resource_id"] == "/mock/role/" + role)
                     definition["permissions"].append({field: [action]})
-                    assignment = next(r for r in plan["resource_changes"] if r.get("address", "").endswith(f'["{grant}"]'))
+                    assignment = next(r for r in plan["resource_changes"] if r["type"] == "azurerm_role_assignment" and r.get("address", "").endswith(f'["{grant}"]'))
                     self.assertIn(f"mint grant {grant} has permissions outside its allowed action sets at " + assignment["address"],
                                   inspector.inspect_plan(plan))
 
@@ -503,7 +597,7 @@ class MintBoundaryTests(unittest.TestCase):
         for key in ("state_read", "authorization_read", "backup_read", "backup_write", "delegation"):
             with self.subTest(key=key):
                 plan = json.loads(json.dumps(fragments["allowed"]))
-                resource = next(r for r in plan["resource_changes"] if r.get("address", "").endswith('["backup_read"]'))
+                resource = next(r for r in plan["resource_changes"] if r["type"] == "azurerm_role_assignment" and r.get("address", "").endswith('["backup_read"]'))
                 resource["address"] = 'module.trust.module.identities["mint"].azurerm_role_assignment.this["' + key + '"]'
                 resource["change"]["after"]["scope"] = resource["change"]["after"]["scope"].replace("/containers/backups", "/containers/tfstate")
                 self.assertTrue(inspector.inspect_plan(plan))
@@ -520,7 +614,8 @@ class MintBoundaryTests(unittest.TestCase):
             for action in ("Microsoft.Compute/virtualMachines/read", "Microsoft.Compute/virtualMachines/runCommands/*", "*"):
                 with self.subTest(scope=scope, action=action):
                     plan = {"resource_changes": [
-                        {"type": "azurerm_role_definition", "change": {"after": {"name": "sffixture SF Delegation Key", "role_definition_resource_id": "/mock/role", "permissions": [{"actions": [action]}]}}},
+                        {"address": 'module.trust.azurerm_role_definition.vault["delegation"]',
+                         "type": "azurerm_role_definition", "change": {"after": {"name": "sffixture SF Delegation Key", "role_definition_resource_id": "/mock/role", "permissions": [{"actions": [action]}]}}},
                         {"address": 'module.trust.module.identities["mint"].azurerm_role_assignment.this["delegation"]', "type": "azurerm_role_assignment",
                          "change": {"after": {"role_definition_id": "/mock/role", "scope": scope}}}
                     ]}
@@ -545,7 +640,7 @@ class MintBoundaryTests(unittest.TestCase):
                     definition = plan["resource_changes"][0]["change"]["after"]
                     definition["name"] = "sffixture " + role
                     definition["permissions"] = [{"actions": ["Microsoft.Authorization/roleAssignments/write"]}]
-                    assignment = next(r for r in plan["resource_changes"] if r.get("address", "").endswith(f'["{grant}"]'))
+                    assignment = next(r for r in plan["resource_changes"] if r["type"] == "azurerm_role_assignment" and r.get("address", "").endswith(f'["{grant}"]'))
                     assignment["change"]["after"].pop("role_definition_name", None)
                     assignment["change"]["after"]["role_definition_id"] = definition["role_definition_resource_id"]
                     role_name = expected if grant == "backup_read" else "sffixture " + expected
@@ -559,7 +654,7 @@ class MintBoundaryTests(unittest.TestCase):
                              ("/subscriptions/", "/unexpected/subscriptions/")):
                 with self.subTest(grant=grant, replacement=new):
                     plan = json.loads(json.dumps(fragments["allowed"]))
-                    assignment = next(r for r in plan["resource_changes"] if r.get("address", "").endswith(f'["{grant}"]'))
+                    assignment = next(r for r in plan["resource_changes"] if r["type"] == "azurerm_role_assignment" and r.get("address", "").endswith(f'["{grant}"]'))
                     assignment["change"]["after"]["scope"] = assignment["change"]["after"]["scope"].replace(old, new)
                     self.assertIn("mint grant must use the backups container/account at " + assignment["address"],
                                   inspector.inspect_plan(plan))
@@ -580,7 +675,7 @@ class MintBoundaryTests(unittest.TestCase):
         for grant in ("backup_write", "backup_read", "delegation"):
             with self.subTest(grant=grant):
                 bad = json.loads(json.dumps(plan))
-                assignment = next(r for r in bad["resource_changes"] if r.get("address", "").endswith(f'["{grant}"]'))
+                assignment = next(r for r in bad["resource_changes"] if r["type"] == "azurerm_role_assignment" and r.get("address", "").endswith(f'["{grant}"]'))
                 assignment["change"]["after"]["scope"] = assignment["change"]["after"]["scope"].replace("sfsecondbackups", "otherbackups")
                 self.assertIn("mint grant must use the backups container/account at " + assignment["address"],
                               inspector.inspect_plan(bad))
@@ -592,6 +687,90 @@ class MintBoundaryTests(unittest.TestCase):
                             "type": "azurerm_role_assignment", "change": {"after": {"role_definition_name": role, "scope": "/mock/rg"}}}
                 self.assertIn("mint grant delegation must use sffixture SF Delegation Key at " + resource["address"],
                               inspector.inspect_plan({"resource_changes": [resource]}))
+
+class TrustInventoryTests(unittest.TestCase):
+    def test_all_23_real_trust_plans_have_allowlisted_resources(self):
+        self.assertTrue(getattr(inspector, "TRUST_RESOURCES", []), "Trust resource allowlist must be explicit and nonempty")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = trust_renderer.render(BASE, Path(temporary) / "rendered", trust_targets())
+            init = subprocess.run(["terraform", f"-chdir={root}", "init", "-backend=false", "-input=false", "-lockfile=readonly"],
+                                  text=True, capture_output=True, check=False)
+            self.assertEqual(init.returncode, 0, init.stdout + init.stderr)
+            result = subprocess.run(["terraform", f"-chdir={root}", "test", "-json", "-verbose"],
+                                    text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            events = [json.loads(line) for line in result.stdout.splitlines()]
+            plans = [event for event in events if event.get("type") == "test_plan"]
+            self.assertEqual(len(plans), 23, "Must audit every real rendered trust plan")
+            # Expected-failure testruns can emit partial plans without identities.
+            self.assertTrue(any(r["type"] == "azurerm_user_assigned_identity"
+                                for event in plans for r in event["test_plan"]["resource_changes"]))
+            for event in plans:
+                with self.subTest(run=event["@testrun"]):
+                    resources = event["test_plan"]["resource_changes"]
+                    self.assertGreater(len(resources), 0)
+                    self.assertEqual(inspector.trust_resource_findings(event["test_plan"]), [])
+                    for resource in resources:
+                        with self.subTest(address=resource["address"]):
+                            values = resource["change"].get("after") or resource["change"].get("before") or {}
+                            kind = str(values.get("type", "")).split("@", 1)[0].lower() if resource["type"].startswith("azapi_") else ""
+                            self.assertEqual(sum(resource["type"] == typ and kind == arm_kind and resource["mode"] == mode and
+                                                 bool(pattern.fullmatch(resource["address"]))
+                                                 for typ, arm_kind, mode, pattern in inspector.TRUST_RESOURCES), 1, resource["address"])
+            log = Path(temporary) / "plans.jsonl"
+            log.write_text(result.stdout)
+            audit = subprocess.run(["python3", str(BASE.parent / "tools/check-mock-plans.py"), str(log)],
+                                   text=True, capture_output=True, check=False)
+            self.assertEqual(audit.returncode, 0, audit.stdout + audit.stderr)
+            self.assertIn("23 plan(s), 0 finding(s)", audit.stdout)
+
+    def lock_action(self):
+        return {"address": "module.trust.azapi_resource_action.lock_container_retention[0]", "type": "azapi_resource_action",
+                "change": {"after": {"type": "Microsoft.Storage/storageAccounts/blobServices/containers/immutabilityPolicies@2023-05-01",
+                                     "method": "POST", "action": "lock", "when": "apply"}}}
+
+    def test_only_exact_existing_retention_action_is_allowlisted(self):
+        resource = self.lock_action()
+        self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}), [])
+        for field, value in (("method", "PUT"), ("method", "PATCH"), ("method", "DELETE"), ("method", "post"),
+                             ("action", "/lock"), ("action", "./lock"), ("action", "a/b"), ("action", "a.b"),
+                             ("action", "Lock"), ("when", "destroy"), ("method", None), ("action", None)):
+            with self.subTest(field=field, value=value):
+                resource = self.lock_action()
+                resource["change"]["after"][field] = value
+                self.assertTrue(inspector.inspect_plan({"resource_changes": [resource]}))
+        for field in ("type", "method", "action", "when"):
+            with self.subTest(unknown=field):
+                resource = self.lock_action()
+                resource["change"]["after_unknown"] = {field: True}
+                self.assertTrue(inspector.inspect_plan({"resource_changes": [resource]}))
+        resource = self.lock_action()
+        resource["address"] = "module.trust.azapi_resource_action.extra[0]"
+        self.assertTrue(inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_azapi_kind_is_bound_to_address_and_deployments_are_forbidden(self):
+        for kind in ("Microsoft.Resources/deployments", "Microsoft.Resources/deploymentStacks", "Microsoft.ManagedIdentity/userAssignedIdentities"):
+            for typ in ("azapi_resource", "azapi_update_resource"):
+                with self.subTest(kind=kind, type=typ):
+                    resource = {"address": "module.trust.module.backups.azapi_resource.this", "type": typ,
+                                "change": {"after": {"type": kind + "@2024-01-01"}}}
+                    self.assertTrue(inspector.inspect_plan({"resource_changes": [resource]}))
+        resource["type"] = "azapi_resource"
+        resource["change"]["after"]["type"] = "MICROSOFT.STORAGE/storageAccounts@2024-01-01"
+        self.assertEqual(inspector.inspect_plan({"resource_changes": [resource]}), [])
+        resource["mode"] = "data"
+        self.assertTrue(inspector.inspect_plan({"resource_changes": [resource]}))
+
+    def test_trust_file_metadata_enforces_inventory_even_without_trust_addresses(self):
+        resource = {"address": "unrecognized_resource.evil", "type": "unrecognized_resource", "change": {"after": {}}}
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "plan.jsonl"
+            log.write_text(json.dumps({"type": "test_plan", "@testfile": "tests/trust.tftest.hcl",
+                                       "test_plan": {"resource_changes": [resource]}}) + "\n")
+            result = subprocess.run(["python3", str(BASE.parent / "tools/check-mock-plans.py"), str(log)],
+                                    text=True, capture_output=True, check=False)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn("unrecognized_resource.evil: trust resource outside allowlist", result.stdout)
 
 
 if __name__ == "__main__":
