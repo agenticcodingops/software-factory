@@ -131,9 +131,13 @@ The safety review found nothing to flag: no token is broadened, no stored secret
   1. Use GitHub's native [artifact attestation action](https://github.com/actions/attest-build-provenance), pinned by
      SHA. It produces signed in-toto SLSA provenance for the archive's digest. Drop the bespoke
      `release-evidence.v1.json` schema and the custom consumer: consumers run `gh attestation verify <file> --repo
-     <owner>/<repo> --signer-workflow <owner>/<repo>/.github/workflows/release.yml --source-ref refs/tags/<tag>`.
-     `--repo` alone does not pin the builder or the revision, so the signer workflow and source ref are part of the
-     check, and that is the testable acceptance.
+     <owner>/<repo> --signer-workflow <owner>/<repo>/.github/workflows/release.yml --source-ref refs/heads/main
+     --source-digest <commit the tag points to>`. `--repo` alone does not pin the builder or the revision.
+     `release.yml` runs on pushes to `main`, and the OIDC `ref` claim is the triggering ref, not the tag a later step
+     checks out, so the source ref is `refs/heads/main`. The commit binding comes from `--source-digest`, which
+     checks the run's commit; the attestation job therefore runs only in the release-created run (not in a dispatch
+     repair), whose commit is the one release-please tags. That command, with its negative cases, is the testable
+     acceptance.
   2. **Control:** this needs `id-token: write` and `attestations: write`. Today the `release` job holds
      `contents: write` and the release-please machine-user token in one job. Put the attestation step in a separate
      job that `needs:` the asset job, with only those two permissions and `contents: read`, so the release token
@@ -180,10 +184,12 @@ The safety review found nothing to flag: no token is broadened, no stored secret
   - The trade-off: `gh release upload --clobber` after publication stops working, and so does today's dispatch
     repair of an existing release.
   - So release-please must create the release as a draft (`"draft": true` in `release-please-config.json`). GitHub
-    does not create a draft release's tag until publication, and the asset job builds from the tag, so the config
-    also sets `"force-tag-creation": true` (release-please creates the tag at once, at the release commit). The
-    workflow then builds from that tag, attaches the archive and checksum, and publishes. Repair is allowed only
-    while the release is a draft.
+    does not create a draft release's tag until publication, and the asset job builds from the tag, so the tag must
+    exist first. release-please's `"force-tag-creation": true` does this, but the pinned action (v4.4.0) bundles a
+    release-please that the PR review reports does not read that setting. So either bump the action to a version
+    whose bundled release-please supports it (and test that the tag exists after the run), or add an explicit step
+    that creates the tag at the release commit before the asset job. The workflow then builds from that tag,
+    attaches the archive and checksum, and publishes. Repair is allowed only while the release is a draft.
   - `test_release_workflow.py` changes to match. This changes reviewed release behaviour, so it is the operator's
     call.
 
@@ -267,7 +273,7 @@ Warp, Render, Scorecard, SLSA and swe-factory, matched.
 | 1 | A02 handoff boundary fixtures | P0 | Issue 7 (WP6), as added acceptance | (1) Each of these fixtures makes `sf-handoff.py` exit nonzero with a named reason, in `tools/tests`: wrong target, tag/SHA mismatch, an extra, missing or duplicate caller, a caller path outside the four allow-listed files, a `..` or absolute path, an unknown key, and a manifest produced for a different head. (2) A table of injection strings (shell metacharacters, newlines, a `uses:` line, a ruleset name, "clear the latch") placed in each free-text field never appears in any generated command, path or diff: a test asserts the generated diff touches only the four `uses:` lines. (3) The same inputs, serialized twice, give byte-identical manifests. (4) A rerun after a successful PR open is a no-op that reports the existing PR. (5) `actionlint` and `check-workflows.py` pass on the WP6 workflows |
 | 2 | M1 zero-test guard | P1 | New issue under issue 23 | (1) `ci/check.sh` and `npm run test:renovate` fail when a discovery finds zero tests. (2) A bats test in `ci/tests/` runs the guard against an empty fixture directory and expects a nonzero exit and the message `no tests ran`. (3) The CI log on Python 3.11 shows the guard firing in that test |
 | 3 | A04 instance AGENTS.md | P1 | Issue 9 (WP8) | (1) `templates/instance/AGENTS.md` exists and links only to files that exist in the template or to public product paths (checked by the link check WP9 adds). (2) It contains the sentence that it is guidance and that enforcement lives in CODEOWNERS, rulesets and environments. (3) The deny-list and markdownlint pass on it. (4) The template contains no repository-contract JSON |
-| 4 | A05 release attestation | P2 | Issue 11 (WP11) | (1) `release.yml` has an attestation job pinned by SHA, with only `contents: read`, `id-token: write` and `attestations: write`; `test_release_workflow.py` asserts those permissions and that no other job gains `id-token`. (2) After the release, `gh attestation verify paperclip-hermes-kit-<tag>.tar.gz --repo <owner>/<repo> --signer-workflow <owner>/<repo>/.github/workflows/release.yml --source-ref refs/tags/<tag>` succeeds, and it fails on a byte-modified copy, with another `--signer-workflow` and with another `--source-ref`. (3) The archive step uses a fixed entry time, and rebuilding the archive from the tag with the documented command reproduces the attached SHA-256 |
+| 4 | A05 release attestation | P2 | Issue 11 (WP11) | (1) `release.yml` has an attestation job pinned by SHA, with only `contents: read`, `id-token: write` and `attestations: write`; `test_release_workflow.py` asserts those permissions and that no other job gains `id-token`. (2) After the release, `gh attestation verify paperclip-hermes-kit-<tag>.tar.gz --repo <owner>/<repo> --signer-workflow <owner>/<repo>/.github/workflows/release.yml --source-ref refs/heads/main --source-digest <tag commit>` succeeds, and it fails on a byte-modified copy, with another `--signer-workflow`, with another `--source-ref` and with another `--source-digest`. The attestation job runs only in the release-created run. (3) The archive step uses a fixed entry time, and rebuilding the archive from the tag with the documented command reproduces the attached SHA-256 |
 | 5 | A08 read-only ruleset check | P2 | Issue 21 | (1) `sf-bootstrap.sh rulesets --check` prints `match`, `drift`, `disabled` or `unreadable` per payload. (2) A bats test with a stub `gh` asserts that only GET requests are made. (3) Fixtures cover a disabled template, a 403 response and a changed required-workflow SHA |
 
 ## e) Corrected issue drafts (do not create)
