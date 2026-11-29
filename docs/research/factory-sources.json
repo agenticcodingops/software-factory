@@ -1,0 +1,884 @@
+[
+  {
+    "repo": "warpdotdev/warp-factory-examples",
+    "url": "https://github.com/warpdotdev/warp-factory-examples",
+    "inspected_sha": "76f0f06f59a3c3d5fc29eb7699fe281073fa58c1",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/LICENSE#L1-L10",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/LICENSE#L1-L10",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/README.md#L1-L124",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/02-sdlc-issue-to-pr/factory.yaml#L1-L23",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/02-sdlc-issue-to-pr/agents/reviewer/agent.md#L1-L32",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/02-sdlc-issue-to-pr/scorers/task-compliance/scorer.md#L1-L25",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/03-multi-harness/factory.yaml#L1-L14",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/validate_factory_files.py#L1-L377",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/check_conventions.py#L1-L261",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/test_check_conventions.py#L1-L222",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/.github/workflows/validate.yml#L1-L60",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/03-multi-harness/agents/implementer/agent.md#L1-L25",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/03-multi-harness/agents/reviewer/agent.md#L1-L21",
+      "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/02-sdlc-issue-to-pr/runners/linux-build.yaml#L1-L16"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: a versioned factory.yaml names repositories and agent defaults; inspected example uses schemaVersion v1alpha1.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/02-sdlc-issue-to-pr/factory.yaml#L1-L22"
+      },
+      {
+        "claim": "Investigated assumption, not a dossier claim (the dossier only says to run the validator in CI): the validator works offline. Refuted: it sends resource bytes to a remote server, with no local fallback.",
+        "status": "refuted",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/validate_factory_files.py#L9-L32"
+      },
+      {
+        "claim": "The inspected helper selects factory, agent, automation, runner and scorer files; this selection is not complete validation of all resource types described by current mutable docs.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/validate_factory_files.py#L106-L162"
+      },
+      {
+        "claim": "CI treats validation-unavailable exit 2 as failure after one retry and runs helper unit tests; the checkout action in this reference uses a mutable version tag.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/.github/workflows/validate.yml#L18-L59"
+      },
+      {
+        "claim": "The convention-checker tests include a clean fixture and an unresolved runner reference. Tests were read, not executed.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/test_check_conventions.py#L70-L85"
+      },
+      {
+        "claim": "Dossier: roles can select different harnesses; the inspected reviewer definition selects a Codex harness.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/03-multi-harness/agents/reviewer/agent.md#L1-L20"
+      },
+      {
+        "claim": "Dossier: scorer configuration includes labels with numeric scores, passingScore, samplingRate, model and selfImprovement. This is model judgment, not proof that CI passed.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/examples/02-sdlc-issue-to-pr/scorers/task-compliance/scorer.md#L1-L25"
+      },
+      {
+        "claim": "Dossier: the hosted parser enforces exactly one foreman and all Blueprint stage references. Server implementation was not available in this repository audit.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/warpdotdev/warp-factory-examples/blob/76f0f06f59a3c3d5fc29eb7699fe281073fa58c1/scripts/validate_factory_files.py#L9-L32"
+      }
+    ]
+  },
+  {
+    "repo": "warpdotdev/oz-agent-worker",
+    "url": "https://github.com/warpdotdev/oz-agent-worker",
+    "inspected_sha": "3ec3cf54a2ce3f41278d464d3509911b9dfbfd86",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/warpdotdev/oz-agent-worker/blob/3ec3cf54a2ce3f41278d464d3509911b9dfbfd86/LICENSE#L1-L22",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/warpdotdev/oz-agent-worker/blob/3ec3cf54a2ce3f41278d464d3509911b9dfbfd86/LICENSE#L1-L22",
+      "https://github.com/warpdotdev/oz-agent-worker/blob/3ec3cf54a2ce3f41278d464d3509911b9dfbfd86/README.md#L1-L687"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: README describes a WebSocket daemon and Docker, Direct, Kubernetes and Command backends. Implementation and isolation were not deep-read.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/warpdotdev/oz-agent-worker/blob/3ec3cf54a2ce3f41278d464d3509911b9dfbfd86/README.md#L9-L19"
+      },
+      {
+        "claim": "Dossier: self-hosting by itself keeps secrets safe. Not established; README requires Docker daemon access for the Docker backend.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/warpdotdev/oz-agent-worker/blob/3ec3cf54a2ce3f41278d464d3509911b9dfbfd86/README.md#L23-L33"
+      }
+    ]
+  },
+  {
+    "repo": "addyosmani/factory",
+    "url": "https://github.com/addyosmani/factory",
+    "inspected_sha": "8af116567166a0a16588b7ab1b9934ece0b775bc",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/LICENSE#L1-L22",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/LICENSE#L1-L22",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/README.md#L1-L317",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.claude/scripts/gates.sh#L1-L243",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.factory/gates.conf#L1-L11",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.factory/scripts/prove-test.sh#L1-L108",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.github/workflows/factory-fire.yml#L1-L74",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/docs/factory/CHARTER.md#L1-L173",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/docs/factory/CONTRACT.md#L1-L102",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.agents/skills/factory-implement/SKILL.md#L1-L13",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.agents/skills/factory-verify/SKILL.md#L1-L12",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.claude/agents/factory-verifier.md#L1-L116",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/tests/test-proof.sh#L1-L38",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/tests/test-gates.sh#L1-L56",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/.github/workflows/ci.yml#L1-L34",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/ROUTINES.md#L1-L284",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.claude/skills/factory-implement/SKILL.md#L1-L171",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.claude/settings.json#L1-L39",
+      "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.codex/hooks.json#L1-L19"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: human charter defines consequence-based tiers and protected paths.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/docs/factory/CHARTER.md#L18-L59"
+      },
+      {
+        "claim": "Dossier: charter stops production when the review queue exceeds its threshold. This is a prompt rule, not an atomic admission controller.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/docs/factory/CHARTER.md#L141-L156"
+      },
+      {
+        "claim": "Dossier defect: prove-test.sh marks every captured nonzero test exit PROVEN, without classifying assertion versus infrastructure/import failure. Static control-flow finding; no external script was executed.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.factory/scripts/prove-test.sh#L91-L107"
+      },
+      {
+        "claim": "The proof tests cover a failing grep and an always-successful command, but not command-not-found, collection failure or timeout classification.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/tests/test-proof.sh#L23-L35"
+      },
+      {
+        "claim": "Dossier defect: the routine unconditionally opens a draft PR while the suggested opened-event filter excludes drafts. Its documented alternate unfiltered setting avoids that particular mismatch.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/ROUTINES.md#L126-L150"
+      },
+      {
+        "claim": "Dossier wording that the verify routine never fires in every configuration is too broad: the documentation explicitly permits leaving the draft filter unset.",
+        "status": "refuted",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/ROUTINES.md#L126-L150"
+      },
+      {
+        "claim": "Dossier: missing required gates always produce MISCONFIGURED. Refuted as a universal claim: the Python full branch emits neither build nor skip(build); required names not encountered are not included in the final failure accounting.",
+        "status": "refuted",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.claude/scripts/gates.sh#L35-L242"
+      },
+      {
+        "claim": "The gate helper sources gates.conf as shell code; its machine-readable verdict is text whose independent consumption must be enforced elsewhere.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/template/.claude/scripts/gates.sh#L35-L90"
+      },
+      {
+        "claim": "The gate test covers green, invalid level, missing test command and failed test command; it does not cover every required gate against every stack/level.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/addyosmani/factory/blob/8af116567166a0a16588b7ab1b9934ece0b775bc/tests/test-gates.sh#L26-L52"
+      }
+    ]
+  },
+  {
+    "repo": "vercel-labs/eve-software-factory-template",
+    "url": "https://github.com/vercel-labs/eve-software-factory-template",
+    "inspected_sha": "2e26691237c1e14fcb714fa34ab1dcc0b8de88f6",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/LICENSE#L1-L9",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/LICENSE#L1-L9",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/README.md#L1-L133",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/models.ts#L1-L17",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/tools/run_reviewer.ts#L1-L43",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/subagents/reviewer/agent.ts#L1-L31",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/subagents/reviewer/instructions.md#L1-L31",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/subagents/reviewer/sandbox.ts#L1-L26",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/github/credentials.ts#L1-L27",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/github/egress.ts#L1-L200",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/stations/schemas.ts#L1-L343",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/tests/github/egress.test.ts#L1-L721",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/tests/stations/schemas.test.ts#L1-L522",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/evals/safety/prompt-injection.eval.ts#L1-L26",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/trust.ts#L1-L281",
+      "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/.github/workflows/ci.yml#L1-L114"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: implementer and reviewer use different model vendors in the inspected defaults.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/models.ts#L5-L13"
+      },
+      {
+        "claim": "Dossier: reviewer sees only branch/diff and specification, never the implementer report. Refuted: the wrapper explicitly requests the implementer report; no shared conversation history is a narrower guarantee.",
+        "status": "refuted",
+        "evidence_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/tools/run_reviewer.ts#L18-L40"
+      },
+      {
+        "claim": "The reviewer definition describes its own checkout, a bounded repair loop and draft-PR handoff; this source audit does not establish live isolation.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/subagents/reviewer/agent.ts#L5-L29"
+      },
+      {
+        "claim": "The egress implementation defaults to an exact-host allowlist, validates extra hosts and permits an explicit open override.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/github/egress.ts#L131-L165"
+      },
+      {
+        "claim": "The repository has mock-based egress-policy tests; these do not prove the hosted firewall works.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/tests/github/egress.test.ts#L33-L65"
+      },
+      {
+        "claim": "Credentials are Connect-managed and the module documents narrower command leases; exact deployed token scope was not measured.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/agent/lib/github/credentials.ts#L15-L26"
+      },
+      {
+        "claim": "An injection eval asserts no GitHub writes and also uses a model judge. Its threshold is not a deterministic authorization boundary.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/vercel-labs/eve-software-factory-template/blob/2e26691237c1e14fcb714fa34ab1dcc0b8de88f6/evals/safety/prompt-injection.eval.ts#L10-L23"
+      }
+    ]
+  },
+  {
+    "repo": "render-examples/software-factory",
+    "url": "https://github.com/render-examples/software-factory",
+    "inspected_sha": "21ce19613d86cb82ebf53a6e2b43ca6f39a25275",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/LICENSE#L1-L22",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/LICENSE#L1-L22",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/README.md#L1-L246",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/sandbox/egress.ts#L1-L33",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/sandbox/sandbox.ts#L1-L180",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/github/auth.ts#L1-L92",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/workflows/spec-to-pr/index.ts#L1-L121",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/workflows/spec-to-pr/verify.ts#L1-L37",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/workflows/run-verify.ts#L1-L30",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/runner/core/keys.ts#L1-L18",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/runner/pi/tools.ts#L1-L43",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/schemas/implementation.ts#L1-L18",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/tests/publish.test.ts#L1-L582",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/tests/runner.test.ts#L1-L253",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/tests/kernel.test.ts#L1-L158",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/factory.config.ts#L1-L53",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/.github/workflows/ci.yml#L1-L62",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/sandbox/build/scrub-credentials.sh#L1-L44",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/sandbox/snapshot.ts#L1-L391",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/changeset/changes.ts#L1-L208",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/config/index.ts#L1-L60",
+      "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/changeset/index.ts#L1-L183"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: sandbox egress is allow-all by default. Refuted at inspected SHA: omitted egress becomes an allow-list and allow-all requires an explicit setting.",
+        "status": "refuted",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/sandbox/egress.ts#L10-L31"
+      },
+      {
+        "claim": "The trusted workflow reruns configured verification before publishing rather than accepting the implementation report as its verdict.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/workflows/spec-to-pr/index.ts#L67-L100"
+      },
+      {
+        "claim": "The verification helper records zero exits as pass and exceptions/timeouts as failed runs.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/workflows/run-verify.ts#L13-L25"
+      },
+      {
+        "claim": "Publisher checks branch ownership and reads back the resulting ref.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/changeset/index.ts#L140-L168"
+      },
+      {
+        "claim": "Dossier: no GitHub write credential enters the agent sandbox. Narrowly supported by workflow publication and a contents-read token for sandbox checkout; live provider behavior remains unmeasured.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/sandbox/snapshot.ts#L55-L58"
+      },
+      {
+        "claim": "Dossier: provider credentials are stripped from tool environments. A source test asserts environment and stdout scrubbing; credentials still exist in the trusted agent runner, so this is not absence of secrets from the whole sandbox VM.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/tests/runner.test.ts#L136-L155"
+      },
+      {
+        "claim": "The GitHub App token exchange narrows repository and optional permissions and checks expiry; it requires a stored App private key in the service environment. Do not transplant that credential model into Azure workflows.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/app/github/auth.ts#L56-L85"
+      },
+      {
+        "claim": "Publication tests reject symlinks and changes to workflow files; tests were read, not executed.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/software-factory/blob/21ce19613d86cb82ebf53a6e2b43ca6f39a25275/tests/publish.test.ts#L393-L425"
+      }
+    ]
+  },
+  {
+    "repo": "render-examples/pydantic-software-factory",
+    "url": "https://github.com/render-examples/pydantic-software-factory",
+    "inspected_sha": "813d63b490b97aedd4ce9215c933c5cf70e878c6",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/render-examples/pydantic-software-factory/blob/813d63b490b97aedd4ce9215c933c5cf70e878c6/LICENSE#L1-L22",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/render-examples/pydantic-software-factory/blob/813d63b490b97aedd4ce9215c933c5cf70e878c6/LICENSE#L1-L22",
+      "https://github.com/render-examples/pydantic-software-factory/blob/813d63b490b97aedd4ce9215c933c5cf70e878c6/README.md#L1-L120"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: README identifies a Pydantic AI and Render Workflows/Sandboxes template. Runtime guarantees were not inspected.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/render-examples/pydantic-software-factory/blob/813d63b490b97aedd4ce9215c933c5cf70e878c6/README.md#L1-L24"
+      }
+    ]
+  },
+  {
+    "repo": "mattpocock/sandcastle",
+    "url": "https://github.com/mattpocock/sandcastle",
+    "inspected_sha": "9ba134ec1218c5dbeb8afd751bbeba5bee9e989d",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/mattpocock/sandcastle/blob/9ba134ec1218c5dbeb8afd751bbeba5bee9e989d/LICENSE#L1-L22",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/mattpocock/sandcastle/blob/9ba134ec1218c5dbeb8afd751bbeba5bee9e989d/LICENSE#L1-L22",
+      "https://github.com/mattpocock/sandcastle/blob/9ba134ec1218c5dbeb8afd751bbeba5bee9e989d/README.md#L1-L47"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: repository is an agent sandbox/execution integration lead. Only README and licence were skimmed; provider-contract isolation and enforcement are UNVERIFIED.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/mattpocock/sandcastle/blob/9ba134ec1218c5dbeb8afd751bbeba5bee9e989d/README.md#L1-L47"
+      }
+    ]
+  },
+  {
+    "repo": "mitkox/esf",
+    "url": "https://github.com/mitkox/esf",
+    "inspected_sha": "7d27f841c26f3910dbe91ee07ca073e814f5f561",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/LICENSE#L1-L23",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/LICENSE#L1-L23",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/README.md#L1-L183",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/factory.example.toml#L1-L1",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/verification/profile.go#L1-L150",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/verification/run.go#L1-L191",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/verification/run_test.go#L1-L266",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/sandbox/lifecycle.go#L1-L52",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/sandbox/lifecycle_test.go#L1-L126",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/sandbox/cube/provider.go#L1-L533",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/sandbox/cube/provider_test.go#L1-L32",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/agentharness/harness.go#L1-L241",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/agentharness/harness_test.go#L1-L538",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/docs/adr/0006-control-plane-security-boundary.md#L1-L144",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/deployments/dev/temporal/docker-compose.yaml#L1-L135",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/.github/workflows/ci.yml#L1-L203",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/example.toml#L1-L323",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/activities_lifecycle.go#L1-L324",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/workflow.go#L1-L1334",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/hardening_workflow_test.go#L1-L405",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/sandbox/types.go#L1-L258",
+      "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/activities.go#L1-L1523"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: Temporal orchestration and sandbox execution are present; factory-owned verification follows agent execution.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/workflow.go#L216-L230"
+      },
+      {
+        "claim": "Verification profiles have id, argv, relative dir, timeout, mandatory, env and description; mandatory defaults true and empty profiles are rejected.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/verification/profile.go#L25-L110"
+      },
+      {
+        "claim": "Gate execution errors fail; separate stdout/stderr artifacts are attempted, but the low-level runner alone ignores artifact sink-write failure.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/verification/run.go#L125-L170"
+      },
+      {
+        "claim": "Whole-workflow success also requires evidence collection and verified cleanup; low-level helper behavior is not the complete enforcement boundary.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/workflow.go#L216-L230"
+      },
+      {
+        "claim": "Dossier: sandbox cleanup uses up to eight activity attempts in a disconnected cancellation context.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/workflow.go#L1112-L1165"
+      },
+      {
+        "claim": "Dossier: cleanup verifies absence through a provider listing rather than trusting destruction alone.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/activities.go#L1179-L1247"
+      },
+      {
+        "claim": "Dossier: managed runtime network credentials stay on the activity worker and are injected via network policy; this guarantee is conditional on credential mode.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/activities.go#L800-L837"
+      },
+      {
+        "claim": "Security tests cover gate tampering and a claimed deny policy that still permits egress. These were not executed.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/hardening_workflow_test.go#L185-L230"
+      },
+      {
+        "claim": "Dossier: Temporal is always loopback-only. Refuted as a general deployment claim: the example configuration also supports a remote TLS Temporal endpoint.",
+        "status": "refuted",
+        "evidence_permalink": "https://github.com/mitkox/esf/blob/7d27f841c26f3910dbe91ee07ca073e814f5f561/internal/factory/example.toml#L21-L46"
+      }
+    ]
+  },
+  {
+    "repo": "mastra-ai/softwarefactory-template",
+    "url": "https://github.com/mastra-ai/softwarefactory-template",
+    "inspected_sha": "71e78b38d51624160c66377e3c7e1bcf52c8ceca",
+    "inspected_date": "2026-11-28",
+    "licence": "UNKNOWN; pattern-only, do not copy",
+    "licence_file_permalink": null,
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/mastra-ai/softwarefactory-template/blob/71e78b38d51624160c66377e3c7e1bcf52c8ceca/README.md#L1-L109"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: a separate Factory Server can replace auth, storage and sandboxes independently, including an optional no-platform scaffold; README documents PostgreSQL and warns local commands are unisolated.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mastra-ai/softwarefactory-template/blob/71e78b38d51624160c66377e3c7e1bcf52c8ceca/README.md#L3-L62"
+      },
+      {
+        "claim": "Dossier: both skill trees, typed router, cron monitor and plan/review internals are implemented in this template. Not established from the small current template and README skim.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/mastra-ai/softwarefactory-template/blob/71e78b38d51624160c66377e3c7e1bcf52c8ceca/README.md#L3-L11"
+      },
+      {
+        "claim": "Root licence file was not found in the inspected tree; licence remains UNVERIFIED. Pattern-only, do not copy.",
+        "status": "unverified",
+        "evidence_permalink": null
+      }
+    ]
+  },
+  {
+    "repo": "mastra-ai/template-factory",
+    "url": "https://github.com/mastra-ai/template-factory",
+    "inspected_sha": "82499d26dedc5da5ba32b8ee6ee0b1d340212cb0",
+    "inspected_date": "2026-11-28",
+    "licence": "UNKNOWN; pattern-only, do not copy",
+    "licence_file_permalink": null,
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/mastra-ai/template-factory/blob/82499d26dedc5da5ba32b8ee6ee0b1d340212cb0/README.md#L1-L102"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: default platform authentication/sandboxes, PostgreSQL storage and no-platform scaffolding are described by README. This is not a source audit of the platform package.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/mastra-ai/template-factory/blob/82499d26dedc5da5ba32b8ee6ee0b1d340212cb0/README.md#L3-L13"
+      },
+      {
+        "claim": "Dossier: Temporal powers this template. No evidence was established; do not treat that as a dependency.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/mastra-ai/template-factory/blob/82499d26dedc5da5ba32b8ee6ee0b1d340212cb0/README.md#L9-L11"
+      },
+      {
+        "claim": "Root licence file was not found in the inspected tree; licence remains UNVERIFIED. Pattern-only, do not copy.",
+        "status": "unverified",
+        "evidence_permalink": null
+      }
+    ]
+  },
+  {
+    "repo": "Agent-Field/codeaf",
+    "url": "https://github.com/Agent-Field/codeaf",
+    "inspected_sha": "e1b0c7ca941c02a275d7ac59ca5f1a128eb14545",
+    "inspected_date": "2026-11-28",
+    "licence": "Apache-2.0",
+    "licence_file_permalink": "https://github.com/Agent-Field/codeaf/blob/e1b0c7ca941c02a275d7ac59ca5f1a128eb14545/LICENSE#L1-L202",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/Agent-Field/codeaf/blob/e1b0c7ca941c02a275d7ac59ca5f1a128eb14545/LICENSE#L1-L202",
+      "https://github.com/Agent-Field/codeaf/blob/e1b0c7ca941c02a275d7ac59ca5f1a128eb14545/README.md#L1-L342"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: README presents an open-model coding harness and specialist subharnesses. Claims of benchmark quality or automatic merge safety were not independently checked.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/Agent-Field/codeaf/blob/e1b0c7ca941c02a275d7ac59ca5f1a128eb14545/README.md#L26-L40"
+      },
+      {
+        "claim": "Dossier: exact version v0.4.2 and count of 25 indexed skills are current. Neither was established by the source skim.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/Agent-Field/codeaf/blob/e1b0c7ca941c02a275d7ac59ca5f1a128eb14545/README.md#L132-L144"
+      }
+    ]
+  },
+  {
+    "repo": "github/spec-kit",
+    "url": "https://github.com/github/spec-kit",
+    "inspected_sha": "f2010547121b3351e4923fe467205079e4593a32",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/LICENSE#L1-L22",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/LICENSE#L1-L22",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/README.md#L1-L269",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/templates/spec-template.md#L1-L132",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/templates/plan-template.md#L1-L114",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/templates/tasks-template.md#L1-L253",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/src/specify_cli/workflows/base.py#L1-L156",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/src/specify_cli/workflows/engine.py#L1-L1600",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/src/specify_cli/workflows/overlay/schema.py#L1-L188",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/docs/how-to/contract-driven-development.md#L1-L265",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/.github/workflows/test.yml#L1-L43",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/tests/workflows/test_overlay_schema.py#L1-L367",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/tests/workflows/test_bundled_speckit_workflow.py#L1-L184",
+      "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/workflows/speckit/workflow.yml#L1-L81"
+    ],
+    "claims": [
+      {
+        "claim": "Additional candidate exists; its checked-in workflow expresses specify, plan, tasks and implement with review gates.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/workflows/speckit/workflow.yml#L43-L80"
+      },
+      {
+        "claim": "The specification template describes independently testable stories and Given/When/Then acceptance.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/templates/spec-template.md#L11-L37"
+      },
+      {
+        "claim": "Task templates use IDs, story membership, dependency/parallel annotations and concrete file paths, but explicitly describe tests as optional. Do not import that testing policy.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/templates/tasks-template.md#L12-L20"
+      },
+      {
+        "claim": "Overlay tests reject traversal and reserved identifiers.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/tests/workflows/test_overlay_schema.py#L271-L326"
+      },
+      {
+        "claim": "The implementation-plan template includes a constitution check and named planning artifacts.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/templates/plan-template.md#L39-L56"
+      },
+      {
+        "claim": "Overlay manifests contain id, extends, edits, priority and enabled fields; edits include removal.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/spec-kit/blob/f2010547121b3351e4923fe467205079e4593a32/src/specify_cli/workflows/overlay/schema.py#L22-L39"
+      }
+    ]
+  },
+  {
+    "repo": "anthropics/claude-code-action",
+    "url": "https://github.com/anthropics/claude-code-action",
+    "inspected_sha": "4411a9e9b0283becf4b924f7bce360fd7756c78c",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/anthropics/claude-code-action/blob/4411a9e9b0283becf4b924f7bce360fd7756c78c/LICENSE#L1-L21",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/anthropics/claude-code-action/blob/4411a9e9b0283becf4b924f7bce360fd7756c78c/LICENSE#L1-L21",
+      "https://github.com/anthropics/claude-code-action/blob/4411a9e9b0283becf4b924f7bce360fd7756c78c/README.md#L1-L72"
+    ],
+    "claims": [
+      {
+        "claim": "Additional candidate exists and documents code review, implementation and PR/issue integration; installed local workflows already use it. Upstream runtime internals were not deep-read.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/anthropics/claude-code-action/blob/4411a9e9b0283becf4b924f7bce360fd7756c78c/README.md#L8-L14"
+      }
+    ]
+  },
+  {
+    "repo": "openai/codex-action",
+    "url": "https://github.com/openai/codex-action",
+    "inspected_sha": "4aac6da4b686168e147798ca841cf64ff0f027b8",
+    "inspected_date": "2026-11-28",
+    "licence": "Apache-2.0",
+    "licence_file_permalink": "https://github.com/openai/codex-action/blob/4aac6da4b686168e147798ca841cf64ff0f027b8/LICENSE#L1-L202",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/openai/codex-action/blob/4aac6da4b686168e147798ca841cf64ff0f027b8/LICENSE#L1-L202",
+      "https://github.com/openai/codex-action/blob/4aac6da4b686168e147798ca841cf64ff0f027b8/README.md#L1-L232"
+    ],
+    "claims": [
+      {
+        "claim": "Additional candidate exists; README describes a secure model proxy, provider API-key input and separate output-posting job. This is an optional action, not a replacement for existing lanes.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/openai/codex-action/blob/4aac6da4b686168e147798ca841cf64ff0f027b8/README.md#L3-L5"
+      },
+      {
+        "claim": "README example separates an agent job with contents read from a later commenting job with issues write. Exact deployed permissions and safety strategy were not tested.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/openai/codex-action/blob/4aac6da4b686168e147798ca841cf64ff0f027b8/README.md#L27-L88"
+      }
+    ]
+  },
+  {
+    "repo": "agentsmd/agents.md",
+    "url": "https://github.com/agentsmd/agents.md",
+    "inspected_sha": "d001185d792eb6402a58e4cbef1c228b309ec25d",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/agentsmd/agents.md/blob/d001185d792eb6402a58e4cbef1c228b309ec25d/LICENSE#L1-L22",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/agentsmd/agents.md/blob/d001185d792eb6402a58e4cbef1c228b309ec25d/LICENSE#L1-L22",
+      "https://github.com/agentsmd/agents.md/blob/d001185d792eb6402a58e4cbef1c228b309ec25d/README.md#L1-L50"
+    ],
+    "claims": [
+      {
+        "claim": "The AGENTS.md convention exists as a predictable project instruction format. It provides guidance rather than an authorization boundary.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/agentsmd/agents.md/blob/d001185d792eb6402a58e4cbef1c228b309ec25d/README.md#L5-L8"
+      }
+    ]
+  },
+  {
+    "repo": "ossf/scorecard",
+    "url": "https://github.com/ossf/scorecard",
+    "inspected_sha": "4c48271472229429091d1e65621856a377c13982",
+    "inspected_date": "2026-11-28",
+    "licence": "Apache-2.0",
+    "licence_file_permalink": "https://github.com/ossf/scorecard/blob/4c48271472229429091d1e65621856a377c13982/LICENSE#L1-L202",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/ossf/scorecard/blob/4c48271472229429091d1e65621856a377c13982/LICENSE#L1-L202",
+      "https://github.com/ossf/scorecard/blob/4c48271472229429091d1e65621856a377c13982/README.md#L1-L688"
+    ],
+    "claims": [
+      {
+        "claim": "Additional candidate exists; README describes scored repository checks including pinning, token permissions, branch protection and signed releases. Scores do not prove a specific deployment is secure.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/ossf/scorecard/blob/4c48271472229429091d1e65621856a377c13982/README.md#L313-L330"
+      },
+      {
+        "claim": "README gives a provenance artifact verification procedure binding a release archive to source and tag. This is documentation evidence, not a measured assurance level for this factory.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/ossf/scorecard/blob/4c48271472229429091d1e65621856a377c13982/README.md#L246-L254"
+      }
+    ]
+  },
+  {
+    "repo": "slsa-framework/slsa",
+    "url": "https://github.com/slsa-framework/slsa",
+    "inspected_sha": "b2d82a4ee232f7a85d7311bcfe54cfa3ccdd500c",
+    "inspected_date": "2026-11-28",
+    "licence": "Community Specification License 1.0; licence text CC-BY-4.0; pattern-only, do not copy",
+    "licence_file_permalink": "https://github.com/slsa-framework/slsa/blob/b2d82a4ee232f7a85d7311bcfe54cfa3ccdd500c/LICENSE.md#L1-L100",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/slsa-framework/slsa/blob/b2d82a4ee232f7a85d7311bcfe54cfa3ccdd500c/LICENSE.md#L1-L100",
+      "https://github.com/slsa-framework/slsa/blob/b2d82a4ee232f7a85d7311bcfe54cfa3ccdd500c/README.md#L1-L86"
+    ],
+    "claims": [
+      {
+        "claim": "Additional candidate exists as a supply-chain integrity framework. No SLSA build level is claimed for this repository.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/slsa-framework/slsa/blob/b2d82a4ee232f7a85d7311bcfe54cfa3ccdd500c/README.md#L1-L5"
+      }
+    ]
+  },
+  {
+    "repo": "ossf/allstar",
+    "url": "https://github.com/ossf/allstar",
+    "inspected_sha": "9e77102569fbc1ddc6a71687267ab26a1bd3044f",
+    "inspected_date": "2026-11-28",
+    "licence": "Apache-2.0",
+    "licence_file_permalink": "https://github.com/ossf/allstar/blob/9e77102569fbc1ddc6a71687267ab26a1bd3044f/LICENSE#L1-L202",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/ossf/allstar/blob/9e77102569fbc1ddc6a71687267ab26a1bd3044f/LICENSE#L1-L202",
+      "https://github.com/ossf/allstar/blob/9e77102569fbc1ddc6a71687267ab26a1bd3044f/README.md#L1-L575"
+    ],
+    "claims": [
+      {
+        "claim": "Additional candidate exists; policy violations can produce issues and some policies can modify repository settings. That write capability is unsuitable for unattended adoption here.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/ossf/allstar/blob/9e77102569fbc1ddc6a71687267ab26a1bd3044f/README.md#L62-L71"
+      },
+      {
+        "claim": "README says the old hosted service is no longer maintained and self-running is required.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/ossf/allstar/blob/9e77102569fbc1ddc6a71687267ab26a1bd3044f/README.md#L6-L15"
+      }
+    ]
+  },
+  {
+    "repo": "Agent-Field/agentfield",
+    "url": "https://github.com/Agent-Field/agentfield",
+    "inspected_sha": "1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea",
+    "inspected_date": "2026-11-28",
+    "licence": "Apache-2.0",
+    "licence_file_permalink": "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/LICENSE#L1-L202",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/LICENSE#L1-L202",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/README.md#L1-L676",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/providers/_factory.py#L1-L113",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/providers/_base.py#L1-L12",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/_runner.py#L1-L684",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/_schema.py#L1-L490",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/tests/test_harness_factory.py#L1-L328",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/tests/test_harness_runner.py#L1-L753",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/tests/test_harness_provider_codex.py#L1-L344",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/providers/codex.py#L1-L148",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/docs/harness-providers.md#L1-L438",
+      "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/_defaults.py#L1-L25"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: configurable provider selection includes codeaf, claude-code, codex, gemini, grok, omp, opencode and pi.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/providers/_factory.py#L18-L28"
+      },
+      {
+        "claim": "Provider construction rejects unknown names and has explicit rejection tests.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/tests/test_harness_factory.py#L95-L110"
+      },
+      {
+        "claim": "Investigated assumption, not a dossier claim (the dossier leaves sandbox and credential properties unverified): swapping provider gives a common sandbox and credential boundary. Not established: the Codex adapter maps permission modes and passes environment options to a separate CLI runner.",
+        "status": "unverified",
+        "evidence_permalink": "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/providers/codex.py#L27-L74"
+      },
+      {
+        "claim": "The provider abstraction is a runtime-checkable execute(prompt, options) protocol.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/Agent-Field/agentfield/blob/1d83dbb9ec886db99a0401f6d6ce67f594f2c4ea/sdk/python/agentfield/harness/providers/_base.py#L1-L11"
+      }
+    ]
+  },
+  {
+    "repo": "open-inspect/background-agents",
+    "url": "https://github.com/open-inspect/background-agents",
+    "inspected_sha": "e51e6b648e6943bee03f8cb34cc07f69c71ba375",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/open-inspect/background-agents/blob/e51e6b648e6943bee03f8cb34cc07f69c71ba375/LICENSE#L1-L22",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/open-inspect/background-agents/blob/e51e6b648e6943bee03f8cb34cc07f69c71ba375/LICENSE#L1-L22",
+      "https://github.com/open-inspect/background-agents/blob/e51e6b648e6943bee03f8cb34cc07f69c71ba375/README.md#L1-L353"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: optional setup.sh/start.sh and AES-256-GCM secrets injected into session environment are documented. Setup failures can be nonfatal on fresh sessions. Enforcement was not deep-read.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/open-inspect/background-agents/blob/e51e6b648e6943bee03f8cb34cc07f69c71ba375/README.md#L277-L316"
+      },
+      {
+        "claim": "Dossier: OpenCode is the only runtime. Refuted by current README, which describes multiple model/harness choices.",
+        "status": "refuted",
+        "evidence_permalink": "https://github.com/open-inspect/background-agents/blob/e51e6b648e6943bee03f8cb34cc07f69c71ba375/README.md#L20-L24"
+      }
+    ]
+  },
+  {
+    "repo": "DeepSoftwareAnalytics/swe-factory",
+    "url": "https://github.com/DeepSoftwareAnalytics/swe-factory",
+    "inspected_sha": "760b1758c04ba61885972fe8f635c9db3b2c3232",
+    "inspected_date": "2026-11-28",
+    "licence": "Custom noncommercial AGPL-3.0 / commercial terms; pattern-only, do not copy",
+    "licence_file_permalink": "https://github.com/DeepSoftwareAnalytics/swe-factory/blob/760b1758c04ba61885972fe8f635c9db3b2c3232/LICENSE#L1-L13",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/DeepSoftwareAnalytics/swe-factory/blob/760b1758c04ba61885972fe8f635c9db3b2c3232/LICENSE#L1-L13",
+      "https://github.com/DeepSoftwareAnalytics/swe-factory/blob/760b1758c04ba61885972fe8f635c9db3b2c3232/README.md#L1-L150"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: this is a training-data and evaluation-environment pipeline, with SWE-Builder explorer/manager/analyst roles, rather than a production release controller.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/DeepSoftwareAnalytics/swe-factory/blob/760b1758c04ba61885972fe8f635c9db3b2c3232/README.md#L25-L28"
+      },
+      {
+        "claim": "Dossier: Repository Explorer gathers setup/test commands and the evaluation pipeline uses before/after patch logs.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/DeepSoftwareAnalytics/swe-factory/blob/760b1758c04ba61885972fe8f635c9db3b2c3232/README.md#L67-L108"
+      },
+      {
+        "claim": "An unrestricted AGPL-only licence description would be inaccurate: the root file describes noncommercial AGPL terms and a separate commercial licence route. Pattern-only, do not copy.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/DeepSoftwareAnalytics/swe-factory/blob/760b1758c04ba61885972fe8f635c9db3b2c3232/LICENSE#L1-L9"
+      }
+    ]
+  },
+  {
+    "repo": "FlorianBruniaux/claude-code-ultimate-guide",
+    "url": "https://github.com/FlorianBruniaux/claude-code-ultimate-guide",
+    "inspected_sha": "71b37871e142dd4e3ef618fce5f4a386938e8a58",
+    "inspected_date": "2026-11-28",
+    "licence": "CC-BY-SA-4.0; pattern-only, do not copy",
+    "licence_file_permalink": "https://github.com/FlorianBruniaux/claude-code-ultimate-guide/blob/71b37871e142dd4e3ef618fce5f4a386938e8a58/LICENSE#L1-L428",
+    "deep_read": false,
+    "files_read": [
+      "https://github.com/FlorianBruniaux/claude-code-ultimate-guide/blob/71b37871e142dd4e3ef618fce5f4a386938e8a58/LICENSE#L1-L428",
+      "https://github.com/FlorianBruniaux/claude-code-ultimate-guide/blob/71b37871e142dd4e3ef618fce5f4a386938e8a58/README.md#L1-L426",
+      "https://github.com/FlorianBruniaux/claude-code-ultimate-guide/blob/71b37871e142dd4e3ef618fce5f4a386938e8a58/guide/workflows/agentic-software-factories.md#L1-L264"
+    ],
+    "claims": [
+      {
+        "claim": "Dossier: the orientation guide separates model, runtime, repository harness and orchestration. It is documentation, not runtime enforcement.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/FlorianBruniaux/claude-code-ultimate-guide/blob/71b37871e142dd4e3ef618fce5f4a386938e8a58/guide/workflows/agentic-software-factories.md#L17-L33"
+      },
+      {
+        "claim": "Dossier: advice is to finish one complete unit before adding lanes and evaluate governance before adopting a control plane. This is editorial advice, not measured comparative reliability.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/FlorianBruniaux/claude-code-ultimate-guide/blob/71b37871e142dd4e3ef618fce5f4a386938e8a58/guide/workflows/agentic-software-factories.md#L48-L50"
+      }
+    ]
+  },
+  {
+    "repo": "github/gh-aw",
+    "url": "https://github.com/github/gh-aw",
+    "inspected_sha": "1a0c687fc1606ee89406ef41f3ff0f729b2bad77",
+    "inspected_date": "2026-11-28",
+    "licence": "MIT",
+    "licence_file_permalink": "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/LICENSE#L1-L22",
+    "deep_read": true,
+    "files_read": [
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/LICENSE#L1-L22",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/README.md#L1-L525",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/docs/src/content/docs/reference/safe-outputs.md#L1-L2646",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/docs/src/content/docs/specs/safe-outputs-specification.md#L1-L100",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/actions/setup/js/safe_output_authorization.cjs#L1-L581",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/actions/setup/js/safe_output_authorization.test.cjs#L1-L642",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/actions/setup/js/safe_output_validator.cjs#L1-L186",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/actions/setup/js/safe_output_validator.test.cjs#L1-L410",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/pkg/cli/security_regression_test.go#L1-L542",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/docs/adr/79029-require-external-authorization-for-safe-outputs.md#L1-L63",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/pkg/parser/schemas/main_workflow_schema.json#L1-L5009",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/pkg/workflow/compiler_safe_outputs.go#L1-L58",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/pkg/workflow/compiler_safe_outputs_test.go#L1-L1243",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/pkg/workflow/compiler.go#L1-L722",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/docs/src/content/docs/reference/network.md#L1-L319",
+      "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/docs/src/content/docs/reference/sandbox.md#L1-L523"
+    ],
+    "claims": [
+      {
+        "claim": "Additional candidate exists and compiles Markdown frontmatter into an Actions lock YAML workflow.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/pkg/workflow/compiler.go#L50-L80"
+      },
+      {
+        "claim": "Safe outputs separate agent requests from permission-controlled effect jobs, with per-operation limits; the framework can also automate merges if configured.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/docs/src/content/docs/reference/safe-outputs.md#L8-L32"
+      },
+      {
+        "claim": "Configured authorization binds request digest, invocation, run attempt, policy revision and validity window. Missing or denied authority blocks protected calls, but unconfigured authorization is a separate allowed path.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/actions/setup/js/safe_output_authorization.cjs#L433-L498"
+      },
+      {
+        "claim": "Authorization tests reject missing managed authority, missing OIDC and fail-open configuration. Tests were read, not run.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/actions/setup/js/safe_output_authorization.test.cjs#L340-L411"
+      },
+      {
+        "claim": "Not all helpers are fail closed: the safe-output configuration loader warns and returns an empty object when its file is missing or invalid.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/actions/setup/js/safe_output_validator.cjs#L13-L24"
+      },
+      {
+        "claim": "Sandbox documentation describes a Docker default and a shared runner tmp boundary; it does not claim microVM-level isolation for that default.",
+        "status": "verified",
+        "evidence_permalink": "https://github.com/github/gh-aw/blob/1a0c687fc1606ee89406ef41f3ff0f729b2bad77/docs/src/content/docs/reference/sandbox.md#L34-L72"
+      }
+    ]
+  }
+]
