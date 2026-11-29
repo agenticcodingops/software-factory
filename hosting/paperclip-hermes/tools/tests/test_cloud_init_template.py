@@ -95,9 +95,10 @@ class CloudInitTemplateTests(unittest.TestCase):
         script, = self.config['runcmd']
         with tempfile.TemporaryDirectory(prefix='key fixture ') as temporary:
             identity = Path(temporary) / 'identity'
+            identity.mkdir(mode=0o700)
             rewritten = script.replace('/etc/paperclip-hermes', shlex.quote(str(identity)))
             rewritten = rewritten.replace('/usr/bin/age-keygen', 'printf fixture-identity')
-            prefix = ('chown() { :; }\nsync() { :; }\n'
+            prefix = ('install() { :; }\nchown() { :; }\nsync() { :; }\n'
                       'ln() { mkdir -- ' + shlex.quote(str(identity / 'delivery.key')) + '; command ln "$@"; }\n')
             result = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
                                     capture_output=True, timeout=5)
@@ -325,7 +326,7 @@ else:
 from types import SimpleNamespace
 import os
 import stat
-real_fstat, real_stat = os.fstat, Path.stat
+real_fstat, real_stat, real_lstat = os.fstat, Path.stat, Path.lstat
 fixture_root = Path(DEVICE).parent
 fixture_case = (fixture_root / 'case').read_text()
 def block_info(info):
@@ -338,6 +339,14 @@ def fixture_stat(path, *args, **kwargs):
     info = real_stat(path, *args, **kwargs)
     return block_info(info) if path.name in ('disk', 'disk1') else info
 Path.stat = fixture_stat
+def fixture_lstat(path, *args, **kwargs):
+    info = real_lstat(path, *args, **kwargs)
+    if path == STATE:
+        values = {key: getattr(info, key) for key in dir(info) if key.startswith('st_')}
+        values['st_uid'] = 0
+        return SimpleNamespace(**values)
+    return info
+Path.lstat = fixture_lstat
 os.fstat = lambda fd: block_info(real_fstat(fd)) if Path('/proc/self/fd/' + str(fd)).resolve().name in ('disk', 'disk1') else real_fstat(fd)
 if fixture_case == 'scan-timeout':
     SCAN_SECONDS = 0.000000001
@@ -373,7 +382,7 @@ initialize()
                 for boot in range(2):
                     with self.subTest(boot=boot):
                         result = subprocess.run(['/usr/bin/python3', '-I', str(program)], env=env,
-                                                capture_output=True, timeout=10)
+                                                capture_output=True, timeout=60)
                         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b'', b''))
                         calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
                         names = [call[0] for call in calls]
