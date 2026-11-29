@@ -196,6 +196,52 @@ class MockPlanTests(unittest.TestCase):
 
 
 class MintBoundaryTests(unittest.TestCase):
+    def test_forbidden_workflow_relationships_do_not_depend_on_fixture_shas(self):
+        allow = json.loads((BASE / "modules/trust/federation-allowlist.json").read_text())["identities"]
+        for identity, files in allow.items():
+            for file in {file for workflows in allow.values() for file in workflows}:
+                for environment in ("plan", "ops", "production", "restore"):
+                    with self.subTest(identity=identity, file=file, environment=environment):
+                        subject = ("repo:example@1/instance@2:environment:" + environment +
+                                   ":job_workflow_ref:example-org/example-instance/.github/workflows/" + file + "@" + "b" * 40)
+                        resource = {"address": f'module.trust.module.identities["{identity}"].azurerm_federated_identity_credential.this["pin"]',
+                                    "type": "azurerm_federated_identity_credential",
+                                    "change": {"after": {"subject": subject, "issuer": "https://token.actions.githubusercontent.com",
+                                                         "audience": ["api://AzureADTokenExchange"]}}}
+                        findings = inspector.inspect_plan({"resource_changes": [resource]})
+                        if environment in files.get(file, []):
+                            self.assertEqual(findings, [])
+                        else:
+                            self.assertIn("mint boundary: workflow/environment not allowed for identity at " + resource["address"], findings)
+
+    def test_mint_resolved_permissions_match_each_grants_allowed_action_sets(self):
+        fragments = json.loads((BASE.parent / "tools/tests/fixtures/mint-boundary.json").read_text())["plan_fragments"]
+        self.assertEqual(inspector.inspect_plan(fragments["allowed"]), [])
+        for grant, role in (("backup_write", "backup-writer"), ("backup_read", "blob-reader"), ("delegation", "delegation")):
+            for field, action in (("data_actions", "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete"),
+                                  ("actions", "Microsoft.Authorization/roleAssignments/write"),
+                                  ("not_actions", "Microsoft.Storage/storageAccounts/read"),
+                                  ("not_data_actions", "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read")):
+                with self.subTest(grant=grant, field=field):
+                    plan = json.loads(json.dumps(fragments["allowed"]))
+                    if grant == "backup_read":
+                        # Resolve a definition with the built-in reader's documented
+                        # permissions, so its name cannot hide an added permission.
+                        plan["resource_changes"].append({"type": "azurerm_role_definition", "change": {"after": {
+                            "name": "Storage Blob Data Reader", "role_definition_resource_id": "/mock/role/blob-reader",
+                            "permissions": [{"actions": ["Microsoft.Storage/storageAccounts/blobServices/containers/read",
+                                                         "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"],
+                                             "data_actions": ["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"]}]}}})
+                        assignment = next(r for r in plan["resource_changes"] if r.get("address", "").endswith('["backup_read"]'))
+                        assignment["change"]["after"]["role_definition_id"] = "/mock/role/blob-reader"
+                        self.assertEqual(inspector.inspect_plan(plan), [])
+                    definition = next(r["change"]["after"] for r in plan["resource_changes"]
+                                      if r["type"] == "azurerm_role_definition" and r["change"]["after"]["role_definition_resource_id"] == "/mock/role/" + role)
+                    definition["permissions"].append({field: [action]})
+                    assignment = next(r for r in plan["resource_changes"] if r.get("address", "").endswith(f'["{grant}"]'))
+                    self.assertIn(f"mint grant {grant} has permissions outside its allowed action sets at " + assignment["address"],
+                                  inspector.inspect_plan(plan))
+
     def test_allowlist_is_complete_and_excludes_probe(self):
         allow = json.loads((BASE / "modules/trust/federation-allowlist.json").read_text())
         self.assertEqual(set(allow["identities"]), {"plan", "deploy", "ops", "restore", "mint"})

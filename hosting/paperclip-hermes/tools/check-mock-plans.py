@@ -40,9 +40,11 @@ def mint_boundary_findings(plan):
                '["mint"]' in r.get("address", "") for r in resources):
         return []
     fixture = json.loads((Path(__file__).parent / "tests/fixtures/mint-boundary.json").read_text())
+    allow = json.loads((Path(__file__).resolve().parents[1] / "terraform/modules/trust/federation-allowlist.json").read_text())
     errors = []
     definitions = {}
     role_names = {}
+    permissions = {}
     variables = plan.get("variables", fixture["plan_variables"])
     prefix = variables["prefix"]["value"]
     vault_subscription = variables["vault_subscription_id"]["value"]
@@ -67,6 +69,17 @@ def mint_boundary_findings(plan):
                       f"/providers/Microsoft.Storage/storageAccounts/{prefix}backups")
     expected_roles = {"backup_write": prefix + " SF Backup Writer", "backup_read": "Storage Blob Data Reader",
                       "delegation": prefix + " SF Delegation Key"}
+    allowed_permissions = {
+        "backup_write": {"actions": set(), "data_actions": {
+            "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action",
+            "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write"}},
+        "backup_read": {"actions": {
+            "Microsoft.Storage/storageAccounts/blobServices/containers/read",
+            "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"},
+            "data_actions": {"Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read"}},
+        "delegation": {"actions": {
+            "Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"}, "data_actions": set()},
+    }
     for resource in resources:
         after = resource.get("change", {}).get("after") or {}
         if resource.get("type") == "azurerm_role_definition":
@@ -74,12 +87,18 @@ def mint_boundary_findings(plan):
             role_id = after.get("role_definition_resource_id")
             definitions.setdefault(role_id, []).extend(actions)
             role_names.setdefault(role_id, set()).add(after.get("name"))
+            permissions.setdefault(role_id, []).extend(after.get("permissions", []))
     for resource in resources:
         after = resource.get("change", {}).get("after") or {}
         address = resource.get("address", "")
         if address.startswith('module.trust.module.target_identities["mint"].'):
             errors.append("mint must have no tenant twin")
         if resource.get("type") == "azurerm_federated_identity_credential":
+            identity = re.search(r'\.module\.(?:identities|target_identities)\["([^\"]+)"\]\.', address)
+            subject = re.fullmatch(r'.+:environment:([^:]+):job_workflow_ref:[^@]+/([^/@]+)@[0-9a-f]{40}',
+                                   after.get("subject", ""))
+            if identity and (not subject or subject[1] not in allow["identities"].get(identity[1], {}).get(subject[2], [])):
+                errors.append("mint boundary: workflow/environment not allowed for identity at " + address)
             for case in fixture["cases"]:
                 if (any(f'["{identity}"]' in address for identity in case["identities"]) and
                         after.get("issuer") == fixture["issuer"] and fixture["audience"] in after.get("audience", []) and
@@ -102,6 +121,12 @@ def mint_boundary_findings(plan):
                 resolved = role_names.get(role_id, {after.get("role_definition_name")})
                 if resolved != {expected_roles[grant]}:
                     errors.append(f"mint grant {grant} must use {expected_roles[grant]} at " + address)
+                if role_id in permissions:
+                    actual_permissions = {field: {action for p in permissions[role_id] for action in p.get(field, [])}
+                                          for field in ("actions", "data_actions")}
+                    if (actual_permissions != allowed_permissions[grant] or
+                            any(p.get("not_actions") or p.get("not_data_actions") for p in permissions[role_id])):
+                        errors.append(f"mint grant {grant} has permissions outside its allowed action sets at " + address)
             # Built-in reader/contributor roles have Compute rights even if mocked IDs collide.
             name = after.get("role_definition_name")
             role_id = after.get("role_definition_id")
