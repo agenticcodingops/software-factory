@@ -15,8 +15,8 @@ stdout formats, lock behavior, exit codes, runtime outcomes and runtime bounds. 
 uses exactly `^[0-9a-f]{40}$`; matching uses fullmatch, including at end of input.
 The agent uses only Python's standard library and runs with isolated Python.
 Root ownership and non-writable-by-others checks cover the agent, its directory,
-interpreter, tools and tool directories. Resolved tools must have execute permission. Resolved tools must have execute permission. Distribution interpreter symlinks have
-their owner and resolved executable checked. Linux symlink mode bits have no
+interpreter, tools and tool directories. Resolved tools must have execute
+permission. Distribution interpreter symlinks have their owner and resolved executable checked. Linux symlink mode bits have no
 access-control meaning; tracked links must resolve within the checkout and their
 targets and parent directories must pass ownership/mode checks.
 
@@ -70,8 +70,10 @@ Git and adds Bash for preparation. All commands check the agent and interpreter.
 
 Preparation runs in a new session and discards stdout and stderr directly.
 After any Bash exit or timeout, the agent signals the process group with TERM,
-then KILL, with at most five seconds of waiting after each signal. Even if Bash
-cannot be reaped after KILL, timeout returns exit 7 without an unbounded wait.
+then KILL, giving children at least two seconds to handle TERM even when Bash
+has already exited, with at most five seconds of waiting after each signal.
+Even if Bash cannot be reaped after KILL, timeout returns exit 7 without an
+unbounded wait.
 Surviving children receive both signals so they cannot retain the kit lock.
 A process stuck in kernel I/O may remain until the kernel releases it.
 See [Python subprocess](https://docs.python.org/3/library/subprocess.html).
@@ -82,8 +84,8 @@ repeat successful preparation just to repair the journal. `last` can be stale.
 If journaling also fails after an original nonzero exit, that exit is preserved,
 including 3, 6 and 7, so the documented recovery mapping still applies.
 If replacement of `current` fails, fetch returns exit 4 without result JSON.
-If replacement succeeds but its directory fsync fails, fetch keeps exit 4 and
-prints `prepared: true` with `activation: "durability-uncertain"`; the journal
+If replacement succeeds but its directory fsync or subsequent cleanup fails,
+fetch keeps exit 4 and prints `prepared: true` with `activation: "durability-uncertain"`; the journal
 phase is `activation-uncertain`. The runtime must stop and reconcile `current`
 through status before considering another preparation. This result confirms
 replacement in the running system, without claiming crash durability. A journal
@@ -141,20 +143,27 @@ partitions and all zero bytes can be formatted. Cheap `blkid -p`, read-only
 `wipefs -n` and `lsblk` probes run before reading, refusing retained disks at once.
 Probe errors also refuse initialization.
 
-The initializer holds an open block descriptor and exclusive flock throughout
-the scan and write steps, records its device identity (`st_rdev`), and checks
-the LUN-0 link against it before each write. Parted and mkfs use inherited
+The initializer keeps the scanned block descriptor open and holds an exclusive
+whole-disk flock during the scan and each write. It releases the lock before
+`udevadm settle --timeout=20` so udev can process disk and partition events;
+it reacquires the lock and rechecks device identity (`st_rdev`) before mkfs.
+It checks the LUN-0 link before each write. Parted and mkfs use inherited
 `/proc/self/fd/` paths to the pinned disk and partition. The partition's parent
 must match the scanned device. An identity mismatch refuses with `device-changed`.
-See [Linux open](https://man7.org/linux/man-pages/man2/open.2.html),
+See [systemd block device locking](https://systemd.io/BLOCK_DEVICE_LOCKING/),
+[Linux open](https://man7.org/linux/man-pages/man2/open.2.html),
 [flock](https://man7.org/linux/man-pages/man2/flock.2.html) and
 [proc fd](https://man7.org/linux/man-pages/man5/proc_pid_fd.5.html).
-P19 must verify descriptor-path compatibility of the image's parted and mkfs.
+P19 must verify a real first-boot format on the Ubuntu 24.04 Azure image,
+including udev progress, label mounting and descriptor-path compatibility of
+the image's parted and mkfs.
 
 It creates one GPT partition and ext4 labeled `sf-data`. Before attempting GPT,
 it durably records `partial-init`; a later partition-discovery or mkfs failure
-keeps that reason. Inspect and reconcile the disk explicitly; signatures are
-never cleared automatically. On every boot, an existing `sf-data` label is
+keeps that reason across reboots, even when later probes refuse a signature or
+partition. Only `formatted` or `mounted-existing` replaces `partial-init`; an
+operator may remove the status file after reconciling the disk. Inspect and
+reconcile the disk explicitly; signatures are never cleared automatically. On every boot, an existing `sf-data` label is
 mounted without formatting. This label search is intentionally global and can
 mount a retained filesystem outside LUN 0. All other disks are left untouched.
 The root-only `/var/lib/sf-host-agent/data-disk.json` (0600 in a 0700 directory)

@@ -860,6 +860,49 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                         if not journal_error:
                             self.assertEqual(self.agent.last_status(self.state, self.uid)['phase'], 'activation-uncertain')
 
+    def test_activation_uncertain_survives_cleanup_failure(self):
+        self.repository()
+        self.private_key()
+        self.assertEqual(self.fetch()[0], 0)
+        real_exit = self.agent.tempfile.TemporaryDirectory.__exit__
+        real_sync = self.agent.sync_directory
+        def cleanup_failure(temporary, *args):
+            real_exit(temporary, *args)
+            raise OSError('cleanup unavailable')
+        def sync_failure(path):
+            if path == self.install:
+                raise OSError('sync unavailable')
+            return real_sync(path)
+        with mock.patch.object(self.agent.tempfile.TemporaryDirectory, '__exit__', cleanup_failure), \
+                mock.patch.object(self.agent, 'sync_directory', side_effect=sync_failure), \
+                mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+            code, out, _ = self.fetch(prepare=True)
+        self.assertEqual(code, 4)
+        self.assertEqual(json.loads(out)['activation'], 'durability-uncertain')
+        self.assertTrue(json.loads(out)['prepared'])
+        self.assertEqual((self.install / 'current').resolve(), self.destination / self.agent.KIT)
+        self.assertEqual(self.agent.last_status(self.state, self.uid)['phase'], 'activation-uncertain')
+
+    def test_prepare_gives_children_term_grace_after_normal_exit(self):
+        self.private_key()
+        terminated = self.root / 'terminated'
+        ready = self.root / 'ready'
+        child = self.root / 'child.py'
+        child.write_text('import signal, time\n'
+            'def stop(*_):\n'
+            '    time.sleep(.25)\n'
+            '    open(' + repr(str(terminated)) + ', "w").close()\n'
+            '    raise SystemExit\n'
+            'signal.signal(signal.SIGTERM, stop)\n'
+            'open(' + repr(str(ready)) + ', "w").close()\n'
+            'time.sleep(60)\n')
+        (self.root / 'bootstrap.sh').write_text('/usr/bin/python3 ' + str(child) + ' &\n'
+            'for attempt in {1..3000}; do test -f ' + str(ready) + ' && exit 0; sleep .01; done\nexit 9\n')
+        with mock.patch.object(self.agent.os.path, 'ismount', return_value=True):
+            self.agent.prepare(self.root, self.key, self.key_dir, self.data,
+                self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
+        self.assertTrue(terminated.exists(), 'SIGKILL interrupted the child TERM handler')
+
     def test_status_data_disk_projection(self):
         self.state.mkdir(mode=0o700)
         record = self.state / 'data-disk.json'
@@ -884,7 +927,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
         for mode in (0o644, 0o600, 0o000):
             for link in (False, True):
                 with self.subTest(mode=mode, symlink=link), self.main_paths():
-                    target = self.root / 'real-tool'
+                    target = self.root / ('real-tool-' + str(mode) + '-' + str(link))
                     target.write_text('fixture\n')
                     target.chmod(mode)
                     tool = self.root / 'tool-link'
@@ -893,7 +936,9 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     with mock.patch.object(self.agent, 'GIT', str(tool if link else target)):
                         self.assertEqual(self.capture(self.agent.main, ['status'])[0], 10)
         with self.main_paths():
-            target.chmod(0o755)
+            target = Path(self.stub('positive-tool', 'pass\n'))
+            tool = self.root / 'positive-tool-link'
+            tool.symlink_to(target)
             with mock.patch.object(self.agent, 'GIT', str(tool)):
                 self.assertEqual(self.capture(self.agent.main, ['status'])[0], 0)
 

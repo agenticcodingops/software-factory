@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 
 AGENT = Path('/usr/local/sbin/sf-host-agent')
 SBIN = Path('/usr/local/sbin')
@@ -328,6 +329,7 @@ def prepare(kit, key, key_parent, data, expected_uid, bash_tool, env):
             # Cleanup also covers children surviving a normal Bash exit. Avoid
             # Popen.__exit__, which can wait without a bound after SIGKILL.
             for sig in (signal.SIGTERM, signal.SIGKILL):
+                deadline = time.monotonic() + 2
                 try:
                     os.killpg(process.pid, sig)
                 except ProcessLookupError:
@@ -336,25 +338,22 @@ def prepare(kit, key, key_parent, data, expected_uid, bash_tool, env):
                     process.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass
+                # Bash may already have exited while its children handle TERM.
+                if sig == signal.SIGTERM:
+                    time.sleep(max(0, deadline - time.monotonic()))
         require(code == 0, 'prepare')
     except (OSError, subprocess.TimeoutExpired):
         raise Failure(EXIT['prepare']) from None
 
 
-class ActivationUncertain(Failure):
-    def __init__(self):
-        super().__init__(EXIT['verification'])
-
-
-def activate(install, kit):
+def activate(install, kit, progress=None):
     temporary = install / '.current'
     temporary.unlink(missing_ok=True)
     temporary.symlink_to(kit)
     os.replace(temporary, install / 'current')
-    try:
-        sync_directory(install)
-    except OSError:
-        raise ActivationUncertain() from None
+    if progress is not None:
+        progress['replaced'] = True
+    sync_directory(install)
 
 
 def utc_now():
@@ -368,6 +367,7 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
     started = utc_now()
     code, phase = EXIT['verification'], 'failed'
     result = None
+    activation = {'replaced': False}
     previous_umask = os.umask(0o022)
     try:
         private_directory(state, expected_uid)
@@ -376,22 +376,22 @@ def fetch(sha, prepare_only, install, state, key, key_parent, data,
             kit = checkout(install, state, sha, expected_uid, git_tool, remote, allowed_protocol, env)
             if prepare_only:
                 prepare(kit, key, key_parent, data, expected_uid, bash_tool, env)
-                activate(install, kit)
+                activate(install, kit, activation)
             phase = 'prepared' if prepare_only else 'verified'
             code = EXIT['ok']
             result = {'fetched': sha, 'path': str(kit)}
             if prepare_only:
                 result['prepared'] = True
-    except ActivationUncertain:
-        code, phase = EXIT['verification'], 'activation-uncertain'
-        result = {'fetched': sha, 'path': str(kit), 'prepared': True,
-                  'activation': 'durability-uncertain'}
     except Failure as exc:
         code = exc.code if exc.code in (EXIT['recipient'], EXIT['data_mount'], EXIT['prepare']) else EXIT['verification']
     except (OSError, ValueError, UnicodeError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired):
         code = EXIT['verification']
     finally:
         os.umask(previous_umask)
+    if activation['replaced'] and code != EXIT['ok']:
+        code, phase = EXIT['verification'], 'activation-uncertain'
+        result = {'fetched': sha, 'path': str(kit), 'prepared': True,
+                  'activation': 'durability-uncertain'}
     try:
         atomic_json(state / 'last.json', {'command': 'fetch', 'sha': sha, 'phase': phase,
                     'exit': code, 'started': started, 'finished': utc_now()}, expected_uid)
