@@ -1,0 +1,412 @@
+#cloud-config
+package_update: true
+packages:
+  - [age, 1.1.1-1ubuntu0.24.04.3]
+  - [tailscale, 1.104.7]
+  - parted
+  - e2fsprogs
+apt:
+  sources:
+    tailscale.list:
+      source: 'deb [signed-by=$KEY_FILE] https://pkgs.tailscale.com/stable/ubuntu noble main'
+      # Signing fingerprint: 2596 A99E AAB3 3821 893C 0A79 458C A832 957F 5868
+      key: |
+        -----BEGIN PGP PUBLIC KEY BLOCK-----
+
+        mQINBF5UmbgBEADAA5mxC8EoWEf53RVdlhQJbNnQW7fctUA5yNcGUbGGGTk6XFqO
+        nlek0Us0FAl5KVBgcS0Bj+VSwKVI/wx91tnAWI36CHeMyPTawdT4FTcS2jZMHbcN
+        UMqM1mcGs3wEQmKz795lfy2cQdVktc886aAF8hy1GmZDSs2zcGMvq5KCNPuX3DD5
+        INPumZqRTjwSwlGptUZrJpKWH4KvuGr5PSy/NzC8uSCuhLbFJc1Q6dQGKlQxwh+q
+        AF4uQ1+bdy92GHiFsCMi7q43hiBg5J9r55M/skboXkNBlS6kFviP+PADHNZe5Vw0
+        0ERtD/HzYb3cH5YneZuYXvnJq2/XjaN6OwkQXuqQpusB5fhIyLXE5ZqNlwBzX71S
+        779tIyjShpPXf1HEVxNO8TdVncx/7Zx/FSdwUJm4PMYQmnwBIyKlYWlV2AGgfxFk
+        mt2VexyS5s4YA1POuyiwW0iH1Ppp9X14KtOfNimBa0yEzgW3CHTEg55MNZup6k2Q
+        mRGtRjeqM5cjrq/Ix15hISmgbZogPRkhz/tcalK38WWAR4h3N8eIoPasLr9i9OVe
+        8aqsyXefCrziaiJczA0kCqhoryUUtceMgvaHl+lIPwyW0XWwj+0q45qzjLvKet+V
+        Q8oKLT1nMr/whgeSJi99f/jE4sWIbHZ0wwR02ZCikKnS05arl3v+hiBKPQARAQAB
+        tERUYWlsc2NhbGUgSW5jLiAoUGFja2FnZSByZXBvc2l0b3J5IHNpZ25pbmcga2V5
+        KSA8aW5mb0B0YWlsc2NhbGUuY29tPokCTgQTAQgAOBYhBCWWqZ6qszghiTwKeUWM
+        qDKVf1hoBQJeVJm4AhsDBQsJCAcCBhUKCQgLAgQWAgMBAh4BAheAAAoJEEWMqDKV
+        f1hoWHEP/1DYd9WZrodyV5zy1izvj0FXtUReJi374gDn3cHrG6uYtXcE9HWZhxQD
+        6nDgYuey5sBhLvPQiE/sl5GYXNw/O95XVk8HS54BHCCYq1GeYkZaiCGLGFBA08JK
+        7PZItGsfdJHwHfhSMtGPS7Cpmylje9gh8ic56NAhC7c5tGTlD69Y8zGHjnRQC6Hg
+        wF34jdp8JTQpSctpmiOxOXN+eH8N59zb0k30CUym1Am438AR0PI6RBTnubBH+Xsc
+        eQhLJnmJ1bM6GP4agXw5T1G/qp95gjIddHXzOkEvrpVfJFCtp91VIlBwycspKYVp
+        1IKAdPM6CVf/YoDkawwm4y4OcmvNarA5dhWBG0Xqse4v1dlYbiHIFcDzXuMyrHYs
+        D2Wg8Hx8TD64uBHY0fp24nweCLnaZCckVUsnYjb0A494lgwveswbZeZ6JC5SbDKH
+        Tc2SE4jq+fsEEJsqsdHIC04d+pMXI95HinJHU1SLBTeKLvEF8Zuk7RTJyaUTjs7h
+        Ne+xWDmRjjR/D/GXBxNrM9mEq6Jvp/ilYTdWwAyrSmTdotHb+NWjAGpJWj5AZCH9
+        HeBr2mtVhvTu3KtCQmGpRiR18zMbmemRXUh+IX5hpWGzynhtnSt7vXOvhJdqqc1D
+        VennRMQZMb09wJjPcvLIApUMl69r29XmyB59NM3UggK/UCJrpYfmuQINBF5UmbgB
+        EADTSKKyeF3XWDxm3x67MOv1Zm3ocoe5xGDRApPkgqEMA+7/mjVlahNXqA8btmwM
+        z1BH5+trjOUoohFqhr9FPPLuKaS/pE7BBP38KzeA4KcTiEq5FQ4JzZAIRGyhsAr+
+        6bxcKV/tZirqOBQFC7bH2UAHH7uIKHDUbBIDFHjnmdIzJ5MBPMgqvSPZvcKWm40g
+        W+LWMGoSMH1Uxd+BvW74509eezL8p3ts42txVNvWMSKDkpiCRMBhfcf5c+YFXWbu
+        r5qus2mnVw0hIyYTUdRZIkOcYBalBjewVmGuSIISnUv76vHz133i0zh4JcXHUDqc
+        yLBUgVWckqci32ahy3jc4MdilPeAnjJQcpJVBtMUNTZ4KM7UxLmOa5hYwvooliFJ
+        wUFPB+1ZwN8d+Ly12gRKf8qA/iL8M5H4nQrML2dRJ8NKzP2U73Fw+n6S1ngrDX8k
+        TPhQBq4EDjDyX7SW3Liemj5BCuWJAo53/2cL9P9I5Nu3i2pLJOHzjBSXxWaMMmti
+        kopArlSMWMdsGgb0xYX+aSV7xW+tefYZJY1AFJ1x2ZgfIc+4zyuXnHYA2jVYLAfF
+        pApqwwn8JaTJWNhny/OtAss7XV/WuTEOMWXaTO9nyNmHla9KjxlBkDJG9sCcgYMg
+        aCAnoLRUABCWatxPly9ZlVbIPPzBAr8VN/TEUbceAH0nIwARAQABiQI2BBgBCAAg
+        FiEEJZapnqqzOCGJPAp5RYyoMpV/WGgFAl5UmbgCGwwACgkQRYyoMpV/WGji9w/8
+        Di9yLnnudvRnGLXGDDF2DbQUiwlNeJtHPHH4B9kKRKJDH1Rt5426Lw8vAumDpBlR
+        EeuT6/YQU+LSapWoDzNcmDLzoFP7RSQaB9aL/nJXv+VjlsVH/crpSTTgGDs8qGsL
+        O3Y2U1Gjo5uMBoOfXwS8o1VWO/5eUwS0KH7hpbOuZcf9U9l1VD2YpGfnMwX1rnre
+        INJqseQAUL3oyNl76gRzyuyQ4AIA06r40hZDgybH0ADN1JtfVk8z4ofo/GcfoXqm
+        hifWJa2SwwHeijhdN1T/kG0FZFHs1DBuBYJG3iJ3/bMeL15j1OjncIYIYccdoEUd
+        uHnp4+ZYj5kND0DFziTvOC4WyPpv3BlBVariPzEnEqnhjx5RYwMabtTXoYJwUkxX
+        2gAjKqh2tXissChdwDGRNASSDrChHLkQewx+SxT5kDaOhB84ZDnp+urn9A+clLkN
+        lZMsMQUObaRW68uybSbZSmIWFVM1GovRMgrPG3T6PAykQhFyE/kMFrv5KpPh7jDj
+        5JwzQkxLkFMcZDdS43VymKEggxqtM6scIRU55i059fLPAVXJG5in1WhMNsmt49lb
+        KqB6je3plIWOLSPuCJ/kR9xdFp7Qk88GCXEd0+4z/vFn4hoOr85NXFtxhS8k9GfJ
+        mM/ZfUq7YmHR+Rswe0zrrCwTDdePjGMo9cHpd39jCvc=
+        =AIVM
+        -----END PGP PUBLIC KEY BLOCK-----
+write_files:
+  - path: /usr/local/sbin/sf-host-agent
+    encoding: gz+b64
+    content: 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
+    owner: root:root
+    permissions: '0755'
+  # P19: verify the LUN-0 link and retained-disk safety on the Azure image.
+  # Cloud-init scripts-per-boot runs this before user runcmd and on reboots.
+  - path: /var/lib/cloud/scripts/per-boot/10-sf-data
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/usr/bin/python3 -I
+      """Initialize only a demonstrably blank LUN-0 disk; retain everything else."""
+      from contextlib import contextmanager
+      from pathlib import Path
+      import fcntl
+      import json
+      import os
+      import signal
+      import stat
+      import subprocess
+      import tempfile
+      import time
+
+      DEVICE = '/dev/disk/azure/scsi1/lun0'
+      STATE = Path('/var/lib/sf-host-agent')
+      MIB = 1024 * 1024
+      SCAN_SECONDS = 45 * 60
+      LOCK_SECONDS = 10
+
+
+      class Refused(ValueError):
+          pass
+
+
+      def run(*args, codes=(0,), allow_stderr=False, pass_fds=()):
+          result = subprocess.run(args, capture_output=True, text=True, timeout=30, pass_fds=pass_fds)
+          if result.returncode not in codes or (result.stderr.strip() and not allow_stderr):
+              raise Refused('probe-error')
+          return result.stdout.strip()
+
+
+      def state_directory():
+          STATE.mkdir(mode=0o700, exist_ok=True)
+          info = STATE.lstat()
+          if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+              raise OSError('unsafe state directory')
+
+
+      def cleanup_private_nodes():
+          for directory in STATE.glob('.device-*'):
+              info = directory.lstat()
+              if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                      or stat.S_IMODE(info.st_mode) != 0o700):
+                  continue
+              node = directory / 'block'
+              if list(directory.iterdir()) != [node]:
+                  continue
+              if not stat.S_ISBLK(node.lstat().st_mode):
+                  continue
+              node.unlink()
+              directory.rmdir()
+
+
+      @contextmanager
+      def initializer_lock():
+          fd = os.open(STATE / 'data-disk.lock',
+                       os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+          try:
+              info = os.fstat(fd)
+              if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
+                  raise Refused('probe-error')
+              lock(fd)
+              yield
+          finally:
+              os.close(fd)
+
+
+      def sync_state_directory():
+          directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+          try:
+              os.fsync(directory)
+          finally:
+              os.close(directory)
+
+
+      def record(outcome, reason):
+          state_directory()
+          if outcome == 'refused':
+              # Keep a trusted partial-init record. An unsafe or unreadable previous
+              # status is never trusted; it is replaced atomically below.
+              previous = None
+              try:
+                  old = os.open(STATE / 'data-disk.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+              except OSError:
+                  pass
+              else:
+                  with os.fdopen(old) as stream:
+                      info = os.fstat(stream.fileno())
+                      if stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600:
+                          try:
+                              previous = json.loads(stream.read(4096))
+                          except ValueError:
+                              previous = None
+              if previous == {'outcome': 'refused', 'reason': 'partial-init'}:
+                  sync_state_directory()
+                  return
+          fd, temporary = tempfile.mkstemp(prefix='.data-disk-', dir=STATE)
+          try:
+              with os.fdopen(fd, 'w') as stream:
+                  os.fchmod(stream.fileno(), 0o600)
+                  json.dump({'outcome': outcome, 'reason': reason}, stream)
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, STATE / 'data-disk.json')
+              sync_state_directory()
+          finally:
+              Path(temporary).unlink(missing_ok=True)
+
+
+      def lock(fd):
+          # udevd may still hold its shared lock briefly after settle returns.
+          deadline = time.monotonic() + LOCK_SECONDS
+          while True:
+              try:
+                  fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  return
+              except BlockingIOError:
+                  if time.monotonic() >= deadline:
+                      raise Refused('probe-error') from None
+                  time.sleep(0.1)
+
+
+      def same_device(fd):
+          try:
+              info = Path(DEVICE).stat()
+              pinned = os.fstat(fd)
+              if not stat.S_ISBLK(info.st_mode) or info.st_rdev != pinned.st_rdev:
+                  raise Refused('device-changed')
+          except OSError:
+              raise Refused('device-changed') from None
+
+
+      def device_number(fd):
+          device = os.fstat(fd).st_rdev
+          return str(os.major(device)) + ':' + str(os.minor(device))
+
+
+      def device_sysfs(fd):
+          return Path('/sys/dev/block', device_number(fd)).resolve(strict=True)
+
+
+      def check_node(fd, node):
+          info = Path(node).lstat()
+          if not stat.S_ISBLK(info.st_mode) or info.st_rdev != os.fstat(fd).st_rdev:
+              raise Refused('device-changed')
+
+
+      @contextmanager
+      def private_node(fd):
+          # A real node survives realpath in parted, unlike /proc/self/fd/N.
+          if not stat.S_ISBLK(os.fstat(fd).st_mode):
+              raise Refused('not-whole-disk')
+          state_directory()
+          with tempfile.TemporaryDirectory(prefix='.device-', dir=STATE) as directory:
+              node = str(Path(directory, 'block'))
+              os.mknod(node, stat.S_IFBLK | 0o600, os.fstat(fd).st_rdev)
+              check_node(fd, node)
+              yield node
+
+
+      def scan_timeout(*_):
+          raise Refused('scan-timeout')
+
+
+      def scan(stream, size):
+          deadline = time.monotonic() + SCAN_SECONDS
+          previous = signal.signal(signal.SIGALRM, scan_timeout)
+          signal.setitimer(signal.ITIMER_REAL, SCAN_SECONDS)
+          try:
+              # Check the first and last MiB first, then every interior byte.
+              for start, length in ((0, MIB), (size - MIB, MIB), (MIB, size - 2 * MIB)):
+                  stream.seek(start)
+                  while length:
+                      if time.monotonic() >= deadline:
+                          scan_timeout()
+                      data = stream.read(min(4 * MIB, length))
+                      if time.monotonic() >= deadline:
+                          scan_timeout()
+                      if not data or data.count(0) != len(data):
+                          raise Refused('nonzero')
+                      length -= len(data)
+          finally:
+              signal.setitimer(signal.ITIMER_REAL, 0)
+              signal.signal(signal.SIGALRM, previous)
+
+
+      def confirm_data_mount():
+          try:
+              label = run('blkid', '-L', 'sf-data', codes=(0, 2))
+              if label and os.path.ismount('/data'):
+                  device = os.stat(label)
+                  if stat.S_ISBLK(device.st_mode) and os.stat('/data').st_dev == device.st_rdev:
+                      return
+          except (OSError, Refused, subprocess.SubprocessError):
+              pass
+          raise Refused('mount-failed')
+
+
+      def initialize_locked():
+          writing = False
+          try:
+              state_directory()
+              cleanup_private_nodes()
+              # Labels are intentionally global: retained sf-data may be outside LUN 0.
+              if run('blkid', '-L', 'sf-data', codes=(0, 2)):
+                  run('mount', '-a')
+                  confirm_data_mount()
+                  record('mounted-existing', 'label')
+                  return
+              try:
+                  fd = os.open(DEVICE, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+              except FileNotFoundError:
+                  raise Refused('missing-device') from None
+              with os.fdopen(fd, 'rb', buffering=0) as stream, private_node(fd) as disk:
+                  if not stat.S_ISBLK(os.fstat(fd).st_mode):
+                      raise Refused('not-whole-disk')
+                  same_device(fd)
+                  run('udevadm', 'settle', '--timeout=20')
+                  lock(fd)
+                  same_device(fd)
+                  if (device_sysfs(fd) / 'partition').exists():
+                      raise Refused('not-whole-disk')
+                  signature = subprocess.run(['blkid', '-p', disk], capture_output=True,
+                                             text=True, timeout=30)
+                  if signature.returncode == 0 or signature.stdout.strip():
+                      raise Refused('signature')
+                  if signature.returncode != 2 or signature.stderr.strip():
+                      raise Refused('probe-error')
+                  if run('wipefs', '-n', '--noheadings', '--output', 'TYPE,OFFSET', disk):
+                      raise Refused('signature')
+                  if run('lsblk', '-nr', '-o', 'TYPE', disk) != 'disk':
+                      raise Refused('partition')
+                  size = os.lseek(fd, 0, os.SEEK_END)
+                  if size < 2 * MIB:
+                      raise Refused('too-small')
+                  scan(stream, size)
+                  same_device(fd)
+                  # Record intent durably before the first disk write. Never clear signatures.
+                  record('refused', 'partial-init')
+                  same_device(fd)
+                  check_node(fd, disk)
+                  writing = True
+                  try:
+                      run('parted', '--script', disk, 'mklabel', 'gpt', 'mkpart', 'primary',
+                          'ext4', '1MiB', '100%')
+                  finally:
+                      same_device(fd)
+                      check_node(fd, disk)
+                  fcntl.flock(fd, fcntl.LOCK_UN)
+                  run('udevadm', 'settle', '--timeout=20')
+                  entries = [line.split() for line in run('lsblk', '-nrp', '-o', 'NAME,TYPE,MAJ:MIN', disk).splitlines()]
+                  if (len(entries) != 2 or entries[0][1:] != ['disk', device_number(fd)]
+                          or len(entries[1]) != 3 or entries[1][1] != 'part'):
+                      raise Refused('partial-init')
+                  lock(fd)
+                  same_device(fd)
+                  part = entries[1][0]
+                  with os.fdopen(os.open(part, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), 'rb') as partition:
+                      part_info = os.fstat(partition.fileno())
+                      if (not stat.S_ISBLK(part_info.st_mode)
+                              or device_number(partition.fileno()) != entries[1][2]):
+                          raise Refused('device-changed')
+                      lock(partition.fileno())
+                      if device_sysfs(partition.fileno()).parent != device_sysfs(fd):
+                          raise Refused('device-changed')
+                      same_device(fd)
+                      if Path(part).stat().st_rdev != part_info.st_rdev:
+                          raise Refused('device-changed')
+                      with private_node(partition.fileno()) as target:
+                          same_device(fd)
+                          check_node(partition.fileno(), part)
+                          check_node(partition.fileno(), target)
+                          try:
+                              run('mkfs.ext4', '-L', 'sf-data', target, allow_stderr=True)
+                          finally:
+                              same_device(fd)
+                              check_node(partition.fileno(), target)
+                              check_node(partition.fileno(), part)
+                  same_device(fd)
+              run('udevadm', 'settle', '--timeout=20')
+              run('mount', '-a')
+              confirm_data_mount()
+              record('formatted', 'blank')
+          except (OSError, ValueError, subprocess.SubprocessError) as exc:
+              reason = str(exc) if isinstance(exc, Refused) else 'probe-error'
+              if writing and reason != 'device-changed':
+                  reason = 'partial-init'
+              try:
+                  record('refused', reason)
+              finally:
+                  run('logger', '-t', 'sf-data', 'Data disk refused: ' + reason + '; inspect before recovery.')
+
+
+      def initialize():
+          locked = False
+          try:
+              state_directory()
+              with initializer_lock():
+                  locked = True
+                  initialize_locked()
+          except (OSError, ValueError):
+              if locked:
+                  # Failures after the lock is held propagate as before, so a
+                  # failed status record still fails the per-boot script.
+                  raise
+              # A competing invocation owns all state and private nodes. On a
+              # lock timeout or unsafe lock, leave those files untouched.
+              run('logger', '-t', 'sf-data', 'Data disk refused: probe-error; inspect before recovery.')
+
+
+      initialize()
+mounts:
+  - [LABEL=sf-data, /data, ext4, 'defaults,nofail', '0', '2']
+runcmd:
+  - |
+    set -eu
+    install -d -m 0700 -o root -g root /etc/paperclip-hermes
+    chown root:root /etc/paperclip-hermes
+    chmod 0700 /etc/paperclip-hermes
+    if [ -e /etc/paperclip-hermes/delivery.key ] || [ -L /etc/paperclip-hermes/delivery.key ]; then
+      :
+    else
+      umask 077
+      tmp=$(mktemp /etc/paperclip-hermes/.delivery.XXXXXX)
+      trap 'rm -f "$tmp"' EXIT
+      trap 'exit 1' HUP INT TERM
+      /usr/bin/age-keygen >"$tmp" 2>/dev/null
+      chmod 0600 "$tmp"
+      chown root:root "$tmp"
+      sync "$tmp"
+      ln -T -- "$tmp" /etc/paperclip-hermes/delivery.key
+      sync /etc/paperclip-hermes
+      rm -f "$tmp"
+      trap - EXIT HUP INT TERM
+    fi

@@ -1,0 +1,412 @@
+#cloud-config
+package_update: true
+packages:
+  - [age, 1.1.1-1ubuntu0.24.04.3]
+  - [tailscale, 1.104.7]
+  - parted
+  - e2fsprogs
+apt:
+  sources:
+    tailscale.list:
+      source: 'deb [signed-by=$KEY_FILE] https://pkgs.tailscale.com/stable/ubuntu noble main'
+      # Signing fingerprint: 2596 A99E AAB3 3821 893C 0A79 458C A832 957F 5868
+      key: |
+        -----BEGIN PGP PUBLIC KEY BLOCK-----
+
+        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
+        =AIVM
+        -----END PGP PUBLIC KEY BLOCK-----
+write_files:
+  - path: /usr/local/sbin/sf-host-agent
+    encoding: gz+b64
+    content: ${agent_gz_b64}
+    owner: root:root
+    permissions: '0755'
+  # P19: verify the LUN-0 link and retained-disk safety on the Azure image.
+  # Cloud-init scripts-per-boot runs this before user runcmd and on reboots.
+  - path: /var/lib/cloud/scripts/per-boot/10-sf-data
+    owner: root:root
+    permissions: '0700'
+    content: |
+      #!/usr/bin/python3 -I
+      """Initialize only a demonstrably blank LUN-0 disk; retain everything else."""
+      from contextlib import contextmanager
+      from pathlib import Path
+      import fcntl
+      import json
+      import os
+      import signal
+      import stat
+      import subprocess
+      import tempfile
+      import time
+
+      DEVICE = '/dev/disk/azure/scsi1/lun0'
+      STATE = Path('/var/lib/sf-host-agent')
+      MIB = 1024 * 1024
+      SCAN_SECONDS = 45 * 60
+      LOCK_SECONDS = 10
+
+
+      class Refused(ValueError):
+          pass
+
+
+      def run(*args, codes=(0,), allow_stderr=False, pass_fds=()):
+          result = subprocess.run(args, capture_output=True, text=True, timeout=30, pass_fds=pass_fds)
+          if result.returncode not in codes or (result.stderr.strip() and not allow_stderr):
+              raise Refused('probe-error')
+          return result.stdout.strip()
+
+
+      def state_directory():
+          STATE.mkdir(mode=0o700, exist_ok=True)
+          info = STATE.lstat()
+          if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o700:
+              raise OSError('unsafe state directory')
+
+
+      def cleanup_private_nodes():
+          for directory in STATE.glob('.device-*'):
+              info = directory.lstat()
+              if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0
+                      or stat.S_IMODE(info.st_mode) != 0o700):
+                  continue
+              node = directory / 'block'
+              if list(directory.iterdir()) != [node]:
+                  continue
+              if not stat.S_ISBLK(node.lstat().st_mode):
+                  continue
+              node.unlink()
+              directory.rmdir()
+
+
+      @contextmanager
+      def initializer_lock():
+          fd = os.open(STATE / 'data-disk.lock',
+                       os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, 0o600)
+          try:
+              info = os.fstat(fd)
+              if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
+                  raise Refused('probe-error')
+              lock(fd)
+              yield
+          finally:
+              os.close(fd)
+
+
+      def sync_state_directory():
+          directory = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+          try:
+              os.fsync(directory)
+          finally:
+              os.close(directory)
+
+
+      def record(outcome, reason):
+          state_directory()
+          if outcome == 'refused':
+              # Keep a trusted partial-init record. An unsafe or unreadable previous
+              # status is never trusted; it is replaced atomically below.
+              previous = None
+              try:
+                  old = os.open(STATE / 'data-disk.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+              except OSError:
+                  pass
+              else:
+                  with os.fdopen(old) as stream:
+                      info = os.fstat(stream.fileno())
+                      if stat.S_ISREG(info.st_mode) and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o600:
+                          try:
+                              previous = json.loads(stream.read(4096))
+                          except ValueError:
+                              previous = None
+              if previous == {'outcome': 'refused', 'reason': 'partial-init'}:
+                  sync_state_directory()
+                  return
+          fd, temporary = tempfile.mkstemp(prefix='.data-disk-', dir=STATE)
+          try:
+              with os.fdopen(fd, 'w') as stream:
+                  os.fchmod(stream.fileno(), 0o600)
+                  json.dump({'outcome': outcome, 'reason': reason}, stream)
+                  stream.flush()
+                  os.fsync(stream.fileno())
+              os.replace(temporary, STATE / 'data-disk.json')
+              sync_state_directory()
+          finally:
+              Path(temporary).unlink(missing_ok=True)
+
+
+      def lock(fd):
+          # udevd may still hold its shared lock briefly after settle returns.
+          deadline = time.monotonic() + LOCK_SECONDS
+          while True:
+              try:
+                  fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                  return
+              except BlockingIOError:
+                  if time.monotonic() >= deadline:
+                      raise Refused('probe-error') from None
+                  time.sleep(0.1)
+
+
+      def same_device(fd):
+          try:
+              info = Path(DEVICE).stat()
+              pinned = os.fstat(fd)
+              if not stat.S_ISBLK(info.st_mode) or info.st_rdev != pinned.st_rdev:
+                  raise Refused('device-changed')
+          except OSError:
+              raise Refused('device-changed') from None
+
+
+      def device_number(fd):
+          device = os.fstat(fd).st_rdev
+          return str(os.major(device)) + ':' + str(os.minor(device))
+
+
+      def device_sysfs(fd):
+          return Path('/sys/dev/block', device_number(fd)).resolve(strict=True)
+
+
+      def check_node(fd, node):
+          info = Path(node).lstat()
+          if not stat.S_ISBLK(info.st_mode) or info.st_rdev != os.fstat(fd).st_rdev:
+              raise Refused('device-changed')
+
+
+      @contextmanager
+      def private_node(fd):
+          # A real node survives realpath in parted, unlike /proc/self/fd/N.
+          if not stat.S_ISBLK(os.fstat(fd).st_mode):
+              raise Refused('not-whole-disk')
+          state_directory()
+          with tempfile.TemporaryDirectory(prefix='.device-', dir=STATE) as directory:
+              node = str(Path(directory, 'block'))
+              os.mknod(node, stat.S_IFBLK | 0o600, os.fstat(fd).st_rdev)
+              check_node(fd, node)
+              yield node
+
+
+      def scan_timeout(*_):
+          raise Refused('scan-timeout')
+
+
+      def scan(stream, size):
+          deadline = time.monotonic() + SCAN_SECONDS
+          previous = signal.signal(signal.SIGALRM, scan_timeout)
+          signal.setitimer(signal.ITIMER_REAL, SCAN_SECONDS)
+          try:
+              # Check the first and last MiB first, then every interior byte.
+              for start, length in ((0, MIB), (size - MIB, MIB), (MIB, size - 2 * MIB)):
+                  stream.seek(start)
+                  while length:
+                      if time.monotonic() >= deadline:
+                          scan_timeout()
+                      data = stream.read(min(4 * MIB, length))
+                      if time.monotonic() >= deadline:
+                          scan_timeout()
+                      if not data or data.count(0) != len(data):
+                          raise Refused('nonzero')
+                      length -= len(data)
+          finally:
+              signal.setitimer(signal.ITIMER_REAL, 0)
+              signal.signal(signal.SIGALRM, previous)
+
+
+      def confirm_data_mount():
+          try:
+              label = run('blkid', '-L', 'sf-data', codes=(0, 2))
+              if label and os.path.ismount('/data'):
+                  device = os.stat(label)
+                  if stat.S_ISBLK(device.st_mode) and os.stat('/data').st_dev == device.st_rdev:
+                      return
+          except (OSError, Refused, subprocess.SubprocessError):
+              pass
+          raise Refused('mount-failed')
+
+
+      def initialize_locked():
+          writing = False
+          try:
+              state_directory()
+              cleanup_private_nodes()
+              # Labels are intentionally global: retained sf-data may be outside LUN 0.
+              if run('blkid', '-L', 'sf-data', codes=(0, 2)):
+                  run('mount', '-a')
+                  confirm_data_mount()
+                  record('mounted-existing', 'label')
+                  return
+              try:
+                  fd = os.open(DEVICE, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+              except FileNotFoundError:
+                  raise Refused('missing-device') from None
+              with os.fdopen(fd, 'rb', buffering=0) as stream, private_node(fd) as disk:
+                  if not stat.S_ISBLK(os.fstat(fd).st_mode):
+                      raise Refused('not-whole-disk')
+                  same_device(fd)
+                  run('udevadm', 'settle', '--timeout=20')
+                  lock(fd)
+                  same_device(fd)
+                  if (device_sysfs(fd) / 'partition').exists():
+                      raise Refused('not-whole-disk')
+                  signature = subprocess.run(['blkid', '-p', disk], capture_output=True,
+                                             text=True, timeout=30)
+                  if signature.returncode == 0 or signature.stdout.strip():
+                      raise Refused('signature')
+                  if signature.returncode != 2 or signature.stderr.strip():
+                      raise Refused('probe-error')
+                  if run('wipefs', '-n', '--noheadings', '--output', 'TYPE,OFFSET', disk):
+                      raise Refused('signature')
+                  if run('lsblk', '-nr', '-o', 'TYPE', disk) != 'disk':
+                      raise Refused('partition')
+                  size = os.lseek(fd, 0, os.SEEK_END)
+                  if size < 2 * MIB:
+                      raise Refused('too-small')
+                  scan(stream, size)
+                  same_device(fd)
+                  # Record intent durably before the first disk write. Never clear signatures.
+                  record('refused', 'partial-init')
+                  same_device(fd)
+                  check_node(fd, disk)
+                  writing = True
+                  try:
+                      run('parted', '--script', disk, 'mklabel', 'gpt', 'mkpart', 'primary',
+                          'ext4', '1MiB', '100%')
+                  finally:
+                      same_device(fd)
+                      check_node(fd, disk)
+                  fcntl.flock(fd, fcntl.LOCK_UN)
+                  run('udevadm', 'settle', '--timeout=20')
+                  entries = [line.split() for line in run('lsblk', '-nrp', '-o', 'NAME,TYPE,MAJ:MIN', disk).splitlines()]
+                  if (len(entries) != 2 or entries[0][1:] != ['disk', device_number(fd)]
+                          or len(entries[1]) != 3 or entries[1][1] != 'part'):
+                      raise Refused('partial-init')
+                  lock(fd)
+                  same_device(fd)
+                  part = entries[1][0]
+                  with os.fdopen(os.open(part, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC), 'rb') as partition:
+                      part_info = os.fstat(partition.fileno())
+                      if (not stat.S_ISBLK(part_info.st_mode)
+                              or device_number(partition.fileno()) != entries[1][2]):
+                          raise Refused('device-changed')
+                      lock(partition.fileno())
+                      if device_sysfs(partition.fileno()).parent != device_sysfs(fd):
+                          raise Refused('device-changed')
+                      same_device(fd)
+                      if Path(part).stat().st_rdev != part_info.st_rdev:
+                          raise Refused('device-changed')
+                      with private_node(partition.fileno()) as target:
+                          same_device(fd)
+                          check_node(partition.fileno(), part)
+                          check_node(partition.fileno(), target)
+                          try:
+                              run('mkfs.ext4', '-L', 'sf-data', target, allow_stderr=True)
+                          finally:
+                              same_device(fd)
+                              check_node(partition.fileno(), target)
+                              check_node(partition.fileno(), part)
+                  same_device(fd)
+              run('udevadm', 'settle', '--timeout=20')
+              run('mount', '-a')
+              confirm_data_mount()
+              record('formatted', 'blank')
+          except (OSError, ValueError, subprocess.SubprocessError) as exc:
+              reason = str(exc) if isinstance(exc, Refused) else 'probe-error'
+              if writing and reason != 'device-changed':
+                  reason = 'partial-init'
+              try:
+                  record('refused', reason)
+              finally:
+                  run('logger', '-t', 'sf-data', 'Data disk refused: ' + reason + '; inspect before recovery.')
+
+
+      def initialize():
+          locked = False
+          try:
+              state_directory()
+              with initializer_lock():
+                  locked = True
+                  initialize_locked()
+          except (OSError, ValueError):
+              if locked:
+                  # Failures after the lock is held propagate as before, so a
+                  # failed status record still fails the per-boot script.
+                  raise
+              # A competing invocation owns all state and private nodes. On a
+              # lock timeout or unsafe lock, leave those files untouched.
+              run('logger', '-t', 'sf-data', 'Data disk refused: probe-error; inspect before recovery.')
+
+
+      initialize()
+mounts:
+  - [LABEL=sf-data, /data, ext4, 'defaults,nofail', '0', '2']
+runcmd:
+  - |
+    set -eu
+    install -d -m 0700 -o root -g root /etc/paperclip-hermes
+    chown root:root /etc/paperclip-hermes
+    chmod 0700 /etc/paperclip-hermes
+    if [ -e /etc/paperclip-hermes/delivery.key ] || [ -L /etc/paperclip-hermes/delivery.key ]; then
+      :
+    else
+      umask 077
+      tmp=$(mktemp /etc/paperclip-hermes/.delivery.XXXXXX)
+      trap 'rm -f "$tmp"' EXIT
+      trap 'exit 1' HUP INT TERM
+      /usr/bin/age-keygen >"$tmp" 2>/dev/null
+      chmod 0600 "$tmp"
+      chown root:root "$tmp"
+      sync "$tmp"
+      ln -T -- "$tmp" /etc/paperclip-hermes/delivery.key
+      sync /etc/paperclip-hermes
+      rm -f "$tmp"
+      trap - EXIT HUP INT TERM
+    fi
