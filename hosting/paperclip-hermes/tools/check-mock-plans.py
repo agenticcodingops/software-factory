@@ -53,7 +53,10 @@ def azapi_body(values):
 def federated_credential_values(resource):
     after = resource.get("change", {}).get("after") or {}
     if resource.get("type") == "azurerm_federated_identity_credential":
-        return {**after, "parent_id": after.get("parent_id", after.get("user_assigned_identity_id"))}
+        parent = after.get("parent_id")
+        if parent is None:
+            parent = after.get("user_assigned_identity_id")
+        return {**after, "parent_id": parent}
     props = azapi_body(after).get("properties") or {}
     if not isinstance(props, dict):
         props = {}

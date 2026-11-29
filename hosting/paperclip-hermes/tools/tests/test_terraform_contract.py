@@ -389,16 +389,20 @@ class MintBoundaryTests(unittest.TestCase):
 
     def test_azurerm_alternate_identity_field_is_checked(self):
         for identity in ("mint", "foo", "mint-x", "ops"):
-            with self.subTest(identity=identity):
-                resource = self.credential("mint", self.subject())
-                resource["change"]["after"]["user_assigned_identity_id"] = "/mock/userAssignedIdentities/id-sf-" + identity
-                findings = inspector.inspect_plan({"resource_changes": [resource]})
-                if identity == "mint":
-                    self.assertEqual(findings, [])
-                elif identity == "ops":
-                    self.assertIn("mint boundary: credential identity disagrees with address at " + resource["address"], findings)
-                else:
-                    self.assertIn("mint boundary: credential identity unresolved at " + resource["address"], findings)
+            for null_parent in (False, True):
+                with self.subTest(identity=identity, null_parent=null_parent):
+                    resource = self.credential("mint", self.subject())
+                    if null_parent:
+                        resource["change"]["after"]["parent_id"] = None
+                        resource["change"]["after_unknown"] = {"parent_id": True}
+                    resource["change"]["after"]["user_assigned_identity_id"] = "/mock/userAssignedIdentities/id-sf-" + identity
+                    findings = inspector.inspect_plan({"resource_changes": [resource]})
+                    if identity == "mint":
+                        self.assertEqual(findings, [])
+                    elif identity == "ops":
+                        self.assertIn("mint boundary: credential identity disagrees with address at " + resource["address"], findings)
+                    else:
+                        self.assertIn("mint boundary: credential identity unresolved at " + resource["address"], findings)
 
     def test_fixture_relationships_use_resolved_identity(self):
         fixture = json.loads((BASE.parent / "tools/tests/fixtures/mint-boundary.json").read_text())
