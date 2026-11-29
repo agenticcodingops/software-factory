@@ -267,7 +267,7 @@ class MintBoundaryTests(unittest.TestCase):
                     resource["change"]["after"]["parent_id"] = "/mock/userAssignedIdentities/id-sf-mint"
                     findings = inspector.inspect_plan({"resource_changes": [resource]})
                     self.assertIn("mint boundary: credential at unexpected address " + resource["address"], findings)
-                    self.assertEqual([f for f in findings if not f.startswith(resource["address"] + ": trust resource outside allowlist")],
+                    self.assertEqual([f for f in findings if f.startswith("mint boundary:")],
                                      ["mint boundary: credential at unexpected address " + resource["address"]])
 
     def test_azapi_malformed_bodies_fail_closed(self):
@@ -626,6 +626,13 @@ class MintBoundaryTests(unittest.TestCase):
                     self.assertTrue(any("mint has Microsoft.Compute" in finding for finding in inspector.inspect_plan(plan)))
                     plan["resource_changes"][0]["change"]["after"]["permissions"] = [{"actions": ["Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"]}]
                     plan["resource_changes"][1]["change"]["after"]["scope"] = "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-sffixture-vault/providers/Microsoft.Storage/storageAccounts/sffixturebackups"
+                    # Supply the independent inputs and owning principal required
+                    # by the complete trust-grant audit, retaining the clean case.
+                    context = json.loads((BASE.parent / "tools/tests/fixtures/mint-boundary.json").read_text())["plan_fragments"]["allowed"]
+                    plan["output_changes"] = context["output_changes"]
+                    plan["resource_changes"].append(next(r for r in context["resource_changes"] if r["type"] == "azurerm_user_assigned_identity"))
+                    plan["resource_changes"][1]["change"]["after"]["principal_id"] = "00000000-0000-0000-0000-000000000000"
+                    plan["resource_changes"][1]["change"]["after"]["role_definition_name"] = "sffixture SF Delegation Key"
                     self.assertFalse(inspector.inspect_plan(plan))
 
     def test_mint_allowed_keys_are_bound_to_exact_roles(self):
@@ -771,6 +778,275 @@ class TrustInventoryTests(unittest.TestCase):
                                     text=True, capture_output=True, check=False)
             self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
             self.assertIn("unrecognized_resource.evil: trust resource outside allowlist", result.stdout)
+
+    def test_every_inventory_row_binds_its_address(self):
+        # One legitimate address per inventory row; preserve type/kind/mode while
+        # moving it elsewhere. Calling this check directly prevents other policy
+        # findings from hiding a missing address comparison.
+        subscription_module = "module.workload_rg_subscription_00000000_0000_0000_0000_000000000000"
+        cases = [
+            ("azurerm_resource_group", "", "managed", "module.trust.azurerm_resource_group.vault"),
+            ("azurerm_role_definition", "", "managed", 'module.trust.azurerm_role_definition.target["host_operator"]'),
+            ("azurerm_role_definition", "", "managed", 'module.trust.azurerm_role_definition.vault["backup_writer"]'),
+            ("azurerm_role_definition", "", "managed", "module.trust.azurerm_role_definition.migration_writer"),
+            ("azurerm_role_assignment", "", "managed", 'module.trust.azurerm_role_assignment.operator["backups"]'),
+            ("terraform_data", "", "managed", "module.trust.terraform_data.trust_home"),
+            ("azurerm_user_assigned_identity", "", "managed", 'module.trust.module.identities["ops"].azurerm_user_assigned_identity.this'),
+            ("azurerm_federated_identity_credential", "", "managed", 'module.trust.module.identities["ops"].azurerm_federated_identity_credential.this["pin"]'),
+            ("azurerm_role_assignment", "", "managed", 'module.trust.module.identities["ops"].azurerm_role_assignment.this["backup_read"]'),
+            ("azurerm_key_vault", "", "managed", "module.trust.azurerm_key_vault.this"),
+            ("azapi_resource", "microsoft.storage/storageaccounts/blobservices/containers/immutabilitypolicies", "managed", "module.trust.azapi_resource.container_retention[0]"),
+            ("azapi_resource_action", "microsoft.storage/storageaccounts/blobservices/containers/immutabilitypolicies", "managed", "module.trust.azapi_resource_action.lock_container_retention[0]"),
+            ("azapi_resource", "microsoft.storage/storageaccounts", "managed", "module.trust.module.backups.azapi_resource.this"),
+            ("azapi_resource", "microsoft.authorization/locks", "managed", "module.trust.module.state.azapi_resource.lock[0]"),
+            ("azapi_update_resource", "microsoft.storage/storageaccounts/blobservices", "managed", "module.trust.module.state.module.blob_service[0].azapi_update_resource.this"),
+            ("azapi_resource", "microsoft.storage/storageaccounts/blobservices/containers", "managed", 'module.trust.module.state.module.containers["tfstate"].azapi_resource.this'),
+            ("azapi_resource", "microsoft.storage/storageaccounts/managementpolicies", "managed", "module.trust.module.backups.module.management_policy[0].azapi_resource.this"),
+            ("azapi_resource", "microsoft.resources/resourcegroups", "managed", subscription_module + '.module.workload_rg["alpha"].azapi_resource.this[0]'),
+            ("azapi_resource", "microsoft.resources/resourcegroups", "data", subscription_module + '.data.azapi_resource.host_owned["alpha"]'),
+        ]
+        self.assertEqual(len(cases), len(inspector.TRUST_RESOURCES))
+        covered = set()
+        for typ, kind, mode, address in cases:
+            with self.subTest(type=typ, kind=kind, mode=mode, address=address):
+                values = {"type": kind + "@2023-01-01"} if kind else {}
+                if typ == "azapi_resource_action":
+                    values.update(method="POST", action="lock")
+                resource = {"address": address, "type": typ, "mode": mode, "change": {"after": values}}
+                self.assertEqual(inspector.trust_resource_findings({"resource_changes": [resource]}), [])
+                covered.update(i for i, (t, k, m, pattern) in enumerate(inspector.TRUST_RESOURCES)
+                               if (typ, kind, mode) == (t, k, m) and pattern.fullmatch(address))
+                for bad_address in (f"module.trust.{typ}.evil", address.replace('["ops"]', '["evil"]') if '["ops"]' in address else address + ".evil"):
+                    with self.subTest(bad_address=bad_address):
+                        resource["address"] = bad_address
+                        findings = inspector.trust_resource_findings({"resource_changes": [resource]})
+                        self.assertIn(f"{bad_address}: trust resource outside allowlist ({typ}, {kind})", findings)
+        self.assertEqual(covered, set(range(len(inspector.TRUST_RESOURCES))))
+
+    def test_delete_only_inventory_uses_before_values(self):
+        for kind, accepted in (("Microsoft.Storage/storageAccounts", True), ("Microsoft.Resources/deployments", False)):
+            with self.subTest(kind=kind):
+                resource = {"address": "module.trust.module.backups.azapi_resource.this", "type": "azapi_resource",
+                            "change": {"actions": ["delete"], "after": None, "before": {"type": kind + "@2023-01-01"}}}
+                findings = inspector.inspect_plan({"resource_changes": [resource]}, trust_plan=True)
+                if accepted:
+                    self.assertEqual(findings, [])
+                else:
+                    self.assertIn(resource["address"] + ": trust resource outside allowlist (azapi_resource, microsoft.resources/deployments)", findings)
+
+    def test_mock_audit_threat_model_is_documented(self):
+        text = (BASE / "README.md").read_text()
+        for phrase in ("fail-closed CI check", "accidental drift", "deliberately malicious edit", "CODEOWNERS", "operator review",
+                       "resources that no test run enables", "provisioners", "parent_id", "resource_id", "data sources", "plan-guard",
+                       "high-severity findings"):
+            with self.subTest(phrase=phrase):
+                self.assertIn(phrase, text)
+
+
+class TrustGrantTests(unittest.TestCase):
+    def plan(self, identity="ops", key="backup_read", role="Storage Blob Data Reader", scope=None, module_name="identities"):
+        subscription = "/subscriptions/00000000-0000-0000-0000-000000000000"
+        vault = subscription + "/resourceGroups/rg-sffixture-vault"
+        self.vault = vault
+        self.mint = vault + "/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-mint"
+        self.backups = vault + "/providers/Microsoft.Storage/storageAccounts/sffixturebackups/blobServices/default/containers/backups"
+        self.principal = "00000000-0000-0000-0000-000000000000"
+        address = f'module.trust.module.{module_name}["{identity}"].azurerm_role_assignment.this["{key}"]'
+        return {"variables": {key: {"value": value} for key, value in {
+            "prefix": "sffixture", "vault_subscription_id": self.principal,
+            "vault_tenant_id": "same", "target_tenant_id": "same", "operator_object_id": self.principal,
+            "state_account_name": "sffixturestate", "custody": "vault", "role_home_target": "alpha",
+            "targets": {"alpha": {"subscription_resource_id": subscription, "resource_group_name": "rg-fixture"}},
+        }.items()}, "resource_changes": [
+            {"address": f'module.trust.module.{module_name}["{identity}"].azurerm_user_assigned_identity.this',
+             "type": "azurerm_user_assigned_identity", "change": {"after": {"principal_id": self.principal}}},
+            {"address": address, "type": "azurerm_role_assignment", "change": {"after": {
+                "role_definition_name": role, "scope": scope or self.backups, "principal_id": self.principal}}}]}
+
+    def assert_grant_rejected(self, plan, reason):
+        address = plan["resource_changes"][-1]["address"]
+        findings = inspector.inspect_plan(plan, trust_plan=True)
+        self.assertIn(address + ": trust grant " + reason, findings)
+
+    def test_ops_managed_identity_contributor_on_mint_is_rejected(self):
+        plan = self.plan(key="evil", role="Managed Identity Contributor")
+        plan["resource_changes"][-1]["change"]["after"]["scope"] = self.mint
+        self.assert_grant_rejected(plan, "key outside reviewed grants")
+        self.assert_grant_rejected(plan, "scope under Microsoft.ManagedIdentity")
+
+    def test_ops_owner_on_vault_is_rejected(self):
+        plan = self.plan(key="evil", role="Owner")
+        plan["resource_changes"][-1]["change"]["after"]["scope"] = self.vault
+        self.assert_grant_rejected(plan, "key outside reviewed grants")
+
+    def test_operator_credential_contributor_on_other_principal_is_rejected(self):
+        plan = self.plan(role="Managed Identity Federated Identity Credential Contributor")
+        resource = plan["resource_changes"][-1]
+        resource["address"] = 'module.trust.azurerm_role_assignment.operator["backups"]'
+        resource["change"]["after"].update(scope=self.mint, principal_id="other-principal")
+        self.assert_grant_rejected(plan, "principal differs from reviewed input/identity")
+        self.assert_grant_rejected(plan, "role differs from reviewed grant")
+
+    def test_restore_unconditioned_rbac_admin_on_vault_is_rejected(self):
+        plan = self.plan(identity="restore", key="evil", role="Role Based Access Control Administrator")
+        plan["resource_changes"][-1]["change"]["after"].update(scope=self.vault, condition=None)
+        self.assert_grant_rejected(plan, "key outside reviewed grants")
+        self.assert_grant_rejected(plan, "RBAC administrator requires reviewed condition")
+
+    def test_reviewed_grant_fields_fail_closed(self):
+        self.assertEqual(inspector.inspect_plan(self.plan(), trust_plan=True), [])
+        cases = (("role_definition_name", "Owner", "role differs from reviewed grant"),
+                 ("role_definition_id", "/mock/unknown-role", "role differs from reviewed grant"),
+                 ("scope", "/mock/other-container", "scope differs from reviewed grant"),
+                 ("principal_id", "other-principal", "principal differs from reviewed input/identity"),
+                 ("condition", "true", "condition differs from reviewed grant"),
+                 ("condition_version", "2.0", "condition differs from reviewed grant"),
+                 ("delegated_managed_identity_resource_id", "/mock/identity", "delegated identity is not reviewed"))
+        for field, value, reason in cases:
+            with self.subTest(field=field):
+                plan = self.plan()
+                plan["resource_changes"][-1]["change"]["after"][field] = value
+                self.assert_grant_rejected(plan, reason)
+        for field, _, reason in cases[:4]:
+            with self.subTest(unknown=field):
+                plan = self.plan()
+                if field == "role_definition_id":
+                    plan["resource_changes"][-1]["change"]["after"].pop("role_definition_name")
+                plan["resource_changes"][-1]["change"]["after_unknown"] = {field: True}
+                self.assert_grant_rejected(plan, reason)
+
+    def test_operator_grants_bind_role_scope_and_input(self):
+        for key, role, account, container in (("backups", "Storage Blob Data Reader", "backups", "backups"),
+                                               ("staging", "Storage Blob Data Contributor", "staging", "restore-staging")):
+            for field, value, reason in ((None, None, None), ("principal_id", "other-principal", "principal differs from reviewed input/identity"),
+                                         ("role_definition_name", "Owner", "role differs from reviewed grant"),
+                                         ("scope", "/mock/other", "scope differs from reviewed grant")):
+                with self.subTest(key=key, field=field):
+                    plan = self.plan(role=role)
+                    resource = plan["resource_changes"][-1]
+                    resource["address"] = f'module.trust.azurerm_role_assignment.operator["{key}"]'
+                    resource["change"]["after"]["scope"] = self.vault + f"/providers/Microsoft.Storage/storageAccounts/sffixture{account}/blobServices/default/containers/{container}"
+                    if field:
+                        resource["change"]["after"][field] = value
+                        self.assert_grant_rejected(plan, reason)
+                    else:
+                        self.assertEqual(inspector.inspect_plan(plan, trust_plan=True), [])
+
+
+    def test_target_grant_keys_roles_scopes_and_conditions_in_both_tenant_modes(self):
+        roles = {
+            "plan": ("Reader", "Cost Management Reader", "SF Authorization Reader"),
+            "deploy": ("Contributor", "Cost Management Contributor", "Role Based Access Control Administrator", "SF Prerequisite Reader"),
+            "ops": ("SF Host Operator", "Cost Management Reader"), "restore": ("SF Host Operator",),
+        }
+        condition = (
+            "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR "
+            "(@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {00000000-0000-0000-0000-000000000000} AND "
+            "@Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND "
+            "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR "
+            "(@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {00000000-0000-0000-0000-000000000000} AND "
+            "@Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))")
+        for module_name in ("identities", "target_identities"):
+            for identity, identity_roles in roles.items():
+                for role in identity_roles:
+                    with self.subTest(module=module_name, identity=identity, role=role):
+                        plan = self.plan(identity=identity, role=role, module_name=module_name)
+                        inputs = plan["variables"]
+                        sub = inputs["targets"]["value"]["alpha"]["subscription_resource_id"]
+                        subscription_role = role.startswith("Cost Management") or role in {"SF Authorization Reader", "SF Prerequisite Reader"}
+                        grant_key = (sub if subscription_role else "alpha") + "-" + role
+                        resource = plan["resource_changes"][-1]
+                        resource["address"] = f'module.trust.module.{module_name}["{identity}"].azurerm_role_assignment.this["{grant_key}"]'
+                        values = resource["change"]["after"]
+                        values["scope"] = sub if subscription_role else sub + "/resourceGroups/rg-fixture"
+                        if module_name == "target_identities":
+                            inputs["target_tenant_id"]["value"] = "other"
+                        custom = {"SF Authorization Reader": "authorization_reader", "SF Prerequisite Reader": "prerequisite_reader", "SF Host Operator": "host_operator"}
+                        if role in custom:
+                            values.pop("role_definition_name")
+                            values["role_definition_id"] = "/mock/role/" + custom[role]
+                            plan["resource_changes"].insert(0, {"address": f'module.trust.azurerm_role_definition.target["{custom[role]}"]',
+                                "type": "azurerm_role_definition", "change": {"after": {"role_definition_resource_id": values["role_definition_id"]}}})
+                        if role == "Role Based Access Control Administrator":
+                            plan["resource_changes"].insert(0, {"address": 'module.trust.azurerm_role_definition.target["deallocator"]',
+                                "type": "azurerm_role_definition", "change": {"after": {"role_definition_resource_id": "/mock/role/00000000-0000-0000-0000-000000000000"}}})
+                            values.update(condition=condition, condition_version="2.0")
+                        self.assertEqual(inspector.inspect_plan(plan, trust_plan=True), [])
+                        mutations = [("address", resource["address"].replace(grant_key, grant_key + "-evil"), "key outside reviewed grants"),
+                                     ("scope", sub + "/resourceGroups/rg-evil", "scope differs from reviewed grant"),
+                                     ("role_definition_name", "Owner", "role differs from reviewed grant"),
+                                     ("principal_id", "other-principal", "principal differs from reviewed input/identity")]
+                        if role == "Role Based Access Control Administrator":
+                            for bad in (None, "true", condition.replace("/delete", "/read"), condition.replace("@Resource", "@Request"),
+                                        condition.replace("ServicePrincipal", "User"), condition.replace("00000000", "ffffffff")):
+                                mutations.append(("condition", bad, "RBAC administrator requires reviewed condition"))
+                            mutations.append(("condition_version", None, "RBAC administrator requires reviewed condition"))
+                        for field, bad, reason in mutations:
+                            with self.subTest(field=field, bad=bad):
+                                altered = json.loads(json.dumps(plan))
+                                if field == "address":
+                                    altered["resource_changes"][-1][field] = bad
+                                else:
+                                    altered["resource_changes"][-1]["change"]["after"][field] = bad
+                                self.assert_grant_rejected(altered, reason)
+
+    def test_principals_are_resolved_from_input_and_owning_identity(self):
+        for operator in (False, True):
+            with self.subTest(operator=operator):
+                plan = self.plan()
+                expected = str(uuid.uuid5(uuid.NAMESPACE_DNS, "operator.example.test" if operator else "ops.example.test"))
+                if operator:
+                    plan["variables"]["operator_object_id"]["value"] = expected
+                    plan["resource_changes"][-1]["address"] = 'module.trust.azurerm_role_assignment.operator["backups"]'
+                else:
+                    plan["resource_changes"][0]["change"]["after"]["principal_id"] = expected
+                self.assert_grant_rejected(plan, "principal differs from reviewed input/identity")
+                plan["resource_changes"][-1]["change"]["after"]["principal_id"] = expected
+                self.assertEqual(inspector.inspect_plan(plan, trust_plan=True), [])
+
+
+class EveryPlanIndirectWriteTests(unittest.TestCase):
+    def assert_rejected(self, typ, values, reason, unknown=None):
+        resource = {"address": "module.host." + typ + ".evil", "type": typ,
+                    "change": {"after": values, "after_unknown": unknown or {}}}
+        findings = inspector.inspect_plan({"resource_changes": [resource]}, trust_plan=False)
+        self.assertIn(resource["address"] + ": " + reason, findings)
+
+    def test_host_bypass_a_and_c_managed_identity_actions_are_rejected(self):
+        for kind, resource_id, action in (
+                ("Microsoft.Resources/resourceGroups", "/mock/resourceGroups/rg-fixture", "providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-mint/federatedIdentityCredentials/evil"),
+                ("Microsoft.Resources/subscriptions", "/mock/subscription", "providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-sf-mint/federatedIdentityCredentials/evil"),
+                ("Microsoft.ManagedIdentity/userAssignedIdentities", "/mock/userAssignedIdentities/id-sf-mint", "/federatedIdentityCredentials/evil"),
+                ("Microsoft.ManagedIdentity/userAssignedIdentities", "/mock/userAssignedIdentities/id-sf-mint", "./federatedIdentityCredentials/evil"),
+                ("Microsoft.Resources/resourceGroups", "/mock/providers/mIcRoSoFt.MaNaGeDiDeNtItY/userAssignedIdentities/id-sf-mint", "write")):
+            with self.subTest(kind=kind, action=action, resource_id=resource_id):
+                self.assert_rejected("azapi_resource_action", {"type": kind + "@2023-01-31", "resource_id": resource_id,
+                                     "action": action, "method": "PUT"}, "resource action targets Microsoft.ManagedIdentity")
+
+    def test_host_resource_action_paths_are_rejected(self):
+        for typ in ("azapi_resource_action", "other_resource_action"):
+            for action in ("/write", "./write", "a/b", "a.b"):
+                with self.subTest(type=typ, action=action):
+                    self.assert_rejected(typ, {"type": "Microsoft.Resources/resourceGroups@2023-01-31", "action": action},
+                                         "resource action path is not reviewed")
+
+    def test_host_bypass_d_and_e_deployments_are_rejected(self):
+        for typ in ("azurerm_template_deployment", "azurerm_resource_group_template_deployment", "azurerm_subscription_template_deployment",
+                    "azurerm_management_group_template_deployment", "azurerm_tenant_template_deployment"):
+            with self.subTest(type=typ):
+                self.assert_rejected(typ, {"template_content": "{}"}, "template deployments/stacks are forbidden")
+        for typ in ("azapi_resource", "azapi_update_resource"):
+            for kind in ("Microsoft.Resources/deployments", "MICROSOFT.RESOURCES/deploymentStacks"):
+                with self.subTest(type=typ, kind=kind):
+                    self.assert_rejected(typ, {"type": kind + "@2023-01-31", "body": {}}, "template deployments/stacks are forbidden")
+
+    def test_host_bypass_f_unknown_or_missing_azapi_kind_is_rejected(self):
+        for typ in ("azapi_resource", "azapi_update_resource", "azapi_resource_action"):
+            for values, unknown in (({}, {}), ({"type": None}, {}), ({"type": ""}, {}),
+                                    ({"type": "Microsoft.Storage/storageAccounts@2023-01-31"}, {"type": True}),
+                                    ({"type": "Microsoft.Storage/storageAccounts@2023-01-31"}, True)):
+                with self.subTest(type=typ, values=values, unknown=unknown):
+                    self.assert_rejected(typ, values, "missing/unknown ARM resource type", unknown)
 
 
 if __name__ == "__main__":

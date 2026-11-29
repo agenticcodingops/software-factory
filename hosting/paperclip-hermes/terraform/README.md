@@ -139,6 +139,17 @@ Decision 4 requires the Owner to run `sf-bootstrap.sh trust --apply` for each re
 
 See [GitHub custom subjects](https://docs.github.com/en/actions/reference/security/oidc), [Entra matching and limits](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-considerations), [published releases](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name), [tag peeling](https://docs.github.com/en/rest/git/tags#get-a-tag) and [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits). The trust mock plans and `check-mock-plans.py` test adversarial subjects against generated credentials, including mint's absence of Compute rights. P1 remains the operator's release-blocking live token/run-command denial test.
 
+`check-mock-plans.py` is a fail-closed CI check for accidental drift and simple mistakes in
+mocked plans. It checks the resources exercised by the test runs against a reviewed inventory,
+grants and federation policy. It is not the security boundary against a deliberately malicious edit
+to the trust module, workflows or this checker. Those paths are owned by the operator through
+`CODEOWNERS`; changes need operator review.
+
+Residual limits include resources that no test run enables, provisioners, `parent_id` or `resource_id`
+values that AzAPI would reject at plan time, and data sources. The real plan and apply path relies on
+`plan-guard.py` and operator approval. P1 remains the operator's live acceptance gate. This is the
+final hardening round under this threat model; later re-reviews reopen only for high-severity findings.
+
 ## Policy baseline and hardening
 
 Import the complete live policy into `module.tailnet.tailscale_acl.this`, settings into

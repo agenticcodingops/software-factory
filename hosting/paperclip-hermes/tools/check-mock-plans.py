@@ -4,6 +4,7 @@
 import argparse
 import importlib.util
 import json
+import posixpath
 import re
 from pathlib import Path
 import sys
@@ -68,19 +69,49 @@ TRUST_RESOURCES = [
 TRUST_RESOURCES = [(typ, kind, mode, re.compile(address)) for typ, kind, mode, address in TRUST_RESOURCES]
 
 
+def planned_values(resource):
+    change = resource.get("change") or {}
+    return (change.get("after") if change.get("after") is not None else change.get("before")) or {}
+
+
+def indirect_resource_findings(plan):
+    """Reject indirect writes and unknown AzAPI kinds in every stack."""
+    errors = []
+    for resource in plan.get("resource_changes", []):
+        typ, address = resource.get("type", ""), resource.get("address", "")
+        values = planned_values(resource)
+        unknown = resource.get("change", {}).get("after_unknown") or {}
+        kind = values.get("type")
+        kind = kind.split("@", 1)[0].lower() if isinstance(kind, str) else ""
+        if typ.startswith("azapi_") and (not kind or unknown is True or unknown.get("type")):
+            errors.append(address + ": missing/unknown ARM resource type")
+        if typ.endswith("_template_deployment") or (typ.startswith("azapi_") and kind in {
+                "microsoft.resources/deployments", "microsoft.resources/deploymentstacks"}):
+            errors.append(address + ": template deployments/stacks are forbidden")
+        if typ.endswith("resource_action"):
+            action = values.get("action")
+            if not isinstance(action, str) or "/" in action or "." in action or unknown is True or unknown.get("action"):
+                errors.append(address + ": resource action path is not reviewed")
+            # AzAPI joins and cleans resource_id/action. Check all selectors as
+            # well, so a later dot segment cannot hide the target API namespace.
+            selectors = [kind, str(values.get("resource_id") or ""), str(action or "")]
+            joined = posixpath.normpath("/".join(selectors)).lower()
+            if any(re.search(r"(?:^|/)microsoft\.managedidentity(?:/|$)", path.lower())
+                   for path in [*selectors, joined]):
+                errors.append(address + ": resource action targets Microsoft.ManagedIdentity")
+    return errors
+
+
 def trust_resource_findings(plan):
     """Reject every trust resource outside the reviewed module inventory."""
     errors = []
     for resource in plan.get("resource_changes", []):
         typ, address = resource.get("type", ""), resource.get("address", "")
         change = resource.get("change") or {}
-        values = change.get("after") if change.get("after") is not None else change.get("before")
-        values = values or {}
+        values = planned_values(resource)
         unknown = change.get("after_unknown") or {}
         arm_type = values.get("type")
         kind = arm_type.split("@", 1)[0].lower() if isinstance(arm_type, str) else ""
-        if typ.startswith("azapi_") and (not kind or unknown is True or unknown.get("type")):
-            errors.append(address + ": missing/unknown ARM resource type")
         if not any(typ == allowed_type and (kind if typ.startswith("azapi_") else "") == allowed_kind and
                    resource.get("mode", "managed") == mode and pattern.fullmatch(address)
                    for allowed_type, allowed_kind, mode, pattern in TRUST_RESOURCES):
@@ -93,6 +124,154 @@ def trust_resource_findings(plan):
                 values.get("when", "apply") != "apply" or unknown is True or
                 any(unknown.get(key) for key in ("method", "action", "when"))):
             errors.append(f"{address}: trust resource outside allowlist ({typ} action/method)")
+    return errors
+
+
+# Reviewed grant policy from modules/trust/main.tf: target_roles, target_grants,
+# vault_grants, target_identities.trust_read and operator. Do not read the
+# authorization output: it is the Terraform expression this policy checks.
+TARGET_ROLES = {
+    "plan": ("Reader", "Cost Management Reader", "SF Authorization Reader"),
+    "deploy": ("Contributor", "Cost Management Contributor", "Role Based Access Control Administrator", "SF Prerequisite Reader"),
+    "ops": ("SF Host Operator", "Cost Management Reader"), "restore": ("SF Host Operator",), "mint": (),
+}
+CUSTOM_ROLES = {
+    "SF Authorization Reader": ('target', 'authorization_reader'),
+    "SF Prerequisite Reader": ('target', 'prerequisite_reader'),
+    "SF Host Operator": ('target', 'host_operator'),
+    "SF Backup Writer": ('vault', 'backup_writer'), "SF Delegation Key": ('vault', 'delegation'),
+    "SF Vault Authorization Reader": ('vault', 'vault_authorization_reader'),
+}
+
+
+def trust_grant_findings(plan):
+    resources = plan.get("resource_changes", [])
+    by_address = {r.get("address"): r for r in resources}
+    # terraform test's verbose JSON omits variables. The root exports only the
+    # independent inputs needed here; ordinary saved plans already carry them.
+    inputs = {key: entry.get("value") for key, entry in plan.get("variables", {}).items()}
+    if not inputs:
+        inputs = plan.get("output_changes", {}).get("trust_audit_inputs", {}).get("after") or {}
+    prefix = inputs.get("prefix")
+    subscription = "/subscriptions/" + str(inputs.get("vault_subscription_id"))
+    vault = subscription + f"/resourceGroups/rg-{prefix}-vault"
+    backups_account = vault + f"/providers/Microsoft.Storage/storageAccounts/{prefix}backups"
+    backups = backups_account + "/blobServices/default/containers/backups"
+    staging_account = vault + f"/providers/Microsoft.Storage/storageAccounts/{prefix}staging"
+    staging = staging_account + "/blobServices/default/containers/restore-staging"
+    state = vault + f'/providers/Microsoft.Storage/storageAccounts/{inputs.get("state_account_name")}/blobServices/default/containers/tfstate'
+    drill = subscription + f"/resourceGroups/rg-{prefix}-drill"
+    vault_grants = {
+        "plan": {"authorization_read": ("SF Vault Authorization Reader", subscription), "drill_read": ("Reader", drill),
+                 "vault_read": ("Reader", vault), "state_read": ("Storage Blob Data Reader", state)},
+        "deploy": {"state_write": ("Storage Blob Data Contributor", state), "drill": ("Contributor", drill)},
+        "ops": {"backup_write": ("SF Backup Writer", backups), "backup_read": ("Storage Blob Data Reader", backups),
+                "delegation": ("SF Delegation Key", backups_account)},
+        "mint": {"backup_write": ("SF Backup Writer", backups), "backup_read": ("Storage Blob Data Reader", backups),
+                 "delegation": ("SF Delegation Key", backups_account)},
+        "restore": {"backup_read": ("Storage Blob Data Reader", backups), "staging_write": ("Storage Blob Data Contributor", staging),
+                    "delegation": ("SF Delegation Key", staging_account)},
+    }
+    if inputs.get("custody") == "vault":
+        vault_grants["restore"]["key_read"] = ("Key Vault Secrets User", vault + f"/providers/Microsoft.KeyVault/vaults/kv-{prefix}")
+    targets = inputs.get("targets") or {}
+    target_grants = {identity: {} for identity in IDENTITIES}
+    for identity, roles in TARGET_ROLES.items():
+        for target_key, target in targets.items():
+            sub = target["subscription_resource_id"]
+            for role in roles:
+                at_subscription = role.startswith("Cost Management") or role in {"SF Authorization Reader", "SF Prerequisite Reader"}
+                key = (sub if at_subscription else target_key) + "-" + role
+                scope = sub if at_subscription else sub + "/resourceGroups/" + target["resource_group_name"]
+                target_grants[identity][key] = (role, scope)
+
+    def definition(group, key):
+        resource = by_address.get(f'module.trust.azurerm_role_definition.{group}["{key}"]', {})
+        return planned_values(resource) if resource.get("type") == "azurerm_role_definition" else {}
+
+    deallocator = definition("target", "deallocator").get("role_definition_resource_id")
+    guid = deallocator.rsplit("/", 1)[-1] if isinstance(deallocator, str) else ""
+    condition = (
+        "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR "
+        f"(@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {{{guid}}} AND "
+        "@Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND "
+        "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR "
+        f"(@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {{{guid}}} AND "
+        "@Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))")
+    errors = []
+    for resource in resources:
+        if resource.get("type") != "azurerm_role_assignment":
+            continue
+        address = resource.get("address", "")
+        values = planned_values(resource)
+        unknown = resource.get("change", {}).get("after_unknown") or {}
+        def unresolved(field):
+            return unknown is True or bool(unknown.get(field))
+        def finding(reason):
+            errors.append(address + ": trust grant " + reason)
+        if re.search(r"/providers/microsoft\.managedidentity(?:/|$)", str(values.get("scope", "")).lower()):
+            finding("scope under Microsoft.ManagedIdentity")
+        match = re.fullmatch(_IDENTITY_MODULE + r'\.azurerm_role_assignment\.this' + _KEY, address)
+        operator = re.fullmatch(r'module\.trust\.azurerm_role_assignment\.operator\["(backups|staging)"\]', address)
+        expected = None
+        principal = None
+        if match:
+            module_name, identity, key = re.fullmatch(
+                r'module\.trust\.module\.(identities|target_identities)\["([^\"]+)"\]\.azurerm_role_assignment\.this\["([^\"]+)"\]', address).groups()
+            grants = {}
+            same_tenant = inputs.get("vault_tenant_id") == inputs.get("target_tenant_id")
+            if module_name == "identities":
+                grants.update(vault_grants[identity])
+                if same_tenant:
+                    grants.update(target_grants[identity])
+            elif not same_tenant:
+                grants.update(target_grants[identity])
+                if identity == "plan":
+                    home_sub = targets.get(inputs.get("role_home_target"), {}).get("subscription_resource_id")
+                    grants["trust_read"] = ("Reader", f"{home_sub}/resourceGroups/rg-{prefix}-trust")
+            expected = grants.get(key)
+            identity_resource = by_address.get(f'module.trust.module.{module_name}["{identity}"].azurerm_user_assigned_identity.this', {})
+            if identity_resource.get("type") == "azurerm_user_assigned_identity":
+                principal = planned_values(identity_resource).get("principal_id")
+        elif operator:
+            expected = {"backups": ("Storage Blob Data Reader", backups), "staging": ("Storage Blob Data Contributor", staging)}[operator[1]]
+            principal = inputs.get("operator_object_id")
+        if not inputs:
+            finding("audit inputs unresolved")
+        if not expected:
+            finding("key outside reviewed grants")
+        if not principal or values.get("principal_id") != principal or unresolved("principal_id"):
+            finding("principal differs from reviewed input/identity")
+        role = values.get("role_definition_name")
+        if expected:
+            expected_role, expected_scope = expected
+            if expected_role in CUSTOM_ROLES:
+                group, key = CUSTOM_ROLES[expected_role]
+                expected_id = definition(group, key).get("role_definition_resource_id")
+                role_ok = (bool(expected_id) and values.get("role_definition_id") == expected_id and not unresolved("role_definition_id") and
+                           (not role or role == f"{prefix} {expected_role}"))
+            else:
+                # AzureRM computes the unused selector. A known alternate ID is
+                # rejected; an unknown computed ID with the exact name is normal.
+                role_id = values.get("role_definition_id")
+                resolved = [planned_values(r).get("name") for r in resources if r.get("type") == "azurerm_role_definition" and
+                            planned_values(r).get("role_definition_resource_id") == role_id] if role_id else []
+                role_ok = (role == expected_role and not unresolved("role_definition_name") and
+                           (not role_id or resolved == [expected_role]))
+            if not role_ok:
+                finding("role differs from reviewed grant")
+            if values.get("scope") != expected_scope or unresolved("scope"):
+                finding("scope differs from reviewed grant")
+            if expected_role == "Role Based Access Control Administrator":
+                if (not guid or "".join(str(values.get("condition") or "").split()) != "".join(condition.split()) or
+                        values.get("condition_version") != "2.0" or unresolved("condition") or unresolved("condition_version")):
+                    finding("RBAC administrator requires reviewed condition")
+            elif values.get("condition") or unresolved("condition") or values.get("condition_version"):
+                finding("condition differs from reviewed grant")
+        if role == "Role Based Access Control Administrator" and (not expected or expected[0] != role):
+            finding("RBAC administrator requires reviewed condition")
+        if values.get("delegated_managed_identity_resource_id") or unresolved("delegated_managed_identity_resource_id"):
+            finding("delegated identity is not reviewed")
     return errors
 
 
@@ -293,7 +472,10 @@ def inspect_plan(plan, trust_plan=None):
     if trust_plan is None:
         trust_plan = any(r.get("address", "").startswith(("module.trust.", "module.workload_rg_subscription_"))
                          for r in plan.get("resource_changes", []))
-    errors = trust_resource_findings(plan) if trust_plan else []
+    errors = indirect_resource_findings(plan)
+    if trust_plan:
+        errors.extend(trust_resource_findings(plan))
+        errors.extend(trust_grant_findings(plan))
     errors.extend(mint_boundary_findings(plan))
     ops_credentials = []
     kinds = []
