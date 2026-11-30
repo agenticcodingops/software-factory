@@ -49,7 +49,8 @@ Package versions, integrity hashes and dependency resolution are preserved.
 The `vulnerabilities` CI job audits `ci/requirements.txt` and the production npm lockfile
 dependencies. It uses Trivy 0.76.2 to scan each Compose digest and the built Hermes runtime
 for Linux AMD64. The job summary lists all findings and the job fails on critical findings
-with a fix. To run it locally, install that Trivy version, start Docker, install
+with a fix. The `checks` status requires both this job and the repository checks to pass.
+To run the scan locally, install that Trivy version, start Docker, install
 `ci/requirements-audit.txt` with pip and run `bash ci/check.sh --vulnerabilities`.
 
 WP4 adds the [Terraform modules and three stacks](hosting/paperclip-hermes/terraform/README.md), mock-provider

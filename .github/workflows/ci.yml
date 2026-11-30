@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  checks:
-    name: checks
+  repository:
+    name: Repository checks
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -70,3 +70,19 @@ jobs:
         run: python3 -m pip install -r ci/requirements-audit.txt
       - name: Scan dependencies and images
         run: bash ci/check.sh --vulnerabilities
+
+  checks:
+    name: checks
+    needs: [repository, vulnerabilities]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require the repository checks and vulnerability scans
+        env:
+          REPOSITORY_RESULT: ${{ needs.repository.result }}
+          VULNERABILITIES_RESULT: ${{ needs.vulnerabilities.result }}
+        run: |
+          printf 'Repository checks: %s\nVulnerability scans: %s\n' "$REPOSITORY_RESULT" "$VULNERABILITIES_RESULT"
+          [[ "$REPOSITORY_RESULT" == success && "$VULNERABILITIES_RESULT" == success ]]
