@@ -9,6 +9,8 @@ from test_sfwf_config import FakeAPITestCase
 from test_sfwf_stdlib import TOOLS
 from sfwf import alerts, status
 
+BOT = {"login": "github-actions[bot]", "type": "Bot"}
+
 
 class AlertTests(FakeAPITestCase):
     def setUp(self):
@@ -21,7 +23,7 @@ class AlertTests(FakeAPITestCase):
             if method == "GET":
                 return 200, copy.deepcopy(self.issues)
             if method == "POST":
-                issue = dict(body, number=len(self.issues) + 1, node_id="fixture-" + str(len(self.issues) + 1))
+                issue = dict(body, user=BOT, number=len(self.issues) + 1, node_id="fixture-" + str(len(self.issues) + 1))
                 self.issues.append(issue)
                 return 201, issue
             number = int(path.rsplit("/", 1)[1])
@@ -47,7 +49,7 @@ class AlertTests(FakeAPITestCase):
 
     def test_closed_alert_is_reopened_and_rewritten(self):
         marker = alerts._marker("disk", "demo", "disk")
-        self.issues = [{"number": 4, "node_id": "fixture", "state": "closed", "body": marker + "\nedited", "labels": ["foreign"]}]
+        self.issues = [{"user": BOT, "number": 4, "node_id": "fixture", "state": "closed", "body": marker + "\nedited", "labels": ["foreign"]}]
         alerts.open_or_update("disk", "demo", "disk", "canonical title", "canonical body")
         self.assertEqual(self.issues[0]["state"], "open")
         self.assertEqual(self.issues[0]["body"], marker + "\ncanonical body")
@@ -56,7 +58,7 @@ class AlertTests(FakeAPITestCase):
 
     def test_duplicate_markers_collapse(self):
         marker = alerts._marker("disk", "demo", "disk")
-        self.issues = [{"number": n, "state": "open", "body": marker} for n in (8, 2, 5)]
+        self.issues = [{"user": BOT, "number": n, "state": "open", "body": marker} for n in (8, 2, 5)]
         alerts.open_or_update("disk", "demo", "disk", "Disk", "fixed")
         for issue in self.issues:
             with self.subTest(number=issue["number"]):
@@ -66,7 +68,7 @@ class AlertTests(FakeAPITestCase):
 
     def test_status_sections_independent(self):
         status.update("ph-ops.yml", "demo", "ops one")
-        self.issues[0]["body"] = "foreign prefix\n" + self.issues[0]["body"] + "foreign suffix\n"
+        self.issues[0]["body"] = self.issues[0]["body"] + "foreign suffix\n"
         status.update("ph-host-monitor.yml", "all", "monitor one")
         status.update("ph-ops.yml", "demo", "ops two")
         self.assertEqual(len(self.issues), 1)
@@ -75,6 +77,35 @@ class AlertTests(FakeAPITestCase):
         self.assertNotIn("ops one", self.issues[0]["body"])
         self.assertNotIn("foreign", self.issues[0]["body"])
         self.assertEqual(len([call for call in self.calls if call[1] == "/graphql"]), 3)
+
+    def test_alerts_preserve_human_and_embedded_markers(self):
+        marker = alerts._marker("disk", "demo", "disk")
+        self.issues = [{"number": 10, "user": {"login": "operator", "type": "User"}, "body": marker + "\nhuman notes"},
+                       {"number": 11, "user": BOT, "body": "Copied alert\n" + marker}]
+        original = copy.deepcopy(self.issues)
+        alerts.open_or_update("disk", "demo", "disk", "Disk", "actual alert")
+        alerts.resolve("disk", "demo", "disk")
+        self.assertEqual(self.issues[:2], original)
+        self.assertEqual(self.issues[2]["state"], "closed")
+
+    def test_alert_text_and_reason_cannot_inject_marker(self):
+        injected = alerts._marker("disk", "demo", "disk")
+        alerts.open_or_update("recipient-unproven", "demo", "pin", "Pin refused", injected, reason=injected)
+        body = self.issues[0]["body"]
+        self.assertEqual(body.count("<!--"), 1)
+        self.assertNotIn(injected, body)
+        alerts.resolve("recipient-unproven", "demo", "pin", injected)
+        self.assertEqual(self.issues[0]["body"].count("<!--"), 1)
+
+    def test_status_preserves_human_and_unanchored_issues(self):
+        forged = "<!-- sf-status writer=ph-deploy.yml target=demo -->\nForged deploy\n<!-- /sf-status -->"
+        self.issues = [{"number": 10, "node_id": "human", "title": "Status", "user": {"login": "operator", "type": "User"}, "body": status.MARKER + "\n" + forged},
+                       {"number": 11, "node_id": "bot", "title": "Status", "user": BOT, "body": "notes\n" + status.MARKER + "\n" + forged}]
+        original = copy.deepcopy(self.issues)
+        status.update("ph-ops.yml", "demo", "healthy")
+        self.assertEqual(self.issues[:2], original)
+        self.assertEqual(len(self.issues), 3)
+        self.assertNotIn("Forged deploy", self.issues[2]["body"])
 
     def test_status_pin_failure_recorded(self):
         self.pin_failure = True

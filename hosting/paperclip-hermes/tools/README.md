@@ -308,7 +308,18 @@ Status has one issue, re-pinned on every update with
 Each writer/target owns a full section delimited by
 `<!-- sf-status writer=<workflow> target=<name|all> -->` and
 `<!-- /sf-status -->`. Outside text is dropped; pin refusal is recorded in the
-body. Another writer's section is preserved as display data only.
+body. Another writer's section is preserved as display data only when updates
+are sequential. Alert and Status matching requires github-actions[bot] authorship
+and an exact first-line marker. Human issues and embedded copied markers are
+never rewritten. Alert text/reasons escape HTML comment starts.
+
+Residual risk: Status updates are read-modify-write without an atomic Issues API
+compare-and-swap. Concurrent writers can lose a section or create duplicates;
+the next update repairs duplicates, and each writer's next run repairs its own
+section. Adding a shared writer concurrency group would conflict with rule c's
+host and hostless group model; this needs a later design decision. Status remains
+display data only. Bot authorship also does not authenticate subsequent edits by
+repository collaborators. See [issue updates](https://docs.github.com/en/rest/issues/issues#update-an-issue).
 
 The latch is the Owner-written repository variable SF_MERGE_GATE_CLEARANCE plus
 the append-only commit-status context sf/merge-gate-latch, specified by

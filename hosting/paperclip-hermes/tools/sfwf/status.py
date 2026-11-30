@@ -12,7 +12,7 @@ SECTION = re.compile(r"^<!-- sf-status writer=([a-z-]+\.yml) target=([a-z0-9-]+)
 def update(writer, target, text):
     if writer not in WRITERS or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}|all", target) or "<!-- sf-status" in text:
         raise ValueError("invalid Status section")
-    matches = sorted((issue for issue in alerts._issues() if issue.get("title") == "Status" or MARKER in (issue.get("body") or "")), key=lambda issue: issue["number"])
+    matches = sorted((issue for issue in alerts._issues() if alerts._owned_marker(issue, MARKER)), key=lambda issue: issue["number"])
     sections = {}
     if matches:
         old = matches[0].get("body") or ""

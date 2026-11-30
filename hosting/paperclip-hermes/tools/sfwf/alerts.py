@@ -37,8 +37,19 @@ def _patch(number, body):
     context.github(context.repo_path() + "/issues/" + str(number), "PATCH", body)
 
 
+def _owned_marker(issue, marker):
+    return (issue.get("user", {}).get("login") == "github-actions[bot]"
+            and (issue.get("body") or "").split("\n", 1)[0] == marker)
+
+
+def _safe_text(text):
+    if not isinstance(text, str):
+        raise ValueError("notification text required")
+    return text.replace("<!--", "&lt;!--")
+
+
 def _canonical(marker, title, body, labels):
-    matches = sorted((issue for issue in _issues() if marker in (issue.get("body") or "")), key=lambda issue: issue["number"])
+    matches = sorted((issue for issue in _issues() if _owned_marker(issue, marker)), key=lambda issue: issue["number"])
     for issue in matches[1:]:
         _patch(issue["number"], {"state": "closed", "body": DUPLICATE})
     payload = {"title": title, "body": body, "labels": labels, "state": "open"}
@@ -52,16 +63,16 @@ def open_or_update(kind, target, key, title, text, *, reason=None):
     marker = _marker(kind, target, key)
     if kind == "recipient-unproven" and not isinstance(reason, str):
         raise ValueError("recipient-unproven reason required")
-    body = marker + "\n" + ("reason: " + reason + "\n" if reason is not None else "") + text
+    body = marker + "\n" + ("reason: " + _safe_text(reason) + "\n" if reason is not None else "") + _safe_text(text)
     _canonical(marker, title, body, ["ops-alert"])
 
 
 def resolve(kind, target, key, text="Resolved by the workflow's authoritative state check."):
     marker = _marker(kind, target, key)
-    matches = sorted((issue for issue in _issues() if marker in (issue.get("body") or "")), key=lambda issue: issue["number"])
+    matches = sorted((issue for issue in _issues() if _owned_marker(issue, marker)), key=lambda issue: issue["number"])
     for index, issue in enumerate(matches):
         _patch(issue["number"], {"state": "closed", "title": kind + ": " + target,
-               "body": marker + "\n" + text if index == 0 else DUPLICATE, "labels": ["ops-alert"]})
+               "body": marker + "\n" + _safe_text(text) if index == 0 else DUPLICATE, "labels": ["ops-alert"]})
 
 
 def from_kit_stderr(target, stderr, *, key="kit"):
