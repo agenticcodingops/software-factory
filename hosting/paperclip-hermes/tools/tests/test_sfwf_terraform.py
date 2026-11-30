@@ -57,7 +57,7 @@ class TerraformTests(unittest.TestCase):
         binary.write_text("#!" + sys.executable + "\n" + STUB)
         binary.chmod(0o755)
         az = self.root / "az"
-        az.write_text("#!/bin/sh\nprintf '%s\\n' Registered\n")
+        az.write_text("#!" + sys.executable + "\n" + "import json, os, sys\nwith open(os.environ['STUB_LOG'], 'a') as out: out.write(json.dumps(['az', *sys.argv[1:]]) + '\\n')\nif os.environ.get('PREREQ_FAIL'): sys.exit(1)\nprint('Registered')\n")
         az.chmod(0o755)
         self.patchers = [mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], STUB_LOG=str(self.log),
             TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), VM_ADDRESS=terraform.VM_ADDRESS, VM_RESOURCE=RESOURCE, RENDER_DATA=CUSTOM, STATE_DATA=CUSTOM, DIGEST=DIGEST,
@@ -174,6 +174,27 @@ class TerraformTests(unittest.TestCase):
             terraform.host_plan("demo", env="production", apply=True, override_replace=True, destroy_path=True)
         with self.assertRaisesRegex(context.WorkflowError, "plan-guard"):
             terraform.host_plan("demo", env="production", apply=True, override_replace=True, working_dir=self.root, custom_data="changed")
+
+    def test_production_prerequisites_precede_plan_and_failure_refuses(self):
+        for env in ("plan", "production"):
+            with self.subTest(env=env):
+                self.log.write_text("")
+                plan = terraform.host_plan("demo", env=env, apply=False, override_replace=False, working_dir=self.root, custom_data=CUSTOM)
+                plan.close()
+                calls = self.calls()
+                prerequisites = [i for i, call in enumerate(calls) if call[0] == "az"]
+                first_plan = next(i for i, call in enumerate(calls) if call[0] == "terraform" and "plan" in call)
+                if env == "production":
+                    self.assertEqual(len(prerequisites), 8)
+                    self.assertLess(max(prerequisites), first_plan)
+                    self.assertIn("EncryptionAtHost", calls[prerequisites[-1]])
+                else:
+                    self.assertEqual(prerequisites, [])
+        self.log.write_text("")
+        with mock.patch.dict(os.environ, PREREQ_FAIL="1"), self.assertRaisesRegex(context.WorkflowError, "prerequisites-failed"):
+            terraform.host_plan("demo", env="production", apply=False, override_replace=False, working_dir=self.root, custom_data=CUSTOM)
+        self.assertTrue(any(call[0] == "az" for call in self.calls()))
+        self.assertFalse(any(call[0] == "terraform" and ("plan" in call or "apply" in call) for call in self.calls()))
 
     def test_policy_lint_refusals(self):
         with self.assertRaises(context.WorkflowError):

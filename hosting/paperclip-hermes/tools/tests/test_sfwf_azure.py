@@ -21,6 +21,7 @@ from test_sfwf_stdlib import TOOLS
 from test_sfwf_config import FakeAPITestCase, guid, target_config
 from sfwf import azure, claims, config, context, envelope, runcmd, terraform
 
+REAL_AGENT = runcmd.agent
 RECIPIENT = "age1" + "q" * 58
 OTHER = "age1" + "p" * 58
 DIGEST = runcmd.contract()["agent_sha256"]
@@ -154,6 +155,7 @@ class PinRecipientTests(unittest.TestCase):
     def test_a_kept_per_op(self):
         for op, current in (("first-install", None), ("rebuild", None), ("rebuild", "a" * 40), ("move-prepare", None)):
             with self.subTest(op=op, current=current):
+                self.mocks[-2].reset_mock()
                 self.log.clear()
                 self.op(op)
                 self.current()
@@ -161,6 +163,8 @@ class PinRecipientTests(unittest.TestCase):
                 self.assertEqual(self.pin()["outcome"], "kept")
                 self.assertFalse(any(call[0] == "activity" for call in self.log))
                 self.no_write()
+                if current is None:
+                    self.mocks[-2].assert_not_called()
 
     def test_a_refused_when_phase_finished(self):
         cases = (("first-install", True, False, None, None, "upgrade path"), ("first-install", False, True, None, None, "upgrade path"),
@@ -304,6 +308,10 @@ class PinRecipientTests(unittest.TestCase):
     def test_digest_source_per_branch(self):
         self.result = replace(self.result, rendered_agent_sha256="b" * 64)
         self.refuses("recipient-unproven")
+        # Agreement between plan and host is insufficient without the contract.
+        self.status["agent_sha256"] = "b" * 64
+        self.refuses("recipient-unproven")
+        self.status = pristine()
         self.resume()
         # Receipt/plan digest fields are irrelevant to the B2 digest.
         self.result = replace(self.result, rendered_agent_sha256="c" * 64, derived_agent_sha256="d" * 64)
@@ -338,24 +346,35 @@ class PinRecipientTests(unittest.TestCase):
                 self.assertEqual(self.log, [])
 
     def test_no_sfctl_before_fetch(self):
-        for current_tag in (True, False):
-            with self.subTest(current_tag=current_tag):
-                self.vm["tags"] = {}
-                if current_tag:
-                    self.current()
-                self.pin()
-                self.mocks[-2].assert_not_called()
-                self.mocks[-1].assert_not_called()
+        for op in ("first-install", "rebuild", "move-prepare"):
+            for branch in ("A", "B1", "B2"):
+                with self.subTest(op=op, branch=branch):
+                    self.log.clear()
+                    self.mocks[-2].reset_mock()
+                    self.mocks[-1].reset_mock()
+                    self.op(op)
+                    self.vm["tags"] = {}
+                    self.status = pristine()
+                    self.result = replace(self.result, pre_vm_id=None, plan_creates_vm=True, rendered_agent_sha256=DIGEST)
+                    if branch == "A":
+                        self.current()
+                    elif branch == "B2":
+                        self.resume()
+                    self.pin()
+                    self.mocks[-2].assert_not_called()
+                    self.mocks[-1].assert_not_called()
 
     def test_agent_unavailable_no_write(self):
-        for code in (3, 127, 1):
-            with self.subTest(code=code):
-                original = self.agent
-                def agent(target, command):
-                    if command == "recipient":
-                        raise context.WorkflowError("agent-unavailable", str(code))
-                    return original(target, command)
-                with mock.patch.object(runcmd, "agent", side_effect=agent):
+        # Exercise the real agent's exit and stdout checks through pin_recipient.
+        real_agent = REAL_AGENT
+        for code, stdout in ((3, ""), (127, ""), (1, ""), (8, ""), (0, "garbage"), (0, RECIPIENT + "\nextra")):
+            with self.subTest(code=code, stdout=stdout):
+                self.log.clear()
+                def run(command, argv):
+                    if argv[1] == "status":
+                        return runcmd.CommandResult(0, json.dumps(self.status), "")
+                    return runcmd.CommandResult(code, stdout, "")
+                with mock.patch.object(runcmd, "agent", real_agent), mock.patch.object(runcmd.RunCommand, "run", autospec=True, side_effect=run):
                     self.refuses("agent-unavailable")
 
     def test_vmid_not_apply_output_refuses(self):
@@ -385,7 +404,7 @@ class PinRecipientTests(unittest.TestCase):
         with mock.patch.object(azure, "_write_tags", side_effect=write), self.assertRaisesRegex(context.WorkflowError, "readback mismatch"):
             self.pin()
 
-    def test_concurrent_pin_readback_current_equal_kept(self):
+    def test_concurrent_pin_prewrite_current_equal_kept(self):
         reads = 0
         original = self.read_vm
         def read(target):
@@ -397,6 +416,19 @@ class PinRecipientTests(unittest.TestCase):
         with mock.patch.object(azure, "vm_show", side_effect=read):
             self.assertEqual(self.pin()["outcome"], "kept")
         self.no_write()
+
+    def test_concurrent_pin_readback_current_equal_kept(self):
+        def write(target, tags):
+            self.write_tags(target, tags)
+            # Same binding, different bytes: normalization must return through A.
+            self.vm["tags"]["sf-delivery-recipient"] = RECIPIENT + ";vm=" + self.vm["vmId"].upper()
+        # Ensure the generated GUID includes hex letters so upper() changes bytes.
+        self.vm["vmId"] = guid(171)
+        self.result = replace(self.result, apply_vm_id=self.vm["vmId"])
+        with mock.patch.object(azure, "_write_tags", side_effect=write):
+            self.assertEqual(self.pin()["outcome"], "kept")
+        self.assertEqual(len([call for call in self.log if call[0] == "write"]), 1)
+        self.assertEqual([call[0] for call in self.log].count("recipient"), 2)
 
     def test_branch_a_reads_no_activity_log(self):
         self.current()
