@@ -379,7 +379,12 @@ SAS CLI expiry is UTC `YYYY-MM-DDTHH:MMZ` (seconds round down); timestamp tags
 retain ISO-8601 offsets. See [generate-sas](https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas).
 SAS expires within [7 days](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas).
 Cost query/forecast and Retail Prices fail on authorization errors (401/403),
-never treating them as zero. Headroom refuses invalid/negative/non-finite values.
+never treating them as zero. Query/forecast HTTP 204 returns `None` for no data,
+which callers must distinguish from zero spend. Cost requests reject every HTTP
+redirect, including HTTPS cross-host and HTTPS-to-HTTP redirects, so bearer
+headers are never forwarded to another hop. Retail pagination requires the same
+scheme, hostname, effective port and path; HTTPS `:443` is equivalent to an
+omitted port. Different ports/hosts/paths, credentials and repeated links refuse. Headroom refuses invalid/negative/non-finite values.
 See [query](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage),
 [forecast](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage)
 and [Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices).

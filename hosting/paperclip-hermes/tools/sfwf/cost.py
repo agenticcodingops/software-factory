@@ -12,13 +12,22 @@ class CostAuthz(RuntimeError):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        # Never send a bearer token to a second hop, regardless of scheme/host.
+        # https://docs.python.org/3/library/urllib.request.html#urllib.request.HTTPRedirectHandler
+        return None
+
+
 def _request(url, *, token=None, body=None):
     headers = {"Content-Type": "application/json"}
     if token:
         headers["Authorization"] = "Bearer " + token
     request = urllib.request.Request(url, headers=headers, data=None if body is None else json.dumps(body).encode())
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.build_opener(_NoRedirect()).open(request, timeout=30) as response:
+            if response.status == 204:
+                return None
             value = json.load(response)
         if not isinstance(value, dict):
             raise ValueError("malformed cost response")
@@ -53,7 +62,10 @@ def retail_prices(filter_text, *, endpoint="https://prices.azure.com/api/retail/
     values, seen = [], set()
     while url:
         parsed = urllib.parse.urlsplit(url)
-        if (parsed.scheme, parsed.netloc, parsed.path) != (origin.scheme, origin.netloc, origin.path) or url in seen:
+        def address(parts):
+            return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), parts.path
+        if (parsed.username is not None or parsed.password is not None
+                or address(parsed) != address(origin) or url in seen):
             raise context.WorkflowError("invalid-state", "unsafe Retail Prices next page")
         seen.add(url)
         page = _request(url)
