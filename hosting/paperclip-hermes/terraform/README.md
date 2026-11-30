@@ -83,6 +83,22 @@ at the vault and target subscriptions, allowing drift refresh of subscription ro
 For cross-tenant plans set `target_client_id` to the plan twin's client ID; the default vault providers
 use the vault plan client. Generated subscription aliases also use `target_client_id`.
 
+Ops and restore hold the vault-side `<prefix> SF Drill Host Operator` (VM read, start,
+deallocate, `runCommands/*`), assigned only at `rg-<prefix>-drill`; its role scope and
+assignable scope are the vault subscription. SAS renewal on a drill host uses the existing
+vault-plane delegation grants, independent of the host RG. The target `SF Host Operator`
+is unchanged, and mint has no drill rights. Drill targets are config-only (registered by
+wp6/ph-move) and never members of `targets`: root validation rejects a target RG named
+`rg-<prefix>-drill`, case-insensitively, in any subscription. The new role grants run-command
+rights only in the vault subscription; a `drill_target` in another subscription remains for
+wp6/ph-move. In cross-tenant mode, drill run commands must use the vault-tenant ops or restore
+identity; twins have no drill grant. Deploy's existing Contributor on the drill RG covers
+maintenance tags and VM start or rebuild there. After merge, the operator runs
+`sf-bootstrap.sh trust --apply`. See [Azure custom roles](https://learn.microsoft.com/en-us/azure/role-based-access-control/custom-roles),
+[assignable scopes](https://learn.microsoft.com/en-us/azure/role-based-access-control/role-definitions#assignablescopes),
+[managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
+and [AzureRM role definitions](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/resources/role_definition).
+
 The trust root has default vault providers and explicit target aliases. `targets` includes every
 subscription in the configured target tenant, including targets being added. If the target tenant
 differs, target-facing identities are duplicated there and receive only target grants; vault identities

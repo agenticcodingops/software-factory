@@ -23,6 +23,7 @@ locals {
     vault_authorization_reader = { name = "SF Vault Authorization Reader", actions = ["Microsoft.Authorization/*/read"], data_actions = [] }
     authorization_reader       = { name = "SF Authorization Reader", actions = ["Microsoft.Authorization/*/read"], data_actions = [] }
     host_operator              = { name = "SF Host Operator", actions = ["Microsoft.Compute/virtualMachines/read", "Microsoft.Compute/virtualMachines/start/action", "Microsoft.Compute/virtualMachines/deallocate/action", "Microsoft.Compute/virtualMachines/runCommands/*"], data_actions = [] }
+    drill_host_operator        = { name = "SF Drill Host Operator", actions = ["Microsoft.Compute/virtualMachines/read", "Microsoft.Compute/virtualMachines/start/action", "Microsoft.Compute/virtualMachines/deallocate/action", "Microsoft.Compute/virtualMachines/runCommands/*"], data_actions = [] }
     deallocator                = { name = "SF VM Deallocator", actions = ["Microsoft.Compute/virtualMachines/read", "Microsoft.Compute/virtualMachines/deallocate/action"], data_actions = [] }
     backup_writer              = { name = "SF Backup Writer", actions = [], data_actions = ["Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action", "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write"] }
     delegation                 = { name = "SF Delegation Key", actions = ["Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action"], data_actions = [] }
@@ -69,6 +70,8 @@ locals {
       backup_write = { role_definition_id_or_name = azurerm_role_definition.vault["backup_writer"].role_definition_resource_id, scope = local.backups_scope }
       backup_read  = { role_definition_id_or_name = "Storage Blob Data Reader", scope = local.backups_scope }
       delegation   = { role_definition_id_or_name = azurerm_role_definition.vault["delegation"].role_definition_resource_id, scope = local.backup_account_id }
+
+      drill_host_operator = { role_definition_id_or_name = azurerm_role_definition.vault["drill_host_operator"].role_definition_resource_id, scope = azurerm_resource_group.drill.id }
     }
     mint = {
       backup_write = { role_definition_id_or_name = azurerm_role_definition.vault["backup_writer"].role_definition_resource_id, scope = local.backups_scope }
@@ -79,6 +82,8 @@ locals {
       backup_read   = { role_definition_id_or_name = "Storage Blob Data Reader", scope = local.backups_scope }
       staging_write = { role_definition_id_or_name = "Storage Blob Data Contributor", scope = local.staging_scope }
       delegation    = { role_definition_id_or_name = azurerm_role_definition.vault["delegation"].role_definition_resource_id, scope = local.staging_account_id }
+
+      drill_host_operator = { role_definition_id_or_name = azurerm_role_definition.vault["drill_host_operator"].role_definition_resource_id, scope = azurerm_resource_group.drill.id }
     }, var.custody == "vault" ? { key_read = { role_definition_id_or_name = "Key Vault Secrets User", scope = azurerm_key_vault.this.id } } : {})
   }
 }
@@ -104,9 +109,10 @@ resource "azurerm_role_definition" "target" {
   }
 }
 resource "azurerm_role_definition" "vault" {
-  for_each = { for k, v in local.roles : k => v if contains(["backup_writer", "delegation", "vault_authorization_reader"], k) }
-  name     = "${var.prefix} ${each.value.name}"
-  scope    = "/subscriptions/${var.vault_subscription_id}"
+  for_each          = { for k, v in local.roles : k => v if contains(["backup_writer", "delegation", "vault_authorization_reader", "drill_host_operator"], k) }
+  name              = "${var.prefix} ${each.value.name}"
+  scope             = "/subscriptions/${var.vault_subscription_id}"
+  assignable_scopes = each.key == "drill_host_operator" ? ["/subscriptions/${var.vault_subscription_id}"] : null
   permissions {
     actions      = each.value.actions
     data_actions = each.value.data_actions

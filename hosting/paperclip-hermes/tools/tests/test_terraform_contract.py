@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -696,7 +697,7 @@ class MintBoundaryTests(unittest.TestCase):
                               inspector.inspect_plan({"resource_changes": [resource]}))
 
 class TrustInventoryTests(unittest.TestCase):
-    def test_all_23_real_trust_plans_have_allowlisted_resources(self):
+    def test_all_28_real_trust_plans_have_allowlisted_resources(self):
         self.assertTrue(getattr(inspector, "TRUST_RESOURCES", []), "Trust resource allowlist must be explicit and nonempty")
         with tempfile.TemporaryDirectory() as temporary:
             root = trust_renderer.render(BASE, Path(temporary) / "rendered", trust_targets())
@@ -708,7 +709,7 @@ class TrustInventoryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             events = [json.loads(line) for line in result.stdout.splitlines()]
             plans = [event for event in events if event.get("type") == "test_plan"]
-            self.assertEqual(len(plans), 23, "Must audit every real rendered trust plan")
+            self.assertEqual(len(plans), 28, "Must audit every real rendered trust plan")
             # Expected-failure testruns can emit partial plans without identities.
             self.assertTrue(any(r["type"] == "azurerm_user_assigned_identity"
                                 for event in plans for r in event["test_plan"]["resource_changes"]))
@@ -717,6 +718,8 @@ class TrustInventoryTests(unittest.TestCase):
                     resources = event["test_plan"]["resource_changes"]
                     self.assertGreater(len(resources), 0)
                     self.assertEqual(inspector.trust_resource_findings(event["test_plan"]), [])
+                    self.assertEqual(inspector.trust_grant_findings(event["test_plan"]), [])
+                    self.assertEqual(inspector.role_definition_findings(event["test_plan"]), [])
                     for resource in resources:
                         with self.subTest(address=resource["address"]):
                             values = resource["change"].get("after") or resource["change"].get("before") or {}
@@ -729,7 +732,7 @@ class TrustInventoryTests(unittest.TestCase):
             audit = subprocess.run(["python3", str(BASE.parent / "tools/check-mock-plans.py"), str(log)],
                                    text=True, capture_output=True, check=False)
             self.assertEqual(audit.returncode, 0, audit.stdout + audit.stderr)
-            self.assertIn("23 plan(s), 0 finding(s)", audit.stdout)
+            self.assertIn("28 plan(s), 0 finding(s)", audit.stdout)
 
     def lock_action(self):
         return {"address": "module.trust.azapi_resource_action.lock_container_retention[0]", "type": "azapi_resource_action",
@@ -823,6 +826,14 @@ class TrustInventoryTests(unittest.TestCase):
                         self.assertIn(f"{bad_address}: trust resource outside allowlist ({typ}, {kind})", findings)
         self.assertEqual(covered, set(range(len(inspector.TRUST_RESOURCES))))
 
+    def test_drill_role_inventory_binds_vault_address(self):
+        for key, accepted in (("drill_host_operator", True), ("host_operator", False)):
+            with self.subTest(key=key):
+                resource = {"address": f'module.trust.azurerm_role_definition.vault["{key}"]',
+                            "type": "azurerm_role_definition", "mode": "managed", "change": {"after": {}}}
+                findings = inspector.trust_resource_findings({"resource_changes": [resource]})
+                self.assertEqual(not findings, accepted, findings)
+
     def test_delete_only_inventory_uses_before_values(self):
         for kind, accepted in (("Microsoft.Storage/storageAccounts", True), ("Microsoft.Resources/deployments", False)):
             with self.subTest(kind=kind):
@@ -867,6 +878,164 @@ class TrustGrantTests(unittest.TestCase):
         address = plan["resource_changes"][-1]["address"]
         findings = inspector.inspect_plan(plan, trust_plan=True)
         self.assertIn(address + ": trust grant " + reason, findings)
+
+    def drill_definition(self):
+        subscription = self.vault.split("/resourceGroups/")[0]
+        return {"address": 'module.trust.azurerm_role_definition.vault["drill_host_operator"]',
+                "type": "azurerm_role_definition", "change": {"after": {
+                    "name": "sffixture SF Drill Host Operator", "scope": subscription,
+                    "assignable_scopes": [subscription], "role_definition_resource_id": "/mock/role/drill_host_operator",
+                    "permissions": [{"actions": [
+                        "Microsoft.Compute/virtualMachines/read", "Microsoft.Compute/virtualMachines/start/action",
+                        "Microsoft.Compute/virtualMachines/deallocate/action", "Microsoft.Compute/virtualMachines/runCommands/*"],
+                        "data_actions": [], "not_actions": [], "not_data_actions": []}]}}}
+
+    def drill_plan(self, identity="ops", module_name="identities", cross_tenant=False):
+        plan = self.plan(identity=identity, key="drill_host_operator", module_name=module_name)
+        plan["resource_changes"].insert(0, self.drill_definition())
+        assignment = plan["resource_changes"][-1]["change"]["after"]
+        assignment.update(scope=self.vault.split("/resourceGroups/")[0] + "/resourceGroups/rg-sffixture-drill",
+                          role_definition_id="/mock/role/drill_host_operator")
+        assignment.pop("role_definition_name")
+        if cross_tenant:
+            plan["variables"]["target_tenant_id"]["value"] = "other"
+        return plan
+
+    def test_drill_operator_grant_is_reviewed_for_ops_and_restore_only(self):
+        for cross_tenant in (False, True):
+            for identity in ("ops", "restore"):
+                with self.subTest(identity=identity, cross_tenant=cross_tenant):
+                    self.assertEqual(inspector.inspect_plan(self.drill_plan(identity, cross_tenant=cross_tenant), trust_plan=True), [])
+        for identity, module_name, reason in (
+                ("mint", "identities", "key outside reviewed grants"),
+                ("plan", "identities", "key outside reviewed grants"),
+                ("deploy", "identities", "key outside reviewed grants"),
+                ("ops", "target_identities", "key outside reviewed grants"),
+                ("restore", "target_identities", "key outside reviewed grants"),
+                ("ops", "identities", "scope differs from reviewed grant"),
+                ("ops", "identities", "role differs from reviewed grant")):
+            with self.subTest(identity=identity, module=module_name, reason=reason):
+                plan = self.drill_plan(identity, module_name, cross_tenant=True)
+                values = plan["resource_changes"][-1]["change"]["after"]
+                if reason.startswith("scope"):
+                    values["scope"] = self.vault.split("/resourceGroups/")[0] + "/resourceGroups/rg-fixture"
+                if reason.startswith("role"):
+                    values["role_definition_id"] = "/mock/role/host_operator"
+                    plan["resource_changes"].insert(0, {
+                        "address": 'module.trust.azurerm_role_definition.target["host_operator"]',
+                        "type": "azurerm_role_definition", "change": {"after": {
+                            "role_definition_resource_id": "/mock/role/host_operator",
+                            "assignable_scopes": [plan["variables"]["targets"]["value"]["alpha"]["subscription_resource_id"]]}}})
+                self.assert_grant_rejected(plan, reason)
+                findings = inspector.inspect_plan(plan, trust_plan=True)
+                if reason.startswith("role"):
+                    self.assertEqual(findings, [plan["resource_changes"][-1]["address"] + ": trust grant " + reason])
+                if identity == "mint":
+                    self.assertIn("mint has forbidden grant key at " + plan["resource_changes"][-1]["address"], findings)
+
+    def test_drill_role_definition_and_target_assignable_scopes_fail_closed(self):
+        plan = self.drill_plan()
+        subscription = self.vault.split("/resourceGroups/")[0]
+        extra_subscription = "/subscriptions/" + str(uuid.uuid5(uuid.NAMESPACE_DNS, "extra.example.test"))
+        target = {"address": 'module.trust.azurerm_role_definition.target["host_operator"]',
+                  "type": "azurerm_role_definition", "change": {"after": {
+                      "role_definition_resource_id": "/mock/role/host_operator", "assignable_scopes": [subscription]}}}
+        plan["resource_changes"].insert(1, target)
+        self.assertEqual(inspector.inspect_plan(plan, trust_plan=True), [])
+        nullable = json.loads(json.dumps(plan))
+        nullable["resource_changes"][0]["change"]["after"]["permissions"][0].update(not_actions=None, not_data_actions=None)
+        self.assertEqual(inspector.inspect_plan(nullable, trust_plan=True), [])
+        # Verbose test plans omit variables and carry the independent root inputs instead.
+        fallback = json.loads(json.dumps(plan))
+        fallback["output_changes"] = {"trust_audit_inputs": {"after": {key: entry["value"] for key, entry in fallback.pop("variables").items()}}}
+        self.assertEqual(inspector.inspect_plan(fallback, trust_plan=True), [])
+        # Rejected targets retain independently exported vault inputs only.
+        partial = self.drill_plan()
+        vault_inputs = {key: entry["value"] for key, entry in partial.pop("variables").items()
+                        if key not in {"targets", "role_home_target"}}
+        partial["output_changes"] = {"trust_audit_vault_inputs": {"after": vault_inputs}}
+        self.assertEqual(inspector.inspect_plan(partial, trust_plan=True), [])
+        for mutation in ("missing_inputs", "bad_role", "target_without_inputs"):
+            with self.subTest(partial=mutation):
+                bad = json.loads(json.dumps(partial))
+                if mutation == "missing_inputs":
+                    bad.pop("output_changes")
+                elif mutation == "bad_role":
+                    bad["resource_changes"][0]["change"]["after"]["scope"] = extra_subscription
+                else:
+                    bad["resource_changes"].append(json.loads(json.dumps(target)))
+                self.assertTrue(inspector.role_definition_findings(bad))
+        cases = [("extra_action", action) for action in ("Microsoft.Compute/virtualMachines/write", "*")]
+        cases += [(name, None) for name in ("missing_action", "data_action", "not_actions", "not_data_actions", "wrong_name",
+                  "target_scope", "management_group", "foreign_drill_rg", "missing_assignable_scopes", "unknown_assignable_scopes",
+                  "target_extra_scope", "target_missing_scopes", "target_unknown_scopes", "missing_targets", "non_drill_assignment")]
+        # Every constrained field must reject missing and unresolved values, including nested permissions.
+        cases += [(mode, field) for mode in ("missing_field", "unknown_field") for field in ("name", "scope", "permissions")]
+        cases += [(mode, field) for mode in ("missing_permission", "unknown_permission") for field in ("actions", "data_actions", "not_actions", "not_data_actions")]
+        for name, value in cases:
+            with self.subTest(case=name, value=value):
+                bad = json.loads(json.dumps(plan))
+                definition, target_definition = bad["resource_changes"][:2]
+                after = definition["change"]["after"]
+                permissions = after["permissions"][0]
+                if name == "extra_action":
+                    permissions["actions"].append(value)
+                elif name == "missing_action":
+                    permissions["actions"].pop()
+                elif name in ("data_action", "not_actions", "not_data_actions"):
+                    permissions["data_actions" if name == "data_action" else name] = ["Microsoft.Compute/virtualMachines/read"]
+                elif name == "wrong_name":
+                    after["name"] = "sffixture SF Host Operator"
+                elif name == "target_scope":
+                    after["assignable_scopes"].append(extra_subscription)
+                elif name == "management_group":
+                    after["assignable_scopes"].append("/providers/Microsoft.Management/managementGroups/example")
+                elif name == "foreign_drill_rg":
+                    after["assignable_scopes"] = [extra_subscription + "/resourceGroups/rg-sffixture-drill"]
+                elif name == "missing_assignable_scopes":
+                    after.pop("assignable_scopes")
+                elif name == "unknown_assignable_scopes":
+                    definition["change"]["after_unknown"] = {"assignable_scopes": True}
+                elif name == "target_extra_scope":
+                    target_definition["change"]["after"]["assignable_scopes"].append(extra_subscription)
+                elif name == "target_missing_scopes":
+                    target_definition["change"]["after"].pop("assignable_scopes")
+                elif name == "target_unknown_scopes":
+                    target_definition["change"]["after_unknown"] = {"assignable_scopes": [True]}
+                elif name == "missing_targets":
+                    bad["variables"].pop("targets")
+                elif name == "non_drill_assignment":
+                    bad["resource_changes"][-1]["change"]["after"]["scope"] = subscription + "/resourceGroups/rg-fixture"
+                elif name == "missing_field":
+                    after.pop(value)
+                elif name == "unknown_field":
+                    definition["change"]["after_unknown"] = {value: True}
+                elif name == "missing_permission":
+                    permissions.pop(value)
+                elif name == "unknown_permission":
+                    definition["change"]["after_unknown"] = {"permissions": [{value: [True]}]}
+                findings = inspector.inspect_plan(bad, trust_plan=True)
+                address = (target_definition if name.startswith("target_") and name != "target_scope" or name == "missing_targets" else
+                           bad["resource_changes"][-1] if name == "non_drill_assignment" else definition)["address"]
+                self.assertTrue(any(f.startswith(address + ": trust role ") for f in findings), findings)
+
+    def test_drill_config_leaves_rendered_trust_targets_unchanged(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            configs = [{"targets": trust_targets()}, {"targets": trust_targets(), "drill_targets": {"drill": {
+                "subscription_resource_id": "/subscriptions/00000000-0000-0000-0000-000000000000",
+                "resource_group_name": "rg-sffixture-drill", "location": "uksouth"}}}]
+            for index, config in enumerate(configs):
+                path = root / f"config-{index}.json"
+                path.write_text(json.dumps(config))
+                result = subprocess.run([sys.executable, str(BASE.parent / "tools/render-trust.py"), str(BASE),
+                                         str(root / f"rendered-{index}"), "--config", str(path)],
+                                        text=True, capture_output=True, check=False)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            for filename in ("composition_override.tf.json", "workload-subscriptions.tf.json"):
+                with self.subTest(file=filename):
+                    self.assertEqual((root / "rendered-0/stacks/trust" / filename).read_bytes(),
+                                     (root / "rendered-1/stacks/trust" / filename).read_bytes())
 
     def test_ops_managed_identity_contributor_on_mint_is_rejected(self):
         plan = self.plan(key="evil", role="Managed Identity Contributor")
@@ -986,10 +1155,10 @@ class TrustGrantTests(unittest.TestCase):
                             values.pop("role_definition_name")
                             values["role_definition_id"] = "/mock/role/" + custom[role]
                             plan["resource_changes"].insert(0, {"address": f'module.trust.azurerm_role_definition.target["{custom[role]}"]',
-                                "type": "azurerm_role_definition", "change": {"after": {"role_definition_resource_id": values["role_definition_id"]}}})
+                                "type": "azurerm_role_definition", "change": {"after": {"role_definition_resource_id": values["role_definition_id"], "assignable_scopes": [sub]}}})
                         if role == "Role Based Access Control Administrator":
                             plan["resource_changes"].insert(0, {"address": 'module.trust.azurerm_role_definition.target["deallocator"]',
-                                "type": "azurerm_role_definition", "change": {"after": {"role_definition_resource_id": "/mock/role/00000000-0000-0000-0000-000000000000"}}})
+                                "type": "azurerm_role_definition", "change": {"after": {"role_definition_resource_id": "/mock/role/00000000-0000-0000-0000-000000000000", "assignable_scopes": [sub]}}})
                             values.update(condition=condition, condition_version="2.0")
                         self.assertEqual(inspector.inspect_plan(plan, trust_plan=True), [])
                         mutations = [("address", resource["address"].replace(grant_key, grant_key + "-evil"), "key outside reviewed grants"),
