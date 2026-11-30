@@ -14,6 +14,18 @@ from sfwf import install
 
 NMAP = "7.94+git20230807.3be01efb1+dfsg-3build2"
 PIN = "C874011F0AB405110D02105534365D9472D7468F"
+DEFAULT_DOWNLOADS = (
+    "https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz",
+    "https://github.com/terraform-linters/tflint/releases/download/v0.66.0/tflint_linux_amd64.zip",
+    "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
+    "https://github.com/docker/compose/releases/download/v5.8.1/docker-compose-linux-x86_64",
+)
+DEFAULT_CHECKSUMS = (
+    "023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  actionlint.tar.gz",
+    "22be11cadc25cd02401e94c0ccc91aa63467debb8485c2a755d98f4c0a9d1e2e  tflint.zip",
+    "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz",
+    "cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359  docker-compose",
+)
 STUB = r'''
 import json, os, pathlib, sys
 name = pathlib.Path(sys.argv[0]).name
@@ -71,17 +83,19 @@ class InstallTests(unittest.TestCase):
         return [json.loads(line) for line in self.log.read_text().splitlines()]
 
     def test_default_exactly_four_tools_unchanged(self):
-        result = self.run_install()
+        self.run_install()
         names = ("actionlint", "tflint", "gitleaks", "docker-compose")
         self.assertEqual(set(p.name for p in self.dest.iterdir()), set(names))
         self.assertFalse(any(call[0] in ("sudo", "apt-get", "gpg") for call in self.calls()))
         self.assertEqual(len([call for call in self.calls() if call[0] == "curl"]), 4)
-        baseline = subprocess.run(["git", "show", "0ff2be8:ci/install-tools.sh"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
-        path = self.root / "baseline.sh"
-        path.write_text(baseline)
-        files = {p.name: p.read_bytes() for p in self.dest.iterdir()}
-        self.assertEqual(self.run_install(script=path).stdout, result.stdout)
-        self.assertEqual({p.name: p.read_bytes() for p in self.dest.iterdir()}, files)
+        # The default path as it was before --only existed (0ff2be8), pinned here so the check needs no git history
+        # (CI uses a shallow clone) and keeps meaning the same after merge.
+        urls = [call[call.index("-o") - 1] for call in self.calls() if call[0] == "curl"]
+        self.assertEqual(urls, list(DEFAULT_DOWNLOADS))
+        text = (ROOT / "ci/install-tools.sh").read_text()
+        for line in DEFAULT_CHECKSUMS:
+            with self.subTest(line=line):
+                self.assertEqual(text.count(f"echo '{line}' | sha256sum -c -"), 1)
 
     def test_only_terraform_signature_and_checksum(self):
         result = self.run_install("--only", "terraform")
