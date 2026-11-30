@@ -171,6 +171,11 @@ and full ARM VM resource ID. Initialization is forbidden in recovery.
 
 [Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
 resources are deleted in finally; protected parameters require Ciphertext.
+Named protected `ciphertext` is read from its environment variable and base64
+decoded into command stdin. A cleanup failure after an instanceView result keeps
+that command's exit code/output and sets `CommandResult.cleanup_failed`; callers
+must handle the leftover resource without repeating the completed command. A
+cleanup failure without a result remains `RunCommandTransportError`.
 The health parser reads one JSON object line. A completed failed command or no
 JSON produces None; ARM/timeout/missing-instanceView transport failures raise
 RunCommandTransportError.
@@ -363,6 +368,8 @@ Time guards use aware timestamps, the 150-minute shutdown window in the
 instance timezone, a 2-hour maintenance cap and 24-hour recovery cap.
 User-delegation SAS permissions are exactly `acw`, `cw`, `r` or `rl`; `cw`
 matches the kit backup credential contract. All other permission sets refuse.
+SAS CLI expiry is UTC `YYYY-MM-DDTHH:MMZ` (seconds round down); timestamp tags
+retain ISO-8601 offsets. See [generate-sas](https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas).
 SAS expires within [7 days](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas).
 Cost query/forecast and Retail Prices fail on authorization errors (401/403),
 never treating them as zero. Headroom refuses invalid/negative/non-finite values.
@@ -399,9 +406,13 @@ the real clock after S1/recipient/S2 and requires successful deploy runCommands/
 events for this invocation's recipient and final status reads. Those reads use
 unpredictable per-call resource-name suffixes and explicitly select deploy, so
 old reads and another session cannot satisfy the watermark. The checker makes
-three bounded queries, with two-second waits, then fails closed: retry-later
-while VM age is under the existing 30-minute bound, recipient-unproven afterwards.
-This deliberately may refuse a legitimate old-VM resume during ingestion lag.
+three bounded queries, with two-second waits, then fails closed. Missing read
+watermarks return `refused` with reason `read-watermark-missing` at every VM age,
+with guidance to leave the host intact and investigate ingestion latency using
+L-pin. This outcome never prescribes replacement, teardown or automatic re-entry:
+fresh markers on every invocation mean a later run is not guaranteed to help.
+No marker state is persisted. A missing creating event retains the separate
+30-minute retry-later bound, followed by recipient-unproven.
 L-pin must establish whether observing both own events is a sufficient ingestion
 watermark for intervening foreign writes; this is not an asserted Azure ordering
 guarantee. No new external watermark protocol or persistent state is introduced.
@@ -411,7 +422,7 @@ cannot establish those facts. No L-pin evidence was supplied.
 apply_vm_id comes from vm_show immediately after this job's successful apply,
 not a prior job or receipt. The live probe must confirm vmId and timeCreated
 presence in the VM listing response and this ordering. Managed Linux Run Command
-protected-parameter positional delivery and complete instanceView output also
+named protected-parameter environment delivery and complete instanceView output also
 need confirmation; unavailable/malformed output fails closed.
 
 Follow-ups outside WP6: orphan import needs a plan-guard change; agent status

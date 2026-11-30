@@ -73,6 +73,44 @@ else:
         runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "set-backup-credential"], protected=ciphertext)
         self.assertIn("--protected-parameters", self.calls()[0])
 
+    def test_protected_script_reads_named_environment_parameter(self):
+        ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
+        kit = self.root / "kit"
+        kit.mkdir()
+        (kit / "sfctl").write_text("#!/bin/sh\ncat > received\n")
+        (kit / "sfctl").chmod(0o755)
+        (kit / "backup.sh").write_text("#!/bin/sh\nprintf canary > canary\n")
+        (kit / "backup.sh").chmod(0o755)
+        cases = ((["sfctl", "set-backup-credential"], "normal", False),
+                 (["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], "normal", False),
+                 (["sfctl", "set-backup-credential"], "recovery", True))
+        for argv, mode, canary in cases:
+            with self.subTest(argv=argv, mode=mode):
+                self.log.write_text("")
+                runcmd.RunCommand("demo", "sf-fixture", mode).run(argv, protected=ciphertext, canary=canary)
+                create = self.calls()[0]
+                script = create[create.index("--script") + 1].replace(runcmd.KIT, str(kit))
+                parameters = json.loads(create[create.index("--protected-parameters") + 1])
+                env = dict(os.environ, **{item["name"]: item["value"] for item in parameters})
+                result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((kit / "received").read_bytes(), ciphertext.data)
+                if canary:
+                    self.assertEqual((kit / "canary").read_text(), "canary")
+
+    def test_cleanup_failure_preserves_completed_result(self):
+        def run(*args, **kwargs):
+            if args[2] == "delete":
+                raise RuntimeError("ARM unavailable")
+            return {"instanceView": {"exitCode": 7, "output": "completed", "error": "command stderr"}}
+        with mock.patch.object(azure, "az", side_effect=run) as transport:
+            result = runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
+        self.assertEqual((result.exit_code, result.stdout, result.stderr), (7, "completed", "command stderr"))
+        self.assertTrue(result.cleanup_failed)
+        self.assertEqual([call.args[2] for call in transport.call_args_list], ["create", "show", "delete"])
+        with mock.patch.object(azure, "az", side_effect=RuntimeError("unavailable")), self.assertRaises(runcmd.RunCommandTransportError):
+            runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
+
     def test_agent_timeouts_and_outcomes(self):
         contract = runcmd.contract()
         for command, args in (("recipient", []), ("status", []), ("fetch", ["a" * 40])):

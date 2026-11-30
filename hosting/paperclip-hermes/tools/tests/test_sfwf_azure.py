@@ -261,13 +261,23 @@ class PinRecipientTests(unittest.TestCase):
     def test_b2_requires_this_attempts_ingestion_watermarks(self):
         self.resume()
         self.include_watermarks = False
-        # Old deploy reads with the same command prefixes cannot prove this read.
         self.events += [self.event("runCommands/write", resource=RESOURCE + "/runCommands/sf-agent-" + command + "-old") for command in ("recipient", "status")]
-        for minutes, outcome in ((10, "retry-later"), (120, "recipient-unproven")):
-            with self.subTest(minutes=minutes), mock.patch.object(azure.time, "sleep"):
-                self.vm["timeCreated"] = (self.now - timedelta(minutes=minutes)).isoformat()
-                self.events[0] = self.event("write")
-                self.refuses(outcome, "watermark")
+        for op in ("first-install", "rebuild", "move-prepare"):
+            for minutes in (10, 120):
+                with self.subTest(op=op, minutes=minutes), mock.patch.object(azure.time, "sleep"):
+                    self.op(op)
+                    self.vm["timeCreated"] = (self.now - timedelta(minutes=minutes)).isoformat()
+                    self.events[0] = self.event("write")
+                    with self.assertRaises(context.WorkflowError) as failure:
+                        self.pin()
+                    error = failure.exception
+                    self.assertEqual(error.outcome, "refused")
+                    self.assertEqual(error.reason, "read-watermark-missing")
+                    self.assertIn("ingestion", error.guidance)
+                    self.assertIn("L-pin", error.guidance)
+                    for unsafe in ("override_replace", "rebuild", "teardown", "re-run", "retry"):
+                        self.assertNotIn(unsafe, error.guidance)
+                    self.no_write()
 
     def test_b2_watermark_requery_catches_late_foreign_event(self):
         self.resume()
@@ -298,7 +308,7 @@ class PinRecipientTests(unittest.TestCase):
                             event["operationName"]["value"] = "Microsoft.Compute/virtualMachines/start/action"
                     return self.events + watermarks
                 with mock.patch.object(azure, "activity_log", side_effect=activity):
-                    self.refuses("recipient-unproven")
+                    self.refuses("recipient-unproven", "foreign-event") if variant == "caller" else self.refuses("refused", "read-watermark-missing")
 
     def test_b2_refused_too_old(self):
         self.resume()
@@ -607,6 +617,17 @@ class AzureBaseTests(unittest.TestCase):
                     azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=1),
                                               now=now, permissions=permissions)
                 run.assert_not_called()
+
+    def test_sas_expiry_is_azure_cli_utc_minute_format(self):
+        now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
+        expires = datetime(2026, 12, 1, 14, 35, 49, tzinfo=timezone(timedelta(hours=2)))
+        with mock.patch.object(azure, "az", return_value="sas") as run:
+            azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=expires, now=now)
+        args = run.call_args.args
+        self.assertEqual(args[args.index("--expiry") + 1], "2026-12-01T12:35Z")
+        with mock.patch.object(azure, "_write_tags") as write:
+            azure.set_maintenance("demo", now + timedelta(hours=1), now=now)
+        self.assertEqual(write.call_args.args[1]["sf-maintenance-until"], "2026-11-30T11:00:00+00:00")
 
     def test_sas_and_maintenance_caps(self):
         now = datetime.now(timezone.utc)

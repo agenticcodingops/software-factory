@@ -185,7 +185,9 @@ def set_maintenance(target, until, *, now):
 
 
 def user_delegation_sas(target, account, container, *, expires, now, permissions="acw", identity=None):
-    expiry = timeguard.capped(expires, timedelta(days=7), now=now)
+    # Azure CLI accepts UTC minute precision here; tag values retain ISO offsets.
+    # https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas
+    expiry = timeguard.instant(timeguard.capped(expires, timedelta(days=7), now=now)).strftime("%Y-%m-%dT%H:%MZ")
     if permissions not in ("acw", "cw", "r", "rl") or not re.fullmatch(r"[a-z0-9]{3,24}", account) or not re.fullmatch(r"[a-z0-9-]{3,63}", container):
         raise ValueError("SAS scope refused")
     return az("storage", "container", "generate-sas", "--account-name", account, "--name", container,
@@ -480,7 +482,11 @@ def _pin_recipient_attempt(target, host_apply, *, now):
             raise context.WorkflowError("recipient-unproven", "activity-log-unavailable",
                 "re-run; if it persists, check that deploy can read the Activity Log for this RG") from None
         if not valid:
-            if reason in ("creating-event-missing", "read-watermark-missing") and max(now, datetime.now(timezone.utc)) - created < timedelta(minutes=30):
+            if reason == "read-watermark-missing":
+                raise context.WorkflowError("refused", reason,
+                    "Activity Log ingestion has not proven these reads; leave the host intact and "
+                    "have the operator investigate ingestion latency with L-pin before further pinning")
+            if reason == "creating-event-missing" and max(now, datetime.now(timezone.utc)) - created < timedelta(minutes=30):
                 raise context.WorkflowError("retry-later", "Activity Log lag: " + reason)
             guidance = _guidance(op)
             if reason == "background-writer":

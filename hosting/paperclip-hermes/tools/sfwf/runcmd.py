@@ -30,6 +30,7 @@ class CommandResult:
     exit_code: int
     stdout: str
     stderr: str = ""
+    cleanup_failed: bool = False
 
     @property
     def outcome(self):
@@ -155,7 +156,7 @@ class RunCommand:
         if kind == "kit":
             script += "KIT=" + shlex.quote(KIT) + '\ncd "$KIT"\n'
         if protected:
-            script += 'printf \'%s\' "$1" | base64 --decode | ' + shlex.join(command) + "\n"
+            script += 'printf \'%s\' "$ciphertext" | base64 --decode | ' + shlex.join(command) + "\n"
             if canary:
                 script += shlex.join([KIT + "/backup.sh", "--canary"]) + "\n"
         else:
@@ -165,13 +166,14 @@ class RunCommand:
                 "--timeout-in-seconds", str(timeout), "--async-execution", "false"]
         if protected:
             args += ["--protected-parameters", json.dumps([{"name": "ciphertext", "value": base64.b64encode(protected.data).decode("ascii")}])]
+        completed = None
         try:
             azure.az(*args, target=self.target, identity=self.identity, timeout=timeout + 120)
             result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target, identity=self.identity)
             view = result.get("instanceView", result.get("properties", {}).get("instanceView"))
             if not isinstance(view, dict) or view.get("executionState") in ("TimedOut", "Canceled") or type(view.get("exitCode")) is not int or not isinstance(view.get("output"), str):
                 raise RunCommandTransportError("no instanceView result")
-            return CommandResult(view["exitCode"], view["output"], view.get("error", ""))
+            completed = CommandResult(view["exitCode"], view["output"], view.get("error", ""))
         except RunCommandTransportError:
             raise
         except Exception:
@@ -180,7 +182,10 @@ class RunCommand:
             try:
                 azure.az("vm", "run-command", "delete", *common, "--yes", target=self.target, identity=self.identity)
             except Exception:
-                raise RunCommandTransportError("managed run-command cleanup failed") from None
+                if completed is None:
+                    raise RunCommandTransportError("managed run-command cleanup failed") from None
+                completed = CommandResult(completed.exit_code, completed.stdout, completed.stderr, cleanup_failed=True)
+        return completed
 
 
 def agent(target, command, *args, activity_id=None):
