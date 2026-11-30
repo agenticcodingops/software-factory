@@ -51,10 +51,26 @@ def _opens_pr(text):
             for target in targets:
                 if isinstance(target, ast.Name):
                     assignments.append((scope(node), target.id, node.value))
+    # Every binding form makes a name local, not only the assignments tracked above.
     local = {}
-    for owner, name, _ in assignments:
-        if name not in declared.get(owner, {}):
-            local.setdefault(owner, set()).add(name)
+    for node in ast.walk(tree):
+        names = []
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names = [node.id]
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            names = [(alias.asname or alias.name).split(".")[0] for alias in node.names]
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            names = [node.name]
+        elif isinstance(node, (ast.MatchAs, ast.MatchStar)) and node.name:
+            names = [node.name]
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            names = [node.rest]
+        owner = scope(parents[node]) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) else scope(node)
+        for name in names:
+            if name not in declared.get(owner, {}):
+                local.setdefault(owner, set()).add(name)
 
     def enclosing(owner):
         owner = scope(parents[owner])
@@ -96,9 +112,10 @@ def _opens_pr(text):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return {node.value}
         if isinstance(node, ast.Name):
+            # Each scope on the way out applies its own global/nonlocal declarations.
             owner = owner_of(scope(node), node.id)
             while node.id not in bindings.get(owner, {}) and owner in parents:
-                owner = enclosing(owner)
+                owner = owner_of(enclosing(owner), node.id)
             key = (owner, node.id)
             if key not in seen and node.id in bindings.get(owner, {}):
                 # Keep every possible value in this scope, including later or

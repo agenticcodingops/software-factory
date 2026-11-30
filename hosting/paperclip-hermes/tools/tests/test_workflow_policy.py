@@ -584,7 +584,15 @@ class WorkflowPolicyTests(unittest.TestCase):
                                   ('def outer():\n    method = "GET"\n    def inner():\n        def configure():\n            nonlocal method\n            method = "POST"\n        configure()\n    github("/pulls", method=method)\n', True),
                                   ('method = "POST"\ndef outer():\n    method = "GET"\n    def create():\n        global method\n        github("/pulls", method=method)\n', True),
                                   ('method = "GET"\ndef configure():\n    global method\n    method = "HEAD"\ngithub("/pulls", method=method)\n', False),
-                                  ('def outer():\n    method = "GET"\n    def configure():\n        nonlocal method\n        method = "GET"\n    github("/pulls", method=method)\n', False)):
+                                  ('def outer():\n    method = "GET"\n    def configure():\n        nonlocal method\n        method = "GET"\n    github("/pulls", method=method)\n', False),
+                                  # A closure inside the declaring function also follows its global.
+                                  ('def outer():\n    method = "GET"\n    def inner():\n        global method\n        method = "POST"\n        def deeper():\n            github("/pulls", method=method)\n', True),
+                                  ('def outer():\n    method = "GET"\n    def inner():\n        global method\n        method = "POST"\n        send = lambda: github("/pulls", method=method)\n', True),
+                                  # nonlocal binds the nearest function that binds the name in any form.
+                                  ('def outer():\n    method, count = "GET", 1\n    def configure():\n        nonlocal method\n        method = "POST"\n    github("/pulls", method=method)\n', True),
+                                  *((f'def a():\n    method = "POST"\n    def b():\n        {binding}\n        def c():\n            nonlocal method\n            method = "GET"\n            github("/pulls", method=method)\n', False)
+                                    for binding in ('for method in ("GET",): pass', 'method, count = "GET", 1', '(method := "GET")',
+                                                    'method += ""', 'from fixture import method', 'import method'))):
             with self.subTest(source=source):
                 path = self.root / "hosting/paperclip-hermes/tools/sfwf/fixture.py"
                 path.parent.mkdir(parents=True, exist_ok=True)
