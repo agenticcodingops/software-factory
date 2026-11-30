@@ -288,7 +288,11 @@ class WorkflowPolicyTests(unittest.TestCase):
         for caller in callers.CALLERS:
             with self.subTest(caller=caller):
                 called = self.path.with_name(caller)
-                called.write_text(yaml.safe_dump({"jobs": {"host": {"permissions": {"contents": "read", "id-token": "write"}}}}))
+                called_model = model(caller)
+                for key, _ in (("target", ""), *callers.WITH[caller]):
+                    called_model["on"]["workflow_call"]["inputs"][key] = {"type": "boolean" if key == "delegation_probe" else "string", "required": False}
+                called.write_text(render(called_model))
+                self.assertEqual(policy.check(called, root=self.root), [])
                 path = self.root / "templates/instance/.github/workflows" / caller
                 text = callers.header(caller) + stanza(caller)
                 self.assertEqual(len(callers.parse(text, caller)), 1)

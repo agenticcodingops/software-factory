@@ -8,7 +8,7 @@ from sfwf import callers
 
 def stanza(caller="ph-ops.yml", target="demo"):
     return (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n"
-            "    permissions:\n      contents: read\n      id-token: write\n"
+            "    permissions:\n      contents: read\n      id-token: write\n      statuses: read\n"
             f"    uses: {callers.SOURCE}/.github/workflows/{caller}@{'a' * 40} # v0.1.0\n"
             f"    with:\n      target: {target}\n" + "".join(f"      {k}: {v}\n" for k, v in callers.WITH[caller]))
 
