@@ -285,6 +285,12 @@ class WorkflowPolicyTests(unittest.TestCase):
     def test_fragment_is_renovate_managed(self):
         data = json.loads((ROOT / "renovate/default.json").read_text())
         self.assertTrue(any(re.search(pattern.strip("/"), "hosting/paperclip-hermes/workflows/self-checkout.yml") for pattern in data["github-actions"]["managerFilePatterns"]))
+        # Renovate 45.1.0 github-actions usesLineRegex requires leading space.
+        # Check the production fragment, also consumed by the JS stream fixtures.
+        lines = [re.fullmatch(r"\s+(?:-\s+)?uses\s*:\s*(.+)", line) for line in FRAGMENT.splitlines()]
+        dependencies = [match[1] for match in lines if match]
+        self.assertEqual(len(dependencies), 1)
+        self.assertRegex(dependencies[0], r"^actions/checkout@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$")
 
     def test_runtime_pr_api_call_arguments(self):
         path = self.root / "hosting/paperclip-hermes/tools/sfwf/fixture.py"
