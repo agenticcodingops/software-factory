@@ -513,6 +513,12 @@ class PinRecipientTests(unittest.TestCase):
                     self.assertEqual(len(set(resources)), 6)
                     self.assertEqual(sum(call[0] == "activity" for call in self.log), 3)
 
+    def test_provenance_documents_administrative_write_categories(self):
+        import inspect
+        source = inspect.getsource(azure.provenance)
+        self.assertIn("https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/activity-log-schema", source)
+        self.assertIn("Tag, extension and run-command writes are all Administrative", source)
+
     def test_branch_a_reads_no_activity_log(self):
         self.current()
         self.pin()

@@ -12,7 +12,8 @@ Jobs inherit literal `SF_WORKFLOW` from job env; step a has exactly
 `SF_JOB_CONTEXT: ${{ toJSON(job) }}` and
 `SF_GATE_CLEARANCE: ${{ vars.SF_MERGE_GATE_CLEARANCE }}` in that order.
 It verifies four workflow fields, including the full immutable workflow ref,
-and outputs repo and SHA. Step b checks out this repository under `sf/` with
+and outputs repo and SHA. Owner and repository components made only of dots
+are refused before any outputs are written. Step b checks out this repository under `sf/` with
 credentials persistence disabled. OIDC jobs add step c, `self-verify`, which
 compares those fields with the GitHub-issued `job_workflow_ref` and
 `job_workflow_sha` before credential use. Missing fields refuse.
@@ -368,6 +369,8 @@ never opens a PR. No module calls a pulls API.
 These installers live apart from `ci/install-tools.sh`, which stays unchanged:
 the release-notes gate runs that script as part of its trusted base, so any
 change to it needs the operator.
+Empty signing-key validity records refuse with a clear diagnostic before the
+two-file signature awk runs.
 Opt-in age is v1.2.1 with the supplied hash. Terraform reads the repository's
 exact .terraform-version from the script location, validates the HashiCorp
 signature (exactly one VALIDSIG whose primary fingerprint is the pin, made by a

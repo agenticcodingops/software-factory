@@ -45,6 +45,8 @@ if [[ $only == terraform ]]; then
   gpg --batch --with-colons --with-fingerprint --with-subkey-fingerprint --list-keys "$fingerprint" >signing-keys.status
   awk -F: '$1 == "pub" || $1 == "sub" {bad=($2 == "e" || $2 == "r" || ($7 != "" && $7 != 0 && $7 <= systime()))}
     $1 == "fpr" {print $10, bad}' signing-keys.status >key-validity.status
+  # FNR == NR below must consume a nonempty first file, never signature records.
+  [[ -s key-validity.status ]] || { echo 'Empty signing key validity records' >&2; exit 1; }
   awk -v pin="$fingerprint" '
     FNR == NR {keys[$1]=1; bad[$1]=$2; next}
     $1 == "[GNUPG:]" && $2 ~ /^(EXPKEYSIG|REVKEYSIG|BADSIG|ERRSIG|SIGEXPIRED)$/ {refuse=1}

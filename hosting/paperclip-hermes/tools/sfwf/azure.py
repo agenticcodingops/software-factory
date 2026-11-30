@@ -316,6 +316,8 @@ def provenance(events, vm, principals, op):
         operation, status, category, event_resource, timestamp, caller = _event_fields(event)
         if event_resource != resource and not event_resource.startswith(resource + "/"):
             continue
+        # Tag, extension and run-command writes are all Administrative.
+        # https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/activity-log-schema
         if category not in ("administrative", "policy"):
             continue
         if category == "policy" or operation.startswith("microsoft.maintenance/"):

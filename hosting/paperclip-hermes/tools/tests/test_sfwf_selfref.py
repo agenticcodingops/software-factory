@@ -36,6 +36,21 @@ class SelfrefTests(unittest.TestCase):
                     result = subprocess.run(["bash", "-c", selfref.CHECK], env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, i == 0, result.stderr)
 
+    def test_self_step_rejects_dot_only_repository_components(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for repo in ("./example-instance", "../example-instance", ".../example-instance",
+                         "example-org/.", "example-org/..", "example-org/..."):
+                with self.subTest(repo=repo):
+                    value = job_context()
+                    value["workflow_repository"] = repo
+                    value["workflow_ref"] = repo + "/" + value["workflow_file_path"] + "@" + value["workflow_sha"]
+                    result = subprocess.run(["bash", "-c", selfref.CHECK], capture_output=True, text=True,
+                        env=dict(os.environ, SF_WORKFLOW="ph-plan.yml", SF_JOB_CONTEXT=json.dumps(value),
+                                 GITHUB_OUTPUT=directory + "/output", GITHUB_ENV=directory + "/env", SF_GATE_CLEARANCE=""))
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("unverified job workflow context", result.stderr)
+                    self.assertFalse((Path(directory) / "output").exists())
+
     def test_claim_mismatch(self):
         value = job_context()
         claims = dict(job_workflow_ref=value["workflow_ref"], job_workflow_sha=value["workflow_sha"])

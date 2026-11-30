@@ -129,6 +129,12 @@ class InstallTests(unittest.TestCase):
                 self.run_install("--only", "terraform", SIGNATURE=valid, KEYS=keys, expected=1)
                 self.assertFalse((self.dest / "terraform").exists())
 
+    def test_terraform_empty_key_records_refuse_before_signature_awk(self):
+        result = self.run_install("--only", "terraform", KEYS="", expected=1)
+        self.assertIn("Empty signing key validity records", result.stderr)
+        self.assertFalse((self.dest / "terraform").exists())
+        self.assertFalse(any(call[0] in ("sha256sum", "unzip") for call in self.calls()))
+
     def test_nmap_pin_and_platform(self):
         self.run_install("--only", "nmap")
         self.assertIn(["sudo", "apt-get", "install", "-y", "--no-install-recommends", "nmap=" + NMAP], self.calls())
