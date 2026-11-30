@@ -359,6 +359,8 @@ Receipts expose naming, stop correlation, dead-man runtime accounting and
 migration-map resolution; none makes pin/render records authoritative.
 Time guards use aware timestamps, the 150-minute shutdown window in the
 instance timezone, a 2-hour maintenance cap and 24-hour recovery cap.
+User-delegation SAS permissions are exactly `acw`, `cw`, `r` or `rl`; `cw`
+matches the kit backup credential contract. All other permission sets refuse.
 SAS expires within [7 days](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas).
 Cost query/forecast and Retail Prices fail on authorization errors (401/403),
 never treating them as zero. Headroom refuses invalid/negative/non-finite values.

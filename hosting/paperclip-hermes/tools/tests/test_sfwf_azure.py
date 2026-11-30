@@ -590,6 +590,24 @@ class AzureBaseTests(unittest.TestCase):
                     run.return_value = values
                     azure.vm_show("demo")
 
+    def test_sas_exact_permission_allowlist_includes_kit_cw(self):
+        now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        for permissions in ("cw", "acw", "r", "rl"):
+            with self.subTest(permissions=permissions), mock.patch.object(azure, "az", return_value="sas") as run:
+                self.assertEqual(azure.user_delegation_sas("demo", "exampleaccount", "backups",
+                                 expires=now + timedelta(days=7), now=now, permissions=permissions, identity="ops"), "sas")
+                args = run.call_args.args
+                self.assertEqual(args[args.index("--permissions") + 1], permissions)
+                self.assertIn("--as-user", args)
+                self.assertIn("--https-only", args)
+                self.assertEqual(run.call_args.kwargs, {"target": "demo", "identity": "ops", "side": "vault"})
+        for permissions in ("", "w", "c", "wc", "rcw", "acwr", "cwl", "CW", "cw ", None):
+            with self.subTest(permissions=permissions), mock.patch.object(azure, "az") as run:
+                with self.assertRaises(ValueError):
+                    azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=1),
+                                              now=now, permissions=permissions)
+                run.assert_not_called()
+
     def test_sas_and_maintenance_caps(self):
         now = datetime.now(timezone.utc)
         with mock.patch.object(azure, "az") as run, self.assertRaises(ValueError):

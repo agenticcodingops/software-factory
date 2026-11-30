@@ -186,7 +186,7 @@ def set_maintenance(target, until, *, now):
 
 def user_delegation_sas(target, account, container, *, expires, now, permissions="acw", identity=None):
     expiry = timeguard.capped(expires, timedelta(days=7), now=now)
-    if permissions not in ("acw", "r", "rl") or not re.fullmatch(r"[a-z0-9]{3,24}", account) or not re.fullmatch(r"[a-z0-9-]{3,63}", container):
+    if permissions not in ("acw", "cw", "r", "rl") or not re.fullmatch(r"[a-z0-9]{3,24}", account) or not re.fullmatch(r"[a-z0-9-]{3,63}", container):
         raise ValueError("SAS scope refused")
     return az("storage", "container", "generate-sas", "--account-name", account, "--name", container,
               "--auth-mode", "login", "--as-user", "--https-only", "--permissions", permissions,
