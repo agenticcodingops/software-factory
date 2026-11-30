@@ -1,7 +1,12 @@
 """Receipt correlation and render/pin names carry no pinning authority."""
 
 from datetime import datetime, timedelta, timezone
+import importlib.util
+import json
 import os
+from pathlib import Path
+import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -16,7 +21,7 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(receipts.render_name("demo"), "receipts/demo/render-100-2.json")
             self.assertEqual(receipts.pin_name("demo", guid(10)), "receipts/demo/pin-" + guid(10) + ".json")
         now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
-        backup = dict(success=True, data_backup=True, pre_stop=True, target="demo", vm_id=guid(10), stop_operation_id="stop_1", completed_at=now.isoformat())
+        backup = dict(success=True, data_backup=True, pre_stop="true", target="demo", vm_id=guid(10), stop_operation_id="stop_1", completed_at=now.isoformat())
         stop = dict(target="demo", vm_id=guid(10), stop_operation_id="stop_1", stopped_at=(now + timedelta(minutes=10)).isoformat())
         self.assertTrue(receipts.correlate(backup, stop))
         for changed in (dict(backup, data_backup=False), dict(backup, success=False), dict(backup, vm_id=guid(11)), dict(backup, completed_at=(now - timedelta(minutes=10)).isoformat())):
@@ -26,6 +31,37 @@ class ReceiptTests(unittest.TestCase):
         self.assertEqual(receipts.resolve("receipts/demo/a.json", {"receipts/demo/a.json": "receipts/demo/b.json"}), "receipts/demo/b.json")
         with self.assertRaises(ValueError):
             receipts.resolve("receipts/../private")
+
+    def test_kit_published_pre_stop_receipt_correlation(self):
+        spec = importlib.util.spec_from_file_location("receipt_producer", TOOLS.parent / "kit/backup-restore.py")
+        kit = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(kit)
+        now = "2026-11-30T10:00:00Z"
+        stop = dict(target="demo", vm_id=guid(10), stop_operation_id="stop_1", stopped_at=now)
+        with tempfile.TemporaryDirectory() as directory:
+            archive = Path(directory) / "archive.age"
+            archive.write_bytes(b"encrypted fixture")
+            for reason in ("pre-stop", "final"):
+                with self.subTest(reason=reason):
+                    published = []
+                    def upload(container, path, name, metadata=None):
+                        if name.startswith("receipts/"):
+                            published.append(json.loads(path.read_text()))
+                    args = SimpleNamespace(reason=reason, target="demo", vm_id=guid(10), stop_operation_id="stop_1")
+                    with mock.patch.object(kit, "kit_commit", return_value="a" * 40), mock.patch.object(kit, "image_pins", return_value={}), mock.patch.object(kit, "utc", return_value=now), mock.patch.object(kit, "upload", side_effect=upload), mock.patch.object(kit, "atomic_json"):
+                        kit.publish_backup(args, "fixture recipient", "backups", archive, "archive.age")
+                    self.assertEqual(len(published), 1)
+                    backup = published[0]
+                    self.assertEqual(backup["pre_stop"], "true")
+                    self.assertTrue(receipts.correlate(backup, stop))
+                    self.assertEqual(receipts.dead_man([backup], [stop], [])["unmatched_stops"], [])
+                    for marker in (True, False, None, 1, 0, "True", "false", " true", "true ", [], {}):
+                        with self.subTest(marker=marker):
+                            self.assertFalse(receipts.correlate(dict(backup, pre_stop=marker), stop))
+                    self.assertFalse(receipts.correlate({k: v for k, v in backup.items() if k != "pre_stop"}, stop))
+                    for fields in (dict(target="other"), dict(vm_id=guid(11)), dict(stop_operation_id="stop_2"), dict(completed_at="2026-11-30T09:00:00Z"), dict(success=False), dict(data_backup=False)):
+                        with self.subTest(fields=fields):
+                            self.assertFalse(receipts.correlate(dict(backup, **fields), stop))
 
     def test_time_caps_and_shutdown(self):
         now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)

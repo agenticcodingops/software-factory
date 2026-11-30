@@ -41,7 +41,8 @@ def write_pin(target, vm_id, record):
 def correlate(backup, stop, *, window_minutes=15):
     try:
         return (backup.get("success") is True and backup.get("data_backup") is True
-                and backup.get("pre_stop") is True and all(backup.get(k) and backup[k] == stop.get(k) for k in ("target", "vm_id", "stop_operation_id"))
+                # kit/backup-restore.py publish_backup copies this metadata string into JSON.
+                and backup.get("pre_stop") == "true" and all(backup.get(k) and backup[k] == stop.get(k) for k in ("target", "vm_id", "stop_operation_id"))
                 and timedelta(0) <= timeguard.instant(stop["stopped_at"]) - timeguard.instant(backup["completed_at"]) <= timedelta(minutes=window_minutes))
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
