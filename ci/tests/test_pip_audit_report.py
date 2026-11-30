@@ -65,6 +65,10 @@ class PipAuditReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "pip-audit skipped fixture-package"):
             findings({"dependencies": [{"name": "fixture-package", "skip_reason": "not found"}]})
 
+    def test_invalid_report_fails(self):
+        with self.assertRaisesRegex(ValueError, "Expected a pip-audit dependency report"):
+            findings({"dependencies": None})
+
 
 if __name__ == "__main__":
     unittest.main()

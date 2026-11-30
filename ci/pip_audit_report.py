@@ -35,11 +35,13 @@ def osv_advisory(advisory_id):
 
 
 def severity_labels(record):
-    label = record.get("database_specific", {}).get("severity", "").upper()
-    if label == "MODERATE":
-        label = "MEDIUM"
-    if label in SEVERITIES:
-        yield label
+    label = record.get("database_specific", {}).get("severity")
+    if isinstance(label, str):
+        label = label.upper()
+        if label == "MODERATE":
+            label = "MEDIUM"
+        if label in SEVERITIES:
+            yield label
     for severity in record.get("severity", []):
         parser = CVSS.get(severity["type"])
         if parser is not None:
@@ -69,6 +71,8 @@ def vulnerability_severity(vulnerability, package_name):
 
 
 def findings(report: dict) -> list[tuple[str, str, str, str]]:
+    if not isinstance(report, dict) or not isinstance(report.get("dependencies"), list):
+        raise ValueError("Expected a pip-audit dependency report")
     result = []
     for dependency in report["dependencies"]:
         name = dependency["name"]
