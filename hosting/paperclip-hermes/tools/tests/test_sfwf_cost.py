@@ -66,6 +66,7 @@ class CostTests(FakeAPITestCase):
     def test_retail_pagination_accepts_only_equivalent_origin(self):
         for next_url, accepted in (("https://prices.azure.com:443/api/retail/prices?page=2", True),
                                    ("https://prices.azure.com:444/api/retail/prices?page=2", False),
+                                   ("https://prices.azure.com:0/api/retail/prices?page=2", False),
                                    ("https://example.invalid/api/retail/prices?page=2", False),
                                    ("http://prices.azure.com/api/retail/prices?page=2", False),
                                    ("https://prices.azure.com/other?page=2", False),

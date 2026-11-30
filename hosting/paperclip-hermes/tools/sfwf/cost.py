@@ -63,7 +63,7 @@ def retail_prices(filter_text, *, endpoint="https://prices.azure.com/api/retail/
     while url:
         parsed = urllib.parse.urlsplit(url)
         def address(parts):
-            return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == "https" else 80), parts.path
+            return parts.scheme, parts.hostname, (parts.port if parts.port is not None else (443 if parts.scheme == "https" else 80)), parts.path
         if (parsed.username is not None or parsed.password is not None
                 or address(parsed) != address(origin) or url in seen):
             raise context.WorkflowError("invalid-state", "unsafe Retail Prices next page")
