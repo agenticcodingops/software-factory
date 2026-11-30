@@ -1,0 +1,4 @@
+PyYAML==6.0.3
+pip-audit==2.10.1
+cvss==3.6
+packaging==23.2

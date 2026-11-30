@@ -47,3 +47,26 @@ jobs:
           echo "$RUNNER_TEMP/wp1-bin" >> "$GITHUB_PATH"
       - name: Check the entire tree
         run: bash ci/check.sh
+
+  vulnerabilities:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11.18'
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: '24.22.3'
+      - uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: 'v0.76.2'
+      - name: Install dependency audit tools
+        run: python3 -m pip install -r ci/requirements-audit.txt
+      - name: Scan dependencies and images
+        run: bash ci/check.sh --vulnerabilities
