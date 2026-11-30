@@ -309,6 +309,14 @@ class PinRecipientTests(unittest.TestCase):
         self.result = replace(self.result, rendered_agent_sha256="c" * 64, derived_agent_sha256="d" * 64)
         self.assertEqual(self.pin()["outcome"], "pinned-resume")
 
+    def test_bad_resume_bytes_keep_operation_guidance(self):
+        self.resume()
+        self.result = replace(self.result, custom_data="malformed")
+        for op, guidance in (("first-install", "override_replace"), ("rebuild", "phase=rebuild"), ("move-prepare", "ph-teardown")):
+            with self.subTest(op=op):
+                self.op(op)
+                self.refuses("recipient-unproven", guidance=guidance)
+
     def test_tenant_twin_deploy_appid(self):
         self.resume()
         twin = target_config()

@@ -420,3 +420,8 @@ the ordinary action fixture. For patch/minor/major streams they require one
 ordinary checkout branch containing all three with equal version/digest, and a
 separate gate stream containing no fragment. Manager patterns add to Renovate's
 defaults; the instance preset inherits the shared setting.
+
+Malformed accepted resume bytes retain the operation-specific recovery guidance
+when digest extraction refuses. The no-PR audit also inspects Python API call
+arguments, including method keywords and post methods, while allowing read-only
+PR metadata calls required by later gate code.

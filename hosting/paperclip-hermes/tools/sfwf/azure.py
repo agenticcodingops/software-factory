@@ -412,7 +412,10 @@ def pin_recipient(target, host_apply, *, now):
     b1 = (host_apply.plan_creates_vm and host_apply.apply_ok
           and (host_apply.pre_vm_id is None or host_apply.pre_vm_id != vm["vmId"])
           and vm["vmId"] == host_apply.apply_vm_id)
-    expected = host_apply.rendered_agent_sha256 if b1 else agent_digest(host_apply.custom_data)
+    try:
+        expected = host_apply.rendered_agent_sha256 if b1 else agent_digest(host_apply.custom_data)
+    except context.WorkflowError as exc:
+        raise context.WorkflowError("recipient-unproven", exc.reason, _guidance(op)) from None
     pristine = (s1.get("current", False) is None and s1.get("checkouts") == []
                 and s1.get("truncated") is False and s1.get("last", False) is None
                 and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected)

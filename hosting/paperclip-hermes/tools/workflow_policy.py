@@ -1,5 +1,6 @@
 """Static reusable/caller policy. This check may use PyYAML; the runtime may not."""
 
+import ast
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -15,6 +16,17 @@ MONITOR_GROUP = {"group": "sf-host-monitor", "cancel-in-progress": "false"}
 GATE_CLEARANCE = "${{ vars.SF_MERGE_GATE_CLEARANCE }}"
 HOOKS = {}
 FORBIDDEN_PR = re.compile(r"gh\s+pr\s+create|(?:POST|post)[^\n]*/pulls|createPullRequest|create-pull-request")
+
+
+def _opens_pr(text):
+    if FORBIDDEN_PR.search(text):
+        return True
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Call):
+            literals = [item.value for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)]
+            if any("/pulls" in value for value in literals) and ("POST" in literals or getattr(node.func, "attr", "") == "post"):
+                return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -324,6 +336,6 @@ def check_repository(root, paths):
                             findings.append(f"{relative}: rule r: repository status writer forbidden")
                 except (yaml.YAMLError, ValueError):
                     findings.append(f"{relative}: invalid workflow YAML")
-        if path.parent == root / "hosting/paperclip-hermes/tools/sfwf" and path.suffix == ".py" and FORBIDDEN_PR.search(path.read_text()):
+        if path.parent == root / "hosting/paperclip-hermes/tools/sfwf" and path.suffix == ".py" and _opens_pr(path.read_text()):
             findings.append(f"{relative}: rule h: PR creation API forbidden")
     return findings

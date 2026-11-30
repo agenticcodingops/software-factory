@@ -269,6 +269,18 @@ class WorkflowPolicyTests(unittest.TestCase):
         data = json.loads((ROOT / "renovate/default.json").read_text())
         self.assertTrue(any(re.search(pattern.strip("/"), "hosting/paperclip-hermes/workflows/self-checkout.yml") for pattern in data["github-actions"]["managerFilePatterns"]))
 
+    def test_runtime_pr_api_call_arguments(self):
+        path = self.root / "hosting/paperclip-hermes/tools/sfwf/fixture.py"
+        path.parent.mkdir(parents=True)
+        for call in ('github("/repos/example-org/example-instance/pulls", "POST")',
+                     'github("/repos/example-org/example-instance/pulls", method="POST")',
+                     'client.post("/repos/example-org/example-instance/pulls")'):
+            with self.subTest(call=call):
+                path.write_text(call + "\n")
+                self.assertTrue(any("rule h:" in item for item in policy.check_repository(self.root, [path])))
+        path.write_text('github("/repos/example-org/example-instance/pulls", "GET")\n')
+        self.assertEqual(policy.check_repository(self.root, [path]), [])
+
     def test_expected_host_jobs_table(self):
         readme = (TOOLS / "README.md").read_text()
         expected = {"ph-restore": {"rebuild", "restore"}, "ph-vault-move": {"fence", "verify"}, "ph-move": {"prepare", "fence", "restore", "authorize", "release-source", "cutover", "decommission"}}
