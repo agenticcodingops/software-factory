@@ -12,11 +12,15 @@ WITH = {
 SOURCE = "agenticcodingops/software-factory"
 
 
-def header(caller):
+def run_name(caller):
     if caller not in CALLERS:
         raise ValueError("unsupported caller")
-    text = (f"name: {caller[:-4]}\nrun-name: {caller[:-4]} ${{{{ inputs.target || 'all' }}}} "
-            + ("${{ inputs.action }}" if caller == "ph-power.yml" else "run")
+    return (f"{caller[:-4]} ${{{{ inputs.target || 'all' }}}} "
+            + ("${{ inputs.action }}" if caller == "ph-power.yml" else "run"))
+
+
+def header(caller):
+    text = (f"name: {caller[:-4]}\nrun-name: {run_name(caller)}"
             + "\non:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: false\n        type: string\n")
     if caller == "ph-power.yml":
         text += "      action:\n        required: true\n        type: choice\n        options:\n          - start\n          - stop\n"

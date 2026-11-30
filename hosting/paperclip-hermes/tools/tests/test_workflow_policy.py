@@ -12,7 +12,9 @@ import yaml
 
 from test_sfwf_stdlib import ROOT, TOOLS
 import workflow_policy as policy
+from sfwf import callers
 from sfwf.callers import SOURCE
+from test_sfwf_callers import stanza
 
 FRAGMENT = (TOOLS.parent / "workflows/self-checkout.yml").read_text()
 
@@ -281,6 +283,26 @@ class WorkflowPolicyTests(unittest.TestCase):
         reusable = model()
         reusable["jobs"]["host"]["permissions"]["contents"] = "write"
         self.assert_rule("i", reusable)
+
+    def test_canonical_caller_headers_pass_c1(self):
+        for caller in callers.CALLERS:
+            with self.subTest(caller=caller):
+                called = self.path.with_name(caller)
+                called.write_text(yaml.safe_dump({"jobs": {"host": {"permissions": {"contents": "read", "id-token": "write"}}}}))
+                path = self.root / "templates/instance/.github/workflows" / caller
+                text = callers.header(caller) + stanza(caller)
+                self.assertEqual(len(callers.parse(text, caller)), 1)
+                self.assertEqual(policy.check(path, root=self.root, text=text), [])
+                canonical = text.splitlines()[1]
+                bad_names = ("ph-ops all run", caller[:-4] + " ${{ inputs.target }} run",
+                             caller[:-4] + " ${{ github.actor }} run", caller[:-4] + " all stop",
+                             "ph-other ${{ inputs.target || 'all' }} run",
+                             caller[:-4] + " ${{ inputs.target || 'other' }} run",
+                             caller[:-4] + " ${{ inputs.target || 'all' }} " + ("run" if caller == "ph-power.yml" else "${{ inputs.action }}"))
+                for bad in bad_names:
+                    with self.subTest(run_name=bad):
+                        changed = text.replace(canonical, "run-name: " + bad, 1)
+                        self.assertTrue(any("rule C1:" in item for item in policy.check(path, root=self.root, text=changed)))
 
     def test_fragment_is_renovate_managed(self):
         data = json.loads((ROOT / "renovate/default.json").read_text())

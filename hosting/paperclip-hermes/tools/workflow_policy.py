@@ -142,8 +142,12 @@ def check(path, *, root=None, text=None):
     if caller:
         if "concurrency" in data or any("concurrency" in job for job in jobs.values()):
             fail("C1", "caller concurrency forbidden")
-        if not isinstance(data.get("run-name"), str) or not re.fullmatch(
-                r"ph-[a-z-]+ (?:[a-z0-9][a-z0-9-]{0,30}|\$\{\{ inputs\.target \}\}) (?:[a-z-]+|\$\{\{ inputs\.action \}\})", data["run-name"]):
+        from sfwf.callers import CALLERS, run_name
+        name = data.get("run-name")
+        valid_name = (name == run_name(workflow) if workflow in CALLERS else
+                      isinstance(name, str) and re.fullmatch(
+                          r"ph-[a-z-]+ (?:[a-z0-9][a-z0-9-]{0,30}|\$\{\{ inputs\.target \}\}) (?:[a-z-]+|\$\{\{ inputs\.action \}\})", name))
+        if not valid_name:
             fail("C1", "run-name convention")
         if data.get("permissions") != {}:
             fail("C2", "empty top-level permissions required")
