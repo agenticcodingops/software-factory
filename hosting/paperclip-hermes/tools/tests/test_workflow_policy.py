@@ -12,6 +12,7 @@ import yaml
 
 from test_sfwf_stdlib import ROOT, TOOLS
 import workflow_policy as policy
+from sfwf.callers import SOURCE
 
 FRAGMENT = (TOOLS.parent / "workflows/self-checkout.yml").read_text()
 
@@ -257,7 +258,7 @@ class WorkflowPolicyTests(unittest.TestCase):
         called_model["jobs"]["push"] = push
         called.write_text(render(called_model))
         self.assertEqual(policy.check(called, root=self.root), [])
-        value = {"name": "caller", "run-name": "ph-plan all run", "on": "workflow_dispatch", "permissions": {}, "jobs": {"run": {"permissions": {"contents": "write", "id-token": "write", "statuses": "read"}, "uses": "example-org/example-instance/.github/workflows/ph-plan.yml@" + "a" * 40}}}
+        value = {"name": "caller", "run-name": "ph-plan all run", "on": "workflow_dispatch", "permissions": {}, "jobs": {"run": {"permissions": {"contents": "write", "id-token": "write", "statuses": "read"}, "uses": SOURCE + "/.github/workflows/ph-plan.yml@" + "a" * 40}}}
         path = self.root / "templates/instance/.github/workflows/caller.yml"
         path.parent.mkdir(parents=True)
         def caller_text(data):
@@ -294,16 +295,127 @@ class WorkflowPolicyTests(unittest.TestCase):
             with self.subTest(call=call):
                 path.write_text(call + "\n")
                 self.assertTrue(any("rule h:" in item for item in policy.check_repository(self.root, [path])))
-        path.write_text('github("/repos/example-org/example-instance/pulls", "GET")\n')
+        path.write_text('github("/repos/example-org/example-instance/issues", "GET")\n')
         self.assertEqual(policy.check_repository(self.root, [path]), [])
+
+    def test_execution_wrappers_refused(self):
+        for scope, key, value in (("workflow", "env", {"BASH_ENV": "payload"}),
+                ("workflow", "defaults", {"run": {"shell": "perl {0}"}}),
+                ("job", "env", {"BASH_ENV": "payload"}),
+                ("job", "defaults", {"run": {"shell": "perl {0}"}}),
+                ("job", "container", {"image": "example/image:latest"}),
+                ("job", "services", {"service": {"image": "example/image:latest"}})):
+            with self.subTest(scope=scope, key=key):
+                value_model = model()
+                dest = value_model if scope == "workflow" else value_model["jobs"]["host"]
+                if key == "env" and scope == "job":
+                    dest[key].update(value)
+                else:
+                    dest[key] = value
+                self.assert_rule("execution", value_model)
+        for key, value in (("shell", "perl {0}"), ("working-directory", "/tmp")):
+            with self.subTest(step_key=key):
+                value_model = model()
+                value_model["jobs"]["host"]["extra_steps"] = "      - run: " + policy.CLI + "print-context\n        " + key + ": " + value + "\n"
+                self.assert_rule("execution", value_model)
+
+    def test_step_and_job_env_cannot_override_context(self):
+        for key in ("SF_JOB_KIND", "SF_TARGET", "SF_IDENTITIES", "SF_GATE_CLEARANCE", "SF_JOB_CONTEXT", "SF_OTHER", "GITHUB_TOKEN", "BASH_ENV"):
+            with self.subTest(key=key, scope="step"):
+                value = model()
+                value["jobs"]["resolve"]["extra_steps"] = "      - run: " + policy.CLI + "print-context\n        env:\n          " + key + ": forged\n"
+                self.assert_rule("execution", value)
+        for key in ("SF_GATE_CLEARANCE", "SF_JOB_CONTEXT", "SF_OTHER"):
+            with self.subTest(key=key, scope="job"):
+                value = model()
+                value["jobs"]["host"]["env"][key] = "${{ inputs.phase }}"
+                self.assert_rule("execution", value)
+
+    def test_extra_actions_refused_and_inputs_scanned(self):
+        for action in ("actions/checkout", "actions/github-script", "azure/cli", "azure/login"):
+            with self.subTest(action=action):
+                value = model()
+                value["jobs"]["host"]["extra_steps"] = "      - uses: " + action + "@" + "a" * 40 + " # v1.0.0\n        with:\n          script: tailscale up; allow_disk_destroy=true; sf-approved-sha\n          persist-credentials: false\n"
+                self.assert_rule("q", value)
+                self.assert_rule("m", value)
+                self.assert_rule("l", value)
+
+    def test_probe_exact_steps(self):
+        value = model()
+        for extra in ("      - uses: azure/login@" + "a" * 40 + " # v1.0.0\n",
+                      "      - run: " + policy.CLI + "print-context\n"):
+            with self.subTest(extra=extra):
+                value["jobs"]["probe"]["extra_steps"] = extra
+                self.assert_rule("f", value)
+        value["jobs"]["probe"]["extra_steps"] = ""
+        self.assert_rule("f", text=render(value, openings={"probe": ""}))
+
+    def test_probe_skip_cannot_be_overridden(self):
+        for condition in ("${{ !cancelled() }}", "failure() || !cancelled()", "success() || failure()", "always ()", "inputs.phase != 'other'"):
+            with self.subTest(condition=condition):
+                value = model()
+                value["jobs"]["host"]["if"] = condition
+                self.assert_rule("f", value)
+
+    def test_resolve_output_and_steps_are_closed(self):
+        for outputs in ({"target": "${{ inputs.phase }}"}, {}, {"target": "${{ steps.other.outputs.target }}"},
+                        {"target": "${{ steps.target.outputs.target }}", "other": "forged"}):
+            with self.subTest(outputs=outputs):
+                value = model()
+                value["jobs"]["resolve"]["outputs"] = outputs
+                self.assert_rule("c", value)
+        value = model()
+        value["jobs"]["resolve"]["extra_steps"] = "      - run: " + policy.CLI + "print-context\n"
+        self.assert_rule("c", value)
+
+    def test_caller_source_and_run_name(self):
+        self.path.write_text(render(model()))
+        path = self.root / "templates/instance/.github/workflows/caller.yml"
+        value = {"run-name": "ph-ops all run", "permissions": {}, "jobs": {"run": {
+            "permissions": {"contents": "read", "id-token": "write", "statuses": "read"},
+            "uses": SOURCE + "/.github/workflows/ph-ops.yml@" + "a" * 40}}}
+        self.assertEqual(policy.check(path, root=self.root, text=yaml.safe_dump(value)), [])
+        for name in (None, "ph-ops anything goes here", "ph-x ${{ github.actor }} y", 3):
+            with self.subTest(name=name):
+                changed = dict(value, **{"run-name": name})
+                self.assertTrue(any("rule C1:" in item for item in policy.check(path, root=self.root, text=yaml.safe_dump(changed))))
+        value["jobs"]["run"]["uses"] = "example-org/example-instance/.github/workflows/ph-ops.yml@" + "a" * 40
+        self.assertTrue(any("rule C6:" in item for item in policy.check(path, root=self.root, text=yaml.safe_dump(value))))
+
+    def test_runtime_pr_api_split_constants(self):
+        for source in ('P = "/pulls"\nM = "POST"\ngithub(base + P, M, {})',
+                       'QUERY = "mutation { create" "PullRequest(x)"',
+                       'PATH = "/pu" + "lls"\ngithub(base + PATH, "POST", {})'):
+            with self.subTest(source=source):
+                self.assertTrue(policy._opens_pr(source))
 
     def test_expected_host_jobs_table(self):
         readme = (TOOLS / "README.md").read_text()
-        expected = {"ph-restore": {"rebuild", "restore"}, "ph-vault-move": {"fence", "verify"}, "ph-move": {"prepare", "fence", "restore", "authorize", "release-source", "cutover", "decommission"}}
-        hostless = {"ph-backup-verify", "ph-plan", "ph-tailnet-import", "ph-host-monitor"}
-        self.assertIn("Expected host jobs", readme)
-        for path in (ROOT / ".github/workflows").glob("ph-*.yml"):
-            with self.subTest(file=path.name):
-                data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
-                actual = {key for key, job in data["jobs"].items() if job.get("env", {}).get("SF_JOB_KIND") == "host"}
-                self.assertEqual(actual, set() if path.stem in hostless else expected.get(path.stem, {"host"}))
+        self.assert_host_jobs_table(readme, ROOT)
+        # Exercise the README mapping even before any ph-* workflow is committed.
+        for name, ids in (("ph-restore", {"rebuild", "restore"}), ("ph-plan", set()), ("ph-ops", {"host"})):
+            path = self.path.with_name(name + ".yml")
+            path.write_text(yaml.safe_dump({"jobs": {key: {"env": {"SF_JOB_KIND": "host"}} for key in ids}}))
+        self.assert_host_jobs_table(readme, self.root)
+        with self.assertRaises(AssertionError):
+            self.assert_host_jobs_table(readme.replace("`rebuild`, `restore`", "`rebuild`"), self.root)
+
+    def assert_host_jobs_table(self, readme, root):
+        section = readme.split("### Expected host jobs\n", 1)[1].split("\n## ", 1)[0]
+        expected = {}
+        default = None
+        for line in section.splitlines():
+            if not line.startswith("| ph-"):
+                continue
+            files, jobs = line.split("|")[1:3]
+            ids = set(re.findall(r"`([a-z-]+)`", jobs))
+            for name in re.findall(r"ph-[a-z-]+", files):
+                expected[name] = ids
+            if "every other single-host-job file" in files:
+                default = ids
+        self.assertTrue(expected)
+        self.assertIsNotNone(default)
+        for path in (root / ".github/workflows").glob("ph-*.yml"):
+            data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+            actual = {key for key, job in data["jobs"].items() if job.get("env", {}).get("SF_JOB_KIND") == "host"}
+            self.assertEqual(actual, expected.get(path.stem, default), path.name)

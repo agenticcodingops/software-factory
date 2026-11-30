@@ -21,12 +21,11 @@ FORBIDDEN_PR = re.compile(r"gh\s+pr\s+create|(?:POST|post)[^\n]*/pulls|createPul
 def _opens_pr(text):
     if FORBIDDEN_PR.search(text):
         return True
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.Call):
-            literals = [item.value for item in ast.walk(node) if isinstance(item, ast.Constant) and isinstance(item.value, str)]
-            if any("/pulls" in value for value in literals) and ("POST" in literals or getattr(node.func, "attr", "") == "post"):
-                return True
-    return False
+    # Conservatively reject PR endpoint/GraphQL tokens across the constant pool,
+    # including module constants, implicit literals and explicit concatenations.
+    constants = "".join(node.value for node in ast.walk(ast.parse(text))
+                        if isinstance(node, ast.Constant) and isinstance(node.value, str))
+    return "pulls" in constants or "PullRequest" in constants
 
 
 @dataclass(frozen=True)
@@ -142,7 +141,8 @@ def check(path, *, root=None, text=None):
     if caller:
         if "concurrency" in data or any("concurrency" in job for job in jobs.values()):
             fail("C1", "caller concurrency forbidden")
-        if not re.fullmatch(r"ph-[a-z-]+ .+ (?:.+|run)", data.get("run-name", "")):
+        if not isinstance(data.get("run-name"), str) or not re.fullmatch(
+                r"ph-[a-z-]+ (?:[a-z0-9][a-z0-9-]{0,30}|\$\{\{ inputs\.target \}\}) (?:[a-z-]+|\$\{\{ inputs\.action \}\})", data["run-name"]):
             fail("C1", "run-name convention")
         if data.get("permissions") != {}:
             fail("C2", "empty top-level permissions required")
@@ -154,7 +154,8 @@ def check(path, *, root=None, text=None):
             if not isinstance(job, dict) or "uses" not in job or any(key in job for key in ("environment", "steps")) or any(key.startswith("SF_") for key in job.get("env", {})) or not re.fullmatch(r"target-[a-z0-9][a-z0-9-]{0,30}|run", job_id):
                 fail("C5", "thin reusable caller jobs only")
                 continue
-            match = re.fullmatch(r"[\w.-]+/[\w.-]+/\.github/workflows/([\w.-]+\.yml)@[0-9a-f]{40}", job["uses"])
+            from sfwf.callers import SOURCE
+            match = re.fullmatch(re.escape(SOURCE) + r"/\.github/workflows/([\w.-]+\.yml)@[0-9a-f]{40}", job["uses"])
             called = root / ".github/workflows" / (match[1] if match else "missing")
             if not match or not called.is_file():
                 fail("C6", "called workflow unavailable")
@@ -171,6 +172,8 @@ def check(path, *, root=None, text=None):
             except (KeyError, TypeError, ValueError, yaml.YAMLError):
                 fail("C6", "invalid called permissions")
         return findings
+    if any(key in data for key in ("env", "defaults")):
+        fail("execution", "workflow env/defaults forbidden")
     if "concurrency" in data:
         fail("c", "reusable top-level concurrency forbidden")
     if data.get("permissions") != {}:
@@ -217,6 +220,21 @@ def check(path, *, root=None, text=None):
             fail("syntax", "job mapping required")
             continue
         env = job.get("env", {})
+        if any(key in job for key in ("defaults", "container", "services")):
+            fail("execution", "job execution wrappers forbidden")
+        allowed_env = {"SF_JOB_KIND", "SF_IDENTITIES", "SF_WORKFLOW", "GITHUB_TOKEN", "SF_TARGET", "SF_NONCE", "SF_RECEIPT_ACCOUNT"}
+        if not isinstance(env, dict) or any(not isinstance(value, str) for value in env.values()):
+            fail("execution", "scalar job env mapping required")
+            continue
+        if set(env) - allowed_env:
+            fail("execution", "unregistered job env")
+        if ("SF_TARGET" in env and env.get("SF_JOB_KIND") != "host"
+                and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}|\$\{\{ inputs\.target \}\}", env["SF_TARGET"])):
+            fail("execution", "target input form")
+        if "SF_NONCE" in env and (env.get("SF_JOB_KIND") != "probe" or env["SF_NONCE"] != "${{ inputs.nonce }}"):
+            fail("execution", "nonce input form")
+        if "SF_RECEIPT_ACCOUNT" in env and not re.fullmatch(r"[a-z0-9]{3,24}|\$\{\{ vars\.SF_RECEIPT_ACCOUNT \}\}", env["SF_RECEIPT_ACCOUNT"]):
+            fail("execution", "receipt account input form")
         permissions = job.get("permissions", {})
         kind = env.get("SF_JOB_KIND")
         identities = env.get("SF_IDENTITIES", "").split()
@@ -239,8 +257,16 @@ def check(path, *, root=None, text=None):
                 fail("p", "resolved target env required")
         elif "concurrency" in job and not (workflow == "ph-host-monitor.yml" and job_id == "monitor" and kind == "hostless" and job["concurrency"] == MONITOR_GROUP):
             fail("c", "hostless/probe group forbidden")
-        if job_id == "resolve" and (environment is not None or permissions != {"contents": "read"} or not any(step.get("run", "").startswith(CLI + "resolve ") for step in steps)):
-            fail("c", "resolve interface")
+        if job_id == "resolve":
+            resolve_steps = steps[2:]
+            resolve_step = resolve_steps[0] if len(resolve_steps) == 1 else {}
+            resolve_id = resolve_step.get("id", "")
+            if (environment is not None or permissions != {"contents": "read"}
+                    or not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]*", resolve_id)
+                    or set(resolve_step) != {"id", "run"}
+                    or not resolve_step.get("run", "").startswith(CLI + "resolve ")
+                    or job.get("outputs") != {"target": "${{ steps." + resolve_id + ".outputs.target }}"}):
+                fail("c", "resolve output must come only from its single resolve step")
         if any(need in host_jobs for need in _needs(job)):
             fail("d", "no job may nest a host lock dependency")
         if "uses" in job:
@@ -261,11 +287,11 @@ def check(path, *, root=None, text=None):
         if kind == "probe":
             if env.get("SF_NONCE") != "${{ inputs.nonce }}":
                 fail("f", "probe nonce env required")
-            if environment != "${{ inputs.environment }}" or any(CLI in step.get("run", "") and step["run"].strip() not in (CLI + "self-verify", CLI + "print-claims") for step in steps):
+            if environment != "${{ inputs.environment }}" or steps != fragment_steps + [{"run": CLI + "print-claims"}]:
                 fail("f", "probe performs cloud operation or lacks requested environment")
         elif (workflow != "sf-merge-gate.yml" and _plain(job.get("if")) != "!inputs.probe_only"
               and not ("resolve" in _needs(job) and _plain(jobs.get("resolve", {}).get("if")) == "!inputs.probe_only"
-                       and "always(" not in _plain(job.get("if")).replace(" ", ""))):
+                       and (_plain(job.get("if")) == "" or _phase(job)))):
             fail("f", "normal path must be disabled during probe")
         production = workflow in {"ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml"}
         if production and environment == "ops":
@@ -282,7 +308,7 @@ def check(path, *, root=None, text=None):
         if id_token and permissions.get("statuses") == "write":
             fail("r", "OIDC and status write cannot coexist")
         hooks = _hooks(workflow, job_id)
-        if kind in ("host", "hostless"):
+        if kind in ("host", "hostless", "probe"):
             job_node = _field(job_nodes, job_id)
             node_steps = _field(job_node, "steps")
             opening = fragment if id_token else fragment_two
@@ -292,9 +318,18 @@ def check(path, *, root=None, text=None):
             first_env = steps[0].get("env", {}) if steps else {}
             if first_env.get("SF_GATE_CLEARANCE") != GATE_CLEARANCE:
                 fail("r", "login self step must inherit repository gate clearance")
-        for step in steps:
+        for index, step in enumerate(steps):
+            if any(key in step for key in ("shell", "working-directory")) or ("env" in step and not (index == 0 and step in [fragment_steps[0], *[yaml.load(hook.opening, Loader=yaml.BaseLoader)[0] for hook in hooks]])):
+                fail("execution", "step execution/env override forbidden")
             uses, run = step.get("uses", ""), step.get("run")
             if uses:
+                if index != 1 or step != fragment_steps[1]:
+                    fail("q", "only the canonical opening checkout action is registered")
+                inputs_text = str(step.get("with", {}))
+                if re.search(r"tailscale|tailnet", inputs_text.lower()) and not (environment in ("plan", "production") and any(workflow in allowlist["tailscale"].get(identity, []) for identity in identities)):
+                    fail("l", "Tailscale action inputs require approved identity/file/environment")
+                if re.search(r"allow_disk_destroy\s*(?:=|:)\s*true|sf-(?:approved-sha|recovery-sha|recovery-until|delivery-recipient|maintenance-until)", inputs_text):
+                    fail("m", "action inputs cannot write protocol state")
                 if not re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", uses):
                     fail("pin", "immutable action reference required")
                 if uses.startswith("actions/checkout@") and step.get("with", {}).get("persist-credentials") != "false":

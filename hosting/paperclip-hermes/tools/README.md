@@ -430,3 +430,26 @@ Positive policy workflow fixtures also run through actionlint. They declare the
 resolve output explicitly, use a real output step ID and serialize concurrency
 cancellation as a YAML boolean, so the policy tests cannot accept an otherwise
 invalid workflow merely because BaseLoader normalizes scalar types.
+
+## Review hardening of workflow authoring
+
+The generic checker refuses workflow env/defaults, job defaults/containers/services,
+step shell/working-directory and all step env except the canonical self step (or
+an exact registered gate opening). This prevents execution before the self check.
+Job env is a closed set: SF_JOB_KIND, SF_IDENTITIES, SF_WORKFLOW, GITHUB_TOKEN,
+SF_TARGET, SF_NONCE and SF_RECEIPT_ACCOUNT. The target is the resolved output for
+host jobs, otherwise a literal target or inputs.target; nonce is inputs.nonce on
+probes only; receipt account is a literal storage account or vars.SF_RECEIPT_ACCOUNT.
+Clearance, job context and Azure session variables cannot be authored in job env.
+See [env precedence and workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#env).
+
+Only the opening checkout action is currently registered. Later actions, including
+another checkout, are refused; their inputs are also scanned for Tailscale and
+protocol state. A future action needs an explicit policy registration. Probes use
+exactly the canonical three steps plus print-claims. Resolve exports only its
+single resolve step's target output. Dependent jobs use implicit success with no
+condition or an exact inputs.phase equality; status functions cannot override the
+probe skip ([status checks](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)).
+Template callers pin callers.SOURCE, use exactly three run-name fields, and accept
+only inputs.target and inputs.action expressions in their respective name fields.
+The runtime PR API scan conservatively refuses PR tokens across string constants.
