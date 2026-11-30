@@ -179,8 +179,14 @@ resources are deleted in finally; protected parameters require Ciphertext.
 Named protected `ciphertext` is read from its environment variable and base64
 decoded into command stdin. A cleanup failure after an instanceView result keeps
 that command's exit code/output and sets `CommandResult.cleanup_failed`; callers
-must handle the leftover resource without repeating the completed command. A
-cleanup failure without a result remains `RunCommandTransportError`.
+must handle the leftover resource without repeating the completed command.
+The wrapper also emits an ERROR record through the `sfwf.runcmd` logger with
+the target and resource name. It appears on stderr by default and remains
+visible when agent, kit-status or health helpers return parsed output. Callers
+can route that record to an alert or Status line; reconcile deletion without
+repeating the completed command. Logging uses the standard library's
+[logging API](https://docs.python.org/3/library/logging.html).
+A cleanup failure without a result remains `RunCommandTransportError`.
 The health parser reads one JSON object line. A completed failed command or no
 JSON produces None; ARM/timeout/missing-instanceView transport failures raise
 RunCommandTransportError.

@@ -3,6 +3,7 @@
 import base64
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
 import re
 import shlex
@@ -190,6 +191,9 @@ class RunCommand:
                     raise RunCommandTransportError(
                         failure + "; cleanup also failed, the run-command resource may be left behind") from None
                 completed = CommandResult(completed.exit_code, completed.stdout, completed.stderr, cleanup_failed=True)
+                logging.getLogger(__name__).error(
+                    "Managed run-command cleanup failed for %s/%s; reconcile the leftover resource; do not repeat the completed command",
+                    self.target, self.name)
         return completed
 
 

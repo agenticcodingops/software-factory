@@ -129,6 +129,31 @@ else:
             with self.subTest(code=code):
                 self.assertEqual(runcmd.CommandResult(code, "").outcome, contract["runtime_outcome"].get(str(code), contract["runtime_outcome"]["unknown"]))
 
+    def test_helpers_record_cleanup_failure_without_repeating_command(self):
+        cases = ((lambda: runcmd.agent("demo", "recipient"), RECIPIENT, RECIPIENT, "sf-agent-recipient"),
+                 (lambda: runcmd.agent("demo", "status"), json.dumps(pristine()), (pristine(), json.dumps(pristine())), "sf-agent-status"),
+                 (lambda: runcmd.agent("demo", "fetch", "a" * 40), '{"fetched": true}', {"fetched": True}, "sf-agent-fetch"),
+                 (lambda: runcmd.kit_status("demo"), '{"healthy": true}', {"healthy": True}, "sf-kit-status"),
+                 (lambda: runcmd.health("demo"), '{"healthy": true}', {"healthy": True}, "sf-kit-health"))
+        for call, output, expected, name in cases:
+            for code in (0, 1):
+                def transport(*args, **kwargs):
+                    if args[2] == "delete":
+                        raise RuntimeError("ARM unavailable")
+                    return {"instanceView": {"exitCode": code, "output": output}}
+                with self.subTest(name=name, code=code), mock.patch.object(azure, "az", side_effect=transport) as run:
+                    with self.assertLogs("sfwf.runcmd", level="ERROR") as logged:
+                        if code and name.startswith("sf-agent-"):
+                            with self.assertRaises(context.WorkflowError):
+                                call()
+                        else:
+                            self.assertEqual(call(), None if code else expected)
+                    self.assertEqual([call.args[2] for call in run.call_args_list], ["create", "show", "delete"])
+                    self.assertEqual(len(logged.output), 1)
+                    self.assertIn("cleanup failed", logged.output[0])
+                    self.assertIn("demo/" + name, logged.output[0])
+                    self.assertIn("do not repeat", logged.output[0])
+
     def test_agent_recipient_missing_key_refuses(self):
         with mock.patch.dict(os.environ, EXIT_CODE="3"), self.assertRaisesRegex(context.WorkflowError, "agent-unavailable"):
             runcmd.agent("demo", "recipient")
