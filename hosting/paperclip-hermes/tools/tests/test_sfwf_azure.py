@@ -39,6 +39,10 @@ class PinRecipientTests(unittest.TestCase):
         self.env.start()
         self.addCleanup(self.env.stop)
         self.now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        # Pin the wall clock to the fixture time: a real clock makes lag windows depend on the run date.
+        clock = mock.patch.object(azure, "_utcnow", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
         self.vm = dict(id=RESOURCE, vmId=guid(10), timeCreated=(self.now - timedelta(hours=2)).isoformat(), tags={})
         self.status = pristine()
         self.recipient = RECIPIENT

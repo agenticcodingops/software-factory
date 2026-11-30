@@ -392,6 +392,11 @@ def _unfinished(op, vm, result, status=None, *, target):
             raise context.WorkflowError("refused", "phase-finished", "no rebuild needed")
 
 
+def _utcnow():
+    # The one wall-clock read in pinning; tests pin it so lag windows do not depend on the run date.
+    return datetime.now(timezone.utc)
+
+
 def pin_recipient(target, host_apply, *, now):
     # Initial attempt plus at most two re-entries, each with fresh read watermarks.
     for _ in range(3):
@@ -468,7 +473,7 @@ def _pin_recipient_attempt(target, host_apply, *, now):
             # invocation's final status and recipient reads, not an earlier run.
             # Ordering/completeness of this watermark remains an L-pin assumption.
             for attempt in range(3):
-                query_end = max(now, datetime.now(timezone.utc))
+                query_end = max(now, _utcnow())
                 events = activity_log(host["subscription_id"], host["resource_group_name"], created - timedelta(minutes=5), query_end)
                 valid, reason = provenance(events, vm, principals, op)
                 if not valid or _read_watermarks(events, vm, principals["deploy"], read_ids):
@@ -486,7 +491,7 @@ def _pin_recipient_attempt(target, host_apply, *, now):
                 raise context.WorkflowError("refused", reason,
                     "Activity Log ingestion has not proven these reads; leave the host intact and "
                     "have the operator investigate ingestion latency with L-pin before further pinning")
-            if reason == "creating-event-missing" and max(now, datetime.now(timezone.utc)) - created < timedelta(minutes=30):
+            if reason == "creating-event-missing" and max(now, _utcnow()) - created < timedelta(minutes=30):
                 raise context.WorkflowError("retry-later", "Activity Log lag: " + reason)
             guidance = _guidance(op)
             if reason == "background-writer":
