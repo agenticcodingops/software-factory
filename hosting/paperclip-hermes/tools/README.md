@@ -284,6 +284,15 @@ or mismatched readback refuses; an observed concurrent CURRENT pin returns to
 the CURRENT branch. Success returns pinned-new or pinned-resume with vmId and
 recipient fingerprint. Mint-holding jobs write audit-only
 `receipts/<target>/pin-<vmId>.json` with op, run, attempt and branch.
+Residual audit risk: the recipient tag is committed and verified before the
+receipt upload. An interrupted job or failed upload can leave a current pin
+without a receipt; the CURRENT branch validates the recipient and unfinished
+phase but does not repair that receipt. Uploads are create-only, and re-entry
+cannot reconstruct the original writer's run, attempt or pinning branch.
+Blindly uploading again could fail on an existing receipt or attribute the pin
+to the wrong run. Safe reconciliation needs a separate missing-record check
+and an explicit repair record format; it is deferred. Receipts are audit data,
+never an authorization control.
 
 ### Host plan and custom_data preservation
 
@@ -443,6 +452,9 @@ No marker state is persisted. A missing creating event retains the separate
 L-pin must establish whether observing both own events is a sufficient ingestion
 watermark for intervening foreign writes; this is not an asserted Azure ordering
 guarantee. No new external watermark protocol or persistent state is introduced.
+If Azure exposes this attempt's reads before an earlier disqualifying write,
+the predicate can accept an ineligible host. This ordering dependency remains
+an operator-verified L-pin assumption, not a guarantee established by PR2.
 Offline synthetic pages
 cannot establish those facts. No L-pin evidence was supplied.
 
