@@ -30,6 +30,10 @@ variable "target_tenant_id" {
 variable "targets" {
   type        = map(object({ subscription_resource_id = string, resource_group_name = string, location = string, rg_managed_by = optional(string, "trust") }))
   description = "Named targets in the target tenant, including newly registered targets."
+  validation {
+    condition     = alltrue([for t in values(var.targets) : lower(t.resource_group_name) != lower("rg-${var.prefix}-drill")])
+    error_message = "Drill targets are config-only (registered by wp6/ph-move) and are never members of targets."
+  }
 }
 
 variable "operator_object_id" {
@@ -129,4 +133,19 @@ variable "target_client_id" {
   type        = string
   default     = null
   description = "Target-tenant OIDC client ID; use the plan twin for cross-tenant drift."
+}
+
+# Failed targets validation can omit trust_audit_inputs as a whole. Keep the
+# independent vault inputs available to audit every emitted partial plan.
+output "trust_audit_vault_inputs" {
+  description = "Independent vault inputs for auditing partial plans when targets validation fails."
+  value = {
+    prefix                = var.prefix
+    vault_subscription_id = var.vault_subscription_id
+    vault_tenant_id       = var.vault_tenant_id
+    target_tenant_id      = var.target_tenant_id
+    operator_object_id    = var.operator_object_id
+    state_account_name    = var.state_account_name
+    custody               = var.custody
+  }
 }
