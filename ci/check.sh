@@ -6,13 +6,35 @@ export PYTHONDONTWRITEBYTECODE=1
 python3 ci/check-tree.py
 python3 hosting/paperclip-hermes/tools/check-workflows.py
 python3 hosting/paperclip-hermes/tools/deny-list.py
-python3 -m unittest discover -s hosting/paperclip-hermes/tools/tests -v
-# RootPathTests exercise root-only ownership and symlink protections.
+
+coverage_data=$(mktemp -d)
+trap 'rm -rf -- "$coverage_data"' EXIT
+coverage_file="$coverage_data/.coverage"
+python3 -m coverage run --branch --data-file="$coverage_file" \
+  -m unittest discover -s hosting/paperclip-hermes/tools/tests -v
+
+# The kit tests exercise root-only ownership and symlink protections.
+kit_tests=("$(command -v python3)" -m coverage run --branch --data-file="$coverage_file"
+  -m pytest -q -p no:cacheprovider hosting/paperclip-hermes/kit/tests)
 if [[ $(id -u) == 0 ]]; then
-  python3 -m pytest -q -p no:cacheprovider hosting/paperclip-hermes/kit/tests
+  "${kit_tests[@]}"
 else
-  sudo "$(command -v python3)" -m pytest -q -p no:cacheprovider hosting/paperclip-hermes/kit/tests
+  # Shell wrappers in the tests must find the Python with coverage installed.
+  sudo -- env "PATH=$PATH" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" "${kit_tests[@]}"
+  # Coverage data files are private to the UID that wrote them.
+  sudo chown -- "$(id -u):$(id -g)" "$coverage_file".*
 fi
+python3 -m coverage combine --data-file="$coverage_file"
+python3 -m coverage json --data-file="$coverage_file" --quiet -o - | jq -r '
+  def row($file):
+    [(.percent_statements_covered_display + "%"),
+     (if .num_branches == 0 then "N/A" else .percent_branches_covered_display + "%" end),
+     $file];
+  ["Lines", "Branches", "File"],
+  (.files | to_entries[] | .key as $file | .value.summary | row($file)),
+  (.totals | row("TOTAL")) | @tsv'
+python3 -m coverage html --data-file="$coverage_file" --directory="${COVERAGE_HTML_DIR:-coverage-html}"
+
 actionlint -color
 zizmor --offline --strict-collection .
 gitleaks dir . --redact --no-banner
