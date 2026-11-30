@@ -17,6 +17,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zlib
+import uuid
 
 from . import claims, config, context, envelope, timeguard
 
@@ -265,7 +266,7 @@ def activity_log(subscription, rg, start, end):
         raise context.WorkflowError("invalid-state", "deploy login/config mismatch")
     token = az("account", "get-access-token", "--resource", "https://management.azure.com/",
                target=target, identity="deploy")["accessToken"]
-    base = os.environ.get("ARM_ENDPOINT", "https://management.azure.com").rstrip("/")
+    base = "https://management.azure.com"
     path = f"/subscriptions/{subscription}/providers/Microsoft.Insights/eventtypes/management/values"
     filter_text = (f"eventTimestamp ge '{timeguard.instant(start).isoformat()}' and "
                    f"eventTimestamp le '{timeguard.instant(end).isoformat()}' and resourceGroupName eq '{rg}'")
@@ -331,6 +332,17 @@ def provenance(events, vm, principals, op):
         background = "/extensions/" in operation or "/assesspatches/" in operation or "/installpatches/" in operation
         return False, "background-writer" if background else "foreign-event"
     return creator, "" if creator else "creating-event-missing"
+
+
+def _read_watermarks(events, vm, deploy, read_ids):
+    required = {vm["id"].lower() + "/runcommands/sf-agent-" + command + "-" + marker for command, marker in read_ids.items()}
+    found = set()
+    for event in events:
+        operation, status, category, resource, _, caller = _event_fields(event)
+        if (operation == "microsoft.compute/virtualmachines/runcommands/write"
+                and status == "succeeded" and category == "administrative" and caller == deploy):
+            found.add(resource)
+    return required <= found
 
 
 def agent_digest(custom_data):
@@ -401,8 +413,9 @@ def pin_recipient(target, host_apply, *, now):
             raise context.WorkflowError("recipient-mismatch", guidance="approved rebuild required") from None
         _unfinished(op, vm, host_apply, s1, target=target)
         return {"outcome": "kept", "vmId": vm["vmId"], "recipient_fp": envelope.fingerprint(recipient)}
-    recipient = runcmd.agent(target, "recipient")
-    _, raw2 = runcmd.agent(target, "status")
+    read_ids = {command: uuid.uuid4().hex for command in ("recipient", "status")}
+    recipient = runcmd.agent(target, "recipient", activity_id=read_ids["recipient"])
+    _, raw2 = runcmd.agent(target, "status", activity_id=read_ids["status"])
     if raw1 != raw2:
         raise context.WorkflowError("retry-later", "agent status changed")
     # Missing/failed cloud-init is availability; an unsafe key is a failed P predicate.
@@ -438,16 +451,26 @@ def pin_recipient(target, host_apply, *, now):
         if _login_entry(target, "deploy")["client_id"].lower() != principals["deploy"]:
             raise context.WorkflowError("invalid-state", "deploy login/config mismatch")
         try:
-            events = activity_log(host["subscription_id"], host["resource_group_name"], created - timedelta(minutes=5), now)
-            valid, reason = provenance(events, vm, principals, op)
+            # A foreign event may arrive after the creating event. Wait for this
+            # invocation's final status and recipient reads, not an earlier run.
+            # Ordering/completeness of this watermark remains an L-pin assumption.
+            for attempt in range(3):
+                query_end = max(now, datetime.now(timezone.utc))
+                events = activity_log(host["subscription_id"], host["resource_group_name"], created - timedelta(minutes=5), query_end)
+                valid, reason = provenance(events, vm, principals, op)
+                if not valid or _read_watermarks(events, vm, principals["deploy"], read_ids):
+                    break
+                valid, reason = False, "read-watermark-missing"
+                if attempt < 2:
+                    time.sleep(2)
         except context.WorkflowError:
             raise
         except Exception:
             raise context.WorkflowError("recipient-unproven", "activity-log-unavailable",
                 "re-run; if it persists, check that deploy can read the Activity Log for this RG") from None
         if not valid:
-            if reason == "creating-event-missing" and now - created < timedelta(minutes=30):
-                raise context.WorkflowError("retry-later", "Activity Log lag")
+            if reason in ("creating-event-missing", "read-watermark-missing") and max(now, datetime.now(timezone.utc)) - created < timedelta(minutes=30):
+                raise context.WorkflowError("retry-later", "Activity Log lag: " + reason)
             guidance = _guidance(op)
             if reason == "background-writer":
                 guidance += "; Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent (AMA) and Update Manager are incompatible with resuming an unpinned host"

@@ -374,7 +374,18 @@ L-pin gates merging the provenance predicate as final. The operator must verify
 [Activity Log](https://learn.microsoft.com/en-us/rest/api/monitor/activity-logs/list)
 operationName.value, status.value, category.value, resourceId, eventTimestamp,
 claims.appid; Contributor's RG-scoped read, including a cross-tenant deploy twin;
-VM child resourceIds; background writers and event lag. Offline synthetic pages
+VM child resourceIds; background writers and event lag. B2 now queries through
+the real clock after S1/recipient/S2 and requires successful deploy runCommands/write
+events for this invocation's recipient and final status reads. Those reads use
+unpredictable per-call resource-name suffixes and explicitly select deploy, so
+old reads and another session cannot satisfy the watermark. The checker makes
+three bounded queries, with two-second waits, then fails closed: retry-later
+while VM age is under the existing 30-minute bound, recipient-unproven afterwards.
+This deliberately may refuse a legitimate old-VM resume during ingestion lag.
+L-pin must establish whether observing both own events is a sufficient ingestion
+watermark for intervening foreign writes; this is not an asserted Azure ordering
+guarantee. No new external watermark protocol or persistent state is introduced.
+Offline synthetic pages
 cannot establish those facts. No L-pin evidence was supplied.
 
 apply_vm_id comes from vm_show immediately after this job's successful apply,
@@ -478,3 +489,7 @@ Step a persists only its four checked workflow fields as SF_JOB_CONTEXT and the
 repository clearance as SF_GATE_CLEARANCE through GITHUB_ENV. Later self-verify
 and login steps inherit them. Clearance uses a fresh multiline delimiter so its
 contents cannot inject additional environment records. See [environment files](https://docs.github.com/en/actions/reference/workflow-commands-for-github-actions#setting-an-environment-variable).
+
+Activity Log bearer requests always use https://management.azure.com and require
+same-origin HTTPS pagination. Process environment cannot choose an ARM endpoint;
+local API tests redirect only the patched transport.

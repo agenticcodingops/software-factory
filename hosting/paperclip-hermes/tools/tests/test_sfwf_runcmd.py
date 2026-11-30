@@ -99,6 +99,19 @@ else:
                 self.assertNotIn(runcmd.KIT, script)
                 self.assertIn("/usr/local/sbin/sf-host-agent", script)
 
+    def test_pin_activity_markers_use_deploy_and_unique_names(self):
+        for command, output in (("recipient", RECIPIENT), ("status", json.dumps(pristine()))):
+            with self.subTest(command=command), mock.patch.dict(os.environ, COMMAND_OUTPUT=output), mock.patch.object(azure, "az", wraps=azure.az) as run:
+                self.log.write_text("")
+                marker = "a" * 32
+                runcmd.agent("demo", command, activity_id=marker)
+                calls = self.calls()
+                self.assertEqual([call[2] for call in calls], ["create", "show", "delete"])
+                self.assertTrue(all(call[call.index("--name") + 1] == "sf-agent-" + command + "-" + marker for call in calls))
+                self.assertTrue(all(call.kwargs.get("identity") == "deploy" for call in run.call_args_list))
+        with self.assertRaises(ValueError):
+            runcmd.agent("demo", "recipient", activity_id="bad")
+
     def test_require_agent(self):
         for code, outcome in ((127, "agent-unavailable"), (3, "agent-unavailable"), (1, "agent-unavailable"), (99, "agent-unavailable"), (8, "retry-later")):
             with self.subTest(code=code), mock.patch.dict(os.environ, EXIT_CODE=str(code)), self.assertRaisesRegex(context.WorkflowError, outcome):

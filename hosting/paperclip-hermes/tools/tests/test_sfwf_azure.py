@@ -46,6 +46,8 @@ class PinRecipientTests(unittest.TestCase):
         self.workflow_job = ("ph-deploy.yml", "deploy", "production")
         self.result = terraform.HostApplyResult(None, True, True, self.vm["vmId"], DIGEST, "fresh-render", CUSTOM, context.stamp(), installation_complete=False, kit_commit="a" * 40)
         self.events = [self.event("write")]
+        self.read_events = []
+        self.include_watermarks = True
         self.patches = [mock.patch.object(context, "job", side_effect=lambda: self.workflow_job),
                         mock.patch.object(config, "target", side_effect=lambda target: target_config()),
                         mock.patch.object(azure, "vm_show", side_effect=self.read_vm),
@@ -69,7 +71,10 @@ class PinRecipientTests(unittest.TestCase):
         self.log.append(("write", target, tags))
         self.vm["tags"].update(tags)
 
-    def agent(self, target, command, *args):
+    def agent(self, target, command, *args, activity_id=None):
+        if activity_id:
+            self.read_events.append(self.event("runCommands/write", caller=config.client_id(target, "deploy", "target"),
+                resource=RESOURCE + "/runCommands/sf-agent-" + command + "-" + activity_id, timestamp=self.now.isoformat()))
         self.log.append((command, target))
         if command == "recipient":
             return self.recipient
@@ -77,7 +82,7 @@ class PinRecipientTests(unittest.TestCase):
 
     def activity(self, *args):
         self.log.append(("activity", args))
-        return self.events
+        return self.events + (self.read_events if self.include_watermarks else [])
 
     def event(self, operation, *, caller=None, category="Administrative", status="Succeeded", timestamp=None, resource=None):
         return {"operationName": {"value": operation if operation.startswith("Microsoft.") else "Microsoft.Compute/virtualMachines/" + operation},
@@ -253,6 +258,48 @@ class PinRecipientTests(unittest.TestCase):
                 self.vm["timeCreated"] = (self.now - timedelta(minutes=minutes)).isoformat()
                 self.refuses(outcome)
 
+    def test_b2_requires_this_attempts_ingestion_watermarks(self):
+        self.resume()
+        self.include_watermarks = False
+        # Old deploy reads with the same command prefixes cannot prove this read.
+        self.events += [self.event("runCommands/write", resource=RESOURCE + "/runCommands/sf-agent-" + command + "-old") for command in ("recipient", "status")]
+        for minutes, outcome in ((10, "retry-later"), (120, "recipient-unproven")):
+            with self.subTest(minutes=minutes), mock.patch.object(azure.time, "sleep"):
+                self.vm["timeCreated"] = (self.now - timedelta(minutes=minutes)).isoformat()
+                self.events[0] = self.event("write")
+                self.refuses(outcome, "watermark")
+
+    def test_b2_watermark_requery_catches_late_foreign_event(self):
+        self.resume()
+        reads = 0
+        def activity(*args):
+            nonlocal reads
+            reads += 1
+            if reads == 1:
+                return self.events
+            return self.events + self.read_events + [self.event("runCommand/action", caller=guid(99))]
+        with mock.patch.object(azure, "activity_log", side_effect=activity), mock.patch.object(azure.time, "sleep"):
+            self.refuses("recipient-unproven", "foreign-event")
+        self.assertEqual(reads, 2)
+
+    def test_b2_watermarks_must_be_successful_deploy_reads(self):
+        self.resume()
+        for variant in ("caller", "status", "operation"):
+            with self.subTest(variant=variant), mock.patch.object(azure.time, "sleep"):
+                self.read_events.clear()
+                def activity(*args):
+                    watermarks = copy.deepcopy(self.read_events)
+                    for event in watermarks:
+                        if variant == "caller":
+                            event["claims"]["appid"] = guid(99)
+                        elif variant == "status":
+                            event["status"]["value"] = "Failed"
+                        else:
+                            event["operationName"]["value"] = "Microsoft.Compute/virtualMachines/start/action"
+                    return self.events + watermarks
+                with mock.patch.object(azure, "activity_log", side_effect=activity):
+                    self.refuses("recipient-unproven")
+
     def test_b2_refused_too_old(self):
         self.resume()
         self.vm["timeCreated"] = (self.now - timedelta(hours=169)).isoformat()
@@ -294,9 +341,9 @@ class PinRecipientTests(unittest.TestCase):
         self.log.clear()
         original = self.agent
         count = 0
-        def changing(target, command):
+        def changing(target, command, **kwargs):
             nonlocal count
-            value = original(target, command)
+            value = original(target, command, **kwargs)
             if command == "status":
                 count += 1
                 if count == 2:
@@ -513,7 +560,7 @@ class AzureBaseTests(unittest.TestCase):
 class ActivityLogTests(FakeAPITestCase):
     def setUp(self):
         super().setUp()
-        patch = mock.patch.dict(os.environ, ARM_ENDPOINT=self.base, SF_TARGET="demo", SF_JOB_KIND="host")
+        patch = mock.patch.dict(os.environ, ARM_ENDPOINT="http://example.invalid", SF_TARGET="demo", SF_JOB_KIND="host")
         patch.start()
         self.addCleanup(patch.stop)
         patch = mock.patch.object(config, "target", return_value=target_config())
@@ -525,6 +572,17 @@ class ActivityLogTests(FakeAPITestCase):
         patch = mock.patch.object(azure, "az", return_value={"accessToken": "fixture-placeholder"})
         patch.start()
         self.addCleanup(patch.stop)
+        original_page = azure._activity_page
+        self.endpoint = "https://management.azure.com"
+        self.urls = []
+        def local_page(url, token):
+            self.urls.append(url)
+            self.assertTrue(url.startswith(self.endpoint + "/"), url)
+            parsed = urllib.parse.urlsplit(url)
+            return original_page(self.base + parsed.path + "?" + parsed.query, token)
+        patch = mock.patch.object(azure, "_activity_page", side_effect=local_page)
+        patch.start()
+        self.addCleanup(patch.stop)
         self.start = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
         self.end = self.start + timedelta(hours=2)
 
@@ -533,7 +591,7 @@ class ActivityLogTests(FakeAPITestCase):
 
     def test_activity_log_query_shape(self):
         path = "/subscriptions/" + guid(1) + "/providers/Microsoft.Insights/eventtypes/management/values"
-        self.respond = lambda method, request, body: (200, {"value": [], **({"nextLink": self.base + path + "?page=2"} if "page=2" not in request else {})})
+        self.respond = lambda method, request, body: (200, {"value": [], **({"nextLink": self.endpoint + path + "?page=2"} if "page=2" not in request else {})})
         self.assertEqual(self.query(), [])
         self.assertEqual(len(self.calls), 2)
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.calls[0][1]).query)
@@ -552,7 +610,7 @@ class ActivityLogTests(FakeAPITestCase):
                         return 200, {"value": [{"bad": "event"}]}
                     if variant == "foreign-nextlink":
                         return 200, {"value": [], "nextLink": "https://example.invalid/leak"}
-                    return (500, {}) if "page=2" in path else (200, {"value": [], "nextLink": self.base + urllib.parse.urlsplit(path).path + "?page=2"})
+                    return (500, {}) if "page=2" in path else (200, {"value": [], "nextLink": self.endpoint + urllib.parse.urlsplit(path).path + "?page=2"})
                 self.respond = respond
                 with mock.patch.object(azure.time, "sleep"), self.assertRaisesRegex(context.WorkflowError, "activity-log-unavailable"):
                     self.query()

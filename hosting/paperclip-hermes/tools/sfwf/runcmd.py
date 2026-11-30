@@ -129,11 +129,12 @@ def validate(argv, mode="normal", *, canary=False):
 
 
 class RunCommand:
-    def __init__(self, target, name, mode="normal"):
+    def __init__(self, target, name, mode="normal", *, identity=None):
         context.require_host(target)
         if not _matches(r"[A-Za-z0-9_-]{1,64}", name) or mode not in ("normal", "recovery"):
             raise ValueError("invalid run-command resource")
         self.target, self.name, self.mode = target, name, mode
+        self.identity = identity
 
     def run(self, argv, *, protected=None, canary=False):
         context.require_host(self.target)
@@ -165,8 +166,8 @@ class RunCommand:
         if protected:
             args += ["--protected-parameters", json.dumps([{"name": "ciphertext", "value": base64.b64encode(protected.data).decode("ascii")}])]
         try:
-            azure.az(*args, target=self.target, timeout=timeout + 120)
-            result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target)
+            azure.az(*args, target=self.target, identity=self.identity, timeout=timeout + 120)
+            result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target, identity=self.identity)
             view = result.get("instanceView", result.get("properties", {}).get("instanceView"))
             if not isinstance(view, dict) or view.get("executionState") in ("TimedOut", "Canceled") or type(view.get("exitCode")) is not int or not isinstance(view.get("output"), str):
                 raise RunCommandTransportError("no instanceView result")
@@ -177,13 +178,18 @@ class RunCommand:
             raise RunCommandTransportError("managed run-command transport failed") from None
         finally:
             try:
-                azure.az("vm", "run-command", "delete", *common, "--yes", target=self.target)
+                azure.az("vm", "run-command", "delete", *common, "--yes", target=self.target, identity=self.identity)
             except Exception:
                 raise RunCommandTransportError("managed run-command cleanup failed") from None
 
 
-def agent(target, command, *args):
-    result = RunCommand(target, "sf-agent-" + command).run(["sf-host-agent", command, *args])
+def agent(target, command, *args, activity_id=None):
+    if activity_id is not None and (command not in ("status", "recipient") or not _matches(r"[0-9a-f]{32}", activity_id)):
+        raise ValueError("invalid agent activity marker")
+    name = "sf-agent-" + command + ("-" + activity_id if activity_id else "")
+    # Pinning watermarks must be written by the deploy identity, even if another
+    # permitted identity also has a session in this job.
+    result = RunCommand(target, name, identity="deploy" if activity_id else None).run(["sf-host-agent", command, *args])
     if result.exit_code:
         raise context.WorkflowError("agent-unavailable" if command == "recipient" else result.outcome, "agent " + command)
     if command == "recipient":
