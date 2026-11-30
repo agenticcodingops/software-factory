@@ -47,6 +47,25 @@ class AlertTests(FakeAPITestCase):
         with self.assertRaises(ValueError):
             alerts.open_or_update("recipient-unproven", "demo", "key", "title", "text")
 
+    def test_ops_alert_kinds_markers_reopen_dedupe_and_resolve(self):
+        for kind in ("dead-man", "backup-failed", "backup-verify-failed"):
+            with self.subTest(kind=kind):
+                self.issues.clear()
+                marker = f"<!-- sf-alert kind={kind} target=demo key=backup:1 -->"
+                alerts.open_or_update(kind, "demo", "backup:1", "Backup duty", "failed")
+                self.assertEqual(self.issues[0]["body"], marker + "\nfailed")
+                self.assertEqual(self.issues[0]["labels"], ["ops-alert"])
+                self.issues.append(dict(self.issues[0], number=5))
+                alerts.resolve(kind, "demo", "backup:1")
+                self.assertTrue(all(issue["state"] == "closed" for issue in self.issues))
+                self.assertEqual(self.issues[1]["body"], alerts.DUPLICATE)
+                alerts.open_or_update(kind, "demo", "backup:1", "Backup duty", "failed again")
+                self.assertEqual(len(self.issues), 2)
+                self.assertEqual(self.issues[0]["state"], "open")
+                self.assertEqual(self.issues[0]["body"], marker + "\nfailed again")
+        with self.assertRaises(ValueError):
+            alerts.open_or_update("unknown-backup", "demo", "backup:1", "Backup", "failed")
+
     def test_closed_alert_is_reopened_and_rewritten(self):
         marker = alerts._marker("disk", "demo", "disk")
         self.issues = [{"user": BOT, "number": 4, "node_id": "fixture", "state": "closed", "body": marker + "\nedited", "labels": ["foreign"]}]

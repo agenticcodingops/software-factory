@@ -309,11 +309,13 @@ base64gzip.
 No ph-* or gate decision reads an issue, label or comment as input. Closing,
 editing or deleting an alert grants nothing. Only alerts.py and status.py call
 the issues API; public notification functions return None. Alert markers are
-`<!-- sf-alert kind= target= key= -->`, labeled ops-alert. All matching issues
+`<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
+Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`; each
+uses that same marker format and deduplication, reopening and resolution rules. All matching issues
 are listed state=all, the lowest number is kept and reopened, duplicates closed
 with fixed text. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 29 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 32 protocol
 notification kinds, including display-only merge-gate-missing.
 
 Status has one issue, re-pinned on every update with
