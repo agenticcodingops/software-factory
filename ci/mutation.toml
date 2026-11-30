@@ -1,0 +1,11 @@
+[tool.mutmut]
+source_paths = ["hosting/paperclip-hermes/tools/plan-guard.py"]
+also_copy = ["hosting/paperclip-hermes/tools", "hosting/paperclip-hermes/terraform", "docs/adr"]
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "hosting/paperclip-hermes/tools/tests/test_terraform_guards.py::PlanTests",
+    "hosting/paperclip-hermes/tools/tests/test_review_regressions.py",
+    "hosting/paperclip-hermes/tools/tests/test_plan_guard_arm.py",
+    "hosting/paperclip-hermes/tools/tests/test_plan_guard_cli.py",
+    "hosting/paperclip-hermes/tools/tests/test_plan_guard_storage.py",
+]
