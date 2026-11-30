@@ -37,13 +37,50 @@ def _opens_pr(text):
                     return node
             child, node = node, parents[node]
 
-    bindings = {}
+    # global and nonlocal move a name's assignments to the scope that owns it.
+    declared = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            kind = "global" if isinstance(node, ast.Global) else "nonlocal"
+            for name in node.names:
+                declared.setdefault(scope(node), {})[name] = kind
+    assignments = []
     for node in ast.walk(tree):
         if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             for target in targets:
                 if isinstance(target, ast.Name):
-                    bindings.setdefault(scope(node), {}).setdefault(target.id, []).append(node.value)
+                    assignments.append((scope(node), target.id, node.value))
+    local = {}
+    for owner, name, _ in assignments:
+        if name not in declared.get(owner, {}):
+            local.setdefault(owner, set()).add(name)
+
+    def enclosing(owner):
+        owner = scope(parents[owner])
+        # A function closes over enclosing functions, not class attributes.
+        while isinstance(owner, ast.ClassDef) and owner in parents:
+            owner = scope(parents[owner])
+        return owner
+
+    def owner_of(owner, name):
+        kind = declared.get(owner, {}).get(name)
+        if kind == "global":
+            return tree
+        if kind == "nonlocal":
+            candidate = owner
+            while candidate in parents:
+                candidate = enclosing(candidate)
+                if isinstance(candidate, ast.Module):
+                    break
+                if name in local.get(candidate, set()):
+                    return candidate
+                if declared.get(candidate, {}).get(name) == "global":
+                    return tree
+        return owner
+
+    bindings = {}
+    for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             # Parameters shadow outer bindings and have unknown values.
             args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
@@ -51,17 +88,17 @@ def _opens_pr(text):
             for arg in args:
                 if arg is not None:
                     bindings.setdefault(node, {}).setdefault(arg.arg, []).append(ast.Constant(value=""))
+                    local.setdefault(node, set()).add(arg.arg)
+    for owner, name, value in assignments:
+        bindings.setdefault(owner_of(owner, name), {}).setdefault(name, []).append(value)
 
     def literal(node, seen=()):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             return {node.value}
         if isinstance(node, ast.Name):
-            owner = scope(node)
+            owner = owner_of(scope(node), node.id)
             while node.id not in bindings.get(owner, {}) and owner in parents:
-                owner = scope(parents[owner])
-                # A method closes over enclosing functions, not class attributes.
-                while isinstance(owner, ast.ClassDef) and owner in parents:
-                    owner = scope(parents[owner])
+                owner = enclosing(owner)
             key = (owner, node.id)
             if key not in seen and node.id in bindings.get(owner, {}):
                 # Keep every possible value in this scope, including later or

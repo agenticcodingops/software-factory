@@ -577,7 +577,14 @@ class WorkflowPolicyTests(unittest.TestCase):
         for source, forbidden in ((post + get, True), (get, False), (get + post, True),
                                   ('method = "POST"\nclass Client:\n    method = "GET"\n    def create(self):\n        github("/pulls", method=method)\n', True),
                                   ('method = "POST"\ndef create(value=github("/pulls", method=method)):\n    method = "GET"\n', True),
-                                  ('def create():\n    method = "POST"\n    github("/pulls", method=method)\n    method = "GET"\n', True)):
+                                  ('def create():\n    method = "POST"\n    github("/pulls", method=method)\n    method = "GET"\n', True),
+                                  # global and nonlocal assign the declared owner's binding.
+                                  ('method = "GET"\ndef configure():\n    global method\n    method = "POST"\nconfigure()\ngithub("/pulls", method=method)\n', True),
+                                  ('def outer():\n    method = "GET"\n    def configure():\n        nonlocal method\n        method = "POST"\n    configure()\n    github("/pulls", method=method)\n', True),
+                                  ('def outer():\n    method = "GET"\n    def inner():\n        def configure():\n            nonlocal method\n            method = "POST"\n        configure()\n    github("/pulls", method=method)\n', True),
+                                  ('method = "POST"\ndef outer():\n    method = "GET"\n    def create():\n        global method\n        github("/pulls", method=method)\n', True),
+                                  ('method = "GET"\ndef configure():\n    global method\n    method = "HEAD"\ngithub("/pulls", method=method)\n', False),
+                                  ('def outer():\n    method = "GET"\n    def configure():\n        nonlocal method\n        method = "GET"\n    github("/pulls", method=method)\n', False)):
             with self.subTest(source=source):
                 path = self.root / "hosting/paperclip-hermes/tools/sfwf/fixture.py"
                 path.parent.mkdir(parents=True, exist_ok=True)
