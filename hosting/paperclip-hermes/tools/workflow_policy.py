@@ -27,15 +27,25 @@ def _opens_pr(text):
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     scope_types = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 
-    def scope(node):
-        child = None
-        while True:
-            if isinstance(node, scope_types):
-                body = [node.body] if isinstance(node, ast.Lambda) else node.body
-                # Defaults, decorators and annotations execute in the outer scope.
-                if child is None or isinstance(node, ast.Module) or child in body:
-                    return node
-            child, node = node, parents[node]
+    # Map each body statement to its scope once, so scope() stays linear overall.
+    body_owner = {}
+    for node in ast.walk(tree):
+        if isinstance(node, scope_types):
+            for child in ([node.body] if isinstance(node, ast.Lambda) else node.body):
+                body_owner[child] = node
+    scopes = {}
+
+    def scope(start):
+        if start not in scopes:
+            node, child = start, None
+            while True:
+                if isinstance(node, scope_types):
+                    # Defaults, decorators and annotations execute in the outer scope.
+                    if child is None or isinstance(node, ast.Module) or body_owner.get(child) is node:
+                        break
+                child, node = node, parents[node]
+            scopes[start] = node
+        return scopes[start]
 
     # global and nonlocal move a name's assignments to the scope that owns it.
     declared = {}
@@ -52,9 +62,16 @@ def _opens_pr(text):
                 if isinstance(target, ast.Name):
                     assignments.append((scope(node), target.id, node.value))
     # Every binding form makes a name local, not only the assignments tracked above.
+    # Comprehension targets are skipped: they may be local to the comprehension, and
+    # skipping them only moves a nonlocal write further out, which over-approximates.
+    comprehension_targets = {name for node in ast.walk(tree)
+                             if isinstance(node, ast.comprehension)
+                             for name in ast.walk(node.target) if isinstance(name, ast.Name)}
     local = {}
     for node in ast.walk(tree):
         names = []
+        if node in comprehension_targets:
+            continue
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
             names = [node.id]
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):

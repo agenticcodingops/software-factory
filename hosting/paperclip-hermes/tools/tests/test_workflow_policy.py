@@ -590,6 +590,9 @@ class WorkflowPolicyTests(unittest.TestCase):
                                   ('def outer():\n    method = "GET"\n    def inner():\n        global method\n        method = "POST"\n        send = lambda: github("/pulls", method=method)\n', True),
                                   # nonlocal binds the nearest function that binds the name in any form.
                                   ('def outer():\n    method, count = "GET", 1\n    def configure():\n        nonlocal method\n        method = "POST"\n    github("/pulls", method=method)\n', True),
+                                  # A comprehension target does not capture an inner nonlocal.
+                                  *((f'def a():\n    method = "GET"\n    def b():\n        {comprehension}\n        def c():\n            nonlocal method\n            method = "PUT"\n        c()\n    b()\n    github("/pulls", method=method)\n', True)
+                                    for comprehension in ('list(0 for method in ("GET",))', '[0 for method in ("GET",)]')),
                                   *((f'def a():\n    method = "POST"\n    def b():\n        {binding}\n        def c():\n            nonlocal method\n            method = "GET"\n            github("/pulls", method=method)\n', False)
                                     for binding in ('for method in ("GET",): pass', 'method, count = "GET", 1', '(method := "GET")',
                                                     'method += ""', 'from fixture import method', 'import method'))):
