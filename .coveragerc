@@ -1,0 +1,13 @@
+[run]
+parallel = True
+patch = subprocess
+source =
+    hosting/paperclip-hermes/kit
+    hosting/paperclip-hermes/tools
+omit =
+    */tests/*
+    */e2e/*
+
+[report]
+include_namespace_packages = True
+precision = 2

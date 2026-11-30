@@ -1,6 +1,7 @@
 __pycache__/
 *.py[cod]
 .venv/
+coverage-html/
 node_modules/
 .terraform/
 *.tfstate
