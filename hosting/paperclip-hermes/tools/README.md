@@ -108,7 +108,12 @@ scopes. It conservatively keeps all assigned values within a scope, so a later
 GET assignment cannot hide a possible POST to a pull request endpoint. A
 separate function's GET-only calls remain permitted.
 Defaults and decorators use the enclosing scope; methods do not inherit class
-attribute bindings as local names.
+attribute bindings as local names. `global` and `nonlocal` assignments bind the
+declared owner's scope, and lookups follow each enclosing scope's declarations.
+Residual: values are tracked only for plain assignments. A path bound through a
+for or comprehension target, unpacking, walrus, `+=` or `with ... as` is unknown,
+so a call on it is not seen as a pull request endpoint unless the raw-text check
+finds POST and /pulls on one line. An unknown method still fails closed.
 
 Host jobs need resolve, set the resolved SF_TARGET and hold exactly
 `group: sf-host-${{ needs.resolve.outputs.target }}`, `cancel-in-progress: false`,
