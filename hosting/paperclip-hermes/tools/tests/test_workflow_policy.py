@@ -7,6 +7,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import yaml
 
@@ -174,6 +175,76 @@ class WorkflowPolicyTests(unittest.TestCase):
                 value["jobs"]["host"]["outputs"] = {"other": "${{ steps.cost.outputs.park }}"}
                 self.assertTrue(self.check(value, name=workflow))
 
+    def test_paths_preserve_workflow_and_fragment_line_endings(self):
+        text = render(model())
+        self.path.write_bytes(text.encode("ascii"))
+        self.assertEqual(policy.check(self.path, root=self.root), [])
+        self.path.write_bytes(text.replace("\n", "\r\n").encode("ascii"))
+        self.assertTrue(any("rule style:" in finding for finding in policy.check(self.path, root=self.root)))
+        self.path.write_bytes(text.encode("ascii"))
+        self.fragment.write_bytes(FRAGMENT.replace("\n", "\r\n").encode("ascii"))
+        self.assertTrue(any("rule s:" in finding or "rule n:" in finding for finding in policy.check(self.path, root=self.root)))
+
+    def test_malformed_job_containers_return_syntax_findings(self):
+        valid = yaml.load(render(model()), Loader=yaml.BaseLoader)
+        for caller in (False, True):
+            for field, value in ((None, "scalar"), ("env", "scalar"), ("env", []), ("permissions", "write-all"), ("permissions", []), ("steps", "scalar"), ("steps", {}), ("steps", ["scalar"]), ("steps", [{"env": "scalar"}]), ("steps", [{"with": []}])):
+                with self.subTest(caller=caller, field=field, value=value):
+                    data = copy.deepcopy(valid)
+                    if field is None:
+                        data["jobs"]["host"] = value
+                    else:
+                        data["jobs"]["host"][field] = value
+                    path = self.root / "templates/instance/.github/workflows/caller.yml" if caller else self.path
+                    found = policy.check(path, root=self.root, text=yaml.safe_dump(data))
+                    self.assertTrue(any("rule syntax:" in item for item in found), found)
+
+    def test_quoted_pr_write_permissions_rejected(self):
+        for grant in ('"pull-requests": write', 'pull-requests: "write"', '"pull-requests": "write"'):
+            for flow in (False, True):
+                with self.subTest(grant=grant, flow=flow):
+                    permissions = "permissions: {" + grant + "}" if flow else "permissions:\n  " + grant
+                    reusable = render(model()) + "  forbidden:\n    " + permissions.replace("\n", "\n    ") + "\n"
+                    self.assert_rule("h", text=reusable)
+                    caller = "permissions: {}\nrun-name: ph-ops all run\njobs:\n  run:\n    " + permissions.replace("\n", "\n    ") + "\n"
+                    path = self.root / "templates/instance/.github/workflows/caller.yml"
+                    self.assertTrue(any("rule C4:" in item for item in policy.check(path, root=self.root, text=caller)))
+
+    def test_fragment_checkout_inputs_are_fixed_independently_of_copy(self):
+        for key, replacement in (("repository", "example-org/example-instance"), ("ref", "a" * 40), ("path", "other"), ("persist-credentials", "true")):
+            with self.subTest(key=key):
+                fragment = FRAGMENT.replace("      " + key + ": " + {"repository": "${{ steps.self.outputs.repo }}", "ref": "${{ steps.self.outputs.sha }}", "path": "sf", "persist-credentials": "false"}[key], "      " + key + ": " + replacement)
+                self.assertNotEqual(fragment, FRAGMENT)
+                self.fragment.write_text(fragment)
+                self.assert_rule("s", text=render(model(), openings={key: fragment[:fragment.rfind("  - run:")] if key == "resolve" else fragment for key in model()["jobs"]}))
+        self.fragment.write_text(FRAGMENT)
+
+    def test_tree_writer_assertion_allows_registered_latch(self):
+        release = ROOT / ".github/workflows/release-notes-gate.yml"
+        audit_root = self.root / "audit"
+        workflows = audit_root / ".github/workflows"
+        workflows.mkdir(parents=True)
+        (workflows / release.name).write_text(release.read_text())
+        value = model("ph-plan.yml")
+        latch = base_job("ph-plan.yml")
+        latch["permissions"]["statuses"] = "write"
+        value["jobs"]["latch"] = latch
+        (workflows / "ph-plan.yml").write_text(render(value))
+        with mock.patch.dict(self.test_statuses_write_only_latch_jobs.__globals__, ROOT=audit_root):
+            self.test_statuses_write_only_latch_jobs()
+
+    def test_read_only_pull_request_metadata_is_permitted(self):
+        for source in ('github("/repos/example-org/example-instance/pulls/1", "GET")',
+                       'github("/repos/example-org/example-instance/pulls/1")',
+                       'P = "/pulls/1"\nM = "GET"\ngithub(base + P, method=M)',
+                       'client.get("/pulls/1")',
+                       'github("/pulls/1", "GET")\ngithub("/issues", "POST", {})'):
+            with self.subTest(source=source):
+                path = self.root / "hosting/paperclip-hermes/tools/sfwf/fixture.py"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source + "\n")
+                self.assertEqual(policy.check_repository(self.root, [path]), [])
+
     def test_positive_host_workflow(self):
         self.assertEqual(self.check(), [])
         lint = subprocess.run(["actionlint", "-oneline", "-config-file", str(ROOT / ".github/actionlint.yaml"), str(self.path)],
@@ -309,7 +380,7 @@ class WorkflowPolicyTests(unittest.TestCase):
         for path in (ROOT / ".github/workflows").glob("*.yml"):
             data = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
             writers.extend((path.name, job_id) for job_id, job in data["jobs"].items() if job.get("permissions", {}).get("statuses") == "write")
-        self.assertEqual(writers, [("release-notes-gate.yml", "notes")])
+        self.assertIn(("release-notes-gate.yml", "notes"), writers)
         self.assertEqual(policy.check_repository(ROOT, list((ROOT / ".github/workflows").glob("*.yml"))), [])
 
     def test_no_job_has_id_token_and_statuses_write(self):

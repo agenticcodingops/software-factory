@@ -23,11 +23,62 @@ FORBIDDEN_PR = re.compile(r"gh\s+pr\s+create|(?:POST|post)[^\n]*/pulls|createPul
 def _opens_pr(text):
     if FORBIDDEN_PR.search(text):
         return True
-    # Conservatively reject PR endpoint/GraphQL tokens across the constant pool,
-    # including module constants, implicit literals and explicit concatenations.
-    constants = "".join(node.value for node in ast.walk(ast.parse(text))
+    tree = ast.parse(text)
+    bindings = {target.id: node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
+                for target in node.targets if isinstance(target, ast.Name)}
+
+    def literal(node, seen=()):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name) and node.id in bindings and node.id not in seen:
+            return literal(bindings[node.id], (*seen, node.id))
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return literal(node.left, seen) + literal(node.right, seen)
+        if isinstance(node, ast.JoinedStr):
+            return "".join(literal(part.value if isinstance(part, ast.FormattedValue) else part, seen) for part in node.values)
+        return ""
+
+    # Preserve split/implicit GraphQL creation detection without banning reads.
+    constants = "".join(node.value for node in ast.walk(tree)
                         if isinstance(node, ast.Constant) and isinstance(node.value, str))
-    return "pulls" in constants or "PullRequest" in constants
+    if "createPullRequest" in constants:
+        return True
+    for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
+        args = [literal(arg) for arg in call.args]
+        keywords = {arg.arg: literal(arg.value) for arg in call.keywords}
+        if not any("/pulls" in value for value in [*args, *keywords.values()]):
+            continue
+        function = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
+        if function.lower() in ("get", "head", "post", "put", "patch", "delete"):
+            method = function.upper()
+        elif "method" in keywords:
+            method = keywords["method"].upper()
+        elif function == "github":
+            method = args[1].upper() if len(args) > 1 else "GET"
+        elif args and args[0].upper() in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
+            method = args[0].upper()
+        else:
+            method = ""  # Unknown operations on PR endpoints fail closed.
+        if method not in ("GET", "HEAD"):
+            return True
+    return False
+
+
+def _valid_jobs(jobs):
+    if not isinstance(jobs, dict) or not jobs:
+        return False
+    for job in jobs.values():
+        if (not isinstance(job, dict)
+                or any(not isinstance(job.get(key, {}), dict) for key in ("env", "permissions"))
+                or any(not isinstance(value, str) for key in ("env", "permissions") for value in job.get(key, {}).values())
+                or not isinstance(job.get("steps", []), list)):
+            return False
+        for step in job.get("steps", []):
+            if (not isinstance(step, dict)
+                    or any(not isinstance(step.get(key, {}), dict) for key in ("env", "with"))
+                    or any(not isinstance(step.get(key, ""), str) for key in ("run", "uses"))):
+                return False
+    return True
 
 
 @dataclass(frozen=True)
@@ -73,7 +124,7 @@ def _hooks(workflow, job):
 
 def _fragment(root):
     path = root / "hosting/paperclip-hermes/workflows/self-checkout.yml"
-    return (path if path.exists() else TOOLS.parent / "workflows/self-checkout.yml").read_text()
+    return (path if path.exists() else TOOLS.parent / "workflows/self-checkout.yml").read_bytes().decode("utf-8")
 
 
 def _opening_matches(text, steps, expected):
@@ -120,7 +171,7 @@ def _load(text):
 def check(path, *, root=None, text=None):
     path = Path(path)
     root = Path(root or TOOLS.parents[2])
-    text = path.read_text() if text is None else text
+    text = path.read_bytes().decode("utf-8") if text is None else text
     workflow = path.name
     reusable = path.parent.name == "workflows" and path.parent.parent.name == ".github" and (workflow.startswith("ph-") or workflow == "sf-merge-gate.yml") and "templates" not in path.parts
     caller = "templates" in path.parts and ".github" in path.parts and path.parent.name == "workflows"
@@ -141,6 +192,9 @@ def check(path, *, root=None, text=None):
     jobs = data.get("jobs", {})
     if not isinstance(jobs, dict) or not jobs:
         return findings + [f"{path}: rule syntax: jobs required"]
+    if not _valid_jobs(jobs):
+        return findings + [f"{path}: rule syntax: invalid job containers"]
+    pr_write = any(job.get("permissions", {}).get("pull-requests") == "write" for job in jobs.values())
     if caller:
         if "concurrency" in data or any("concurrency" in job for job in jobs.values()):
             fail("C1", "caller concurrency forbidden")
@@ -155,7 +209,7 @@ def check(path, *, root=None, text=None):
             fail("C2", "empty top-level permissions required")
         if re.search(r"\bsecrets\s*:|\bsecrets\.", text):
             fail("C3", "secrets forbidden")
-        if "pull-requests: write" in text:
+        if pr_write or FORBIDDEN_PR.search(text):
             fail("C4", "PR write forbidden")
         for job_id, job in jobs.items():
             if not isinstance(job, dict) or "uses" not in job or any(key in job for key in ("environment", "steps")) or any(key.startswith("SF_") for key in job.get("env", {})) or not re.fullmatch(r"target-[a-z0-9][a-z0-9-]{0,30}|run", job_id):
@@ -168,7 +222,9 @@ def check(path, *, root=None, text=None):
                 fail("C6", "called workflow unavailable")
                 continue
             try:
-                called_data, _ = _load(called.read_text())
+                called_data, _ = _load(called.read_bytes().decode("utf-8"))
+                if not _valid_jobs(called_data.get("jobs")):
+                    raise ValueError("invalid called jobs")
                 union = {}
                 for called_job in called_data["jobs"].values():
                     for permission, level in called_job["permissions"].items():
@@ -199,13 +255,21 @@ def check(path, *, root=None, text=None):
             fail("f", "one isolated claims-only probe required")
     if re.search(r"\bsecrets\s*:|\bsecrets\.", text):
         fail("g", "secrets forbidden")
-    if "pull-requests: write" in text or FORBIDDEN_PR.search(text):
+    if pr_write or FORBIDDEN_PR.search(text):
         fail("h", "PR creation/write forbidden")
     from sfwf.selfref import CHECK
-    allowlist = json.loads((TOOLS.parent / "terraform/modules/trust/federation-allowlist.json").read_text())
+    allowlist = json.loads((TOOLS.parent / "terraform/modules/trust/federation-allowlist.json").read_bytes().decode("utf-8"))
     fragment = _fragment(root)
     try:
         fragment_steps = yaml.load(fragment, Loader=yaml.BaseLoader)
+        if (not fragment.isascii() or "\r" in fragment or "\t" in fragment
+                or not isinstance(fragment_steps, list) or len(fragment_steps) != 3
+                or any(not isinstance(step, dict) for step in fragment_steps)):
+            raise ValueError()
+        if fragment_steps[1].get("with") != {
+                "repository": "${{ steps.self.outputs.repo }}", "ref": "${{ steps.self.outputs.sha }}",
+                "path": "sf", "persist-credentials": "false"}:
+            fail("s", "fragment must preserve verified repository, SHA, path and credential inputs")
         fragment_two = fragment[:fragment.rfind("  - run:")]
         if not re.search(r"^  - uses: actions/checkout@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$", fragment, re.M):
             fail("s", "fragment checkout must remain Renovate-shaped")
@@ -390,12 +454,14 @@ def check_repository(root, paths):
             findings.extend(check(path, root=root))
             if relative.parts[:2] == (".github", "workflows"):
                 try:
-                    data, _ = _load(path.read_text())
-                    for job_id, job in data.get("jobs", {}).items():
+                    data, _ = _load(path.read_bytes().decode("utf-8"))
+                    if not _valid_jobs(data.get("jobs")):
+                        raise ValueError("invalid job containers")
+                    for job_id, job in data["jobs"].items():
                         if job.get("permissions", {}).get("statuses") == "write" and (path.name, job_id) not in (("ph-plan.yml", "latch"), ("ph-host-monitor.yml", "latch"), ("release-notes-gate.yml", "notes")):
                             findings.append(f"{relative}: rule r: repository status writer forbidden")
                 except (yaml.YAMLError, ValueError):
                     findings.append(f"{relative}: invalid workflow YAML")
-        if path.parent == root / "hosting/paperclip-hermes/tools/sfwf" and path.suffix == ".py" and _opens_pr(path.read_text()):
+        if path.parent == root / "hosting/paperclip-hermes/tools/sfwf" and path.suffix == ".py" and _opens_pr(path.read_bytes().decode("utf-8")):
             findings.append(f"{relative}: rule h: PR creation API forbidden")
     return findings

@@ -524,7 +524,14 @@ condition or an exact inputs.phase equality; status functions cannot override th
 probe skip ([status checks](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)).
 Template callers pin callers.SOURCE, use exactly three run-name fields, and accept
 only inputs.target and inputs.action expressions in their respective name fields.
-The runtime PR API scan conservatively refuses PR tokens across string constants.
+The runtime PR API scan resolves literal endpoint/method call arguments, including
+split string constants, and permits read-only PR metadata operations. Unknown
+operations on PR endpoints refuse; GraphQL createPullRequest remains forbidden.
+Parsed job permissions reject PR write grants regardless of YAML quoting/flow
+syntax. Invalid job/env/permissions/steps containers return syntax findings before
+probe scans. Workflow and fragment reads preserve CRLF for rejection. The
+canonical checkout independently requires the verified repository and SHA,
+`path: sf`, and `persist-credentials: false`, even if all copies change together.
 
 Terraform signature verification requires one VALIDSIG with the pinned primary
 fingerprint, and rejects bad, errored, expired or revoked signatures. GnuPG's colon
@@ -583,3 +590,15 @@ Its env is the standard hostless context plus
 `sf-workflow.py cost-guard`. All other host dependencies, output forms and
 expression-bearing run blocks remain refused. PR7 implements both commands;
 static policy does not require a CLI stub.
+
+### Caller permission union limitation
+
+Residual risk (C6): the permission union uses the called workflow in the supplied
+working tree, not its pinned revision. GitHub runs the revision named by `uses`
+([reusable workflow references](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#calling-a-reusable-workflow)).
+CI uses checkout's default single-commit history
+([fetch-depth](https://github.com/actions/checkout#usage)); arbitrary caller pins
+are unavailable to this offline checker, and tests do not read git history.
+A future revision-aware source contract is needed. Until then, reviewers must
+compare permissions with the pinned workflow when its jobs differ from the tree;
+C6 can otherwise reject a valid caller or accept insufficient permissions.
