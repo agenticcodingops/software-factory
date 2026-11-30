@@ -4,6 +4,7 @@ import copy
 import json
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -32,6 +33,7 @@ def model(workflow="ph-ops.yml"):
     identity = "plan" if workflow == "ph-plan.yml" else "deploy" if workflow in ("ph-restore.yml", "ph-move.yml", "ph-deploy.yml") else "ops"
     resolve = base_job(workflow)
     resolve["command"] = "resolve --target demo"
+    resolve["outputs"] = {"target": "${{ steps.target.outputs.target }}"}
     host = base_job(workflow, "host", identity)
     host.update(needs="resolve", concurrency=copy.deepcopy(policy.HOST_GROUP))
     host["env"]["SF_TARGET"] = "${{ needs.resolve.outputs.target }}"
@@ -41,7 +43,7 @@ def model(workflow="ph-ops.yml"):
     probe["environment"] = "${{ inputs.environment }}"
     probe["command"] = "print-claims"
     probe["env"]["SF_NONCE"] = "${{ inputs.nonce }}"
-    return {"name": "fixture", "on": {"workflow_call": {"inputs": {key: {"type": kind, "required": False} for key, kind in (("environment", "string"), ("nonce", "string"), ("probe_only", "boolean"))}}}, "permissions": {}, "jobs": {"resolve": resolve, "host": host, "probe": probe}}
+    return {"name": "fixture", "on": {"workflow_call": {"inputs": {key: {"type": kind, "required": False} for key, kind in (("environment", "string"), ("nonce", "string"), ("probe_only", "boolean"), ("phase", "string"))}}}, "permissions": {}, "jobs": {"resolve": resolve, "host": host, "probe": probe}}
 
 
 def render(value, *, fragment=FRAGMENT, openings=None):
@@ -54,11 +56,16 @@ def render(value, *, fragment=FRAGMENT, openings=None):
         opening = fragment if job.get("permissions", {}).get("id-token") == "write" else fragment[:fragment.rfind("- run:")]
         if openings and job_id in openings:
             opening = openings[job_id]
+        if job.get("concurrency", {}).get("cancel-in-progress") == "false":
+            job["concurrency"]["cancel-in-progress"] = False
         job_text = yaml.safe_dump({job_id: job}, sort_keys=False, width=1000)
         text += "".join("  " + line + "\n" for line in job_text.splitlines())
         text += "    steps:\n" + "".join("      " + line if line.strip("\n") else line for line in opening.splitlines(keepends=True))
         if command:
-            text += "      - run: " + policy.CLI + command + "\n"
+            if command.startswith("resolve "):
+                text += "      - id: target\n        run: " + policy.CLI + command + "\n"
+            else:
+                text += "      - run: " + policy.CLI + command + "\n"
         text += extra
     return text
 
@@ -87,6 +94,9 @@ class WorkflowPolicyTests(unittest.TestCase):
 
     def test_positive_host_workflow(self):
         self.assertEqual(self.check(), [])
+        lint = subprocess.run(["actionlint", "-oneline", "-config-file", str(ROOT / ".github/actionlint.yaml"), str(self.path)],
+                              cwd=self.root, capture_output=True, text=True)
+        self.assertEqual(lint.returncode, 0, lint.stdout + lint.stderr)
 
     def test_rules_a_to_s(self):
         changes = {
@@ -183,12 +193,10 @@ class WorkflowPolicyTests(unittest.TestCase):
         run = yaml.safe_load(variant)[0]["run"]
         policy.register_hook("classify", job="host", opening=variant, runs=[run])
         self.assert_rule("n", text=render(model(), openings={"host": variant}))
-        gate = model("sf-merge-gate.yml")
-        gate["on"] = {"pull_request": {}}
-        for job in gate["jobs"].values():
-            job["env"]["SF_IDENTITIES"] = "plan" if "id-token" in job["permissions"] else ""
-            if "environment" in job and job["env"]["SF_JOB_KIND"] != "probe":
-                job["environment"] = "plan"
+        gate_job = base_job("sf-merge-gate.yml", identity="plan")
+        gate_job.pop("if")
+        gate_job["command"] = "print-claims"
+        gate = {"name": "gate", "on": {"pull_request": {}}, "permissions": {}, "jobs": {"host": gate_job}}
         text = render(gate, openings={"host": variant})
         self.assertEqual(self.check(text=text, name="sf-merge-gate.yml"), [])
         policy.unregister_hook("classify", job="host")
@@ -241,12 +249,20 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assert_rule("r", changed, name="ph-plan.yml")
 
     def test_callers_c1_to_c6_and_permission_union(self):
-        called = self.path.with_name("ph-fixture.yml")
-        called.write_text("jobs:\n  push:\n    permissions: {contents: write}\n  probe:\n    permissions: {contents: read, id-token: write}\n")
-        value = {"name": "caller", "run-name": "ph-fixture all run", "on": "workflow_dispatch", "permissions": {}, "jobs": {"run": {"permissions": {"contents": "write", "id-token": "write"}, "uses": "example-org/example-instance/.github/workflows/ph-fixture.yml@" + "a" * 40}}}
+        called = self.path.with_name("ph-plan.yml")
+        called_model = model("ph-plan.yml")
+        called_model["jobs"].pop("host")
+        push = base_job("ph-plan.yml")
+        push["permissions"] = {"contents": "write"}
+        called_model["jobs"]["push"] = push
+        called.write_text(render(called_model))
+        self.assertEqual(policy.check(called, root=self.root), [])
+        value = {"name": "caller", "run-name": "ph-plan all run", "on": "workflow_dispatch", "permissions": {}, "jobs": {"run": {"permissions": {"contents": "write", "id-token": "write", "statuses": "read"}, "uses": "example-org/example-instance/.github/workflows/ph-plan.yml@" + "a" * 40}}}
         path = self.root / "templates/instance/.github/workflows/caller.yml"
         path.parent.mkdir(parents=True)
-        self.assertEqual(policy.check(path, root=self.root, text=yaml.safe_dump(value)), [])
+        def caller_text(data):
+            return yaml.safe_dump(data).replace("a" * 40, "a" * 40 + " # v0.1.0")
+        self.assertEqual(policy.check(path, root=self.root, text=caller_text(value)), [])
         changes = {
             "C1": lambda m: m.update(concurrency={"group": "caller"}),
             "C2": lambda m: m.update(permissions={"contents": "read"}),
@@ -259,7 +275,7 @@ class WorkflowPolicyTests(unittest.TestCase):
             with self.subTest(rule=rule):
                 changed = copy.deepcopy(value)
                 mutate(changed)
-                findings = policy.check(path, root=self.root, text=yaml.safe_dump(changed))
+                findings = policy.check(path, root=self.root, text=caller_text(changed))
                 self.assertTrue(any("rule " + rule + ":" in item for item in findings), findings)
         reusable = model()
         reusable["jobs"]["host"]["permissions"]["contents"] = "write"

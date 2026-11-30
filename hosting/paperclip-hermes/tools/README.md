@@ -425,3 +425,8 @@ Malformed accepted resume bytes retain the operation-specific recovery guidance
 when digest extraction refuses. The no-PR audit also inspects Python API call
 arguments, including method keywords and post methods, while allowing read-only
 PR metadata calls required by later gate code.
+
+Positive policy workflow fixtures also run through actionlint. They declare the
+resolve output explicitly, use a real output step ID and serialize concurrency
+cancellation as a YAML boolean, so the policy tests cannot accept an otherwise
+invalid workflow merely because BaseLoader normalizes scalar types.
