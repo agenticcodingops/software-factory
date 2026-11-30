@@ -30,7 +30,7 @@ FIC_ADDRESS = re.compile(
 
 
 # Closed inventory of terraform/modules/trust and its pinned AVMs, checked against
-# all 23 rendered test_plan events in terraform/tests/trust.tftest.hcl. Each row
+# all 28 rendered test_plan events in terraform/tests/trust.tftest.hcl. Each row
 # binds Terraform type, ARM kind (case-insensitive, without API version), mode,
 # and the complete address. New module resources require an explicit review here.
 _IDENTITY_MODULE = (r'module\.trust\.module\.(?:identities\["(?:plan|mint|deploy|restore|ops)"\]'
@@ -42,7 +42,7 @@ TRUST_RESOURCES = [
     # modules/trust/main.tf: direct resources (including optional tenant twins).
     ("azurerm_resource_group", "", "managed", r'module\.trust\.azurerm_resource_group\.(?:vault|drill|target_identities\[0\])'),
     ("azurerm_role_definition", "", "managed", r'module\.trust\.azurerm_role_definition\.target\["(?:host_operator|deallocator|authorization_reader|prerequisite_reader)"\]'),
-    ("azurerm_role_definition", "", "managed", r'module\.trust\.azurerm_role_definition\.vault\["(?:backup_writer|delegation|vault_authorization_reader)"\]'),
+    ("azurerm_role_definition", "", "managed", r'module\.trust\.azurerm_role_definition\.vault\["(?:backup_writer|delegation|vault_authorization_reader|drill_host_operator)"\]'),
     ("azurerm_role_definition", "", "managed", r'module\.trust\.azurerm_role_definition\.migration_writer'),
     ("azurerm_role_assignment", "", "managed", r'module\.trust\.azurerm_role_assignment\.operator\["(?:backups|staging)"\]'),
     ("terraform_data", "", "managed", r'module\.trust\.terraform_data\.(?:workload_rg_ready|trust_home|federation_contract)'),
@@ -139,22 +139,30 @@ CUSTOM_ROLES = {
     "SF Authorization Reader": ('target', 'authorization_reader'),
     "SF Prerequisite Reader": ('target', 'prerequisite_reader'),
     "SF Host Operator": ('target', 'host_operator'),
+    "SF Drill Host Operator": ('vault', 'drill_host_operator'),
     "SF Backup Writer": ('vault', 'backup_writer'), "SF Delegation Key": ('vault', 'delegation'),
     "SF Vault Authorization Reader": ('vault', 'vault_authorization_reader'),
 }
 
 
-def trust_grant_findings(plan):
-    resources = plan.get("resource_changes", [])
-    by_address = {r.get("address"): r for r in resources}
-    # terraform test's verbose JSON omits variables. The root exports only the
-    # independent inputs needed here; ordinary saved plans already carry them.
+def trust_inputs(plan):
+    # terraform test's verbose JSON omits variables. Partial plans with invalid
+    # targets retain a separate vault-only output; target checks still fail
+    # closed when the complete targets input is unavailable.
     inputs = {key: entry.get("value") for key, entry in plan.get("variables", {}).items()}
     if not inputs:
         outputs = plan.get("output_changes", {})
-        inputs = dict(outputs.get("trust_audit_inputs", {}).get("after") or {})
+        inputs = dict(outputs.get("trust_audit_inputs", {}).get("after") or
+                      outputs.get("trust_audit_vault_inputs", {}).get("after") or {})
         if inputs and "role_home_target" not in inputs:
             inputs["role_home_target"] = outputs.get("trust_audit_role_home_target", {}).get("after")
+    return inputs
+
+
+def trust_grant_findings(plan):
+    resources = plan.get("resource_changes", [])
+    by_address = {r.get("address"): r for r in resources}
+    inputs = trust_inputs(plan)
     prefix = inputs.get("prefix")
     subscription = "/subscriptions/" + str(inputs.get("vault_subscription_id"))
     vault = subscription + f"/resourceGroups/rg-{prefix}-vault"
@@ -169,11 +177,11 @@ def trust_grant_findings(plan):
                  "vault_read": ("Reader", vault), "state_read": ("Storage Blob Data Reader", state)},
         "deploy": {"state_write": ("Storage Blob Data Contributor", state), "drill": ("Contributor", drill)},
         "ops": {"backup_write": ("SF Backup Writer", backups), "backup_read": ("Storage Blob Data Reader", backups),
-                "delegation": ("SF Delegation Key", backups_account)},
+                "delegation": ("SF Delegation Key", backups_account), "drill_host_operator": ("SF Drill Host Operator", drill)},
         "mint": {"backup_write": ("SF Backup Writer", backups), "backup_read": ("Storage Blob Data Reader", backups),
                  "delegation": ("SF Delegation Key", backups_account)},
         "restore": {"backup_read": ("Storage Blob Data Reader", backups), "staging_write": ("Storage Blob Data Contributor", staging),
-                    "delegation": ("SF Delegation Key", staging_account)},
+                    "delegation": ("SF Delegation Key", staging_account), "drill_host_operator": ("SF Drill Host Operator", drill)},
     }
     if inputs.get("custody") == "vault":
         vault_grants["restore"]["key_read"] = ("Key Vault Secrets User", vault + f"/providers/Microsoft.KeyVault/vaults/kv-{prefix}")
@@ -275,6 +283,74 @@ def trust_grant_findings(plan):
             finding("RBAC administrator requires reviewed condition")
         if values.get("delegated_managed_identity_resource_id") or unresolved("delegated_managed_identity_resource_id"):
             finding("delegated identity is not reviewed")
+    return errors
+
+
+HOST_OPERATOR_ACTIONS = {
+    "Microsoft.Compute/virtualMachines/read",
+    "Microsoft.Compute/virtualMachines/start/action",
+    "Microsoft.Compute/virtualMachines/deallocate/action",
+    "Microsoft.Compute/virtualMachines/runCommands/*",
+}
+
+
+def role_definition_findings(plan):
+    """Pin the drill role's permissions and keep target roles in target subscriptions."""
+    inputs = trust_inputs(plan)
+    subscription = "/subscriptions/" + str(inputs.get("vault_subscription_id"))
+    drill = subscription + f"/resourceGroups/rg-{inputs.get('prefix')}-drill"
+    targets = inputs.get("targets") or {}
+    target_scopes = {t["subscription_resource_id"] for t in targets.values()}
+    resources = plan.get("resource_changes", [])
+    drill_ids, errors = set(), []
+
+    def has_unknown(value):
+        if isinstance(value, dict):
+            return any(has_unknown(v) for v in value.values())
+        if isinstance(value, list):
+            return any(has_unknown(v) for v in value)
+        return bool(value)
+
+    for resource in resources:
+        if resource.get("type") != "azurerm_role_definition":
+            continue
+        address = resource.get("address", "")
+        values = planned_values(resource)
+        unknown = resource.get("change", {}).get("after_unknown") or {}
+
+        def resolved(field):
+            return field in values and values[field] is not None and unknown is not True and not has_unknown(unknown.get(field))
+
+        scopes = values.get("assignable_scopes")
+        if re.fullmatch(r'module\.trust\.azurerm_role_definition\.target\["[^"\]]+"\]', address):
+            if (not targets or not resolved("assignable_scopes") or not isinstance(scopes, list) or
+                    set(scopes) != target_scopes):
+                errors.append(address + ": trust role target assignable scopes differ from target subscriptions or are unresolved")
+        if address != 'module.trust.azurerm_role_definition.vault["drill_host_operator"]':
+            continue
+        if values.get("role_definition_resource_id"):
+            drill_ids.add(values["role_definition_resource_id"])
+        permissions = values.get("permissions")
+        valid = (all(resolved(field) for field in ("name", "scope", "assignable_scopes", "permissions")) and
+                 values.get("name") == f"{inputs.get('prefix')} SF Drill Host Operator" and
+                 values.get("scope") == subscription and scopes == [subscription] and
+                 isinstance(permissions, list) and len(permissions) == 1)
+        if valid:
+            permission = permissions[0]
+            valid = (isinstance(permission, dict) and
+                     isinstance(permission.get("actions"), list) and
+                     all(field in permission and (permission[field] is None or isinstance(permission[field], list))
+                         for field in ("data_actions", "not_actions", "not_data_actions")) and
+                     set(permission["actions"]) == HOST_OPERATOR_ACTIONS and
+                     all(not permission[field] for field in ("data_actions", "not_actions", "not_data_actions")))
+        if not valid:
+            errors.append(address + ": trust role drill definition differs from reviewed name, scopes or permissions, or is unresolved")
+    for resource in resources:
+        values = planned_values(resource)
+        unknown = resource.get("change", {}).get("after_unknown") or {}
+        if (resource.get("type") == "azurerm_role_assignment" and values.get("role_definition_id") in drill_ids and
+                (values.get("scope") != drill or unknown is True or has_unknown(unknown.get("scope")))):
+            errors.append(resource.get("address", "") + ": trust role drill assignment must use the drill resource group")
     return errors
 
 
@@ -479,6 +555,7 @@ def inspect_plan(plan, trust_plan=None):
     if trust_plan:
         errors.extend(trust_resource_findings(plan))
         errors.extend(trust_grant_findings(plan))
+        errors.extend(role_definition_findings(plan))
     errors.extend(mint_boundary_findings(plan))
     ops_credentials = []
     kinds = []

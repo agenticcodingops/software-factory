@@ -274,6 +274,106 @@ run "mint_has_only_vault_data_grants_cross_tenant" {
     error_message = "Move and restore require separate approved restore deploy credentials."
   }
 }
+run "drill_grants" {
+  command = plan
+  assert {
+    condition = (
+      toset(keys(output.authorization.vault.ops)) == toset(["backup_write", "backup_read", "delegation", "drill_host_operator"]) &&
+      toset(keys(output.authorization.vault.restore)) == toset(["backup_read", "staging_write", "delegation", "drill_host_operator"]) &&
+      alltrue([for identity in ["ops", "restore"] :
+        output.authorization.vault[identity].drill_host_operator.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-drill" &&
+        endswith(output.authorization.vault[identity].drill_host_operator.role_definition_id_or_name, "/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}")
+      ])
+    )
+    error_message = "Only the drill host operator grant may be added to ops and restore under operator custody."
+  }
+  assert {
+    condition = (
+      endswith(output.authorization.vault.ops.backup_write.role_definition_id_or_name, "/roleDefinitions/${uuidv5("dns", "backup-writer.example.test")}") &&
+      output.authorization.vault.ops.backup_write.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-vault/providers/Microsoft.Storage/storageAccounts/${var.prefix}backups/blobServices/default/containers/backups" &&
+      output.authorization.vault.ops.backup_read.role_definition_id_or_name == "Storage Blob Data Reader" &&
+      output.authorization.vault.ops.backup_read.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-vault/providers/Microsoft.Storage/storageAccounts/${var.prefix}backups/blobServices/default/containers/backups" &&
+      endswith(output.authorization.vault.ops.delegation.role_definition_id_or_name, "/roleDefinitions/${uuidv5("dns", "delegation.example.test")}") &&
+      output.authorization.vault.ops.delegation.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-vault/providers/Microsoft.Storage/storageAccounts/${var.prefix}backups" &&
+      endswith(output.authorization.vault.restore.delegation.role_definition_id_or_name, "/roleDefinitions/${uuidv5("dns", "delegation.example.test")}") &&
+      output.authorization.vault.restore.delegation.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-vault/providers/Microsoft.Storage/storageAccounts/${var.prefix}staging"
+    )
+    error_message = "C3-R3 SAS renewal retains the existing vault-plane roles and container/account scopes, independent of the host RG."
+  }
+  assert {
+    condition = (
+      output.authorization.roles.drill_host_operator.actions == output.authorization.roles.host_operator.actions &&
+      length(output.authorization.roles.drill_host_operator.data_actions) == 0 &&
+      output.authorization.role_names.vault_drill_host_operator == "sffixture SF Drill Host Operator" &&
+      output.authorization.drill_role_scope == "/subscriptions/${var.vault_subscription_id}" &&
+      toset(output.authorization.role_assignable_scopes.vault_drill_host_operator) == toset(["/subscriptions/${var.vault_subscription_id}"]) &&
+      length(output.authorization.role_assignable_scopes.vault_drill_host_operator) == 1 &&
+      toset(output.authorization.role_assignable_scopes.target_host_operator) == toset(distinct([for t in var.targets : t.subscription_resource_id])) &&
+      length(output.authorization.role_assignable_scopes.target_host_operator) == length(distinct([for t in var.targets : t.subscription_resource_id])) &&
+      output.authorization.roles.host_operator.actions == ["Microsoft.Compute/virtualMachines/read", "Microsoft.Compute/virtualMachines/start/action", "Microsoft.Compute/virtualMachines/deallocate/action", "Microsoft.Compute/virtualMachines/runCommands/*"] &&
+      alltrue(flatten([for grants in values(output.authorization.target) : [for grant in values(grants) : !strcontains(grant.scope, "/resourceGroups/rg-${var.prefix}-drill")]]))
+    )
+    error_message = "The drill role has only host-operator actions in the vault subscription; target host operator scopes and actions stay unchanged."
+  }
+}
+run "drill_grants_vault_custody" {
+  command = plan
+  variables { custody = "vault" }
+  assert {
+    condition = (
+      toset(keys(output.authorization.vault.restore)) == toset(["backup_read", "staging_write", "delegation", "drill_host_operator", "key_read"]) &&
+      output.authorization.vault.restore.drill_host_operator.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-drill"
+    )
+    error_message = "Vault custody adds only the conditional key-read grant to restore's four base grants."
+  }
+}
+run "drill_grants_exclude_mint_and_data" {
+  command = plan
+  variables { target_tenant_id = "different-mocked-tenant" }
+  assert {
+    condition = (
+      toset(keys(output.authorization.vault.mint)) == toset(["backup_write", "backup_read", "delegation"]) &&
+      toset(keys(output.authorization.vault.plan)) == toset(["authorization_read", "drill_read", "vault_read", "state_read"]) &&
+      toset(keys(output.authorization.vault.deploy)) == toset(["state_write", "drill"]) &&
+      output.authorization.vault.plan.drill_read.role_definition_id_or_name == "Reader" &&
+      output.authorization.vault.plan.drill_read.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-drill" &&
+      output.authorization.vault.deploy.drill.role_definition_id_or_name == "Contributor" &&
+      output.authorization.vault.deploy.drill.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-drill" &&
+      toset(keys(output.authorization.vault.ops)) == toset(["backup_write", "backup_read", "delegation", "drill_host_operator"]) &&
+      toset(keys(output.authorization.vault.restore)) == toset(["backup_read", "staging_write", "delegation", "drill_host_operator"]) &&
+      alltrue(flatten([for identity, grants in output.authorization.vault : [for grant in values(grants) :
+        !endswith(grant.role_definition_id_or_name, "/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}")
+      ] if !contains(["ops", "restore"], identity)])) &&
+      length(output.authorization.target.mint) == 0 &&
+      alltrue(flatten([for grants in values(output.authorization.target) : [for key, grant in grants :
+        !strcontains(key, "drill") && !strcontains(grant.scope, "/resourceGroups/rg-${var.prefix}-drill")
+      ]]))
+    )
+    error_message = "Cross-tenant drill grants stay on vault ops and restore; mint, plan, deploy and every target grant retain their boundaries."
+  }
+}
+run "reject_drill_rg_as_target" {
+  command = plan
+  variables {
+    targets = {
+      alpha = { subscription_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000", resource_group_name = "rg-fixture", location = "uksouth" }
+      beta  = { subscription_resource_id = "/subscriptions/${uuidv5("dns", "beta.example.test")}", resource_group_name = "rg-second", location = "uksouth" }
+      drill = { subscription_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000", resource_group_name = "rg-sffixture-drill", location = "uksouth" }
+    }
+  }
+  expect_failures = [var.targets]
+}
+run "reject_drill_rg_name_in_other_subscription" {
+  command = plan
+  variables {
+    targets = {
+      alpha = { subscription_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000", resource_group_name = "rg-fixture", location = "uksouth" }
+      beta  = { subscription_resource_id = "/subscriptions/${uuidv5("dns", "beta.example.test")}", resource_group_name = "rg-second", location = "uksouth" }
+      drill = { subscription_resource_id = "/subscriptions/${uuidv5("dns", "beta.example.test")}", resource_group_name = "RG-SFFIXTURE-DRILL", location = "uksouth" }
+    }
+  }
+  expect_failures = [var.targets]
+}
 run "existing_credential_addresses_and_names" {
   command = plan
   variables { workflow_refs = { "plan" = { "ph_plan" = "example-org/example-instance/.github/workflows/ph-plan.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_tailnet_import" = "example-org/example-instance/.github/workflows/ph-tailnet-import.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "sf_merge_gate" = "example-org/example-instance/.github/workflows/sf-merge-gate.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_selftest" = "example-org/example-instance/.github/workflows/ph-selftest.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba" }, "ops" = { "ph_ops" = "example-org/example-instance/.github/workflows/ph-ops.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_power" = "example-org/example-instance/.github/workflows/ph-power.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_cost_guard" = "example-org/example-instance/.github/workflows/ph-cost-guard.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_backup_verify" = "example-org/example-instance/.github/workflows/ph-backup-verify.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba" }, "mint" = { "ph_deploy" = "example-org/example-instance/.github/workflows/ph-deploy.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_vault_move" = "example-org/example-instance/.github/workflows/ph-vault-move.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_move" = "example-org/example-instance/.github/workflows/ph-move.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_teardown" = "example-org/example-instance/.github/workflows/ph-teardown.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_rotate_age" = "example-org/example-instance/.github/workflows/ph-rotate-age.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_selftest" = "example-org/example-instance/.github/workflows/ph-selftest.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba" }, "deploy" = { "ph_deploy" = "example-org/example-instance/.github/workflows/ph-deploy.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_teardown" = "example-org/example-instance/.github/workflows/ph-teardown.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_rotate_age" = "example-org/example-instance/.github/workflows/ph-rotate-age.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_selftest" = "example-org/example-instance/.github/workflows/ph-selftest.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_move" = "example-org/example-instance/.github/workflows/ph-move.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_restore" = "example-org/example-instance/.github/workflows/ph-restore.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_vault_move" = "example-org/example-instance/.github/workflows/ph-vault-move.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba" }, "restore" = { "ph_restore" = "example-org/example-instance/.github/workflows/ph-restore.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_move" = "example-org/example-instance/.github/workflows/ph-move.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", "ph_vault_move" = "example-org/example-instance/.github/workflows/ph-vault-move.yml@d87a252bc1f8b4dc7622b53b5f98816e24eb6cba" } } }
@@ -560,7 +660,7 @@ run "role_names_include_instance_prefix" {
     override_during = plan
   }
   assert {
-    condition     = length(output.authorization.role_names) == 7 && alltrue([for name in values(output.authorization.role_names) : startswith(name, "sfsecond SF ")])
+    condition     = length(output.authorization.role_names) == 8 && alltrue([for name in values(output.authorization.role_names) : startswith(name, "sfsecond SF ")])
     error_message = "Custom role display names must differ across instance prefixes in the same tenant."
   }
 }
@@ -663,5 +763,11 @@ override_resource {
 override_resource {
   target          = module.trust.azurerm_role_definition.vault["vault_authorization_reader"]
   values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "vault-authorization-reader.example.test")}", role_definition_id = uuidv5("dns", "vault-authorization-reader.example.test"), role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "vault-authorization-reader.example.test")}" }
+  override_during = plan
+}
+
+override_resource {
+  target          = module.trust.azurerm_role_definition.vault["drill_host_operator"]
+  values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}", role_definition_id = uuidv5("dns", "drill-host-operator.example.test"), role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}" }
   override_during = plan
 }
