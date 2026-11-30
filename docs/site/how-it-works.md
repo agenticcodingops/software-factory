@@ -1,6 +1,8 @@
 # How it works
 
-This page separates what exists on `main` from what [ADR 0001](../adr/0001-azure-deployment.md) only specifies. The ADR's status is "Proposed, 2026-11-26" ([ADR 0001](../adr/0001-azure-deployment.md)). Places where a person must decide or approve are marked **[HUMAN]**.
+As of 2026-11-30 21:00 UTC. Components were checked against `main` at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577).
+
+This page separates what exists on `main` from what [ADR 0001](../adr/0001-azure-deployment.md) only specifies. ADR 0001 (revision 3) is "Proposed, 2026-11-26" ([ADR 0001](../adr/0001-azure-deployment.md)). Places where a person must decide or approve are marked **[HUMAN]**.
 
 ## Two repositories
 
@@ -25,12 +27,16 @@ Source: [ADR 0001, decision 2](../adr/0001-azure-deployment.md#decisions).
 | Deployment guards | [plan-guard.py](../../hosting/paperclip-hermes/tools/plan-guard.py), [policy-lint.py](../../hosting/paperclip-hermes/tools/policy-lint.py), [check-mock-plans.py](../../hosting/paperclip-hermes/tools/check-mock-plans.py) | Reject destructive or unknown plans, unsafe tailnet policy, and secrets in mock plans |
 | Operator bootstrap | [hosting/paperclip-hermes/bootstrap/](../../hosting/paperclip-hermes/bootstrap/README.md) | `sf-bootstrap.sh` and `sf`. Dry-run by default; `--apply` mutates |
 | Host bootstrap agent | [modules/host/bootstrap/](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md) | `sf-host-agent`, installed by cloud-init. Prepares storage and the delivery key without fetching a release |
+| Shared workflow runtime | [tools/README.md](https://github.com/agenticcodingops/software-factory/blob/f8a6577/hosting/paperclip-hermes/tools/README.md), [tools/sfwf/](https://github.com/agenticcodingops/software-factory/tree/f8a6577/hosting/paperclip-hermes/tools/sfwf) | Standard-library Python runtime for workflow context, host operations, Terraform, receipts and notifications |
+| Self-checkout fragment | [workflows/self-checkout.yml](https://github.com/agenticcodingops/software-factory/blob/f8a6577/hosting/paperclip-hermes/workflows/self-checkout.yml) | Validates job workflow context, checks out that repository and SHA, then verifies the checkout |
+| Host-workflow tool installer | [ci/install-host-tools.sh](https://github.com/agenticcodingops/software-factory/blob/f8a6577/ci/install-host-tools.sh) | Installs age, Terraform or nmap only when requested, with pinned verification |
+| Scoped workflow lint exception | [.github/actionlint.yaml](https://github.com/agenticcodingops/software-factory/blob/f8a6577/.github/actionlint.yaml) | Ignores actionlint's unsupported concurrency `queue` key only for `ph-*` workflows |
 | Update automation | [renovate/](../../renovate/README.md), [release-notes-gate.yml](../../.github/workflows/release-notes-gate.yml) | Shared presets, merge labels, and a gate that flags upstream notes |
-| Release | [release.yml](../../.github/workflows/release.yml) | Release Please tag, then a kit tarball and SHA-256 attached to the release |
+| Release | [release.yml](../../.github/workflows/release.yml) | Configured for a Release Please tag, then a kit tarball and SHA-256. Every run has failed; no release exists ([evidence](evidence.md#release-workflow-fails-on-every-push-to-main)) |
 | OIDC probe | [sf-oidc-probe.yml](../../.github/workflows/sf-oidc-probe.yml) | Records the public claims of a real environment token, never the token |
 | Ruleset payloads | [rulesets/](../../hosting/paperclip-hermes/rulesets/README.md) | Request bodies for branch, tag and required-workflow rules. Committing them changes no setting |
 
-The `ph-*` deployment workflows and `sf-merge-gate.yml` are not on `main`. They belong to WP6 ([issue 7](https://github.com/agenticcodingops/software-factory/issues/7)). [PR 31](https://github.com/agenticcodingops/software-factory/pull/31), open, adds their shared runtime and states that it adds no `ph-*` workflow.
+The `ph-*` deployment workflows and `sf-merge-gate.yml` are not on `main`. They belong to WP6 ([issue 7](https://github.com/agenticcodingops/software-factory/issues/7)). [PR 31](https://github.com/agenticcodingops/software-factory/pull/31) merged on 2026-11-30 at 18:04:54 UTC as [`e7e4cc1`](https://github.com/agenticcodingops/software-factory/commit/e7e4cc1). It added the shared runtime and supporting files above, but no `ph-*` workflow.
 
 ## The main flow: an upstream upgrade
 
@@ -58,6 +64,8 @@ flowchart TD
 ```
 
 Sources for each step: Renovate and the gate ([renovate/README.md](../../renovate/README.md); [release-notes-gate.yml](../../.github/workflows/release-notes-gate.yml)); merge conditions ([ADR 0001, Upgrades step 4](../adr/0001-azure-deployment.md#upgrades)); release ([release.yml](../../.github/workflows/release.yml)); instance merge and deploy steps ([ADR 0001, Upgrades step 5](../adr/0001-azure-deployment.md#upgrades)); Owner authorization of ops refs ([ADR 0001, WP6 amendment](../adr/0001-azure-deployment.md#architecture); [bootstrap README, step 3](../../hosting/paperclip-hermes/bootstrap/README.md#configuration-and-modes)).
+
+The solid release step is configured on `main` but is failing. All 11 Release runs through [46483860892](https://github.com/agenticcodingops/software-factory/actions/runs/46483860892) failed; no release exists ([evidence](evidence.md#release-workflow-fails-on-every-push-to-main)).
 
 ## What calls what on the host
 

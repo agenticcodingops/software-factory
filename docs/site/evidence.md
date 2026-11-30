@@ -2,15 +2,17 @@
 
 Only what this repository, its pull requests, issues and workflow runs record. All dates are UTC. Base URL: `https://github.com/agenticcodingops/software-factory`.
 
+As of 2026-11-30 21:00 UTC. The tree was checked against `main` at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577). Workflow measurements below name their run or coverage range.
+
 ## Merged pull requests
 
-The repository was created on 2026-11-26 ([initial commit `a860f0e`](https://github.com/agenticcodingops/software-factory/commit/a860f0e)). Size figures come from the GitHub pull request API.
+The repository was created on 2026-11-26 ([initial commit `a860f0e`](https://github.com/agenticcodingops/software-factory/commit/a860f0e)). Size figures come from the GitHub pull request API unless marked as merge diffs.
 
 | PR | Merged | Work package | Change size |
 | --- | --- | --- | --- |
-| [14](https://github.com/agenticcodingops/software-factory/pull/14) | 2026-11-26 | Claude review and mention workflows | — |
-| [13](https://github.com/agenticcodingops/software-factory/pull/13) | 2026-11-26 | WP2: import the Compose kit | — |
-| [1](https://github.com/agenticcodingops/software-factory/pull/1) | 2026-11-26 | ADR 0001 | — |
+| [14](https://github.com/agenticcodingops/software-factory/pull/14) | 2026-11-26 | Claude review and mention workflows | 2 files, +458 / −0, 2 commits |
+| [13](https://github.com/agenticcodingops/software-factory/pull/13) | 2026-11-26 | WP2: import the Compose kit | 36 files, +5,029 / −0, 1 commit |
+| [1](https://github.com/agenticcodingops/software-factory/pull/1) | 2026-11-26 | ADR 0001 | 1 file, +682 / −0, 4 commits |
 | [16](https://github.com/agenticcodingops/software-factory/pull/16) | 2026-11-26 | WP1: scaffold, CI, deny-list, release automation, ruleset payloads | 35 files, +13,345 / −6, 4 commits |
 | [18](https://github.com/agenticcodingops/software-factory/pull/18) | 2026-11-26 | WP4: Terraform modules, stacks and guards | 83 files, +5,663 / −22, 5 commits |
 | [19](https://github.com/agenticcodingops/software-factory/pull/19) | 2026-11-26 | WP5: operator bootstrap, OIDC probe, recovery helpers | 23 files, +4,225 / −10, 3 commits |
@@ -20,6 +22,8 @@ The repository was created on 2026-11-26 ([initial commit `a860f0e`](https://git
 | [24](https://github.com/agenticcodingops/software-factory/pull/24) | 2026-11-29 | WP6 part: `id-sf-mint`, per-file federation allowlist | 19 files, +3,648 / −160, 35 commits |
 | [25](https://github.com/agenticcodingops/software-factory/pull/25) | 2026-11-29 | WP6 part: `sf-host-agent` and fail-closed cloud-init | 16 files, +3,918 / −25, 20 commits |
 | [30](https://github.com/agenticcodingops/software-factory/pull/30) | 2026-11-30 | WP6 part: run-command rights on the drill resource group | 8 files, +416 / −23, 3 commits |
+| [31](https://github.com/agenticcodingops/software-factory/pull/31) | 2026-11-30 | WP6 part: shared workflow runtime, self-checkout, workflow policy and host-tool installer | 46 files, +6,643 / −0 (merge diff, [`e7e4cc1`](https://github.com/agenticcodingops/software-factory/commit/e7e4cc1)) |
+| [45](https://github.com/agenticcodingops/software-factory/pull/45) | 2026-11-30 | Tool docs: global/nonlocal handling and Rule H path-binding residual | 1 file, +6 / −1 (merge diff, [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577)) |
 
 Work-package issues closed: WP1–WP5 and WP7 ([issues 2–6 and 8](https://github.com/agenticcodingops/software-factory/issues/12)). WP6, WP8, WP9 and WP11 are open ([issue 12](https://github.com/agenticcodingops/software-factory/issues/12)).
 
@@ -64,6 +68,8 @@ Run [46358009199](https://github.com/agenticcodingops/software-factory/actions/r
 
 CI on `main` passed for every merge commit from `7f52ef0` (2026-11-26) to `dcb7555` (2026-11-30), except `2acf438`. Its run, [46323747243](https://github.com/agenticcodingops/software-factory/actions/runs/46323747243) on `2acf438`, was cancelled after 20 seconds. The next push started run [46323761591](https://github.com/agenticcodingops/software-factory/actions/runs/46323761591), which passed. The CI concurrency group cancels in-progress runs on the same ref ([ci.yml](../../.github/workflows/ci.yml)).
 
+That measured range ends before PRs [31](https://github.com/agenticcodingops/software-factory/pull/31) and [45](https://github.com/agenticcodingops/software-factory/pull/45). Their merge commits are on `main` at `f8a6577`; CI results for those commits are not verified here.
+
 ## Failures and fixes
 
 ### WP3 container suite failed twice, then passed (2026-11-26)
@@ -74,7 +80,7 @@ CI on `main` passed for every merge commit from `7f52ef0` (2026-11-26) to `dcb75
 
 ### Release workflow fails on every push to `main`
 
-All nine `Release` runs on `main` failed, from [45846021571](https://github.com/agenticcodingops/software-factory/actions/runs/45846021571) (2026-11-26) to [46358009135](https://github.com/agenticcodingops/software-factory/actions/runs/46358009135) (2026-11-30). The log of the latest shows the first step, `test -n "$RELEASE_TOKEN"`, with an empty value and exit code 1. The README says the workflow "fails visibly" if the machine-user secret is missing ([README](../../README.md#releases-and-protection)). No release exists. The manifest version is `0.0.0` ([.release-please-manifest.json](../../.release-please-manifest.json)).
+All 11 `Release` runs on `main` failed, from [45846021571](https://github.com/agenticcodingops/software-factory/actions/runs/45846021571) (2026-11-26) through [46483860892](https://github.com/agenticcodingops/software-factory/actions/runs/46483860892) (2026-11-30 at 18:24:02 UTC). The log of run [46358009135](https://github.com/agenticcodingops/software-factory/actions/runs/46358009135) shows the first step, `test -n "$RELEASE_TOKEN"`, with an empty value and exit code 1. The README says the workflow "fails visibly" if the machine-user secret is missing ([README](../../README.md#releases-and-protection)). No release exists. The manifest version is `0.0.0` ([.release-please-manifest.json](../../.release-please-manifest.json)).
 
 ### Review findings recorded in the tree
 
@@ -89,8 +95,8 @@ On Python 3.11, `python -m unittest discover` over an empty directory prints "Ra
 
 ## Scheduled jobs
 
-- `Renovate Paperclip index` ran on schedule twice, both green: [46164180561](https://github.com/agenticcodingops/software-factory/actions/runs/46164180561) (2026-11-28) and [46283551743](https://github.com/agenticcodingops/software-factory/actions/runs/46283551743) (2026-11-29).
-- `kit-e2e` has a weekly schedule, Monday 04:25 ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). No scheduled run is listed as of 2026-11-30.
+- `Renovate Paperclip index` ran on schedule three times, all successful: [46164180561](https://github.com/agenticcodingops/software-factory/actions/runs/46164180561) (2026-11-28), [46283551743](https://github.com/agenticcodingops/software-factory/actions/runs/46283551743) (2026-11-29), and a third run on 2026-11-30 at 20:20:32 UTC.
+- `kit-e2e` has a weekly schedule, Monday 04:25 ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). A scheduled run on 2026-11-30 at 15:56:02 UTC succeeded.
 
 ## Pinned upstream versions
 

@@ -2,7 +2,7 @@
 
 ## The problem
 
-Paperclip is an agent control plane. Hermes is an agent gateway ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). Running them on Azure by hand means portal steps, stored cloud secrets and manual upgrades. Upstream releases arrive every week or two for Paperclip and once or twice a week for Hermes. One Paperclip release is a "rollback floor": after its migrations, an older image cannot run against the database ([ADR 0001, Constraints](../adr/0001-azure-deployment.md#context)). So an upgrade needs a data rollback, not only an image swap.
+Paperclip is an agent control plane. Hermes is an agent gateway ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). Running them on Azure by hand means portal steps, stored cloud secrets and manual upgrades. Upstream releases arrive every week or two for Paperclip and once or twice a week for Hermes. One Paperclip release is a "rollback floor": after its migrations, an older image cannot run against the database ([ADR 0001, Context: Constraints](../adr/0001-azure-deployment.md#context)). So an upgrade needs a data rollback, not only an image swap.
 
 ## Who has it
 
@@ -16,4 +16,4 @@ Today it holds a Compose host kit, Terraform modules and three stacks, an operat
 
 ## Where it sits in the lifecycle
 
-Build, Test, Harden and Release. CI runs the same checks on every push and PR ([ci.yml](../../.github/workflows/ci.yml)). `kit-e2e` exercises upgrade rollback and cross-version restore ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). Release Please cuts tagged releases with a kit archive and checksum ([release.yml](../../.github/workflows/release.yml)).
+Build, Test, Harden and Release. CI runs the same checks on every push and PR ([ci.yml](../../.github/workflows/ci.yml)). `kit-e2e` exercises upgrade rollback and cross-version restore ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). Release Please is configured to cut tagged releases with a kit archive and checksum ([release.yml](../../.github/workflows/release.yml)). As of 2026-11-30 21:00 UTC, every Release run on `main` has failed because `RELEASE_PLEASE_TOKEN` is empty, and no release exists ([evidence](evidence.md#release-workflow-fails-on-every-push-to-main)).

@@ -1,10 +1,12 @@
 # Limits
 
+As of 2026-11-30 21:00 UTC. Components were checked against `main` at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577).
+
 ## What it does not do yet
 
 - It does not deploy. "Automated Azure deployment and the instance merge gate remain future work; this scaffold is not deployable" ([README](../../README.md)).
 - No production deployment is supported ([SECURITY.md](../../SECURITY.md)).
-- The `ph-*` workflows and `sf-merge-gate.yml` are not on `main` ([issue 7](https://github.com/agenticcodingops/software-factory/issues/7)). [PR 31](https://github.com/agenticcodingops/software-factory/pull/31), which adds their shared runtime, is open.
+- The `ph-*` workflows and `sf-merge-gate.yml` are not on `main` ([issue 7](https://github.com/agenticcodingops/software-factory/issues/7)). [PR 31](https://github.com/agenticcodingops/software-factory/pull/31) merged on 2026-11-30 at 18:04:54 UTC as [`e7e4cc1`](https://github.com/agenticcodingops/software-factory/commit/e7e4cc1). It added their shared runtime and supporting files, but no deployment workflow ([components](how-it-works.md#components-on-main)).
 - There is no release. The manifest is at `0.0.0` ([.release-please-manifest.json](../../.release-please-manifest.json)), and every `Release` run on `main` has failed for lack of the machine-user token ([evidence](evidence.md#release-workflow-fails-on-every-push-to-main)). v0.1.0 is [issue 11](https://github.com/agenticcodingops/software-factory/issues/11), open.
 - The ruleset payloads change no setting when committed. The instance, org merge-gate and release-tag payloads are disabled templates ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
 - The instance template is a seed, not a full scaffold ([templates/instance/](../../templates/instance/README.md); [issue 9](https://github.com/agenticcodingops/software-factory/issues/9)).

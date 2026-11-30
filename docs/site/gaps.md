@@ -17,8 +17,7 @@ Questions an article would need answered that this repository cannot answer. The
 2. Which ruleset payloads, if any, are applied and active on the live repository and organization? The repository holds payloads but records no readback ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
 3. Has the immutable-releases setting been turned on? The operator accepted it for v0.1.0 on 2026-11-29 and noted it is a repository setting the operator applies ([adversarial review, Operator decisions](../research/factory-adoption-review.md#operator-decisions-2026-11-29)).
 4. Is the Mend Renovate app installed? Has Renovate opened any PR here? The repository records none.
-5. Why has no scheduled `kit-e2e` run appeared? The cron is Monday 04:25 and 2026-11-30 was a Monday ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)).
-6. PRs 24 and 25 were merged by the operator's account; the others by the orchestrator machine user. What decided who merged?
+5. PRs 24 and 25 were merged by the operator's account; the others by the orchestrator machine user. What decided who merged?
 
 ## Measurements the repository does not hold
 
@@ -28,6 +27,7 @@ Questions an article would need answered that this repository cannot answer. The
 4. How much did the automated reviews cost, in money or subscription usage?
 5. How long did each work package take in human time, and how much of it was review and approval?
 6. How many operator approvals does one upstream release need in practice? The ADR names approval fatigue as a risk ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)) but there is no measurement.
+7. The README states a minimum of Docker Compose v2.33.1; CI only runs 5.8.1 ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)). Has the stated minimum been tested?
 
 ## Who wrote what
 
@@ -43,6 +43,5 @@ Questions an article would need answered that this repository cannot answer. The
 
 ## Documentation conflicts
 
-1. The README asks for Docker Compose "v2.33.1 or later"; CI installs Compose 5.8.1 ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)). Which is the real minimum?
-2. ADR 0001's header still says `hosting/paperclip-hermes/` and its implementation "are absent at this revision", while the code exists. The research plan calls that prose stale ([factory adoption plan](../research/factory-adoption-plan.md#current-state-and-target)). Will the ADR be revised, and when?
-3. The ADR names ADR 0002, the pilot security model, in its planned layout ([ADR 0001, Repository layout](../adr/0001-azure-deployment.md#repository-layout)). It is not in this repository. Does it exist, and may an article cite it?
+1. ADR 0001's header still says `hosting/paperclip-hermes/` and its implementation "are absent at this revision", while the code exists. The research plan calls that prose stale ([factory adoption plan](../research/factory-adoption-plan.md#current-state-and-target)). Will the ADR be revised, and when?
+2. The ADR names ADR 0002, the pilot security model, in its planned layout ([ADR 0001, Repository layout](../adr/0001-azure-deployment.md#repository-layout)). It is not in this repository. Does it exist, and may an article cite it?

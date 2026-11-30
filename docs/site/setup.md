@@ -48,7 +48,7 @@ bash ci/check.sh
 Notes:
 
 - The kit unit tests use `sudo` when not run as root ([ci/check.sh](../../ci/check.sh); [README](../../README.md#local-checks)).
-- **Not verified:** the README asks for "Docker Compose v2.33.1 or later" for the unit-test profile matrix. CI installs Compose 5.8.1 instead ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)). No run here uses 2.33.1.
+- **Not verified:** the README states a minimum of Docker Compose v2.33.1 for the unit-test profile matrix. CI runs Compose 5.8.1, which meets that minimum ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)). No run here tests the stated minimum of 2.33.1.
 - **Not verified:** the README venv step. CI installs the Python requirements without a venv ([ci.yml](../../.github/workflows/ci.yml)).
 - After regenerating the npm lock file, run `python3 ci/normalize-npm-lock.py` ([README](../../README.md#local-checks)).
 
@@ -58,6 +58,8 @@ Needs root, Docker with Compose, `age`, and Python with the requirements file ([
 
 ```sh
 sudo apt-get install -y age
+python3 -m venv .venv
+. .venv/bin/activate
 python3 -m pip install -r ci/requirements.txt
 sudo env "PATH=$PATH" bash ci/kit-e2e.sh
 ```
@@ -65,6 +67,8 @@ sudo env "PATH=$PATH" bash ci/kit-e2e.sh
 Use a disposable host with no live `paperclip-hermes` project. The suite creates and deletes that project and its volumes ([kit README, Local verification](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
 
 **CI-proven.** Run [46358009199](https://github.com/agenticcodingops/software-factory/actions/runs/46358009199) on `main` at `dcb7555`, 2026-11-30, reported "8 passed in 603.09s".
+
+**Not verified:** the venv creation and activation steps above. CI uses `actions/setup-python` without a venv ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)).
 
 **Not verified:** the legacy `tests/e2e-backup-restore.sh` drill. The kit README says its fixture must be migrated before it can run again ([kit README](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
 
