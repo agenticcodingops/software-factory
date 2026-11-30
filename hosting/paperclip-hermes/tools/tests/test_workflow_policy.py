@@ -95,6 +95,20 @@ class WorkflowPolicyTests(unittest.TestCase):
         found = self.check(value, text, name)
         self.assertTrue(any("rule " + rule + ":" in item for item in found), found)
 
+    def test_scheduled_caller_headers_pass_policy(self):
+        for caller in ("ph-ops.yml", "ph-cost-guard.yml", "ph-backup-verify.yml"):
+            with self.subTest(caller=caller):
+                called = self.path.with_name(caller)
+                called.write_text(render(model(caller)))
+                path = self.root / "templates/instance/.github/workflows" / caller
+                path.parent.mkdir(parents=True, exist_ok=True)
+                text = callers.header(caller) + stanza(caller)
+                self.assertIn("  schedule:", text)
+                self.assertEqual(policy.check(path, root=self.root, text=text), [])
+                result = subprocess.run(["actionlint", "-oneline", "-config-file", str(ROOT / ".github/actionlint.yaml"), "-"],
+                                        input=text, text=True, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
     def test_positive_host_workflow(self):
         self.assertEqual(self.check(), [])
         lint = subprocess.run(["actionlint", "-oneline", "-config-file", str(ROOT / ".github/actionlint.yaml"), str(self.path)],

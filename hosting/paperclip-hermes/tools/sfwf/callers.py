@@ -10,6 +10,10 @@ WITH = {
     "ph-backup-verify.yml": (("delegation_probe", "${{ inputs.delegation_probe == true }}"),),
 }
 SOURCE = "agenticcodingops/software-factory"
+# ADR 0001:407 (07:00-23:00 every 2 h), :409 (daily), :410 (weekly).
+# The ADR gives no daily/weekly time: use 07:00 UTC, Sunday for weekly.
+SCHEDULES = {"ph-ops.yml": "0 7-23/2 * * *", "ph-cost-guard.yml": "0 7 * * *",
+             "ph-backup-verify.yml": "0 7 * * 0"}
 
 
 def run_name(caller):
@@ -26,6 +30,8 @@ def header(caller):
         text += "      action:\n        required: true\n        type: choice\n        options:\n          - start\n          - stop\n"
     if caller == "ph-backup-verify.yml":
         text += "      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n"
+    if caller in SCHEDULES:
+        text += "  schedule:\n    - cron: '" + SCHEDULES[caller] + "'\n"
     return text + "permissions: {}\njobs:\n"
 
 
@@ -38,8 +44,11 @@ class CallerJob:
     end: int
 
 
-def parse(text, caller):
+def parse(text, caller, *, source=SOURCE):
     """Return CallerJob entries with zero-based, half-open line spans."""
+    if (not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source)
+            or not all(component.strip(".") for component in source.split("/"))):
+        raise ValueError("invalid caller source repository")
     prefix = header(caller)
     if not text.isascii() or any(char in text for char in ("\r", "\t")) or not text.startswith(prefix) or not text.endswith("\n"):
         raise ValueError("noncanonical caller header or encoding")
@@ -67,7 +76,7 @@ def parse(text, caller):
             index += 1
         if not permissions or list(permissions) != sorted(permissions) or index >= len(lines):
             raise ValueError("explicit permissions required")
-        match = re.fullmatch(r"    uses: (" + re.escape(SOURCE) + r"/\.github/workflows/" + re.escape(caller) + r"@[0-9a-f]{40}) # v[0-9]+\.[0-9]+\.[0-9]+\n", lines[index])
+        match = re.fullmatch(r"    uses: (" + re.escape(source) + r"/\.github/workflows/" + re.escape(caller) + r"@[0-9a-f]{40}) # v[0-9]+\.[0-9]+\.[0-9]+\n", lines[index])
         if not match:
             raise ValueError("noncanonical pinned caller reference")
         uses = match[1]
