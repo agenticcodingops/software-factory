@@ -1,0 +1,30 @@
+- id: self
+  env:
+    SF_JOB_CONTEXT: ${{ toJSON(job) }}
+    SF_GATE_CLEARANCE: ${{ vars.SF_MERGE_GATE_CLEARANCE }}
+  run: |
+    python3 -I <<'PY'
+    import json
+    import os
+    import re
+    context = json.loads(os.environ["SF_JOB_CONTEXT"])
+    repo = context.get("workflow_repository", "")
+    sha = context.get("workflow_sha", "")
+    path = context.get("workflow_file_path", "")
+    ref = context.get("workflow_ref", "")
+    workflow = os.environ["SF_WORKFLOW"]
+    if not (isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+            and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+            and path == ".github/workflows/" + workflow
+            and ref == repo + "/" + path + "@" + sha):
+        raise SystemExit("unverified job workflow context")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+        output.write("repo=" + repo + "\nsha=" + sha + "\n")
+    PY
+- uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+  with:
+    repository: ${{ steps.self.outputs.repo }}
+    ref: ${{ steps.self.outputs.sha }}
+    path: sf
+    persist-credentials: false
+- run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py self-verify

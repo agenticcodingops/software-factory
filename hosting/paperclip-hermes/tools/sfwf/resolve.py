@@ -1,0 +1,29 @@
+"""Validate active target selection, with a hook for later push resolution."""
+
+import os
+import re
+
+from . import config
+
+_push_resolver = None
+
+
+def register_push_resolver(callback):
+    global _push_resolver
+    _push_resolver = callback
+
+
+def resolve(name):
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
+        raise config.ConfigError("invalid target name")
+    if config.target(name).get("status") != "active":
+        raise config.ConfigError("inactive target")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+        stream.write("target=" + name + "\n")
+    return name
+
+
+def push():
+    if _push_resolver is None:
+        raise ValueError("push resolver is not registered")
+    return _push_resolver()
