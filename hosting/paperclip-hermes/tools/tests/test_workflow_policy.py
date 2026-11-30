@@ -40,6 +40,7 @@ def model(workflow="ph-ops.yml"):
     probe["if"] = "inputs.probe_only"
     probe["environment"] = "${{ inputs.environment }}"
     probe["command"] = "print-claims"
+    probe["env"]["SF_NONCE"] = "${{ inputs.nonce }}"
     return {"name": "fixture", "on": {"workflow_call": {"inputs": {key: {"type": kind, "required": False} for key, kind in (("environment", "string"), ("nonce", "string"), ("probe_only", "boolean"))}}}, "permissions": {}, "jobs": {"resolve": resolve, "host": host, "probe": probe}}
 
 

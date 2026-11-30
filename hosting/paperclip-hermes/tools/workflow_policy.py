@@ -159,6 +159,8 @@ def check(path, *, root=None, text=None):
             except (KeyError, TypeError, ValueError, yaml.YAMLError):
                 fail("C6", "invalid called permissions")
         return findings
+    if "concurrency" in data:
+        fail("c", "reusable top-level concurrency forbidden")
     if data.get("permissions") != {}:
         fail("permissions", "empty top-level permissions required")
     trigger = data.get("on")
@@ -177,6 +179,7 @@ def check(path, *, root=None, text=None):
         fail("g", "secrets forbidden")
     if "pull-requests: write" in text or FORBIDDEN_PR.search(text):
         fail("h", "PR creation/write forbidden")
+    from sfwf.selfref import CHECK
     allowlist = json.loads((TOOLS.parent / "terraform/modules/trust/federation-allowlist.json").read_text())
     fragment = _fragment(root)
     try:
@@ -184,6 +187,10 @@ def check(path, *, root=None, text=None):
         fragment_two = fragment[:fragment.rfind("- run:")]
         if not re.search(r"^- uses: actions/checkout@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$", fragment, re.M):
             fail("s", "fragment checkout must remain Renovate-shaped")
+        if (fragment_steps[0].get("run") != CHECK
+                or list(fragment_steps[0].get("env", {})) != ["SF_JOB_CONTEXT", "SF_GATE_CLEARANCE"]
+                or fragment_steps[0].get("env") != {"SF_JOB_CONTEXT": "${{ toJSON(job) }}", "SF_GATE_CLEARANCE": GATE_CLEARANCE}):
+            fail("s", "fragment must preserve strict CHECK and exact self env")
         if not isinstance(fragment_steps, list) or len(fragment_steps) != 3:
             raise ValueError()
     except (ValueError, yaml.YAMLError):
@@ -240,9 +247,13 @@ def check(path, *, root=None, text=None):
         elif identities:
             fail("j", "identities require OIDC")
         if kind == "probe":
+            if env.get("SF_NONCE") != "${{ inputs.nonce }}":
+                fail("f", "probe nonce env required")
             if environment != "${{ inputs.environment }}" or any(CLI in step.get("run", "") and step["run"].strip() not in (CLI + "self-verify", CLI + "print-claims") for step in steps):
                 fail("f", "probe performs cloud operation or lacks requested environment")
-        elif workflow != "sf-merge-gate.yml" and "!inputs.probe_only" not in _plain(job.get("if")) and "resolve" not in _needs(job):
+        elif (workflow != "sf-merge-gate.yml" and _plain(job.get("if")) != "!inputs.probe_only"
+              and not ("resolve" in _needs(job) and _plain(jobs.get("resolve", {}).get("if")) == "!inputs.probe_only"
+                       and "always(" not in _plain(job.get("if")).replace(" ", ""))):
             fail("f", "normal path must be disabled during probe")
         production = workflow in {"ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml"}
         if production and environment == "ops":
@@ -276,9 +287,11 @@ def check(path, *, root=None, text=None):
                     fail("pin", "immutable action reference required")
                 if uses.startswith("actions/checkout@") and step.get("with", {}).get("persist-credentials") != "false":
                     fail("style", "checkout credentials must not persist")
+            if "tailscale" in uses.lower() and not (environment in ("plan", "production") and any(workflow in allowlist["tailscale"].get(identity, []) for identity in identities)):
+                fail("l", "Tailscale action identity/file/environment")
             if run is not None:
                 canonical = fragment_steps[0]["run"]
-                single = run.strip().startswith(CLI) and "\n" not in run.strip() and not re.search(r"[|;&<>`]|\$\(", run)
+                single = run.strip().startswith(CLI) and "\n" not in run.strip() and not re.search(r"[|;&<>`]|\$\(|\$\{\{", run)
                 if single:
                     try:
                         shlex.split(run)
@@ -286,7 +299,7 @@ def check(path, *, root=None, text=None):
                         single = False
                 if run != canonical and not single and not any(run in hook.runs for hook in hooks):
                     fail("q", "run must use a registered entry point")
-                if "tailscale" in run.lower() and not (environment in ("plan", "production") and any(workflow in allowlist["tailscale"].get(identity, []) for identity in identities)):
+                if re.search(r"tailscale|tailnet", run.lower()) and not (environment in ("plan", "production") and any(workflow in allowlist["tailscale"].get(identity, []) for identity in identities)):
                     fail("l", "Tailscale identity/file/environment")
                 if re.search(r"allow_disk_destroy\s*(?:=|:)\s*true", run) and workflow != "ph-teardown.yml":
                     fail("m", "disk destruction reserved for teardown")

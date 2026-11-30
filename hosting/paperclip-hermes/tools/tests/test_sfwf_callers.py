@@ -19,7 +19,7 @@ class CallerTests(unittest.TestCase):
         parsed = callers.parse(text, "ph-ops.yml")
         self.assertEqual(parsed[0].target, "demo")
         self.assertEqual("".join(text.splitlines(keepends=True)[parsed[0].start:parsed[0].end]), stanza())
-        for changed in (text.replace("    if:", "    extra: true\n    if:"), text.replace("    permissions:", "    permissions: &anchor"), text.replace("      contents: read\n      id-token: write", "      id-token: write\n      contents: read").replace("    if:", "    with: {}\n    if:"), text.replace("permissions: {}", "permissions: &anchor {}"), text.replace("    with:\n      target: demo", "    with: {target: demo}"), text.replace("  ", "\t", 1), text.replace("\n", "\r\n")):
+        for changed in (text.replace("    if:", "    extra: true\n    if:"), text.replace("    permissions:", "    permissions: &anchor"), text.replace("      contents: read\n      id-token: write", "      id-token: write\n      contents: read"), text.replace("permissions: {}", "permissions: &anchor {}"), text.replace("    with:\n      target: demo", "    with: {target: demo}"), text.replace("  ", "\t", 1), text.replace("\n", "\r\n")):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 callers.parse(changed, "ph-ops.yml")
 

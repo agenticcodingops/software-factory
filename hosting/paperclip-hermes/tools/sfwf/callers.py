@@ -61,7 +61,7 @@ def parse(text, caller):
                 raise ValueError("noncanonical permissions")
             permissions[entry[1]] = entry[2]
             index += 1
-        if not permissions or index >= len(lines):
+        if not permissions or list(permissions) != sorted(permissions) or index >= len(lines):
             raise ValueError("explicit permissions required")
         match = re.fullmatch(r"    uses: (" + re.escape(SOURCE) + r"/\.github/workflows/" + re.escape(caller) + r"@[0-9a-f]{40}) # v[0-9]+\.[0-9]+\.[0-9]+\n", lines[index])
         if not match:

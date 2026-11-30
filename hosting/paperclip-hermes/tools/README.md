@@ -382,3 +382,10 @@ expiring 2030-03-01; nmap is `7.94+git20230807.3be01efb1+dfsg-3build2` from
 noble Release. The shell rejects missing/unknown opt-in targets before downloads,
 invalid Terraform versions, absent/expired/revoked signatures, absent/duplicate
 checksum lines, mismatched hashes and wrong distribution/package versions.
+
+Canonical caller permission keys are alphabetical. Probe jobs pass the nonce
+through `SF_NONCE: ${{ inputs.nonce }}` and execute only self-verification and
+public-claim logging. Normal paths require the explicit probe exclusion or a
+resolve dependency that is itself excluded; always() cannot bypass that skip.
+Rule q rejects expression interpolation as well as shell operators in CLI run
+blocks. The fragment itself is checked against selfref.CHECK and its exact env.
