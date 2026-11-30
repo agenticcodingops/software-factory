@@ -393,6 +393,10 @@ push-branch accepts `--branch sf/<name> --files <JSON path-to-text object>`;
 .github paths, traversal and existing branches without --refresh are refused.
 It writes a branch through [Git data APIs](https://docs.github.com/en/rest/git/refs),
 never opens a PR. No module calls a pulls API.
+Refresh replaces the branch tree from the trusted configuration commit plus
+only the supplied files; omitted branch edits revert to trusted content (and
+branch-only files disappear). The existing branch tip remains the new commit's
+parent, and the ref update is non-force, so a concurrent branch update refuses.
 
 `install age|terraform|nmap` maps one to one to
 `bash sf/ci/install-host-tools.sh <destination> --only <tool>`.
