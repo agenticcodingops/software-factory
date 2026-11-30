@@ -107,6 +107,8 @@ Rule h resolves Python string bindings within each function and its enclosing
 scopes. It conservatively keeps all assigned values within a scope, so a later
 GET assignment cannot hide a possible POST to a pull request endpoint. A
 separate function's GET-only calls remain permitted.
+Defaults and decorators use the enclosing scope; methods do not inherit class
+attribute bindings as local names.
 
 Host jobs need resolve, set the resolved SF_TARGET and hold exactly
 `group: sf-host-${{ needs.resolve.outputs.target }}`, `cancel-in-progress: false`,

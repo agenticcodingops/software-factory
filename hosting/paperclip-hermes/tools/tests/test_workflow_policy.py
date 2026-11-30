@@ -575,6 +575,8 @@ class WorkflowPolicyTests(unittest.TestCase):
         post = 'def create():\n    method = "POST"\n    github("/pulls", method=method)\n'
         get = 'def read():\n    method = "GET"\n    github("/pulls/1", method=method)\n'
         for source, forbidden in ((post + get, True), (get, False), (get + post, True),
+                                  ('method = "POST"\nclass Client:\n    method = "GET"\n    def create(self):\n        github("/pulls", method=method)\n', True),
+                                  ('method = "POST"\ndef create(value=github("/pulls", method=method)):\n    method = "GET"\n', True),
                                   ('def create():\n    method = "POST"\n    github("/pulls", method=method)\n    method = "GET"\n', True)):
             with self.subTest(source=source):
                 path = self.root / "hosting/paperclip-hermes/tools/sfwf/fixture.py"

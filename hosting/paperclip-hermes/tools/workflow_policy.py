@@ -28,9 +28,14 @@ def _opens_pr(text):
     scope_types = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
 
     def scope(node):
-        while not isinstance(node, scope_types):
-            node = parents[node]
-        return node
+        child = None
+        while True:
+            if isinstance(node, scope_types):
+                body = [node.body] if isinstance(node, ast.Lambda) else node.body
+                # Defaults, decorators and annotations execute in the outer scope.
+                if child is None or isinstance(node, ast.Module) or child in body:
+                    return node
+            child, node = node, parents[node]
 
     bindings = {}
     for node in ast.walk(tree):
@@ -54,6 +59,9 @@ def _opens_pr(text):
             owner = scope(node)
             while node.id not in bindings.get(owner, {}) and owner in parents:
                 owner = scope(parents[owner])
+                # A method closes over enclosing functions, not class attributes.
+                while isinstance(owner, ast.ClassDef) and owner in parents:
+                    owner = scope(parents[owner])
             key = (owner, node.id)
             if key not in seen and node.id in bindings.get(owner, {}):
                 # Keep every possible value in this scope, including later or
