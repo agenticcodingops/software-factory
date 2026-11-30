@@ -374,3 +374,11 @@ needs to distinguish absent last.json from unreadable; bootstrap README step 1
 must distinguish fresh from speculative resume rendering, and step 3's receipt
 digest is superseded for pinning by digest extraction from accepted bytes.
 ADR lines 98, 445-447 and 672 remain for PR8 in the fixed edit order.
+
+Installer pin audit: age archive SHA-256 is
+`7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50`;
+HashiCorp primary fingerprint is `C874011F0AB405110D02105534365D9472D7468F`,
+expiring 2030-03-01; nmap is `7.94+git20230807.3be01efb1+dfsg-3build2` from
+noble Release. The shell rejects missing/unknown opt-in targets before downloads,
+invalid Terraform versions, absent/expired/revoked signatures, absent/duplicate
+checksum lines, mismatched hashes and wrong distribution/package versions.

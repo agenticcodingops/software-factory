@@ -1,0 +1,132 @@
+"""Offline installer tests stub downloads, archives, signatures and POSIX tools."""
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from test_sfwf_stdlib import ROOT, TOOLS
+from sfwf import install
+
+NMAP = "7.94+git20230807.3be01efb1+dfsg-3build2"
+PIN = "C874011F0AB405110D02105534365D9472D7468F"
+STUB = r'''
+import json, os, pathlib, sys
+name = pathlib.Path(sys.argv[0]).name
+args = sys.argv[1:]
+with open(os.environ['STUB_LOG'], 'a') as stream:
+    stream.write(json.dumps([name, *args]) + '\n')
+if name == 'curl':
+    dest = pathlib.Path(args[args.index('-o') + 1])
+    if dest.name.endswith('_SHA256SUMS'):
+        dest.write_text('' if os.environ.get('MISSING_SUM') else 'a' * 64 + '  terraform_' + os.environ['TF_VERSION'] + '_linux_amd64.zip\n')
+    else:
+        dest.write_text('fixture\n')
+elif name == 'tar':
+    path = pathlib.Path(args[-1]); path.parent.mkdir(parents=True, exist_ok=True); path.write_text('fixture ' + str(path) + '\n')
+elif name == 'unzip':
+    pathlib.Path(args[-1]).write_text('fixture ' + args[-1] + '\n')
+elif name == 'sha256sum':
+    sys.stdin.read() if args[-1] == '-' else pathlib.Path(args[-1]).read_text()
+    if os.environ.get('BAD_HASH'): sys.exit(1)
+    print('fixture: OK')
+elif name == 'gpg' and '--verify' in args:
+    print(os.environ.get('SIGNATURE', '[GNUPG:] VALIDSIG ' + 'B' * 40 + ' 2026-11-30 1 0 4 0 1 8 00 C874011F0AB405110D02105534365D9472D7468F'))
+elif name == 'sudo':
+    os.execvp(args[0], args)
+elif name == 'dpkg-query':
+    print(os.environ.get('PACKAGE_VERSION', '7.94+git20230807.3be01efb1+dfsg-3build2'), end='')
+elif name == 'sed':
+    print(os.environ.get('OS_CODENAME', 'noble'))
+'''
+
+
+class InstallTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.log = self.root / "calls"
+        self.log.touch()
+        for name in ("curl", "unzip", "tar", "sha256sum", "gpg", "sudo", "apt-get", "dpkg-query", "sed"):
+            path = self.bin / name
+            path.write_text("#!" + sys.executable + "\n" + STUB)
+            path.chmod(0o755)
+        self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"], STUB_LOG=str(self.log), TF_VERSION=(ROOT / ".terraform-version").read_text().strip())
+        self.dest = self.root / "destination"
+
+    def run_install(self, *args, expected=0, script=None, **env):
+        self.log.write_text("")
+        result = subprocess.run(["bash", str(script or ROOT / "ci/install-tools.sh"), str(self.dest), *args], cwd=self.root, env=dict(self.env, **env), capture_output=True, text=True)
+        self.assertEqual(result.returncode == 0, expected == 0, result.stdout + result.stderr)
+        return result
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_default_exactly_four_tools_unchanged(self):
+        result = self.run_install()
+        names = ("actionlint", "tflint", "gitleaks", "docker-compose")
+        self.assertEqual(set(p.name for p in self.dest.iterdir()), set(names))
+        self.assertFalse(any(call[0] in ("sudo", "apt-get", "gpg") for call in self.calls()))
+        self.assertEqual(len([call for call in self.calls() if call[0] == "curl"]), 4)
+        baseline = subprocess.run(["git", "show", "0ff2be8:ci/install-tools.sh"], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+        path = self.root / "baseline.sh"
+        path.write_text(baseline)
+        files = {p.name: p.read_bytes() for p in self.dest.iterdir()}
+        self.assertEqual(self.run_install(script=path).stdout, result.stdout)
+        self.assertEqual({p.name: p.read_bytes() for p in self.dest.iterdir()}, files)
+
+    def test_only_terraform_signature_and_checksum(self):
+        result = self.run_install("--only", "terraform")
+        self.assertEqual(set(p.name for p in self.dest.iterdir()), {"terraform"})
+        urls = [call[call.index('-o') - 1] for call in self.calls() if call[0] == "curl"]
+        version = self.env["TF_VERSION"]
+        self.assertEqual(urls[:3], [f"https://releases.hashicorp.com/terraform/{version}/terraform_{version}{suffix}" for suffix in ("_linux_amd64.zip", "_SHA256SUMS", "_SHA256SUMS.sig")])
+        (self.dest / "terraform").unlink()
+        for env in ({"SIGNATURE": "[GNUPG:] GOODSIG fixture"}, {"SIGNATURE": "[GNUPG:] VALIDSIG " + "A" * 40}, {"SIGNATURE": "[GNUPG:] EXPKEYSIG fixture\n[GNUPG:] VALIDSIG " + PIN}, {"SIGNATURE": "[GNUPG:] REVKEYSIG fixture"}, {"MISSING_SUM": "yes"}, {"BAD_HASH": "yes"}):
+            with self.subTest(env=env):
+                self.run_install("--only", "terraform", expected=1, **env)
+                self.assertFalse((self.dest / "terraform").exists())
+
+    def test_nmap_pin_and_platform(self):
+        self.run_install("--only", "nmap")
+        self.assertIn(["sudo", "apt-get", "install", "-y", "--no-install-recommends", "nmap=" + NMAP], self.calls())
+        self.run_install("--only", "nmap", expected=1, PACKAGE_VERSION="wrong")
+        self.run_install("--only", "nmap", expected=1, OS_CODENAME="bookworm")
+        self.assertFalse(any(call[0] in ("sudo", "apt-get") for call in self.calls()))
+
+    def test_unknown_and_missing_tool_before_network(self):
+        for args in (("--only",), ("--only", "unknown"), ("--other", "age")):
+            with self.subTest(args=args):
+                self.run_install(*args, expected=1)
+                self.assertEqual(self.calls(), [])
+
+    def test_unrelated_directory_uses_repository_version(self):
+        (self.root / ".terraform-version").write_text("0.0.1\n")
+        self.run_install("--only", "terraform")
+        self.assertTrue(any(self.env["TF_VERSION"] in arg for call in self.calls() for arg in call if arg.startswith("https://releases.hashicorp.com/")))
+        fake = self.root / "checkout"
+        (fake / "ci").mkdir(parents=True)
+        script = fake / "ci/install-tools.sh"
+        script.write_text((ROOT / "ci/install-tools.sh").read_text())
+        (fake / ".terraform-version").write_text("invalid-version\n")
+        self.run_install("--only", "terraform", script=script, expected=1)
+        self.assertEqual(self.calls(), [])
+
+    def test_age_pinned_and_cli_one_to_one(self):
+        self.run_install("--only", "age")
+        self.assertEqual(set(p.name for p in self.dest.iterdir()), {"age"})
+        with mock.patch.object(install.subprocess, "run") as run:
+            for tool in ("age", "terraform", "nmap"):
+                with self.subTest(tool=tool):
+                    install.install(tool, self.dest)
+                    self.assertEqual(run.call_args.args[0], ["bash", str(ROOT / "ci/install-tools.sh"), str(self.dest), "--only", tool])
+        with self.assertRaises(ValueError):
+            install.install("unknown", self.dest)
