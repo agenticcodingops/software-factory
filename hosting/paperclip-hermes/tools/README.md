@@ -541,3 +541,18 @@ address; cached credentials are discarded. See
 Join-key issuance guards and applies the saved plan before reading its
 sensitive state output directly into encryption. An unknown planned output is
 expected for first issuance and rotation; a rejected plan never reaches apply.
+
+## Cost guard dispatch interface
+
+Only `ph-cost-guard.yml` may add the hostless `dispatch` job. Its exact condition
+is `${{ !inputs.probe_only && needs.host.outputs.park == 'true' }}`, with
+`needs: [resolve, host]`, permissions `{actions: write, contents: read}`, no
+environment or OIDC, the two canonical opening steps, and a single
+`python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py cost-dispatch` step.
+The condition consumes a [job output](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs).
+Its env is the standard hostless context plus
+`SF_TARGET: ${{ needs.resolve.outputs.target }}`. The host exposes only
+`park: ${{ steps.cost.outputs.park }}` from the step with `id: cost` running
+`sf-workflow.py cost-guard`. All other host dependencies, output forms and
+expression-bearing run blocks remain refused. PR7 implements both commands;
+static policy does not require a CLI stub.

@@ -49,6 +49,21 @@ def model(workflow="ph-ops.yml"):
     return {"name": "fixture", "on": {"workflow_call": {"inputs": {key: {"type": kind, "required": False} for key, kind in (("environment", "string"), ("nonce", "string"), ("probe_only", "boolean"), ("phase", "string"))}}}, "permissions": {}, "jobs": {"resolve": resolve, "host": host, "probe": probe}}
 
 
+def cost_dispatch_model():
+    workflow = "ph-cost-guard.yml"
+    value = model(workflow)
+    value["jobs"]["host"]["command"] = None
+    value["jobs"]["host"]["outputs"] = {"park": "${{ steps.cost.outputs.park }}"}
+    value["jobs"]["host"]["extra_steps"] = "      - id: cost\n        run: " + policy.CLI + "cost-guard\n"
+    dispatch = base_job(workflow)
+    dispatch.update({"needs": ["resolve", "host"],
+                     "if": "${{ !inputs.probe_only && needs.host.outputs.park == 'true' }}",
+                     "permissions": {"actions": "write", "contents": "read"}, "command": "cost-dispatch"})
+    dispatch["env"]["SF_TARGET"] = "${{ needs.resolve.outputs.target }}"
+    value["jobs"]["dispatch"] = dispatch
+    return value
+
+
 def render(value, *, fragment=FRAGMENT, openings=None):
     value = copy.deepcopy(value)
     jobs = value.pop("jobs")
@@ -108,6 +123,56 @@ class WorkflowPolicyTests(unittest.TestCase):
                 result = subprocess.run(["actionlint", "-oneline", "-config-file", str(ROOT / ".github/actionlint.yaml"), "-"],
                                         input=text, text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_cost_dispatch_exact_channel(self):
+        value = cost_dispatch_model()
+        self.assertEqual(self.check(value, name="ph-cost-guard.yml"), [])
+        result = subprocess.run(["actionlint", "-oneline", "-config-file", str(ROOT / ".github/actionlint.yaml"),
+                                 str(self.path.with_name("ph-cost-guard.yml"))], cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_cost_dispatch_near_misses_refused(self):
+        changes = {
+            "other job": lambda m: m["jobs"].update(other=m["jobs"].pop("dispatch")),
+            "extra permissions": lambda m: m["jobs"]["dispatch"]["permissions"].update(issues="write"),
+            "id-token": lambda m: m["jobs"]["dispatch"]["permissions"].update({"id-token": "write"}),
+            "environment": lambda m: m["jobs"]["dispatch"].update(environment="ops"),
+            "other if": lambda m: m["jobs"]["dispatch"].update({"if": "!inputs.probe_only"}),
+            "expressionless if": lambda m: m["jobs"]["dispatch"].update({"if": "!inputs.probe_only && needs.host.outputs.park == 'true'"}),
+            "probe bypass": lambda m: m["jobs"]["dispatch"].update({"if": "${{ needs.host.outputs.park == 'true' }}"}),
+            "boolean if": lambda m: m["jobs"]["dispatch"].update({"if": "${{ !inputs.probe_only && needs.host.outputs.park == true }}"}),
+            "other needs": lambda m: m["jobs"]["dispatch"].update(needs=["host"]),
+            "extra command": lambda m: m["jobs"]["dispatch"].update(extra_steps="      - run: " + policy.CLI + "print-context\n"),
+            "other command": lambda m: m["jobs"]["dispatch"].update(command="cost-dispatch --other"),
+            "expression in run": lambda m: m["jobs"]["dispatch"].update(command="cost-dispatch ${{ needs.host.outputs.park }}"),
+            "shell command": lambda m: m["jobs"]["dispatch"].update(command="cost-dispatch; true"),
+            "host dispatch": lambda m: m["jobs"]["dispatch"]["env"].update(SF_JOB_KIND="host"),
+            "extra env": lambda m: m["jobs"]["dispatch"]["env"].update(SF_PARK="${{ needs.host.outputs.park }}"),
+            "checkout extra": lambda m: m["jobs"]["dispatch"].update(extra_steps="      - uses: actions/checkout@" + "a" * 40 + " # v1.0.0\n"),
+            "dispatch outputs": lambda m: m["jobs"]["dispatch"].update(outputs={"park": "true"}),
+            "host output extra": lambda m: m["jobs"]["host"]["outputs"].update(extra="true"),
+            "host output literal": lambda m: m["jobs"]["host"].update(outputs={"park": "true"}),
+            "host output other step": lambda m: m["jobs"]["host"].update(outputs={"park": "${{ steps.other.outputs.park }}"}),
+            "host output missing": lambda m: m["jobs"]["host"].pop("outputs"),
+            "host output wrong command": lambda m: m["jobs"]["host"].update(extra_steps="      - id: cost\n        run: " + policy.CLI + "print-context\n"),
+        }
+        for case, mutate in changes.items():
+            with self.subTest(case=case):
+                value = cost_dispatch_model()
+                mutate(value)
+                self.assertTrue(self.check(value, name="ph-cost-guard.yml"))
+        for workflow in ("ph-ops.yml", "ph-power.yml", "ph-backup-verify.yml", "ph-host-monitor.yml"):
+            with self.subTest(workflow=workflow):
+                value = cost_dispatch_model()
+                for job in value["jobs"].values():
+                    job["env"]["SF_WORKFLOW"] = workflow
+                self.assertTrue(self.check(value, name=workflow))
+        # Host outputs are closed even when no dispatch job is present.
+        for workflow in ("ph-ops.yml", "ph-cost-guard.yml"):
+            with self.subTest(host_output_file=workflow):
+                value = model(workflow)
+                value["jobs"]["host"]["outputs"] = {"other": "${{ steps.cost.outputs.park }}"}
+                self.assertTrue(self.check(value, name=workflow))
 
     def test_positive_host_workflow(self):
         self.assertEqual(self.check(), [])

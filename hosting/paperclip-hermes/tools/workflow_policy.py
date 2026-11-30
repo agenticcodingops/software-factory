@@ -14,6 +14,8 @@ CLI = "python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py "
 HOST_GROUP = {"group": "sf-host-${{ needs.resolve.outputs.target }}", "cancel-in-progress": "false", "queue": "max"}
 MONITOR_GROUP = {"group": "sf-host-monitor", "cancel-in-progress": "false"}
 GATE_CLEARANCE = "${{ vars.SF_MERGE_GATE_CLEARANCE }}"
+COST_DISPATCH_IF = "${{ !inputs.probe_only && needs.host.outputs.park == 'true' }}"
+COST_PARK_OUTPUT = {"park": "${{ steps.cost.outputs.park }}"}
 HOOKS = {}
 FORBIDDEN_PR = re.compile(r"gh\s+pr\s+create|(?:POST|post)[^\n]*/pulls|createPullRequest|create-pull-request")
 
@@ -233,7 +235,9 @@ def check(path, *, root=None, text=None):
             continue
         if set(env) - allowed_env:
             fail("execution", "unregistered job env")
+        dispatch = workflow == "ph-cost-guard.yml" and job_id == "dispatch"
         if ("SF_TARGET" in env and env.get("SF_JOB_KIND") != "host"
+                and not (dispatch and env["SF_TARGET"] == "${{ needs.resolve.outputs.target }}")
                 and not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}|\$\{\{ inputs\.target \}\}", env["SF_TARGET"])):
             fail("execution", "target input form")
         if "SF_NONCE" in env and (env.get("SF_JOB_KIND") != "probe" or env["SF_NONCE"] != "${{ inputs.nonce }}"):
@@ -253,6 +257,22 @@ def check(path, *, root=None, text=None):
             fail("b", "job GITHUB_TOKEN env required")
         if not isinstance(permissions, dict) or permissions.get("contents") not in ("read", "write") or job.get("runs-on") != "ubuntu-24.04" or not re.fullmatch(r"[1-9][0-9]*", str(job.get("timeout-minutes", ""))):
             fail("style", "runner, timeout and explicit permissions required")
+        if dispatch:
+            expected_env = {"SF_JOB_KIND": "hostless", "SF_IDENTITIES": "", "SF_WORKFLOW": workflow,
+                            "GITHUB_TOKEN": "${{ github.token }}", "SF_TARGET": "${{ needs.resolve.outputs.target }}"}
+            if (set(job) != {"if", "runs-on", "timeout-minutes", "permissions", "env", "needs", "steps"}
+                    or job.get("needs") != ["resolve", "host"] or env != expected_env
+                    or permissions != {"actions": "write", "contents": "read"}
+                    or job.get("if") != COST_DISPATCH_IF
+                    or jobs.get("host", {}).get("outputs") != COST_PARK_OUTPUT
+                    or "host" not in host_jobs):
+                fail("d", "only the exact cost-guard dispatch channel is registered")
+            if steps != fragment_steps[:2] + [{"run": CLI + "cost-dispatch"}]:
+                fail("q", "cost dispatch requires only the canonical opening and cost-dispatch")
+        if kind == "host" and "outputs" in job:
+            if (workflow != "ph-cost-guard.yml" or job_id != "host" or job["outputs"] != COST_PARK_OUTPUT
+                    or [step for step in steps if step.get("id") == "cost"] != [{"id": "cost", "run": CLI + "cost-guard"}]):
+                fail("d", "only cost-guard host park from its cost step is registered")
         if kind == "host":
             if _needs(job) != ["resolve"] or job.get("concurrency") != HOST_GROUP:
                 fail("c", "host resolve dependency/group")
@@ -272,13 +292,13 @@ def check(path, *, root=None, text=None):
                     or not resolve_step.get("run", "").startswith(CLI + "resolve ")
                     or job.get("outputs") != {"target": "${{ steps." + resolve_id + ".outputs.target }}"}):
                 fail("c", "resolve output must come only from its single resolve step")
-        if any(need in host_jobs for need in _needs(job)):
+        if any(need in host_jobs for need in _needs(job)) and not dispatch:
             fail("d", "no job may nest a host lock dependency")
         if "uses" in job:
             fail("e", "nested reusable workflow forbidden")
         if permissions.get("contents") == "write" and (job_id != "push" or id_token or environment is not None):
             fail("i", "contents write reserved for credential-free push")
-        if permissions.get("actions") == "write" and not (workflow == "ph-host-monitor.yml" and job_id == "monitor" or job_id == "dispatch" and not id_token):
+        if permissions.get("actions") == "write" and not (workflow == "ph-host-monitor.yml" and job_id == "monitor" or dispatch):
             fail("i", "actions write reserved for monitor/dispatch")
         if id_token:
             if kind != "probe" and (not isinstance(environment, str) or "${{" in environment):
@@ -294,7 +314,7 @@ def check(path, *, root=None, text=None):
                 fail("f", "probe nonce env required")
             if environment != "${{ inputs.environment }}" or steps != fragment_steps + [{"run": CLI + "print-claims"}]:
                 fail("f", "probe performs cloud operation or lacks requested environment")
-        elif (workflow != "sf-merge-gate.yml" and _plain(job.get("if")) != "!inputs.probe_only"
+        elif (workflow != "sf-merge-gate.yml" and not dispatch and _plain(job.get("if")) != "!inputs.probe_only"
               and not ("resolve" in _needs(job) and _plain(jobs.get("resolve", {}).get("if")) == "!inputs.probe_only"
                        and (_plain(job.get("if")) == "" or _phase(job)))):
             fail("f", "normal path must be disabled during probe")
