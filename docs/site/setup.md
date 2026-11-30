@@ -53,11 +53,11 @@ Notes:
 - After regenerating the npm lock file, run `python3 ci/normalize-npm-lock.py` ([README](../../README.md#local-checks)).
 
 ## 2. Kit container suite (`kit-e2e`)
-
+ On Ubuntu and Debian, `python3 -m venv` needs the `python3-venv` package, so the first command installs it (this also applies to the venv in section 2).
 Needs root, Docker with Compose, `age`, and Python with the requirements file ([ci/kit-e2e.sh](../../ci/kit-e2e.sh); [kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). CI uses Python 3.12 for this job ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)).
 
 ```sh
-sudo apt-get install -y age
+sudo apt-get install -y age python3-venv
 python3 -m venv .venv
 . .venv/bin/activate
 python3 -m pip install -r ci/requirements.txt
