@@ -359,14 +359,15 @@ It writes a branch through [Git data APIs](https://docs.github.com/en/rest/git/r
 never opens a PR. No module calls a pulls API.
 
 `install age|terraform|nmap` maps one to one to
-`bash sf/ci/install-tools.sh <destination> --only <tool>`.
-Single-argument installation retains the original four tools and output.
+`bash sf/ci/install-host-tools.sh <destination> --only <tool>`.
+These installers live apart from `ci/install-tools.sh`, which stays unchanged:
+the release-notes gate runs that script as part of its trusted base, so any
+change to it needs the operator.
 Opt-in age is v1.2.1 with the supplied hash. Terraform reads the repository's
 exact .terraform-version from the script location, validates the HashiCorp
-signature's primary fingerprint and archive checksum, then installs only the
-binary. Nmap requires noble and its exact release-pocket package version.
-All upstream values came from brief 5.7; no web fetch was used during this work.
-ci/install-tools.sh is gate-protected; orchestration must apply that merge rule.
+signature (exactly one VALIDSIG whose primary fingerprint is the pin, made by a
+key that is neither expired nor revoked) and the archive checksum, then installs
+only the binary. Nmap requires noble and its exact release-pocket package version.
 
 ## Additional assumptions and follow-ups
 

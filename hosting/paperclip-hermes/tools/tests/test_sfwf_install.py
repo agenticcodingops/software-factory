@@ -77,7 +77,7 @@ class InstallTests(unittest.TestCase):
 
     def run_install(self, *args, expected=0, script=None, **env):
         self.log.write_text("")
-        result = subprocess.run(["bash", str(script or ROOT / "ci/install-tools.sh"), str(self.dest), *args], cwd=self.root, env=dict(self.env, **env), capture_output=True, text=True)
+        result = subprocess.run(["bash", str(script or ROOT / ("ci/install-host-tools.sh" if args else "ci/install-tools.sh")), str(self.dest), *args], cwd=self.root, env=dict(self.env, **env), capture_output=True, text=True)
         self.assertEqual(result.returncode == 0, expected == 0, result.stdout + result.stderr)
         return result
 
@@ -148,8 +148,8 @@ class InstallTests(unittest.TestCase):
         self.assertTrue(any(self.env["TF_VERSION"] in arg for call in self.calls() for arg in call if arg.startswith("https://releases.hashicorp.com/")))
         fake = self.root / "checkout"
         (fake / "ci").mkdir(parents=True)
-        script = fake / "ci/install-tools.sh"
-        script.write_text((ROOT / "ci/install-tools.sh").read_text())
+        script = fake / "ci/install-host-tools.sh"
+        script.write_text((ROOT / "ci/install-host-tools.sh").read_text())
         (fake / ".terraform-version").write_text("invalid-version\n")
         self.run_install("--only", "terraform", script=script, expected=1)
         self.assertEqual(self.calls(), [])
@@ -161,6 +161,6 @@ class InstallTests(unittest.TestCase):
             for tool in ("age", "terraform", "nmap"):
                 with self.subTest(tool=tool):
                     install.install(tool, self.dest)
-                    self.assertEqual(run.call_args.args[0], ["bash", str(ROOT / "ci/install-tools.sh"), str(self.dest), "--only", tool])
+                    self.assertEqual(run.call_args.args[0], ["bash", str(ROOT / "ci/install-host-tools.sh"), str(self.dest), "--only", tool])
         with self.assertRaises(ValueError):
             install.install("unknown", self.dest)

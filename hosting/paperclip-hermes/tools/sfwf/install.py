@@ -10,5 +10,5 @@ def install(tool, destination=None):
         raise ValueError("unknown install target")
     root = Path(__file__).resolve().parents[4]
     destination = Path(destination) if destination else Path(os.environ["RUNNER_TEMP"]) / "sf-bin"
-    subprocess.run(["bash", str(root / "ci/install-tools.sh"), str(destination), "--only", tool], check=True)
+    subprocess.run(["bash", str(root / "ci/install-host-tools.sh"), str(destination), "--only", tool], check=True)
     return destination / tool
