@@ -82,3 +82,295 @@ The monitor caller is deliberately excluded; PR3 checks its line diff.
   are caller-repository data and never become shell or expression text.
 - The caller job's GITHUB_TOKEN can read raw caller repository contents at the
   verified SHA from a reusable workflow. An HTTP failure refuses configuration.
+
+## Workflow policy and lint exception E1
+
+`check-workflows.py` retains the tree-wide immutable pin/explicit permissions
+checks and invokes `workflow_policy.py` for `ph-*` reusable workflows,
+sf-merge-gate and template callers. Rules a-n and p-s implement trigger,
+permissions, environments, identity allowlists, probe isolation, host locks,
+exact opening bytes, entry-point restrictions and latch plumbing. C1-C6 enforce
+thin callers and the exact union of called permissions. It passes before any
+ph-* workflow exists. No later workflow is implemented here.
+
+Host jobs need resolve, set the resolved SF_TARGET and hold exactly
+`group: sf-host-${{ needs.resolve.outputs.target }}`, `cancel-in-progress: false`,
+`queue: max`. Hostless/probe jobs hold no group except the exact
+`sf-host-monitor`, cancel false block on ph-host-monitor's monitor job.
+[Concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+is a static check: job context exposes no concurrency field. There is no runtime
+concurrency-group check. Host jobs never depend on another host job.
+
+Rule n indents every nonempty fragment line to the job's step column and compares
+opening bytes, including quoting, key order, comments and whitespace. PR3 may call
+`workflow_policy.register_hook(name, job=..., opening=..., runs=[...])` to register
+its classify and gate openings and their rule-q run text. Hooks work only in
+sf-merge-gate.yml. They never loosen selfref.CHECK for ph-* files.
+
+E1 is the sole new exception: `.github/actionlint.yaml` contains only a paths
+entry for `.github/workflows/ph-*.yml` and the diagnostic regex
+`unexpected key "queue" for "concurrency"`. Remove E1 once actionlint supports
+queue. Offline actionlint 1.7.7 confirms path scoping and accepts both self-step
+env expressions (P5b). See [configuration](https://github.com/rhysd/actionlint/blob/main/docs/config.md),
+[issue 657](https://github.com/rhysd/actionlint/issues/657) and
+[issue 705](https://github.com/rhysd/actionlint/issues/705).
+The existing artipacked exception remains the only zizmor exception; see
+[zizmor configuration](https://docs.zizmor.sh/configuration/).
+Renovate's additive [managerFilePatterns](https://docs.renovatebot.com/configuration-options/)
+covers the fragment without changing existing pins or gate update streams.
+
+### Expected host jobs
+
+| Files | Host jobs |
+|---|---|
+| ph-ops, ph-power, ph-cost-guard, and every other single-host-job file | `host` |
+| ph-restore | `rebuild`, `restore` |
+| ph-vault-move | `fence`, `verify` (barrier-check and switch are hostless) |
+| ph-move | `prepare`, `fence`, `restore`, `authorize`, `release-source`, `cutover`, `decommission` |
+| ph-backup-verify, ph-plan, ph-tailnet-import, ph-host-monitor | none (hostless) |
+
+A phase-conditioned host job's ID is the phase; every other host job is `host`
+and has no name key. Section 6's higher-priority pinning contract names
+ph-deploy's pinning job `deploy`. Its later workflow owner must reconcile that
+with the single-host-job table; PR2 adds no ph-deploy workflow.
+
+## Host command and initialization contract
+
+The owner is `wp6/host-agent`, merged in PR #25 for issue 7. Consume the checkout's
+[contract.json](../terraform/modules/host/bootstrap/contract.json) at runtime;
+see its [machine contract and ordering](../terraform/modules/host/bootstrap/README.md).
+The agent has exactly recipient, fetch SHA with optional --prepare-only, and
+status. It works without a kit checkout. Agent timeoutInSeconds exceeds each
+contract maximum; exit outcomes come from the contract. Readiness maps running
+or unknown cloud-init to retry-later; error, missing key or unavailable agent
+to agent-unavailable; a digest mismatch refuses. Recipient reads always use the
+agent. No delivery-recipient kit entry exists in this runtime.
+
+All kit commands use `/opt/software-factory/current/hosting/paperclip-hermes/kit`
+and validated argv, never downloaded scripts. Full initialization is exactly
+`bash $KIT/bootstrap.sh --non-interactive /data`. Timer configuration is exactly
+`$KIT/sfctl configure-host`. Neither accepts --prepare-only; preparation belongs
+to the agent's fetch. The remaining allowlist mirrors the merged sfctl,
+backup.sh and restore.sh interfaces. Recovery allows only status, health,
+set-backup-credential followed by a canary, rollback, recover and the exact
+pre-stop backup with a required stop-operation-id and optional paired target
+and full ARM VM resource ID. Initialization is forbidden in recovery.
+
+[Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
+resources are deleted in finally; protected parameters require Ciphertext.
+The health parser reads one JSON object line. A completed failed command or no
+JSON produces None; ARM/timeout/missing-instanceView transport failures raise
+RunCommandTransportError.
+
+`host_initialized(status, resource_id, timeCreated)` returns backup only for a
+successful data backup with the full matching ARM ID (case-insensitive),
+completed at or after this VM's creation. A completed restore at or after
+creation returns restore if the backup test fails; all other states return
+None. The restore result is transient: a canary rewrites last-op and an upgrade
+journal rewrites it without a backup. Callers must turn restore into backup via
+a data backup with --vm-id before any canary, upgrade or non-data backup.
+A retained disk's pre-rebuild backup cannot initialize a newly created VM.
+
+## Recipient pinning protocol
+
+The sf-delivery-recipient tag is the sole authority for encryption of SAS,
+Tailscale join keys and restore read SAS. VM/tag write belongs only to deploy
+(and its tenant twin) and the subscription Owner. Ops and restore have SF Host
+Operator (read/start/deallocate/runCommands); the deallocator can only
+deallocate. Root on the current instance is outside the model. A CURRENT tag's
+writer is not checked: within the model only deploy writes it. Activity Log
+checks are defence in depth against Owner/out-of-run commands and external
+VM-only writers. They are not a substitute for this role model.
+
+Tag values are strictly `<age recipient>;vm=<properties.vmId>`: lowercase age
+alphabet and a normalized lowercase GUID, 102 characters. CURRENT means the
+GUID equals the live vmId. Another GUID or malformed value is STALE; missing
+is ABSENT. The ARM resource ID is stable across a rebuild and cannot bind a
+recipient. Every delivery requires CURRENT and the same agent recipient;
+anything else raises RecipientMismatch and delivers nothing. See the
+[VM GET schema](https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/get)
+and [RG VM listing](https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/list).
+Exactly one VM is required; no VM signals fresh render; two VMs refuse.
+
+`pin_recipient(target, host_apply, now=...)` derives its operation from verified
+OIDC job workflow, GITHUB_JOB and environment. Only ph-deploy/deploy/production,
+ph-restore/rebuild/production and ph-move/prepare/production are permitted.
+The latter pins to_target and uses its deploy twin. The host/target guard and
+this job's HostApplyResult run/attempt/job stamp are checked before ARM reads.
+Nothing from an earlier job is accepted. The caller supplies completed
+installation lookup and intended kit_commit to host_apply.
+
+A CURRENT tag never repins. Read agent status and recipient, compare, then
+return kept only while the phase is unfinished: no approved SHA/completion
+record for first-install; no destination approval for prepare; for rebuild,
+current is null, or current equals the intended fetch SHA and kit status is
+uninitialized for this VM. Rebuild only calls sfctl when current is set.
+Phase completion refuses with the operation's upgrade/no-rebuild/already-
+authorized guidance. This branch never reads Activity Log.
+
+ABSENT or STALE reads status S1, recipient, status S2. The JSON bytes must be
+identical. Running/unknown cloud-init retries without alert; cloud-init error
+or a missing delivery key is agent-unavailable. Unsafe keys and other failed
+pristine fields are recipient-unproven. No sfctl runs on this branch.
+
+B1 requires a saved plan create/replacement, successful apply, changed or absent
+pre-vmId, and live vmId equal to the immediate post-apply result. B2 handles
+every other case: an unfinished first install/prepare, proven creation and all
+subsequent VM/child events, and age at most 168 hours. Rebuild has no kit-status
+precondition on B2. No run-attempt counter or receipt authorizes pinning.
+
+Both require pristine P: cloud_init done, delivery_key ok, current null,
+checkouts empty, truncated false, last null and the expected agent SHA-256.
+B1's expected digest is the fresh saved plan digest and must equal the checkout
+contract. B2 derives it from the custom_data bytes accepted by plan-guard in
+this job: strict base64 outer decoding, LF UTF-8, exactly one fixed agent path,
+exact gz+b64 encoding and an unquoted, unwrapped base64 content line, then
+strict decoding, gunzip and hashing. No receipt digest is used. P relies on
+agent/host integrity: unreadable last.json can report null and a failed install
+scan can report empty checkouts. It is not tamper evidence.
+
+B2 queries every Activity Log page from creation minus 5 minutes through now,
+filtered on the destination RG. It keeps Administrative and Policy events for
+the exact VM ID or a case-insensitive VM child prefix, counting all statuses,
+including Failed. A Succeeded VM write by the configured target deploy appid
+within creation minus 5 to plus 60 minutes is mandatory. Any deploy event is
+permitted except Policy/Maintenance. Power start/deallocate/powerOff/restart is
+permitted for anyone. Run commands require deploy; rebuild/prepare also permit
+configured ops/restore. All other events refuse. Extensions, Policy,
+Maintenance and patch operations name Policy DeployIfNotExists, Defender for
+Cloud, Azure Monitor Agent and Update Manager in recovery guidance.
+
+An HTTP error (including 403), malformed event, bad nextLink or exhaustion of
+three Retry-After-bounded throttling retries is recipient-unproven with reason
+activity-log-unavailable, never retry-later. A complete query missing creation
+retries only when the VM is under 30 minutes old. Other failures use
+recipient-unproven with override_replace / rebuild-again / teardown-and-prepare
+operation guidance. No tag is written on refusal.
+
+The write merge-updates only sf-delivery-recipient and reads it back. A changed
+or mismatched readback refuses; an observed concurrent CURRENT pin returns to
+the CURRENT branch. Success returns pinned-new or pinned-resume with vmId and
+recipient fingerprint. Mint-holding jobs write audit-only
+`receipts/<target>/pin-<vmId>.json` with op, run, attempt and branch.
+
+### Host plan and custom_data preservation
+
+host_plan passes ARM protocol tags unchanged, sets allow_disk_destroy false
+outside the authorized teardown path, runs prerequisites before production
+plans, uses -lock=false for plan environment and runs the merged plan-guard
+CLI before apply. Only explicit override_replace adds its override flag.
+The merged renderer must authorize an isolated destroy tree first.
+
+Fresh hosts plan null custom_data with render_for_new_vm true, writing an
+audit-only `receipts/<target>/render-<run_id>-<attempt>.json` before apply when
+holding mint. Rebuild holds no mint. Existing hosts with receipt bytes plan
+those exact bytes with the flag false (result source label render-record).
+Existing hosts without a receipt try this SHA's render, then render records
+newest first; every candidate passes the merged plan-guard before use.
+Accepted bytes and their extracted digest return for the caller's step-3
+receipt. A forged record cannot change an existing VM fingerprint through
+plan-guard. No accepted candidate gives Re-run failed jobs at the interrupted
+SHA or rebuild guidance. ARM VM absent from host state refuses orphan-vm;
+there is no import.
+
+Speculative rendering is a deliberate deviation from bootstrap README step 1:
+in the same initialized host directory, one never-applied plan uses
+-refresh=false, -lock=false, null custom_data, render_for_new_vm true and empty
+protocol_tags. Read exactly module.host.terraform_data.invariants change.after.input,
+reject missing/unknown values, and delete the plan. It is never applied or
+passed to plan-guard. Python never reimplements Terraform's templatefile or
+base64gzip.
+
+### Residual risks
+
+1. Out-of-model principals with VM or tag write can write a CURRENT tag directly; no check here stops it.
+2. During the at most 168 h unpinned window, deploy (and for rebuild and move-prepare also ops and restore) can run commands as root on the fresh host; any principal holding those identities' rights is trusted.
+3. P relies on agent and host integrity (6.4.P).
+4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (override_replace, a new rebuild, or teardown and prepare again).
+
+## Notifications and merge-gate latch
+
+No ph-* or gate decision reads an issue, label or comment as input. Closing,
+editing or deleting an alert grants nothing. Only alerts.py and status.py call
+the issues API; public notification functions return None. Alert markers are
+`<!-- sf-alert kind= target= key= -->`, labeled ops-alert. All matching issues
+are listed state=all, the lowest number is kept and reopened, duplicates closed
+with fixed text. Title/body/labels are rewritten, never merged with edited
+notification text. Recipient-unproven requires a reason. Kit stderr generates
+fixed text to avoid echoing possible host secrets. KINDS lists all 29 protocol
+notification kinds, including display-only merge-gate-missing.
+
+Status has one issue, re-pinned on every update with
+[pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).
+Each writer/target owns a full section delimited by
+`<!-- sf-status writer=<workflow> target=<name|all> -->` and
+`<!-- /sf-status -->`. Outside text is dropped; pin refusal is recorded in the
+body. Another writer's section is preserved as display data only.
+
+The latch is the Owner-written repository variable SF_MERGE_GATE_CLEARANCE plus
+the append-only commit-status context sf/merge-gate-latch, specified by
+wp6/merge-gate (PR3). Commit statuses have create, list and combined-read
+endpoints, with no update or delete. The dedicated latch writer has exactly
+contents read and statuses write, no environment, no secrets, no OIDC or Azure
+login. Every Azure login job has statuses read and the exact variable env line.
+Every other decision derives from VM tags, default-branch files, Actions run
+metadata, receipts or the host journal. See the
+[statuses API](https://docs.github.com/en/rest/commits/statuses).
+
+Ruleset audit at 0ff2be8: public-repo.json requires checks bound to integration
+15368 (GitHub Actions), which GITHUB_TOKEN statuses can satisfy. Instance and
+org rulesets have no required_status_checks. This PR does not worsen the public
+context: reusable latch jobs use the instance token; a public branch writer
+could already change checks. Here the only existing statuses writer is
+release-notes-gate.yml notes, trusted default-branch code under
+pull_request_target, posting release-notes-gate. Rule r asserts the tree-wide
+writer restriction. No issues API decision exception exists.
+
+## Supporting entry points and installation
+
+Receipts expose naming, stop correlation, dead-man runtime accounting and
+migration-map resolution; none makes pin/render records authoritative.
+Time guards use aware timestamps, the 150-minute shutdown window in the
+instance timezone, a 2-hour maintenance cap and 24-hour recovery cap.
+SAS expires within [7 days](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas).
+Cost query/forecast and Retail Prices fail on authorization errors (401/403),
+never treating them as zero. Headroom refuses invalid/negative/non-finite values.
+See [query](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage),
+[forecast](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage)
+and [Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices).
+
+push-branch accepts `--branch sf/<name> --files <JSON path-to-text object>`;
+.github paths, traversal and existing branches without --refresh are refused.
+It writes a branch through [Git data APIs](https://docs.github.com/en/rest/git/refs),
+never opens a PR. No module calls a pulls API.
+
+`install age|terraform|nmap` maps one to one to
+`bash sf/ci/install-tools.sh <destination> --only <tool>`.
+Single-argument installation retains the original four tools and output.
+Opt-in age is v1.2.1 with the supplied hash. Terraform reads the repository's
+exact .terraform-version from the script location, validates the HashiCorp
+signature's primary fingerprint and archive checksum, then installs only the
+binary. Nmap requires noble and its exact release-pocket package version.
+All upstream values came from brief 5.7; no web fetch was used during this work.
+ci/install-tools.sh is gate-protected; orchestration must apply that merge rule.
+
+## Additional assumptions and follow-ups
+
+L-pin gates merging the provenance predicate as final. The operator must verify
+[Activity Log](https://learn.microsoft.com/en-us/rest/api/monitor/activity-logs/list)
+operationName.value, status.value, category.value, resourceId, eventTimestamp,
+claims.appid; Contributor's RG-scoped read, including a cross-tenant deploy twin;
+VM child resourceIds; background writers and event lag. Offline synthetic pages
+cannot establish those facts. No L-pin evidence was supplied.
+
+apply_vm_id comes from vm_show immediately after this job's successful apply,
+not a prior job or receipt. The live probe must confirm vmId and timeCreated
+presence in the VM listing response and this ordering. Managed Linux Run Command
+protected-parameter positional delivery and complete instanceView output also
+need confirmation; unavailable/malformed output fails closed.
+
+Follow-ups outside WP6: orphan import needs a plan-guard change; agent status
+needs to distinguish absent last.json from unreadable; bootstrap README step 1
+must distinguish fresh from speculative resume rendering, and step 3's receipt
+digest is superseded for pinning by digest extraction from accepted bytes.
+ADR lines 98, 445-447 and 672 remain for PR8 in the fixed edit order.
