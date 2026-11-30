@@ -1,0 +1,180 @@
+"""Offline Terraform stub, real merged plan-guard and saved-plan provenance."""
+
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from test_sfwf_stdlib import TOOLS, ROOT
+from test_sfwf_azure import CUSTOM, DIGEST, RESOURCE
+from test_sfwf_config import guid, target_config
+from sfwf import azure, config, context, receipts, terraform
+
+STUB = r'''
+import hashlib, json, os, pathlib, sys
+args = sys.argv[1:]
+with open(os.environ['STUB_LOG'], 'a') as out:
+    out.write(json.dumps(['terraform', *args]) + '\n')
+if args[0] == 'version':
+    print(json.dumps({'terraform_version': os.environ['TF_VERSION']})); sys.exit()
+args = args[1:]
+if args[:2] == ['state', 'list']:
+    print('' if os.environ.get('ORPHAN') else os.environ['VM_ADDRESS']); sys.exit()
+if args[0] == 'plan':
+    variables = json.loads(pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-var-file='))).read_text())
+    raw = variables['bootstrap_custom_data']
+    custom = os.environ['RENDER_DATA'] if raw is None else raw
+    before = {} if os.environ.get('NEW_VM') else {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags': variables['protocol_tags'], 'custom_data': os.environ['STATE_DATA'], 'replace_triggers_external_values':[hashlib.sha256(os.environ['STATE_DATA'].encode()).hexdigest()]}
+    after = {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags':variables['protocol_tags'], 'custom_data':custom, 'replace_triggers_external_values':[hashlib.sha256(custom.encode()).hexdigest()]}
+    value = {'resource_changes':[{'address':os.environ['VM_ADDRESS'], 'type':'azapi_resource', 'change':{'actions':json.loads(os.environ.get('ACTIONS','["no-op"]')), 'before':before, 'after':after}}, {'address':'module.host.terraform_data.invariants', 'type':'terraform_data', 'change':{'actions':['update'], 'after': {'input':custom}, 'after_unknown': {'input':bool(os.environ.get('UNKNOWN_RENDER'))}}}], 'planned_values':{'outputs':{'invariants':{'value':{'custom_data':custom, 'agent_sha256':os.environ['DIGEST'] if raw is None else None}}}}}
+    if os.environ.get('MISSING_RENDER'): value['resource_changes'].pop()
+    path = pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-out=')))
+    path.write_text(json.dumps(value))
+    with open(os.environ['STUB_LOG'], 'a') as out: out.write(json.dumps(['variables', variables, str(path)]) + '\n')
+elif args[:2] == ['show','-json']:
+    if len(args) == 2:
+        print(json.dumps({'values':{'root_module':{'resources':[{'address':os.environ['VM_ADDRESS'], 'type':'azapi_resource', 'values':{'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'id':os.environ['VM_RESOURCE']}}]}}}))
+    else:
+        print(pathlib.Path(args[-1]).read_text())
+elif args[0] != 'apply':
+    sys.exit(1)
+'''
+
+
+class TerraformTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.log = self.root / "calls"
+        self.log.touch()
+        binary = self.root / "terraform"
+        binary.write_text("#!" + sys.executable + "\n" + STUB)
+        binary.chmod(0o755)
+        az = self.root / "az"
+        az.write_text("#!/bin/sh\nprintf '%s\\n' Registered\n")
+        az.chmod(0o755)
+        self.patchers = [mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], STUB_LOG=str(self.log),
+            TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), VM_ADDRESS=terraform.VM_ADDRESS, VM_RESOURCE=RESOURCE, RENDER_DATA=CUSTOM, STATE_DATA=CUSTOM, DIGEST=DIGEST,
+            SF_JOB_KIND="host", SF_TARGET="demo", SF_WORKFLOW="ph-deploy.yml", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="deploy"),
+            mock.patch.object(config, "target", return_value=target_config()), mock.patch.object(azure, "_login_entry", return_value={"directory": str(self.root), "client_id": guid(5)})]
+        for patch in self.patchers:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.vm = dict(id=RESOURCE, vmId=guid(10), timeCreated="2026-11-30T10:00:00Z", tags={"sf-delivery-recipient": "opaque-old-binding"})
+        self.reads = 0
+        self.pre = copy.deepcopy(self.vm)
+        def read(target):
+            self.reads += 1
+            with self.log.open("a") as stream:
+                stream.write(json.dumps(["vm_show", self.reads]) + "\n")
+            return copy.deepcopy(self.pre if self.reads == 1 else self.vm)
+        patch = mock.patch.object(azure, "vm_show", side_effect=read)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def apply(self, receipt=CUSTOM, records=lambda: [], mint=False, **kwargs):
+        return terraform.host_apply("demo", receipt_custom_data=receipt, render_records=records, holds_mint=mint,
+            override_replace=kwargs.pop("override_replace", False), working_dir=self.root, completed_installation=lambda target: False, **kwargs)
+
+    def test_host_apply_result(self):
+        for actions in (["create"], ["delete", "create"], ["no-op"]):
+            with self.subTest(actions=actions), mock.patch.dict(os.environ, ACTIONS=json.dumps(actions)):
+                self.reads = 0
+                self.pre = None if actions == ["create"] else copy.deepcopy(self.vm)
+                self.log.write_text("")
+                if self.pre is None:
+                    with mock.patch.dict(os.environ, NEW_VM="1"):
+                        result = self.apply(receipt=None)
+                elif actions == ["delete", "create"]:
+                    # Merged plan-guard refuses replacements even with its override.
+                    with self.assertRaisesRegex(context.WorkflowError, "plan-guard"):
+                        self.apply(override_replace=True)
+                    self.assertTrue(terraform._creates_vm({"resource_changes": [{"address": terraform.VM_ADDRESS, "type": "azapi_resource", "change": {"actions": actions, "after": {"type": "Microsoft.Compute/virtualMachines@2024-07-01"}}}]}))
+                    continue
+                else:
+                    result = self.apply()
+                self.assertEqual(result.plan_creates_vm, "create" in actions)
+                self.assertEqual(result.stamp, context.stamp())
+                self.assertEqual(result.pre_vm_id, self.pre["vmId"] if self.pre else None)
+                self.assertEqual(result.apply_vm_id, guid(10))
+                self.assertEqual(result.apply_vm_id_source, "immediate-post-apply-vm-show")
+                self.assertEqual(self.calls()[0], ["vm_show", 1])
+                self.assertTrue(result.apply_ok)
+
+    def test_resume_custom_data_candidates(self):
+        records = [{"run_id": "8", "attempt": "1", "custom_data": CUSTOM}, {"run_id": "9", "attempt": "1", "custom_data": "rejected-forged-record"}]
+        with mock.patch.dict(os.environ, RENDER_DATA="rejected-job-render"):
+            result = self.apply(receipt=None, records=lambda: records)
+        self.assertEqual(result.custom_data_source, "render-record")
+        self.assertEqual(result.custom_data, CUSTOM)
+        self.assertEqual(result.derived_agent_sha256, DIGEST)
+        variables = [call for call in self.calls() if call[0] == "variables"]
+        self.assertEqual([call[1]["bootstrap_custom_data"] for call in variables], [None, "rejected-job-render", "rejected-forged-record", CUSTOM])
+        self.assertEqual(variables[0][1]["protocol_tags"], {})
+        self.assertTrue(variables[0][1]["bootstrap_render_for_new_vm"])
+        plans = [call for call in self.calls() if call[0] == "terraform" and "plan" in call]
+        self.assertIn("-refresh=false", plans[0])
+        self.assertIn("-lock=false", plans[0])
+        applies = [call for call in self.calls() if call[0] == "terraform" and "apply" in call]
+        self.assertEqual(len(applies), 1)
+        self.assertEqual(applies[0][-1], variables[-1][2])
+        self.assertFalse(any(Path(call[2]).exists() for call in variables))
+        self.reads = 0
+        self.log.write_text("")
+        with mock.patch.dict(os.environ, RENDER_DATA=CUSTOM), mock.patch.object(terraform, "_guard", wraps=terraform._guard) as guard:
+            result = self.apply(receipt=None)
+            self.assertEqual(result.custom_data_source, "resume-render")
+            # Only the real candidate plan is guarded; the speculative plan is discarded.
+            self.assertEqual(guard.call_count, 1)
+        self.reads = 0
+        self.log.write_text("")
+        with mock.patch.dict(os.environ, RENDER_DATA="rejected-job-render"), self.assertRaisesRegex(context.WorkflowError, "Re-run failed jobs"):
+            self.apply(receipt=None, records=lambda: [{"run_id": "1", "attempt": "1", "custom_data": "forged"}])
+        self.assertFalse(any("apply" in call for call in self.calls()))
+        for marker in ("MISSING_RENDER", "UNKNOWN_RENDER"):
+            self.reads = 0
+            with self.subTest(marker=marker), mock.patch.dict(os.environ, **{marker: "1"}), self.assertRaisesRegex(context.WorkflowError, "invalid-state"):
+                self.apply(receipt=None)
+
+    def test_orphan_vm_refused(self):
+        with mock.patch.dict(os.environ, ORPHAN="1"), self.assertRaisesRegex(context.WorkflowError, "orphan-vm.*delete the orphan VM"):
+            self.apply()
+        self.assertFalse(any("import" in call or "plan" in call for call in self.calls()))
+
+    def test_fresh_render_record_before_apply(self):
+        self.pre = None
+        def write(target, record):
+            self.assertEqual(record, {"custom_data": CUSTOM, "agent_sha256": DIGEST})
+            self.assertFalse(any("apply" in call for call in self.calls()))
+        with mock.patch.dict(os.environ, NEW_VM="1", ACTIONS='["create"]'), mock.patch.object(receipts, "write_render", side_effect=write) as writer:
+            result = self.apply(receipt=None, mint=True)
+        writer.assert_called_once()
+        self.assertEqual(result.rendered_agent_sha256, DIGEST)
+
+    def test_host_plan_preservation_guards_and_prerequisites(self):
+        plan = terraform.host_plan("demo", env="plan", apply=False, override_replace=False, working_dir=self.root, custom_data=CUSTOM)
+        try:
+            self.assertEqual(plan.variables["protocol_tags"], self.vm["tags"])
+            self.assertFalse(plan.variables["allow_disk_destroy"])
+            self.assertTrue(any("-lock=false" in call for call in self.calls()))
+        finally:
+            plan.close()
+        with self.assertRaises(context.WorkflowError):
+            terraform.host_plan("demo", env="plan", apply=True, override_replace=False)
+        with mock.patch.object(context, "job", return_value=("ph-deploy.yml", "host", "production")), self.assertRaises(context.WorkflowError):
+            terraform.host_plan("demo", env="production", apply=True, override_replace=True, destroy_path=True)
+        with self.assertRaisesRegex(context.WorkflowError, "plan-guard"):
+            terraform.host_plan("demo", env="production", apply=True, override_replace=True, working_dir=self.root, custom_data="changed")
+
+    def test_policy_lint_refusals(self):
+        with self.assertRaises(context.WorkflowError):
+            terraform.policy_lint("report-only", policy="unused", operator="operator@example.com", operation="join")

@@ -1,0 +1,520 @@
+"""Azure transport stubs and exhaustive instance-bound pinning decisions."""
+
+import base64
+import copy
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+import gzip
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import urllib.error
+import urllib.parse
+
+from test_sfwf_stdlib import TOOLS
+from test_sfwf_config import FakeAPITestCase, guid, target_config
+from sfwf import azure, claims, config, context, envelope, runcmd, terraform
+
+RECIPIENT = "age1" + "q" * 58
+OTHER = "age1" + "p" * 58
+DIGEST = runcmd.contract()["agent_sha256"]
+CUSTOM = base64.b64encode((TOOLS / "tests/fixtures/host-cloud-init.yaml").read_bytes()).decode()
+RESOURCE = "/subscriptions/" + guid(1) + "/resourceGroups/rg-demo/providers/Microsoft.Compute/virtualMachines/demo"
+
+
+def pristine():
+    return dict(agent="sf-host-agent", agent_sha256=DIGEST, cloud_init="done", delivery_key="ok", current=None, checkouts=[], last=None, truncated=False)
+
+
+class PinRecipientTests(unittest.TestCase):
+    def setUp(self):
+        self.env = mock.patch.dict(os.environ, SF_JOB_KIND="host", SF_TARGET="demo", SF_IDENTITIES="deploy", SF_WORKFLOW="ph-deploy.yml", GITHUB_JOB="deploy", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
+        self.env.start()
+        self.addCleanup(self.env.stop)
+        self.now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        self.vm = dict(id=RESOURCE, vmId=guid(10), timeCreated=(self.now - timedelta(hours=2)).isoformat(), tags={})
+        self.status = pristine()
+        self.recipient = RECIPIENT
+        self.log = []
+        self.workflow_job = ("ph-deploy.yml", "deploy", "production")
+        self.result = terraform.HostApplyResult(None, True, True, self.vm["vmId"], DIGEST, "fresh-render", CUSTOM, context.stamp(), installation_complete=False, kit_commit="a" * 40)
+        self.events = [self.event("write")]
+        self.patches = [mock.patch.object(context, "job", side_effect=lambda: self.workflow_job),
+                        mock.patch.object(config, "target", side_effect=lambda target: target_config()),
+                        mock.patch.object(azure, "vm_show", side_effect=self.read_vm),
+                        mock.patch.object(azure, "_write_tags", side_effect=self.write_tags),
+                        mock.patch.object(runcmd, "agent", side_effect=self.agent),
+                        mock.patch.object(azure, "activity_log", side_effect=self.activity),
+                        mock.patch.object(runcmd, "kit_status", return_value=None),
+                        mock.patch.object(runcmd, "host_initialized", wraps=runcmd.host_initialized)]
+        self.mocks = [patch.start() for patch in self.patches]
+        for patch in self.patches:
+            self.addCleanup(patch.stop)
+        self.old_logins = copy.deepcopy(azure.LOGINS)
+        self.addCleanup(lambda: (azure.LOGINS.clear(), azure.LOGINS.update(self.old_logins)))
+        azure.LOGINS[("demo", "deploy", "target")] = {"client_id": guid(5), "directory": "/tmp/fixture-azure"}
+
+    def read_vm(self, target):
+        self.log.append(("vm", target))
+        return copy.deepcopy(self.vm)
+
+    def write_tags(self, target, tags):
+        self.log.append(("write", target, tags))
+        self.vm["tags"].update(tags)
+
+    def agent(self, target, command, *args):
+        self.log.append((command, target))
+        if command == "recipient":
+            return self.recipient
+        return copy.deepcopy(self.status), json.dumps(self.status)
+
+    def activity(self, *args):
+        self.log.append(("activity", args))
+        return self.events
+
+    def event(self, operation, *, caller=None, category="Administrative", status="Succeeded", timestamp=None, resource=None):
+        return {"operationName": {"value": operation if operation.startswith("Microsoft.") else "Microsoft.Compute/virtualMachines/" + operation},
+                "status": {"value": status}, "category": {"value": category}, "resourceId": resource or RESOURCE,
+                "eventTimestamp": timestamp or (datetime.fromisoformat(self.vm["timeCreated"]) + timedelta(minutes=4)).isoformat(),
+                "claims": {"appid": caller or guid(5)}}
+
+    def op(self, name):
+        self.workflow_job = {"first-install": ("ph-deploy.yml", "deploy", "production"), "rebuild": ("ph-restore.yml", "rebuild", "production"), "move-prepare": ("ph-move.yml", "prepare", "production")}[name]
+
+    def resume(self):
+        self.result = replace(self.result, pre_vm_id=self.vm["vmId"], plan_creates_vm=False, custom_data_source="resume-render", rendered_agent_sha256=None)
+
+    def current(self):
+        self.vm["tags"]["sf-delivery-recipient"] = RECIPIENT + ";vm=" + self.vm["vmId"]
+
+    def pin(self):
+        return azure.pin_recipient("demo", self.result, now=self.now)
+
+    def no_write(self):
+        self.assertFalse(any(call[0] == "write" for call in self.log), self.log)
+
+    def refuses(self, outcome, reason=None, guidance=None):
+        with self.assertRaises(context.WorkflowError) as failure:
+            self.pin()
+        self.assertEqual(failure.exception.outcome, outcome, str(failure.exception))
+        if reason:
+            self.assertIn(reason, failure.exception.reason)
+        if guidance:
+            self.assertIn(guidance, failure.exception.guidance)
+        self.no_write()
+        return failure.exception
+
+    def test_b1_first_install_new_vm(self):
+        self.assertEqual(self.pin()["outcome"], "pinned-new")
+        self.assertEqual(self.vm["tags"]["sf-delivery-recipient"], RECIPIENT + ";vm=" + guid(10))
+        self.assertEqual(self.log[-1][0], "vm")
+
+    def test_b1_rebuild_same_resource_id_new_vmid(self):
+        self.op("rebuild")
+        self.result = replace(self.result, pre_vm_id=guid(11))
+        self.vm["tags"]["sf-delivery-recipient"] = RECIPIENT + ";vm=" + guid(11)
+        self.assertEqual(self.pin()["outcome"], "pinned-new")
+
+    def test_b1_requires_plan_create(self):
+        self.result = replace(self.result, plan_creates_vm=False)
+        self.events = [self.event("write", caller=guid(99))]
+        self.refuses("recipient-unproven")
+        self.assertTrue(any(call[0] == "activity" for call in self.log))
+
+    def test_b1_rejects_foreign_host_apply_stamp(self):
+        for stamp in (("100", "2", "deploy"), ("100", "1", "other")):
+            with self.subTest(stamp=stamp):
+                self.result = replace(self.result, stamp=stamp)
+                self.refuses("invalid-request")
+                self.assertEqual(self.log, [])
+
+    def test_b2_resume_first_install_after_create(self):
+        self.resume()
+        self.assertEqual(self.pin()["outcome"], "pinned-resume")
+
+    def test_b2_resume_rebuild_stale_tag(self):
+        self.op("rebuild")
+        self.resume()
+        self.vm["tags"]["sf-delivery-recipient"] = RECIPIENT + ";vm=" + guid(11)
+        self.assertEqual(self.pin()["outcome"], "pinned-resume")
+        self.mocks[-1].assert_not_called()
+        self.mocks[-2].assert_not_called()
+
+    def test_b2_resume_move_prepare(self):
+        self.op("move-prepare")
+        self.resume()
+        self.assertEqual(self.pin()["outcome"], "pinned-resume")
+
+    def test_a_kept_per_op(self):
+        for op, current in (("first-install", None), ("rebuild", None), ("rebuild", "a" * 40), ("move-prepare", None)):
+            with self.subTest(op=op, current=current):
+                self.log.clear()
+                self.op(op)
+                self.current()
+                self.status["current"] = current
+                self.assertEqual(self.pin()["outcome"], "kept")
+                self.assertFalse(any(call[0] == "activity" for call in self.log))
+                self.no_write()
+
+    def test_a_refused_when_phase_finished(self):
+        cases = (("first-install", True, False, None, None, "upgrade path"), ("first-install", False, True, None, None, "upgrade path"),
+                 ("rebuild", False, False, "a" * 40, "backup", "no rebuild needed"), ("rebuild", False, False, "a" * 40, "restore", "no rebuild needed"),
+                 ("rebuild", False, False, "b" * 40, None, "no rebuild needed"), ("move-prepare", True, False, None, None, "destination already authorized"))
+        for op, approved, completed, current, initialized, guidance in cases:
+            with self.subTest(op=op, approved=approved, initialized=initialized):
+                self.log.clear()
+                self.vm["tags"] = {}
+                self.current()
+                if approved:
+                    self.vm["tags"]["sf-approved-sha"] = "a" * 40
+                self.op(op)
+                self.status["current"] = current
+                self.result = replace(self.result, installation_complete=completed)
+                with mock.patch.object(runcmd, "host_initialized", return_value=initialized):
+                    self.refuses("refused", guidance=guidance)
+
+    def test_a_same_instance_mismatch_never_repins(self):
+        for op in ("first-install", "rebuild", "move-prepare"):
+            with self.subTest(op=op):
+                self.op(op)
+                self.current()
+                self.recipient = OTHER
+                self.refuses("recipient-mismatch")
+
+    def test_b2_refused_foreign_creator(self):
+        self.resume()
+        self.events = [self.event("write", caller=guid(99))]
+        self.refuses("recipient-unproven")
+
+    def test_b2_refused_foreign_write_after_create(self):
+        self.resume()
+        for operation in ("write", "reimage/action"):
+            with self.subTest(operation=operation):
+                self.events = [self.event("write"), self.event(operation, caller=guid(99), status="Failed")]
+                self.refuses("recipient-unproven")
+        self.events = [self.event("write"), self.event("start/action", caller=guid(99)), self.event("deallocate/action", caller=guid(99))]
+        self.assertEqual(self.pin()["outcome"], "pinned-resume")
+
+    def test_b2_run_command_callers(self):
+        self.resume()
+        for op, caller, operation, passes in (("first-install", 99, "runCommands/write", False), ("first-install", 99, "runCommand/action", False), ("first-install", 4, "runCommands/write", False), ("rebuild", 4, "runCommands/write", True), ("move-prepare", 4, "runCommand/action", True), ("rebuild", 6, "runCommands/write", True), ("first-install", 5, "runCommands/write", True)):
+            with self.subTest(op=op, caller=caller, operation=operation):
+                self.vm["tags"] = {}
+                self.log.clear()
+                self.op(op)
+                self.events = [self.event("write"), self.event(operation, caller=guid(caller), resource=RESOURCE + "/runCommands/sf-fixture")]
+                if passes:
+                    self.assertEqual(self.pin()["outcome"], "pinned-resume")
+                else:
+                    self.refuses("recipient-unproven")
+
+    def test_b2_background_writers_refused(self):
+        self.resume()
+        for operation, category in (("extensions/write", "Administrative"), ("write", "Policy"), ("Microsoft.Maintenance/configurationAssignments/write", "Administrative"), ("assessPatches/action", "Administrative")):
+            with self.subTest(operation=operation):
+                self.events = [self.event("write"), self.event(operation, category=category, caller=guid(99), resource=RESOURCE + "/providers/Microsoft.Maintenance/configurationAssignments/fixture")]
+                error = self.refuses("recipient-unproven")
+                for name in ("Policy", "Defender", "AMA", "Update Manager"):
+                    self.assertIn(name, error.guidance)
+
+    def test_activity_log_query_shape(self):
+        self.resume()
+        self.events = [self.event("write"), self.event("runCommands/write", caller=guid(99), resource=RESOURCE.upper() + "/runCommands/x")]
+        self.refuses("recipient-unproven")
+        self.events[-1]["category"]["value"] = "ServiceHealth"
+        self.assertEqual(self.pin()["outcome"], "pinned-resume")
+        args = next(call[1] for call in self.log if call[0] == "activity")
+        self.assertEqual(args[:2], (guid(1), "rg-demo"))
+        self.assertEqual(args[2], datetime.fromisoformat(self.vm["timeCreated"]) - timedelta(minutes=5))
+
+    def test_activity_log_failure_fails_closed(self):
+        self.resume()
+        for failure in (context.WorkflowError("recipient-unproven", "activity-log-unavailable"), ValueError("malformed")):
+            with self.subTest(failure=str(failure)), mock.patch.object(azure, "activity_log", side_effect=failure):
+                self.refuses("recipient-unproven", "activity-log-unavailable")
+        self.events = [{"resourceId": RESOURCE}]
+        self.refuses("recipient-unproven", "activity-log-unavailable")
+
+    def test_b2_activity_log_lag(self):
+        self.resume()
+        self.events = []
+        for minutes, outcome in ((10, "retry-later"), (120, "recipient-unproven")):
+            with self.subTest(minutes=minutes):
+                self.vm["timeCreated"] = (self.now - timedelta(minutes=minutes)).isoformat()
+                self.refuses(outcome)
+
+    def test_b2_refused_too_old(self):
+        self.resume()
+        self.vm["timeCreated"] = (self.now - timedelta(hours=169)).isoformat()
+        for op, guidance in (("first-install", "override_replace"), ("rebuild", "phase=rebuild"), ("move-prepare", "ph-teardown")):
+            with self.subTest(op=op):
+                self.op(op)
+                self.refuses("recipient-unproven", guidance=guidance)
+
+    def test_b2_refused_wrong_phase(self):
+        self.resume()
+        self.vm["tags"]["sf-approved-sha"] = "a" * 40
+        for op in ("first-install", "move-prepare"):
+            with self.subTest(op=op):
+                self.op(op)
+                self.refuses("recipient-unproven")
+
+    def test_p_not_pristine_refuses(self):
+        for b1 in (True, False):
+            if not b1:
+                self.resume()
+            for key, value in (("current", "a" * 40), ("checkouts", ["a" * 40]), ("truncated", True), ("last", {"command": "fetch"}), ("delivery_key", "unsafe"), ("agent_sha256", "b" * 64)):
+                with self.subTest(b1=b1, key=key):
+                    self.status = dict(pristine(), **{key: value})
+                    self.refuses("recipient-unproven")
+
+    def test_not_ready_is_retry_later(self):
+        for b1 in (True, False):
+            if not b1:
+                self.resume()
+            for cloud, key, outcome in (("running", "ok", "retry-later"), ("unknown", "ok", "retry-later"), ("error", "ok", "agent-unavailable"), ("done", "missing", "agent-unavailable")):
+                with self.subTest(b1=b1, cloud=cloud, key=key):
+                    self.status = dict(pristine(), cloud_init=cloud, delivery_key=key)
+                    self.refuses(outcome)
+
+    def test_status_recipient_status_order(self):
+        self.assertEqual(self.pin()["outcome"], "pinned-new")
+        self.assertEqual([call[0] for call in self.log if call[0] in ("status", "recipient")], ["status", "recipient", "status"])
+        self.vm["tags"] = {}
+        self.log.clear()
+        original = self.agent
+        count = 0
+        def changing(target, command):
+            nonlocal count
+            value = original(target, command)
+            if command == "status":
+                count += 1
+                if count == 2:
+                    return value[0], value[1] + " "
+            return value
+        with mock.patch.object(runcmd, "agent", side_effect=changing):
+            self.refuses("retry-later")
+
+    def test_digest_source_per_branch(self):
+        self.result = replace(self.result, rendered_agent_sha256="b" * 64)
+        self.refuses("recipient-unproven")
+        self.resume()
+        # Receipt/plan digest fields are irrelevant to the B2 digest.
+        self.result = replace(self.result, rendered_agent_sha256="c" * 64, derived_agent_sha256="d" * 64)
+        self.assertEqual(self.pin()["outcome"], "pinned-resume")
+
+    def test_tenant_twin_deploy_appid(self):
+        self.resume()
+        twin = target_config()
+        twin["client_ids"]["target"]["deploy"] = guid(55)
+        twin["subscription_resource_id"] = "/subscriptions/" + guid(56)
+        azure.LOGINS[("demo", "deploy", "target")]["client_id"] = guid(55)
+        with mock.patch.object(config, "target", return_value=twin):
+            self.events = [self.event("write", caller=guid(5))]
+            self.refuses("recipient-unproven")
+            self.events = [self.event("write", caller=guid(55))]
+            self.assertEqual(self.pin()["outcome"], "pinned-resume")
+            self.assertTrue(any(call[0] == "activity" and call[1][0] == guid(56) for call in self.log))
+
+    def test_op_derived_from_job_context(self):
+        for job in (("ph-restore.yml", "restore", "restore"), ("ph-move.yml", "restore", "restore"), ("ph-move.yml", "authorize", "production"), ("ph-deploy.yml", "host", "production"), ("ph-deploy.yml", "deploy", "ops")):
+            with self.subTest(job=job):
+                self.workflow_job = job
+                self.refuses("invalid-request")
+                self.assertEqual(self.log, [])
+
+    def test_no_sfctl_before_fetch(self):
+        for current_tag in (True, False):
+            with self.subTest(current_tag=current_tag):
+                self.vm["tags"] = {}
+                if current_tag:
+                    self.current()
+                self.pin()
+                self.mocks[-2].assert_not_called()
+                self.mocks[-1].assert_not_called()
+
+    def test_agent_unavailable_no_write(self):
+        for code in (3, 127, 1):
+            with self.subTest(code=code):
+                original = self.agent
+                def agent(target, command):
+                    if command == "recipient":
+                        raise context.WorkflowError("agent-unavailable", str(code))
+                    return original(target, command)
+                with mock.patch.object(runcmd, "agent", side_effect=agent):
+                    self.refuses("agent-unavailable")
+
+    def test_vmid_not_apply_output_refuses(self):
+        self.result = replace(self.result, apply_vm_id=guid(99))
+        self.refuses("invalid-state")
+
+    def test_missing_timecreated_refuses(self):
+        del self.vm["timeCreated"]
+        self.refuses("invalid-state")
+
+    def test_deploy_login_config_mismatch_refuses(self):
+        self.resume()
+        azure.LOGINS[("demo", "deploy", "target")]["client_id"] = guid(99)
+        self.refuses("invalid-state", "deploy login/config mismatch")
+
+    def test_unparseable_tag_is_stale(self):
+        self.resume()
+        self.events = [self.event("write", caller=guid(99))]
+        for tag in (RECIPIENT, "garbage"):
+            with self.subTest(tag=tag):
+                self.vm["tags"]["sf-delivery-recipient"] = tag
+                self.refuses("recipient-unproven")
+
+    def test_readback_mismatch_refuses(self):
+        def write(target, tags):
+            self.vm["tags"]["sf-delivery-recipient"] = "garbage"
+        with mock.patch.object(azure, "_write_tags", side_effect=write), self.assertRaisesRegex(context.WorkflowError, "readback mismatch"):
+            self.pin()
+
+    def test_concurrent_pin_readback_current_equal_kept(self):
+        reads = 0
+        original = self.read_vm
+        def read(target):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                self.current()
+            return original(target)
+        with mock.patch.object(azure, "vm_show", side_effect=read):
+            self.assertEqual(self.pin()["outcome"], "kept")
+        self.no_write()
+
+    def test_branch_a_reads_no_activity_log(self):
+        self.current()
+        self.pin()
+        self.mocks[5].assert_not_called()
+
+    def test_agent_digest_extraction(self):
+        self.assertEqual(azure.agent_digest(CUSTOM), DIGEST)
+        text = base64.b64decode(CUSTOM).decode()
+        line = "  - path: /usr/local/sbin/sf-host-agent"
+        bad = [text.replace(line, "  - path: /other"), text + "\n" + line, text.replace("    encoding: gz+b64", "    encoding: b64"), text.replace("    content: ", '    content: "', 1), text.replace("    content: ", "    content: \n      ", 1), text.replace("\n", "\r\n")]
+        content_line = next(value for value in text.splitlines() if value.startswith("    content: "))
+        bad += [text.replace(content_line, "    content: @@@@"), text.replace(content_line, "    content: " + base64.b64encode(b"not gzip").decode())]
+        for value in bad:
+            with self.subTest(value=value[:60]), self.assertRaises(context.WorkflowError):
+                azure.agent_digest(base64.b64encode(value.encode()))
+        with self.assertRaises(context.WorkflowError):
+            azure.agent_digest("@@@@")
+
+
+class AzureBaseTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch.dict(os.environ, SF_TARGET="demo", SF_JOB_KIND="host", SF_IDENTITIES="deploy ops", SF_WORKFLOW="ph-deploy.yml", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="deploy")
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(config, "target", return_value=target_config())
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.old = copy.deepcopy(azure.LOGINS)
+        self.addCleanup(lambda: (azure.LOGINS.clear(), azure.LOGINS.update(self.old)))
+
+    def test_login_config_dirs_and_identity_refusal(self):
+        with mock.patch.object(config, "instance", return_value={"vault_subscription_id": guid(1), "vault_tenant_id": guid(2)}), mock.patch.object(context, "trusted", return_value="a" * 40), mock.patch.object(claims, "request_token", return_value="fixture"), mock.patch.object(azure.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")):
+            directories = [azure.login(identity, side) for identity, side in (("deploy", "target"), ("ops", "target"), ("deploy", "vault"))]
+            self.assertEqual(len(set(directories)), 3)
+            with self.assertRaises(context.WorkflowError):
+                azure.login("mint", "vault")
+
+    def test_login_session_survives_cli_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "env"
+            with mock.patch.dict(os.environ, RUNNER_TEMP=directory, GITHUB_ENV=str(output)), mock.patch.object(context, "trusted"), mock.patch.object(claims, "request_token", return_value="fixture"), mock.patch.object(azure.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")):
+                session = azure.login("deploy", "target")
+            variables = dict(line.split("=", 1) for line in output.read_text().splitlines())
+            azure.LOGINS.clear()
+            with mock.patch.dict(os.environ, variables):
+                self.assertEqual(azure._login_entry("demo", "deploy")["directory"], session)
+
+    def test_delegation_probe_403(self):
+        with mock.patch.dict(os.environ, SF_RECEIPT_ACCOUNT="exampleaccount"), mock.patch.object(azure, "_login_entry", return_value={}), mock.patch.object(azure, "az", return_value={"accessToken": "fixture"}), mock.patch.object(azure.urllib.request, "urlopen", side_effect=urllib.error.HTTPError("fixture", 403, "denied", {}, None)):
+            self.assertEqual(azure.delegation_key_probe(), "denied")
+
+    def test_tag_allowlist_and_target_guard(self):
+        for workflow, tags in (("ph-restore.yml", {"sf-approved-sha": "a" * 40}), ("ph-deploy.yml", {"sf-delivery-recipient": RECIPIENT})):
+            with self.subTest(workflow=workflow), mock.patch.object(context, "job", return_value=(workflow, "host", "production")), mock.patch.object(azure, "az") as run, self.assertRaises(context.WorkflowError):
+                azure.set_protocol_tags("demo", tags)
+            run.assert_not_called()
+        with mock.patch.object(azure, "az") as run, self.assertRaises(context.WorkflowError):
+            azure.vm_show("other")
+        run.assert_not_called()
+
+    def test_vm_show_zero_one_two_and_required_fields(self):
+        vm = dict(id=RESOURCE, properties={"vmId": guid(10).upper(), "timeCreated": "2026-11-30T10:00:00Z"}, tags={})
+        with mock.patch.object(azure, "az", return_value=[]) as run:
+            self.assertIsNone(azure.vm_show("demo"))
+            run.return_value = [vm]
+            self.assertEqual(azure.vm_show("demo")["vmId"], guid(10))
+            for values in ([vm, vm], [dict(vm, properties={"vmId": guid(10)})], [dict(vm, properties={"timeCreated": "2026-11-30T10:00:00Z"})]):
+                with self.subTest(values=values), self.assertRaises(context.WorkflowError):
+                    run.return_value = values
+                    azure.vm_show("demo")
+
+    def test_sas_and_maintenance_caps(self):
+        now = datetime.now(timezone.utc)
+        with mock.patch.object(azure, "az") as run, self.assertRaises(ValueError):
+            azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=8), now=now)
+        run.assert_not_called()
+        with self.assertRaises(ValueError):
+            azure.set_maintenance("demo", now + timedelta(hours=3), now=now)
+
+
+class ActivityLogTests(FakeAPITestCase):
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ, ARM_ENDPOINT=self.base, SF_TARGET="demo", SF_JOB_KIND="host")
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(config, "target", return_value=target_config())
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(azure, "_login_entry", return_value={"client_id": guid(5)})
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(azure, "az", return_value={"accessToken": "fixture-placeholder"})
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.start = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
+        self.end = self.start + timedelta(hours=2)
+
+    def query(self):
+        return azure.activity_log(guid(1), "rg-demo", self.start, self.end)
+
+    def test_activity_log_query_shape(self):
+        path = "/subscriptions/" + guid(1) + "/providers/Microsoft.Insights/eventtypes/management/values"
+        self.respond = lambda method, request, body: (200, {"value": [], **({"nextLink": self.base + path + "?page=2"} if "page=2" not in request else {})})
+        self.assertEqual(self.query(), [])
+        self.assertEqual(len(self.calls), 2)
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.calls[0][1]).query)
+        self.assertIn("resourceGroupName eq 'rg-demo'", query["$filter"][0])
+        self.assertIn(self.start.isoformat(), query["$filter"][0])
+        self.assertIn(self.end.isoformat(), query["$filter"][0])
+
+    def test_activity_log_failure_fails_closed(self):
+        for variant in ("403", "429", "second", "malformed", "foreign-nextlink"):
+            with self.subTest(variant=variant):
+                self.calls.clear()
+                def respond(method, path, body):
+                    if variant in ("403", "429"):
+                        return int(variant), {}
+                    if variant == "malformed":
+                        return 200, {"value": [{"bad": "event"}]}
+                    if variant == "foreign-nextlink":
+                        return 200, {"value": [], "nextLink": "https://example.invalid/leak"}
+                    return (500, {}) if "page=2" in path else (200, {"value": [], "nextLink": self.base + urllib.parse.urlsplit(path).path + "?page=2"})
+                self.respond = respond
+                with mock.patch.object(azure.time, "sleep"), self.assertRaisesRegex(context.WorkflowError, "activity-log-unavailable"):
+                    self.query()
+                if variant == "429":
+                    self.assertEqual(len(self.calls), 4)

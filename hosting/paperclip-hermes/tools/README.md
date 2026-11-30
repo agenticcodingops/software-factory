@@ -389,3 +389,23 @@ public-claim logging. Normal paths require the explicit probe exclusion or a
 resolve dependency that is itself excluded; always() cannot bypass that skip.
 Rule q rejects expression interpolation as well as shell operators in CLI run
 blocks. The fragment itself is checked against selfref.CHECK and its exact env.
+
+Host runtime details: SF_IDENTITIES is whitespace-separated. Azure sessions use
+separate private directories for each identity/side login; GITHUB_ENV records
+only directory and public client ID so later CLI processes can select the same
+session. A reloaded directory must be absolute, owned by this user and mode
+0700. VM/tag operations always recheck host kind and target. Host state is read
+as typed Terraform JSON, so orphan detection does not guess an AVM resource
+address from the VM name.
+
+Merged-code conflict: plan-guard at 0ff2be8 rejects VM delete-and-create even with
+--override-replace; its override permits VM delete-only. The runtime preserves
+that refusal. Saved-plan classification recognizes replacements, and synthetic
+pin tests cover B1 replacement evidence, but a successful replacement apply
+cannot be demonstrated through the merged guard. Resolving that is outside this
+PR's authorized files. No guard bypass was added.
+
+Merged recipient stdout is one line ending in LF (sf-host-agent recipient uses
+print). The runtime removes exactly that delimiter, then fullmatches the contract
+pattern. Extra newlines or whitespace refuse; this follows merged behavior over
+the brief's literal whole-stdout wording.

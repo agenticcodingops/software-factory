@@ -1,0 +1,266 @@
+"""Managed Run Command with contract-driven agent and exact kit argv allowlists."""
+
+import base64
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+import shlex
+
+from . import context, envelope, timeguard
+
+KIT = "/opt/software-factory/current/hosting/paperclip-hermes/kit"
+ARM_VM = r"(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]+/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]+)"
+SAFE_PATH = r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+"
+NAME = r"[a-z0-9][a-z0-9-]{0,30}"
+OP_ID = r"[A-Za-z0-9_-]{1,255}"
+
+
+class RunCommandTransportError(RuntimeError):
+    pass
+
+
+def contract():
+    # Read from this checkout, which the canonical fragment places under sf/.
+    return json.loads((Path(__file__).resolve().parents[2] / "terraform/modules/host/bootstrap/contract.json").read_text())
+
+
+@dataclass(frozen=True)
+class CommandResult:
+    exit_code: int
+    stdout: str
+    stderr: str = ""
+
+    @property
+    def outcome(self):
+        mapping = contract()["runtime_outcome"]
+        return mapping.get(str(self.exit_code), mapping["unknown"])
+
+
+def _matches(pattern, value):
+    return isinstance(value, str) and re.fullmatch(pattern, value) is not None
+
+
+def _flags(args, patterns, required=()):
+    found = {}
+    index = 0
+    while index < len(args):
+        key = args[index]
+        if key not in patterns or key in found:
+            raise ValueError("disallowed or duplicate flag")
+        pattern = patterns[key]
+        if pattern is None:
+            found[key] = True
+            index += 1
+        else:
+            if index + 1 >= len(args) or not _matches(pattern, args[index + 1]):
+                raise ValueError("invalid flag value")
+            found[key] = args[index + 1]
+            index += 2
+    if any(key not in found for key in required):
+        raise ValueError("required flag missing")
+    return found
+
+
+def validate(argv, mode="normal", *, canary=False):
+    if mode not in ("normal", "recovery") or not isinstance(argv, (list, tuple)) or not argv or any(not isinstance(a, str) for a in argv):
+        raise ValueError("invalid command")
+    argv = list(argv)
+    c = contract()
+    if argv[0] in ("sf-host-agent", c["path"]):
+        args = argv[1:]
+        if args in (["recipient"], ["status"]):
+            pass
+        elif len(args) in (2, 3) and args[0] == "fetch" and _matches(r"[0-9a-f]{40}", args[1]) and (len(args) == 2 or args[2] == "--prepare-only"):
+            pass
+        else:
+            raise ValueError("agent argv refused")
+        return [c["path"], *args], c["max_runtime_seconds"][args[0]] + 120, "agent"
+    if argv == ["bash", KIT + "/bootstrap.sh", "--non-interactive", "/data"]:
+        if mode == "recovery":
+            raise ValueError("initialization refused in recovery")
+        return argv, 7200, "kit"
+    if argv[0] in ("sfctl", KIT + "/sfctl"):
+        args = argv[1:]
+        if not args:
+            raise ValueError("sfctl command required")
+        command = args[0]
+        if mode == "recovery" and command not in ("status", "health", "set-backup-credential", "rollback", "recover"):
+            raise ValueError("command refused in recovery")
+        if command in ("status", "health", "configure-host", "set-backup-credential", "restore-key-ephemeral"):
+            if len(args) != 1 or mode == "recovery" and command == "set-backup-credential" and not canary:
+                raise ValueError("exact argv or recovery canary required")
+        elif command == "upgrade":
+            if len(args) != 4 or not _matches(r"[0-9a-f]{40}", args[1]) or args[2] != "--run-id" or not _matches(OP_ID, args[3]):
+                raise ValueError("invalid upgrade argv")
+        elif command in ("rollback", "recover"):
+            if args != [command]:
+                _flags(args[1:], {"--point": SAFE_PATH}, ("--point",))
+        elif command == "set-hostname":
+            if len(args) != 2 or not _matches(r"[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net", args[1]):
+                raise ValueError("invalid hostname argv")
+        elif command == "messaging":
+            if args not in ([command, "on"], [command, "off"]):
+                raise ValueError("invalid messaging argv")
+        elif command == "join-tailnet":
+            _flags(args[1:], {"--policy-receipt": SAFE_PATH}, ("--policy-receipt",))
+        else:
+            raise ValueError("sfctl command refused")
+        return [KIT + "/sfctl", *args], 7200, "kit"
+    if argv[0] in ("backup.sh", KIT + "/backup.sh"):
+        if mode == "recovery":
+            if len(argv) not in (5, 9) or argv[1:4] != ["--reason", "pre-stop", "--stop-operation-id"] or not _matches(OP_ID, argv[4]):
+                raise ValueError("exact recovery pre-stop argv required")
+            if len(argv) == 9 and (argv[5] != "--target" or not _matches(NAME, argv[6]) or argv[7] != "--vm-id" or not _matches(ARM_VM, argv[8])):
+                raise ValueError("paired target and ARM VM ID required")
+        else:
+            flags = _flags(argv[1:], {"--env-file": SAFE_PATH, "--local-dir": SAFE_PATH, "--recipient": envelope.RECIPIENT,
+                "--project": r"[A-Za-z0-9_-]{1,63}", "--work-dir": SAFE_PATH, "--canary": None,
+                "--reason": r"nightly|pre-stop|pre-upgrade|canary|final", "--target": NAME, "--vm-id": ARM_VM, "--stop-operation-id": OP_ID})
+            if ("--target" in flags) != ("--vm-id" in flags) or flags.get("--reason") == "pre-stop" and "--stop-operation-id" not in flags:
+                raise ValueError("backup correlation required")
+        return [KIT + "/backup.sh", *argv[1:]], 7200, "kit"
+    if argv[0] in ("restore.sh", KIT + "/restore.sh") and mode == "normal":
+        _flags(argv[1:], {"--fenced": None, "--archive": SAFE_PATH, "--identity": SAFE_PATH, "--target": SAFE_PATH,
+            "--project": r"[A-Za-z0-9_-]{1,63}", "--hostname": r"[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net",
+            "--work-dir": SAFE_PATH, "--verify-only": None, "--staged": None}, ("--fenced", "--archive", "--identity", "--target"))
+        return [KIT + "/restore.sh", *argv[1:]], 7200, "kit"
+    raise ValueError("command refused")
+
+
+class RunCommand:
+    def __init__(self, target, name, mode="normal"):
+        context.require_host(target)
+        if not _matches(r"[A-Za-z0-9_-]{1,64}", name) or mode not in ("normal", "recovery"):
+            raise ValueError("invalid run-command resource")
+        self.target, self.name, self.mode = target, name, mode
+
+    def run(self, argv, *, protected=None, canary=False):
+        context.require_host(self.target)
+        command, timeout, kind = validate(argv, self.mode, canary=canary)
+        if protected is not None and not isinstance(protected, envelope.Ciphertext):
+            raise ValueError("protected parameters accept only Ciphertext")
+        accepts = command[:2] in ([KIT + "/sfctl", "set-backup-credential"], [KIT + "/sfctl", "join-tailnet"])
+        if (protected is not None) != accepts:
+            raise ValueError("ciphertext required only for delivery commands")
+        from . import azure, config
+        host = config.host(self.target)
+        vm = azure.vm_show(self.target)
+        if vm is None:
+            raise RunCommandTransportError("VM absent")
+        common = ["--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"],
+                  "--vm-name", vm["id"].rsplit("/", 1)[1], "--name", self.name]
+        script = "set -eu\n"
+        if kind == "kit":
+            script += "KIT=" + shlex.quote(KIT) + '\ncd "$KIT"\n'
+        if protected:
+            script += 'printf \'%s\' "$1" | base64 --decode | ' + shlex.join(command) + "\n"
+            if canary:
+                script += shlex.join([KIT + "/backup.sh", "--canary"]) + "\n"
+        else:
+            script += "exec " + shlex.join(command) + "\n"
+        # https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
+        args = ["vm", "run-command", "create", *common, "--script", script,
+                "--timeout-in-seconds", str(timeout), "--async-execution", "false"]
+        if protected:
+            args += ["--protected-parameters", json.dumps([{"name": "ciphertext", "value": base64.b64encode(protected.data).decode("ascii")}])]
+        try:
+            azure.az(*args, target=self.target, timeout=timeout + 120)
+            result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target)
+            view = result.get("instanceView", result.get("properties", {}).get("instanceView"))
+            if not isinstance(view, dict) or view.get("executionState") in ("TimedOut", "Canceled") or type(view.get("exitCode")) is not int or not isinstance(view.get("output"), str):
+                raise RunCommandTransportError("no instanceView result")
+            return CommandResult(view["exitCode"], view["output"], view.get("error", ""))
+        except RunCommandTransportError:
+            raise
+        except Exception:
+            raise RunCommandTransportError("managed run-command transport failed") from None
+        finally:
+            try:
+                azure.az("vm", "run-command", "delete", *common, "--yes", target=self.target)
+            except Exception:
+                raise RunCommandTransportError("managed run-command cleanup failed") from None
+
+
+def agent(target, command, *args):
+    result = RunCommand(target, "sf-agent-" + command).run(["sf-host-agent", command, *args])
+    if result.exit_code:
+        raise context.WorkflowError("agent-unavailable" if command == "recipient" else result.outcome, "agent " + command)
+    if command == "recipient":
+        line = result.stdout.removesuffix("\n")
+        if not re.fullmatch(contract()["commands"]["recipient"]["stdout"], line):
+            raise context.WorkflowError("agent-unavailable", "recipient stdout")
+        return line
+    if command == "status" and len(result.stdout.encode()) > contract()["status_max_bytes"]:
+        raise context.WorkflowError("agent-unavailable", "status too large")
+    try:
+        value = json.loads(result.stdout)
+        if not isinstance(value, dict):
+            raise ValueError()
+    except ValueError:
+        raise context.WorkflowError("agent-unavailable", "agent JSON required") from None
+    return (value, result.stdout) if command == "status" else value
+
+
+def readiness(status, expected_agent_sha256=None):
+    if not isinstance(status, dict):
+        raise context.WorkflowError("agent-unavailable", "status object required")
+    cloud = status.get("cloud_init")
+    if cloud in ("running", "unknown"):
+        raise context.WorkflowError("retry-later", "cloud-init not ready")
+    if cloud != "done" or status.get("delivery_key") == "missing":
+        raise context.WorkflowError("agent-unavailable", "cloud-init or delivery key")
+    if status.get("delivery_key") != "ok":
+        raise context.WorkflowError("agent-unavailable", "unsafe delivery key")
+    if expected_agent_sha256 is not None and status.get("agent_sha256") != expected_agent_sha256:
+        raise context.WorkflowError("refused", "agent digest mismatch")
+
+
+def require_agent(target, expected_agent_sha256):
+    value, _ = agent(target, "status")
+    readiness(value, expected_agent_sha256)
+    return value
+
+
+def json_line(result):
+    if result.exit_code:
+        return None
+    objects = []
+    for line in result.stdout.splitlines():
+        try:
+            value = json.loads(line)
+            if isinstance(value, dict):
+                objects.append(value)
+        except ValueError:
+            pass
+    return objects[0] if len(objects) == 1 else None
+
+
+def kit_status(target):
+    return json_line(RunCommand(target, "sf-kit-status").run(["sfctl", "status"]))
+
+
+def health(target):
+    return json_line(RunCommand(target, "sf-kit-health").run(["sfctl", "health"]))
+
+
+def host_initialized(status, vm_resource_id, vm_time_created):
+    try:
+        if isinstance(status, str):
+            status = json.loads(status)
+        if not isinstance(status, dict) or not _matches(ARM_VM, vm_resource_id):
+            return None
+        created = timeguard.instant(vm_time_created)
+        backup = status.get("last-backup")
+        if isinstance(backup, dict) and backup.get("success") is True and backup.get("data_backup") is True and isinstance(backup.get("vm_id"), str) and backup["vm_id"].lower() == vm_resource_id.lower():
+            try:
+                if timeguard.instant(backup.get("completed_at")) >= created:
+                    return "backup"
+            except (ValueError, TypeError):
+                pass
+        operation = status.get("last-op")
+        if isinstance(operation, dict) and operation.get("operation") == "restore" and operation.get("phase") == "complete" and timeguard.instant(operation.get("completed_at")) >= created:
+            return "restore"
+    except (ValueError, TypeError):
+        pass
+    return None
