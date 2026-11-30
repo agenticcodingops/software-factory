@@ -75,6 +75,39 @@ class AlertTests(FakeAPITestCase):
         self.assertEqual(self.issues[0]["title"], "canonical title")
         self.assertEqual(self.issues[0]["labels"], ["ops-alert"])
 
+    def test_reopen_failure_preserves_open_duplicate(self):
+        marker = alerts._marker("disk", "demo", "disk")
+        for failure in (8, 9, None):
+            with self.subTest(failure=failure):
+                self.issues = [dict(user=BOT, number=n, state=state, body=marker)
+                               for n, state in ((8, "closed"), (9, "open"))]
+                original = self.respond
+                def respond(method, path, body):
+                    if method == "PATCH" and path.endswith("/" + str(failure)):
+                        return 500, {}
+                    return original(method, path, body)
+                self.respond = respond
+                try:
+                    if failure:
+                        with self.assertRaises(Exception):
+                            alerts.open_or_update("disk", "demo", "disk", "Disk", "fixed")
+                    else:
+                        alerts.open_or_update("disk", "demo", "disk", "Disk", "fixed")
+                    self.assertTrue(any(issue["state"] == "open" for issue in self.issues))
+                    if failure is None:
+                        self.assertEqual([issue["state"] for issue in self.issues], ["open", "closed"])
+                finally:
+                    self.respond = original
+
+    def test_status_rejects_both_section_delimiters(self):
+        for delimiter in ("<!-- sf-status writer=ph-ops.yml target=demo -->", "<!-- /sf-status -->"):
+            with self.subTest(delimiter=delimiter), self.assertRaises(ValueError):
+                status.update("ph-ops.yml", "demo", "before\n" + delimiter + "\nafter")
+        self.assertEqual(self.calls, [])
+        status.update("ph-ops.yml", "demo", "before\nordinary text\nafter")
+        status.update("ph-host-monitor.yml", "all", "healthy")
+        self.assertIn("before\nordinary text\nafter", self.issues[0]["body"])
+
     def test_duplicate_markers_collapse(self):
         marker = alerts._marker("disk", "demo", "disk")
         self.issues = [{"user": BOT, "number": n, "state": "open", "body": marker} for n in (8, 2, 5)]

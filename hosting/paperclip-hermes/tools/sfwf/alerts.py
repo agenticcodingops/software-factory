@@ -50,13 +50,13 @@ def _safe_text(text):
 
 def _canonical(marker, title, body, labels):
     matches = sorted((issue for issue in _issues() if _owned_marker(issue, marker)), key=lambda issue: issue["number"])
-    for issue in matches[1:]:
-        _patch(issue["number"], {"state": "closed", "body": DUPLICATE})
     payload = {"title": title, "body": body, "labels": labels, "state": "open"}
     if matches:
         _patch(matches[0]["number"], payload)
     else:
         context.github(context.repo_path() + "/issues", "POST", payload)
+    for issue in matches[1:]:
+        _patch(issue["number"], {"state": "closed", "body": DUPLICATE})
 
 
 def open_or_update(kind, target, key, title, text, *, reason=None):

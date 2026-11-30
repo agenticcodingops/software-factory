@@ -317,8 +317,8 @@ the issues API; public notification functions return None. Alert markers are
 `<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
 Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`; each
 uses that same marker format and deduplication, reopening and resolution rules. All matching issues
-are listed state=all, the lowest number is kept and reopened, duplicates closed
-with fixed text. Title/body/labels are rewritten, never merged with edited
+are listed state=all, the lowest number is updated and reopened before duplicates
+are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
 fixed text to avoid echoing possible host secrets. KINDS lists all 32 protocol
 notification kinds, including display-only merge-gate-missing.
@@ -331,7 +331,8 @@ Each writer/target owns a full section delimited by
 body. Another writer's section is preserved as display data only when updates
 are sequential. Alert and Status matching requires github-actions[bot] authorship
 and an exact first-line marker. Human issues and embedded copied markers are
-never rewritten. Alert text/reasons escape HTML comment starts.
+never rewritten. Alert text/reasons escape HTML comment starts. Status text
+rejects both opening and closing section delimiters before making API calls.
 
 Residual risk: Status updates are read-modify-write without an atomic Issues API
 compare-and-swap. Concurrent writers can lose a section or create duplicates;
