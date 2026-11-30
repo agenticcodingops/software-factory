@@ -40,7 +40,7 @@ jobs:
       cancel-in-progress: false
       queue: max
     steps:
-""" + "".join("      " + line if line.strip("\n") else line for line in FRAGMENT[:FRAGMENT.rfind("- run:")].splitlines(keepends=True))
+""" + "".join("    " + line if line.strip("\n") else line for line in FRAGMENT[:FRAGMENT.rfind("  - run:")].splitlines(keepends=True))
             path.write_text(text)
             raw = subprocess.run(["actionlint", "-oneline", str(path)], cwd=root, capture_output=True, text=True)
             self.assertEqual(raw.returncode, 1)

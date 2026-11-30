@@ -490,6 +490,6 @@ repository clearance as SF_GATE_CLEARANCE through GITHUB_ENV. Later self-verify
 and login steps inherit them. Clearance uses a fresh multiline delimiter so its
 contents cannot inject additional environment records. See [environment files](https://docs.github.com/en/actions/reference/workflow-commands-for-github-actions#setting-an-environment-variable).
 
-Activity Log bearer requests always use https://management.azure.com and require
+Activity Log bearer requests always use `https://management.azure.com` and require
 same-origin HTTPS pagination. Process environment cannot choose an ARM endpoint;
 local API tests redirect only the patched transport.
