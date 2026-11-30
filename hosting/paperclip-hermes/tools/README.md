@@ -409,3 +409,8 @@ Merged recipient stdout is one line ending in LF (sf-host-agent recipient uses
 print). The runtime removes exactly that delimiter, then fullmatches the contract
 pattern. Extra newlines or whitespace refuse; this follows merged behavior over
 the brief's literal whole-stdout wording.
+
+Notification API boundaries are exercised against a local HTTP server, including
+closed-alert rewriting, duplicate collapse, independent Status sections and pin
+refusal. Cost authorization and branch publication use the same offline fake API
+pattern. Public alert/Status writers return None and never expose issue state.

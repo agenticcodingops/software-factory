@@ -1,0 +1,43 @@
+"""One pinned Status notification, with independently rewritten writer sections."""
+
+import re
+
+from . import alerts, context
+
+MARKER = "<!-- sf-status -->"
+WRITERS = frozenset("ph-" + name + ".yml" for name in ("plan", "deploy", "ops", "power", "cost-guard", "backup-verify", "host-monitor", "restore", "move", "vault-move", "teardown", "tailnet-import", "rotate-age", "selftest")) | {"sf-merge-gate.yml"}
+SECTION = re.compile(r"^<!-- sf-status writer=([a-z-]+\.yml) target=([a-z0-9-]+) -->\n", re.M)
+
+
+def update(writer, target, text):
+    if writer not in WRITERS or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}|all", target) or "<!-- sf-status" in text:
+        raise ValueError("invalid Status section")
+    matches = sorted((issue for issue in alerts._issues() if issue.get("title") == "Status" or MARKER in (issue.get("body") or "")), key=lambda issue: issue["number"])
+    sections = {}
+    if matches:
+        old = matches[0].get("body") or ""
+        markers = list(SECTION.finditer(old))
+        for index, match in enumerate(markers):
+            end = markers[index + 1].start() if index + 1 < len(markers) else len(old)
+            if match[1] in WRITERS and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}|all", match[2]):
+                # Each section has an explicit terminator to discard injected outside text.
+                content = old[match.end():end].split("<!-- /sf-status -->", 1)[0]
+                if "<!-- /sf-status -->" in old[match.end():end]:
+                    sections[(match[1], match[2])] = content.rstrip("\n")
+    sections[(writer, target)] = text.rstrip("\n")
+    body = MARKER + "\n" + "".join(f"<!-- sf-status writer={w} target={t} -->\n{value}\n<!-- /sf-status -->\n" for (w, t), value in sorted(sections.items()))
+    for issue in matches[1:]:
+        alerts._patch(issue["number"], {"state": "closed", "body": alerts.DUPLICATE})
+    payload = {"title": "Status", "body": body, "state": "open"}
+    if matches:
+        issue = matches[0]
+        alerts._patch(issue["number"], payload)
+    else:
+        issue = context.github(context.repo_path() + "/issues", "POST", payload)
+    # https://docs.github.com/en/graphql/reference/mutations#pinissue
+    try:
+        result = context.github("/graphql", "POST", {"query": "mutation($id: ID!) { pinIssue(input: {issueId: $id}) { issue { id } } }", "variables": {"id": issue["node_id"]}})
+        if result.get("errors") or not result.get("data", {}).get("pinIssue", {}).get("issue", {}).get("id"):
+            raise ValueError()
+    except Exception:
+        alerts._patch(issue["number"], {"body": body + "Pin refusal: GitHub refused to pin the Status issue.\n"})
