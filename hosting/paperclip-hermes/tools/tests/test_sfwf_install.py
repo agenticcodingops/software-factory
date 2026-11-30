@@ -48,6 +48,8 @@ elif name == 'sha256sum':
     print('fixture: OK')
 elif name == 'gpg' and '--verify' in args:
     print(os.environ.get('SIGNATURE', '[GNUPG:] VALIDSIG ' + 'B' * 40 + ' 2026-11-30 1 0 4 0 1 8 00 C874011F0AB405110D02105534365D9472D7468F'))
+elif name == 'gpg' and '--list-keys' in args:
+    print(os.environ.get('KEYS', 'pub:-:2048:1:fixture:1:1920000000::::::\nfpr:::::::::C874011F0AB405110D02105534365D9472D7468F:\nsub:-:2048:1:fixture:1:1920000000::::::\nfpr:::::::::' + 'B' * 40 + ':\nsub:e:2048:1:fixture:1:1650413312::::::\nfpr:::::::::B36CBA91A2C0730C435FC280B0B441097685B676:'))
 elif name == 'sudo':
     os.execvp(args[0], args)
 elif name == 'dpkg-query':
@@ -107,6 +109,24 @@ class InstallTests(unittest.TestCase):
         for env in ({"SIGNATURE": "[GNUPG:] GOODSIG fixture"}, {"SIGNATURE": "[GNUPG:] VALIDSIG " + "A" * 40}, {"SIGNATURE": "[GNUPG:] EXPKEYSIG fixture\n[GNUPG:] VALIDSIG " + PIN}, {"SIGNATURE": "[GNUPG:] REVKEYSIG fixture"}, {"MISSING_SUM": "yes"}, {"BAD_HASH": "yes"}):
             with self.subTest(env=env):
                 self.run_install("--only", "terraform", expected=1, **env)
+                self.assertFalse((self.dest / "terraform").exists())
+
+    def test_terraform_signature_key_expiry_scope(self):
+        valid = "[GNUPG:] VALIDSIG " + PIN + " 2026-11-30 1 0 4 0 1 8 00 " + PIN
+        real_shape = "[GNUPG:] KEYEXPIRED 1650413312\n[GNUPG:] KEYEXPIRED 1650413312\n[GNUPG:] GOODSIG 34365D9472D7468F fixture\n" + valid
+        self.run_install("--only", "terraform", SIGNATURE=real_shape)
+        (self.dest / "terraform").unlink()
+        for status in (valid + "\n" + valid, valid + "\n[GNUPG:] BADSIG fixture",
+                       valid + "\n[GNUPG:] ERRSIG fixture", valid + "\n[GNUPG:] EXPKEYSIG fixture",
+                       valid + "\n[GNUPG:] REVKEYSIG fixture", valid + "\n[GNUPG:] SIGEXPIRED 1",
+                       real_shape.replace("VALIDSIG " + PIN, "VALIDSIG B36CBA91A2C0730C435FC280B0B441097685B676")):
+            with self.subTest(status=status):
+                self.run_install("--only", "terraform", SIGNATURE=status, expected=1)
+                self.assertFalse((self.dest / "terraform").exists())
+        for validity in ("e", "r"):
+            with self.subTest(validity=validity):
+                keys = "pub:" + validity + ":2048:1:fixture:1:1920000000::::::\nfpr:::::::::" + PIN + ":"
+                self.run_install("--only", "terraform", SIGNATURE=valid, KEYS=keys, expected=1)
                 self.assertFalse((self.dest / "terraform").exists())
 
     def test_nmap_pin_and_platform(self):

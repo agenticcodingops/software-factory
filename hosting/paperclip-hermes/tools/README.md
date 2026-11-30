@@ -453,3 +453,9 @@ probe skip ([status checks](https://docs.github.com/en/actions/reference/workflo
 Template callers pin callers.SOURCE, use exactly three run-name fields, and accept
 only inputs.target and inputs.action expressions in their respective name fields.
 The runtime PR API scan conservatively refuses PR tokens across string constants.
+
+Terraform signature verification requires one VALIDSIG with the pinned primary
+fingerprint, and rejects bad, errored, expired or revoked signatures. GnuPG's colon
+key listing ties expiry/revocation to the actual signing fingerprint: KEYEXPIRED
+for an unused historical subkey does not reject a valid current signer. No key
+or version pin changed. The default four-tool installation path is unchanged.

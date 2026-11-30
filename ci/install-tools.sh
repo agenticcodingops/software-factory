@@ -42,10 +42,19 @@ if [[ $only == terraform ]]; then
   fingerprint=C874011F0AB405110D02105534365D9472D7468F
   gpg --batch --import signing-key.txt >/dev/null 2>&1
   gpg --batch --status-fd 1 --verify "$sums.sig" "$sums" >signature.status 2>/dev/null
-  if grep -Eq '^\[GNUPG:\] (EXPKEYSIG|REVKEYSIG|KEYEXPIRED|SIGEXPIRED) ' signature.status; then
-    echo 'Expired or revoked signing key' >&2; exit 1
-  fi
-  awk -v pin="$fingerprint" '$1 == "[GNUPG:]" && $2 == "VALIDSIG" && $NF == pin {valid=1} END {exit !valid}' signature.status
+  # KEYEXPIRED can describe an unused old subkey. Bind expiry/revocation to
+  # the VALIDSIG signer using GnuPG's machine-readable key records instead.
+  gpg --batch --with-colons --with-fingerprint --with-subkey-fingerprint --list-keys "$fingerprint" >signing-keys.status
+  awk -F: '$1 == "pub" || $1 == "sub" {bad=($2 == "e" || $2 == "r" || ($7 != "" && $7 != 0 && $7 <= systime()))}
+    $1 == "fpr" {print $10, bad}' signing-keys.status >key-validity.status
+  awk -v pin="$fingerprint" '
+    FNR == NR {keys[$1]=1; bad[$1]=$2; next}
+    $1 == "[GNUPG:]" && $2 ~ /^(EXPKEYSIG|REVKEYSIG|BADSIG|ERRSIG|SIGEXPIRED)$/ {refuse=1}
+    $1 == "[GNUPG:]" && $2 == "VALIDSIG" {
+      count++
+      if (NF != 12 || $NF != pin || !keys[$3] || bad[$3]) refuse=1
+    }
+    END {exit (refuse || count != 1)}' key-validity.status signature.status
   awk -v zip="$zip" '$2 == zip && length($1) == 64 && $1 !~ /[^0-9a-fA-F]/ {print; count++} END {if (count != 1) exit 1}' "$sums" >terraform.sha256
   sha256sum -c terraform.sha256
   unzip -q "$zip" terraform
