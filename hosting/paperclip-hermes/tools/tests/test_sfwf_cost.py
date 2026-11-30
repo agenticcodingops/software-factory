@@ -75,6 +75,9 @@ class CostTests(FakeAPITestCase):
                 if accepted:
                     self.assertEqual(cost.retail_prices("fixture"), [1, 2])
                     self.assertEqual(request.call_count, 2)
+                    self.assertEqual(request.call_args_list, [
+                        mock.call("https://prices.azure.com/api/retail/prices?%24filter=fixture"),
+                        mock.call(next_url)])
                 else:
                     with self.assertRaises(cost.context.WorkflowError):
                         cost.retail_prices("fixture")

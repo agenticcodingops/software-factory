@@ -3,6 +3,7 @@
 import ast
 import copy
 import json
+import urllib.error
 from unittest import mock
 
 from test_sfwf_config import FakeAPITestCase
@@ -81,6 +82,7 @@ class AlertTests(FakeAPITestCase):
             with self.subTest(failure=failure):
                 self.issues = [dict(user=BOT, number=n, state=state, body=marker)
                                for n, state in ((8, "closed"), (9, "open"))]
+                self.calls.clear()
                 original = self.respond
                 def respond(method, path, body):
                     if method == "PATCH" and path.endswith("/" + str(failure)):
@@ -89,10 +91,16 @@ class AlertTests(FakeAPITestCase):
                 self.respond = respond
                 try:
                     if failure:
-                        with self.assertRaises(Exception):
+                        with self.assertRaises(urllib.error.HTTPError) as raised:
                             alerts.open_or_update("disk", "demo", "disk", "Disk", "fixed")
+                        self.assertEqual(raised.exception.code, 500)
                     else:
                         alerts.open_or_update("disk", "demo", "disk", "Disk", "fixed")
+                    base = "/repos/example-org/example-instance/issues/"
+                    expected = [("PATCH", base + "8", {"title": "Disk", "body": marker + "\nfixed", "state": "open", "labels": ["ops-alert"]})]
+                    if failure != 8:
+                        expected.append(("PATCH", base + "9", {"state": "closed", "body": alerts.DUPLICATE}))
+                    self.assertEqual([call[:3] for call in self.calls if call[0] == "PATCH"], expected)
                     self.assertTrue(any(issue["state"] == "open" for issue in self.issues))
                     if failure is None:
                         self.assertEqual([issue["state"] for issue in self.issues], ["open", "closed"])
