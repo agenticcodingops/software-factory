@@ -477,6 +477,42 @@ class PinRecipientTests(unittest.TestCase):
         self.assertEqual(len([call for call in self.log if call[0] == "write"]), 1)
         self.assertEqual([call[0] for call in self.log].count("recipient"), 2)
 
+    def test_concurrent_writer_reentries_bounded_with_fresh_watermarks(self):
+        self.resume()
+        for site in ("prewrite", "readback"):
+            for races in (2, 3):
+                with self.subTest(site=site, races=races):
+                    self.log.clear()
+                    self.read_events.clear()
+                    reads = 0
+                    per_attempt = 2 if site == "prewrite" else 3
+                    def read(target):
+                        nonlocal reads
+                        if site == "prewrite" and races == 2 and reads == 6:
+                            reads += 1
+                            return self.read_vm(target)
+                        attempt, phase = divmod(reads, per_attempt)
+                        reads += 1
+                        if attempt >= 3:
+                            raise AssertionError("writer exceeded two pin re-entries")
+                        if phase == 0:
+                            self.vm["tags"].clear()
+                        if attempt < races and phase == per_attempt - 1:
+                            self.vm["tags"]["sf-delivery-recipient"] = OTHER + ";vm=" + self.vm["vmId"]
+                        return self.read_vm(target)
+                    with mock.patch.object(azure, "vm_show", side_effect=read):
+                        if races == 2:
+                            self.assertEqual(self.pin()["outcome"], "pinned-resume")
+                        else:
+                            with self.assertRaises(context.WorkflowError) as failure:
+                                self.pin()
+                            self.assertEqual(failure.exception.outcome, "recipient-unproven")
+                    self.assertEqual(reads, 3 * per_attempt + (site == "prewrite" and races == 2))
+                    resources = [event["resourceId"] for event in self.read_events]
+                    self.assertEqual(len(resources), 6)
+                    self.assertEqual(len(set(resources)), 6)
+                    self.assertEqual(sum(call[0] == "activity" for call in self.log), 3)
+
     def test_branch_a_reads_no_activity_log(self):
         self.current()
         self.pin()

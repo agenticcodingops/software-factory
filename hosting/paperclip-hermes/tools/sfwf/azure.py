@@ -389,6 +389,15 @@ def _unfinished(op, vm, result, status=None, *, target):
 
 
 def pin_recipient(target, host_apply, *, now):
+    # Initial attempt plus at most two re-entries, each with fresh read watermarks.
+    for _ in range(3):
+        result = _pin_recipient_attempt(target, host_apply, now=now)
+        if result is not None:
+            return result
+    raise context.WorkflowError("recipient-unproven", "recipient re-entry limit")
+
+
+def _pin_recipient_attempt(target, host_apply, *, now):
     from . import receipts, runcmd, terraform
     # Guard job and stamp before even reading ARM.
     context.require_host(target)
@@ -480,13 +489,13 @@ def pin_recipient(target, host_apply, *, now):
     before_write = vm_show(target)
     if before_write != vm:
         if before_write and before_write["vmId"] == vm["vmId"] and envelope.tag_state(before_write["tags"].get("sf-delivery-recipient"), vm["vmId"]) == envelope.CURRENT:
-            return pin_recipient(target, host_apply, now=now)
+            return None
         raise context.WorkflowError("invalid-state", "VM changed before pin")
     _write_tags(target, {"sf-delivery-recipient": value})
     readback = vm_show(target)
     if not readback or readback["vmId"] != vm["vmId"] or readback["tags"].get("sf-delivery-recipient") != value:
         if readback and readback["vmId"] == vm["vmId"] and envelope.tag_state(readback["tags"].get("sf-delivery-recipient"), vm["vmId"]) == envelope.CURRENT:
-            return pin_recipient(target, host_apply, now=now)
+            return None
         raise context.WorkflowError("refused", "recipient readback mismatch")
     branch = "pinned-new" if b1 else "pinned-resume"
     if "mint" in os.environ.get("SF_IDENTITIES", "").split():

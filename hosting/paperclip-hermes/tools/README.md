@@ -224,6 +224,9 @@ every other case: an unfinished first install/prepare, proven creation and all
 subsequent VM/child events, and age at most 168 hours. Rebuild has no kit-status
 precondition on B2. No run-attempt counter or receipt authorizes pinning.
 
+Concurrent tag changes permit at most two re-entries, each taking fresh read
+watermarks. Continued changes refuse with `recipient-unproven`.
+
 Both require pristine P: cloud_init done, delivery_key ok, current null,
 checkouts empty, truncated false, last null and the expected agent SHA-256.
 B1's expected digest is the fresh saved plan digest and must equal the checkout
