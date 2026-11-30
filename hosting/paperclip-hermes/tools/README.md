@@ -117,7 +117,10 @@ env expressions (P5b). See [configuration](https://github.com/rhysd/actionlint/b
 The existing artipacked exception remains the only zizmor exception; see
 [zizmor configuration](https://docs.zizmor.sh/configuration/).
 Renovate's additive [managerFilePatterns](https://docs.renovatebot.com/configuration-options/)
-covers the fragment without changing existing pins or gate update streams.
+covers the fragment; its bare list has two-space indentation so Renovate 45.1.0
+can extract the checkout line. Rule n preserves those bytes and adds only the
+relative job indentation. Ordinary checkout updates include both workflow and
+fragment with identical new versions and digests; gate streams stay separate.
 
 ### Expected host jobs
 
@@ -459,3 +462,8 @@ fingerprint, and rejects bad, errored, expired or revoked signatures. GnuPG's co
 key listing ties expiry/revocation to the actual signing fingerprint: KEYEXPIRED
 for an unused historical subkey does not reject a valid current signer. No key
 or version pin changed. The default four-tool installation path is unchanged.
+
+Step a persists only its four checked workflow fields as SF_JOB_CONTEXT and the
+repository clearance as SF_GATE_CLEARANCE through GITHUB_ENV. Later self-verify
+and login steps inherit them. Clearance uses a fresh multiline delimiter so its
+contents cannot inject additional environment records. See [environment files](https://docs.github.com/en/actions/reference/workflow-commands-for-github-actions#setting-an-environment-variable).

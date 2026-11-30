@@ -54,14 +54,14 @@ def render(value, *, fragment=FRAGMENT, openings=None):
     for job_id, job in jobs.items():
         command = job.pop("command", None)
         extra = job.pop("extra_steps", "")
-        opening = fragment if job.get("permissions", {}).get("id-token") == "write" else fragment[:fragment.rfind("- run:")]
+        opening = fragment if job.get("permissions", {}).get("id-token") == "write" else fragment[:fragment.rfind("  - run:")]
         if openings and job_id in openings:
             opening = openings[job_id]
         if job.get("concurrency", {}).get("cancel-in-progress") == "false":
             job["concurrency"]["cancel-in-progress"] = False
         job_text = yaml.safe_dump({job_id: job}, sort_keys=False, width=1000)
         text += "".join("  " + line + "\n" for line in job_text.splitlines())
-        text += "    steps:\n" + "".join("      " + line if line.strip("\n") else line for line in opening.splitlines(keepends=True))
+        text += "    steps:\n" + "".join("    " + line if line.strip("\n") else line for line in opening.splitlines(keepends=True))
         if command:
             if command.startswith("resolve "):
                 text += "      - id: target\n        run: " + policy.CLI + command + "\n"
@@ -190,7 +190,7 @@ class WorkflowPolicyTests(unittest.TestCase):
                 self.assertEqual(any("rule c:" in item for item in found), not passes, found)
 
     def test_rule_n_hook(self):
-        variant = FRAGMENT.replace("- id: self", "- name: registered\n  id: self")
+        variant = FRAGMENT.replace("  - id: self", "  - name: registered\n    id: self")
         run = yaml.safe_load(variant)[0]["run"]
         policy.register_hook("classify", job="host", opening=variant, runs=[run])
         self.assert_rule("n", text=render(model(), openings={"host": variant}))

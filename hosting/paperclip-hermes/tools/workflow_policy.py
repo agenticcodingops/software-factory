@@ -86,7 +86,8 @@ def _opening_matches(text, steps, expected):
     end = steps.value[count].start_mark.line if len(steps.value) > count else steps.value[count - 1].end_mark.line
     # End marks can point into the following job key; only whole opening lines count.
     actual = "".join(lines[start:end])
-    wanted = "".join(match[1] + line if line.strip("\n") else line for line in expected.splitlines(keepends=True))
+    prefix = " " * (len(match[1]) - yaml.compose(expected).start_mark.column)
+    wanted = "".join(prefix + line if line.strip("\n") else line for line in expected.splitlines(keepends=True))
     return actual == wanted
 
 
@@ -199,8 +200,8 @@ def check(path, *, root=None, text=None):
     fragment = _fragment(root)
     try:
         fragment_steps = yaml.load(fragment, Loader=yaml.BaseLoader)
-        fragment_two = fragment[:fragment.rfind("- run:")]
-        if not re.search(r"^- uses: actions/checkout@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$", fragment, re.M):
+        fragment_two = fragment[:fragment.rfind("  - run:")]
+        if not re.search(r"^  - uses: actions/checkout@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$", fragment, re.M):
             fail("s", "fragment checkout must remain Renovate-shaped")
         if (fragment_steps[0].get("run") != CHECK
                 or list(fragment_steps[0].get("env", {})) != ["SF_JOB_CONTEXT", "SF_GATE_CLEARANCE"]

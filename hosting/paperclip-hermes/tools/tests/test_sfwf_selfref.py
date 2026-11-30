@@ -1,5 +1,6 @@
 """Execute the canonical pre-checkout step and verify the OIDC cross-check."""
 
+import base64
 import json
 import os
 import subprocess
@@ -7,7 +8,10 @@ import tempfile
 import unittest
 from unittest import mock
 
-from test_sfwf_stdlib import TOOLS
+from pathlib import Path
+
+from test_sfwf_stdlib import TOOLS, ROOT
+from test_sfwf_config import FakeAPITestCase
 from sfwf import selfref
 
 
@@ -28,7 +32,7 @@ class SelfrefTests(unittest.TestCase):
             for i, value in enumerate(variants):
                 with self.subTest(value=value):
                     output = directory + "/output"
-                    env = dict(os.environ, SF_WORKFLOW="ph-plan.yml", SF_JOB_CONTEXT=json.dumps(value), GITHUB_OUTPUT=output)
+                    env = dict(os.environ, SF_WORKFLOW="ph-plan.yml", SF_JOB_CONTEXT=json.dumps(value), GITHUB_OUTPUT=output, GITHUB_ENV=directory + "/env", SF_GATE_CLEARANCE="clearance")
                     result = subprocess.run(["bash", "-c", selfref.CHECK], env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, i == 0, result.stderr)
 
@@ -46,3 +50,42 @@ class SelfrefTests(unittest.TestCase):
         fragment = yaml.safe_load((TOOLS.parent / "workflows/self-checkout.yml").read_text())
         self.assertEqual(fragment[0]["run"], selfref.CHECK)
         self.assertEqual(list(fragment[0]["env"]), ["SF_JOB_CONTEXT", "SF_GATE_CLEARANCE"])
+
+
+class StepIntegrationTests(FakeAPITestCase):
+    def test_self_verify_with_runner_environment_handoff(self):
+        import yaml
+        value = job_context()
+        public = dict(job_workflow_ref=value["workflow_ref"], job_workflow_sha=value["workflow_sha"], aud="api://AzureADTokenExchange")
+        token = "header." + base64.urlsafe_b64encode(json.dumps(public).encode()).decode().rstrip("=") + ".signature"
+        self.respond = lambda *args: (200, {"value": token})
+        fragment = yaml.safe_load((TOOLS.parent / "workflows/self-checkout.yml").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "sf").symlink_to(ROOT, target_is_directory=True)
+            job_env = {key: val for key, val in os.environ.items() if key not in ("SF_JOB_CONTEXT", "SF_GATE_CLEARANCE")}
+            job_env.update(SF_WORKFLOW="ph-plan.yml", GITHUB_OUTPUT=str(root / "outputs"), GITHUB_ENV=str(root / "env"),
+                           ACTIONS_ID_TOKEN_REQUEST_URL=self.base + "/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture")
+            clearance = "first line\nsecond line"
+            step_a_env = dict(job_env, SF_JOB_CONTEXT=json.dumps(dict(value, ignored="not persisted")), SF_GATE_CLEARANCE=clearance)
+            first = subprocess.run(["bash", "-c", fragment[0]["run"]], env=step_a_env, cwd=root, capture_output=True, text=True)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            # Emulate the runner's GITHUB_ENV command file, not step-env inheritance.
+            lines = iter((root / "env").read_text().splitlines())
+            for line in lines:
+                if "<<" in line:
+                    key, delimiter = line.split("<<", 1)
+                    values = []
+                    for content in lines:
+                        if content == delimiter:
+                            break
+                        values.append(content)
+                    job_env[key] = "\n".join(values)
+                else:
+                    key, content = line.split("=", 1)
+                    job_env[key] = content
+            self.assertEqual(json.loads(job_env["SF_JOB_CONTEXT"]), value)
+            self.assertEqual(job_env["SF_GATE_CLEARANCE"], clearance)
+            third = subprocess.run(["bash", "-c", fragment[2]["run"]], env=job_env, cwd=root, capture_output=True, text=True)
+            self.assertEqual(third.returncode, 0, third.stdout + third.stderr)
+            self.assertTrue(self.calls)

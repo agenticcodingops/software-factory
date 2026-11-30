@@ -9,6 +9,7 @@ CHECK = """python3 -I <<'PY'
 import json
 import os
 import re
+import uuid
 context = json.loads(os.environ["SF_JOB_CONTEXT"])
 repo = context.get("workflow_repository", "")
 sha = context.get("workflow_sha", "")
@@ -22,6 +23,15 @@ if not (isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+
     raise SystemExit("unverified job workflow context")
 with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
     output.write("repo=" + repo + "\\nsha=" + sha + "\\n")
+# Persist only validated fields; step env does not carry into later steps.
+with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+    fields = ("workflow_repository", "workflow_sha", "workflow_file_path", "workflow_ref")
+    output.write("SF_JOB_CONTEXT=" + json.dumps({key: context[key] for key in fields}, separators=(",", ":")) + "\\n")
+    clearance = os.environ["SF_GATE_CLEARANCE"]
+    delimiter = uuid.uuid4().hex
+    while delimiter in clearance.splitlines():
+        delimiter = uuid.uuid4().hex
+    output.write("SF_GATE_CLEARANCE<<" + delimiter + "\\n" + clearance + "\\n" + delimiter + "\\n")
 PY
 """
 FIELDS = ("workflow_repository", "workflow_sha", "workflow_file_path", "workflow_ref")
