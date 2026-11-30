@@ -49,8 +49,28 @@ def correlate(backup, stop, *, window_minutes=15):
 
 
 def dead_man(backups, stops, running_intervals, *, threshold_hours=24, window_minutes=15):
+    """Single-target evidence and running intervals only; mixed targets refuse.
+
+    Invalid successful data-backup timestamps are excluded and returned in
+    invalid_backups. They cannot reset the runtime clock or match a stop.
+    """
+    backups, stops = list(backups), list(stops)
+    targets = set()
+    for record in backups + stops:
+        target = record.get("target") if isinstance(record, dict) else None
+        if not isinstance(target, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", target):
+            raise ValueError("single-target evidence required")
+        targets.add(target)
+    if len(targets) > 1:
+        raise ValueError("single-target evidence required")
     unmatched = [stop for stop in stops if not any(correlate(backup, stop, window_minutes=window_minutes) for backup in backups)]
-    valid = [timeguard.instant(backup["completed_at"]) for backup in backups if backup.get("success") is True and backup.get("data_backup") is True]
+    valid, invalid = [], []
+    for backup in backups:
+        if backup.get("success") is True and backup.get("data_backup") is True:
+            try:
+                valid.append(timeguard.instant(backup["completed_at"]))
+            except (KeyError, ValueError, TypeError):
+                invalid.append(backup)
     latest = max(valid) if valid else None
     runtime = timedelta(0)
     for start, end in running_intervals:
@@ -59,7 +79,7 @@ def dead_man(backups, stops, running_intervals, *, threshold_hours=24, window_mi
             raise ValueError("negative running interval")
         if latest is None or end > latest:
             runtime += end - max(start, latest) if latest else end - start
-    return {"unmatched_stops": unmatched, "runtime_exceeded": runtime > timedelta(hours=threshold_hours)}
+    return {"unmatched_stops": unmatched, "runtime_exceeded": runtime > timedelta(hours=threshold_hours), "invalid_backups": invalid}
 
 
 def resolve(name, migration_map=None):

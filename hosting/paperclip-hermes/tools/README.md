@@ -365,6 +365,12 @@ writer restriction. No issues API decision exception exists.
 
 Receipts expose naming, stop correlation, dead-man runtime accounting and
 migration-map resolution; none makes pin/render records authoritative.
+`dead_man` requires single-target input: callers supply only that target's
+running intervals (start/end pairs), backups and stops. Missing or mixed target
+names raise `ValueError` before accounting. Successful data backups with missing
+or invalid completion times are excluded and returned in `invalid_backups`;
+valid evidence still contributes, and no valid backup means all supplied runtime
+counts. Invalid receipts cannot match stops or reset the runtime clock.
 Time guards use aware timestamps, the 150-minute shutdown window in the
 instance timezone, a 2-hour maintenance cap and 24-hour recovery cap.
 User-delegation SAS permissions are exactly `acw`, `cw`, `r` or `rl`; `cw`

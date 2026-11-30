@@ -63,6 +63,26 @@ class ReceiptTests(unittest.TestCase):
                         with self.subTest(fields=fields):
                             self.assertFalse(receipts.correlate(dict(backup, **fields), stop))
 
+    def test_dead_man_reports_invalid_backups_without_discarding_valid_evidence(self):
+        valid = dict(target="demo", success=True, data_backup=True, completed_at="2026-11-30T10:00:00Z")
+        for fields in ({}, {"completed_at": "invalid"}, {"completed_at": None}):
+            with self.subTest(fields=fields):
+                bad = dict(target="demo", success=True, data_backup=True, **fields)
+                result = receipts.dead_man([valid, bad], [], [("2026-11-29T00:00:00Z", "2026-11-30T11:00:00Z")])
+                self.assertEqual(result["invalid_backups"], [bad])
+                self.assertFalse(result["runtime_exceeded"])
+                self.assertTrue(receipts.dead_man([bad], [], [("2026-11-29T00:00:00Z", "2026-11-30T11:00:00Z")])["runtime_exceeded"])
+
+    def test_dead_man_rejects_mixed_target_evidence(self):
+        backup = dict(target="demo", success=True, data_backup=True, completed_at="2026-11-29T00:00:00Z")
+        other = dict(backup, target="other", completed_at="2026-11-30T11:00:00Z")
+        intervals = [("2026-11-29T00:00:00Z", "2026-11-30T12:00:00Z")]
+        for backups, stops in (([backup, other], []), ([other], [{"target": "demo"}]), ([dict(backup, target=None)], [])):
+            with self.subTest(backups=backups, stops=stops), self.assertRaisesRegex(ValueError, "single-target"):
+                receipts.dead_man(backups, stops, intervals)
+        self.assertTrue(receipts.dead_man([backup], [], intervals)["runtime_exceeded"])
+        self.assertFalse(receipts.dead_man([other], [], intervals)["runtime_exceeded"])
+
     def test_time_caps_and_shutdown(self):
         now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
         timeguard.not_before(now, now=now)
