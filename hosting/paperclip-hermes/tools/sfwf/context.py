@@ -55,15 +55,16 @@ def _event_sha(identity, workflow):
     if name not in events or not re.fullmatch(r"[0-9a-f]{40}", sha):
         raise WorkflowError("untrusted-context", "event or SHA")
     if name == "pull_request":
-        if event["pull_request"]["base"]["ref"] != default:
+        base = event.get("pull_request", {}).get("base", {})
+        sha = base.get("sha")
+        if base.get("ref") != default or not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise WorkflowError("untrusted-context", "PR base")
-    else:
-        if os.environ.get("GITHUB_REF") != "refs/heads/" + default:
-            raise WorkflowError("untrusted-context", "default branch required")
-        # https://docs.github.com/en/rest/commits/commits#compare-two-commits
-        comparison = github(repo_path() + "/compare/" + urllib.parse.quote(default, safe="") + "..." + sha)
-        if comparison.get("status") not in ("identical", "behind") or comparison.get("merge_base_commit", {}).get("sha") != sha:
-            raise WorkflowError("untrusted-context", "unreachable SHA")
+    elif os.environ.get("GITHUB_REF") != "refs/heads/" + default:
+        raise WorkflowError("untrusted-context", "default branch required")
+    # https://docs.github.com/en/rest/commits/commits#compare-two-commits
+    comparison = github(repo_path() + "/compare/" + urllib.parse.quote(default, safe="") + "..." + sha)
+    if comparison.get("status") not in ("identical", "behind") or comparison.get("merge_base_commit", {}).get("sha") != sha:
+        raise WorkflowError("untrusted-context", "unreachable SHA")
     return sha
 
 

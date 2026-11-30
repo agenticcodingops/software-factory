@@ -32,11 +32,13 @@ The login table is identity-specific:
 | ph-tailnet-import | plan | workflow_dispatch on default branch |
 | Every other pair | its held identity | schedule, workflow_dispatch or push on default branch |
 
-Non-PR SHAs must be reachable from the default branch, verified with the
+Every configuration SHA must be reachable from the default branch, verified with the
 [compare API](https://docs.github.com/en/rest/commits/commits#compare-two-commits).
 The [contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content)
 reads `config/instance.tfvars.json` and `config/targets/<name>.json` from the
-caller repository at that verified `GITHUB_SHA`, with the job's `GITHUB_TOKEN`
+caller repository at the verified PR `pull_request.base.sha` for PR events
+(never the head or merge SHA), or verified `GITHUB_SHA` for other events,
+with the job's `GITHUB_TOKEN`
 and raw JSON Accept header. HTTP errors and malformed objects raise ConfigError.
 Every job supplies `GITHUB_TOKEN: ${{ github.token }}` through job env.
 Targets use the bootstrap schema: `subscription_resource_id`,
