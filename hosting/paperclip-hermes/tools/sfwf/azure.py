@@ -1,0 +1,516 @@
+"""Azure CLI transport, host guards and instance-bound recipient pinning."""
+
+import base64
+from datetime import timedelta, datetime, timezone
+import email.utils
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import stat
+import tempfile
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import zlib
+import uuid
+
+from . import claims, config, context, envelope, timeguard
+
+LOGINS = {}
+TAG_WRITERS = {
+    "sf-approved-sha": ("ph-deploy.yml", "ph-move.yml"),
+    "sf-recovery-sha": ("ph-deploy.yml", "ph-move.yml"),
+    "sf-recovery-until": ("ph-deploy.yml", "ph-move.yml"),
+}
+PIN_JOBS = {("ph-deploy.yml", "deploy", "production"): "first-install",
+            ("ph-restore.yml", "rebuild", "production"): "rebuild",
+            ("ph-move.yml", "prepare", "production"): "move-prepare"}
+PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until")
+
+
+def _login_entry(target, identity=None, side="target"):
+    identities = (identity,) if identity else (("mint", "ops", "restore", "plan", "deploy") if side == "vault" else ("deploy", "ops", "restore", "plan"))
+    for identity in identities:
+        entry = LOGINS.get((target, identity, side))
+        if entry:
+            return entry
+        key = "SF_AZURE_" + target.upper().replace("-", "_") + "_" + identity.upper() + "_" + side.upper()
+        directory = os.environ.get(key + "_DIR")
+        client = os.environ.get(key + "_CLIENT_ID")
+        if directory and client:
+            path = Path(directory)
+            metadata = path.lstat()
+            if (not path.is_absolute() or not stat.S_ISDIR(metadata.st_mode)
+                    or metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o700
+                    or config.guid(client) != config.client_id(target, identity, side)):
+                raise context.WorkflowError("invalid-state", "unsafe Azure session directory")
+            return {"directory": directory, "client_id": client}
+    raise context.WorkflowError("invalid-request", "Azure login required")
+
+
+def az(*args, target=None, identity=None, side="target", timeout=120, input=None):
+    if target is not None and args and args[0] in ("vm", "tag"):
+        context.require_host(target)
+    env = dict(os.environ)
+    if target is not None:
+        env["AZURE_CONFIG_DIR"] = _login_entry(target, identity, side)["directory"]
+    result = subprocess.run(["az", *args, "--output", "json", "--only-show-errors"], env=env,
+                            input=input, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise context.WorkflowError("azure-error", "CLI request failed")
+    try:
+        return json.loads(result.stdout) if result.stdout.strip() else None
+    except ValueError:
+        raise context.WorkflowError("azure-error", "invalid CLI JSON") from None
+
+
+def login(identity, side):
+    target = os.environ["SF_TARGET"]
+    if identity not in os.environ.get("SF_IDENTITIES", "").split() or side not in ("vault", "target"):
+        raise context.WorkflowError("invalid-request", "identity not held")
+    context.trusted(identity, os.environ["SF_WORKFLOW"])
+    client = config.client_id(target, identity, side)
+    tenant = config.target(target)["tenant"] if side == "target" else config.vault_for(target)["vault_tenant_id"]
+    config.guid(tenant)
+    context.stamp()
+    directory = tempfile.mkdtemp(prefix="sf-azure-" + identity + "-" + side + "-", dir=os.environ.get("RUNNER_TEMP"))
+    env = dict(os.environ, AZURE_CONFIG_DIR=directory)
+    # The CLI accepts federation on argv; suppress all diagnostics and never log argv.
+    result = subprocess.run(["az", "login", "--service-principal", "--username", client,
+        "--tenant", tenant, "--federated-token", claims.request_token(), "--allow-no-subscriptions",
+        "--output", "none", "--only-show-errors"], env=env, capture_output=True, timeout=120)
+    if result.returncode:
+        raise context.WorkflowError("login-failed")
+    LOGINS[(target, identity, side)] = {"directory": directory, "client_id": client, "tenant": tenant}
+    key = "SF_AZURE_" + target.upper().replace("-", "_") + "_" + identity.upper() + "_" + side.upper()
+    if os.environ.get("GITHUB_ENV"):
+        with open(os.environ["GITHUB_ENV"], "a", encoding="ascii") as stream:
+            stream.write(key + "_DIR=" + directory + "\n" + key + "_CLIENT_ID=" + client + "\n")
+    return directory
+
+
+def vm_show(target):
+    context.require_host(target)
+    host = config.host(target)
+    # https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/list
+    values = az("vm", "list", "--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"], target=target)
+    if not isinstance(values, list):
+        raise context.WorkflowError("invalid-state", "VM list")
+    if not values:
+        return None
+    if len(values) != 1:
+        raise context.WorkflowError("invalid-state", "multiple-vms")
+    value = values[0]
+    try:
+        props = value.get("properties", value)
+        resource = value["id"]
+        vm_id = config.guid(props["vmId"])
+        created = props["timeCreated"]
+        timeguard.instant(created)
+        tags = value["tags"]
+        prefix = f'/subscriptions/{host["subscription_id"]}/resourceGroups/{host["resource_group_name"]}/providers/Microsoft.Compute/virtualMachines/'
+        if not isinstance(resource, str) or not resource.lower().startswith(prefix.lower()) or not re.fullmatch(r"[A-Za-z0-9_.-]+", resource[len(prefix):]) or not isinstance(tags, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in tags.items()):
+            raise ValueError()
+        return {"id": resource, "vmId": vm_id, "timeCreated": created, "tags": tags}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise context.WorkflowError("invalid-state", "missing or malformed VM fields") from None
+
+
+def vm_tags(target):
+    vm = vm_show(target)
+    return vm["tags"] if vm else {}
+
+
+def power_state(target):
+    vm = vm_show(target)
+    if vm is None:
+        return None
+    value = az("vm", "get-instance-view", "--ids", vm["id"], target=target)
+    states = value.get("instanceView", {}).get("statuses", [])
+    values = [v["code"].split("/", 1)[1] for v in states if v.get("code", "").startswith("PowerState/")]
+    if len(values) != 1:
+        raise context.WorkflowError("invalid-state", "power state unavailable")
+    return values[0]
+
+
+def start_time(target):
+    vm = vm_show(target)
+    value = az("vm", "get-instance-view", "--ids", vm["id"], target=target)
+    for status in value.get("instanceView", {}).get("statuses", []):
+        if status.get("code") == "PowerState/running" and status.get("time"):
+            return timeguard.instant(status["time"])
+    raise context.WorkflowError("invalid-state", "start time unavailable")
+
+
+def start(target):
+    context.require_host(target)
+    return az("vm", "start", "--ids", vm_show(target)["id"], target=target)
+
+
+def deallocate(target):
+    context.require_host(target)
+    return az("vm", "deallocate", "--ids", vm_show(target)["id"], target=target)
+
+
+def _write_tags(target, values):
+    context.require_host(target)
+    entry = _login_entry(target, "deploy")
+    if entry["client_id"].lower() != config.client_id(target, "deploy", "target"):
+        raise context.WorkflowError("invalid-state", "deploy login/config mismatch")
+    vm = vm_show(target)
+    return az("tag", "update", "--resource-id", vm["id"], "--operation", "Merge", "--tags",
+              *[key + "=" + value for key, value in values.items()], target=target, identity="deploy")
+
+
+def set_protocol_tags(target, values):
+    context.require_host(target)
+    workflow, _, _ = context.job()
+    if not values or any(key not in TAG_WRITERS or workflow not in TAG_WRITERS[key] or not isinstance(value, str) for key, value in values.items()):
+        raise context.WorkflowError("invalid-request", "protocol tag writer")
+    if any(key in values and not re.fullmatch(r"[0-9a-f]{40}", values[key]) for key in ("sf-approved-sha", "sf-recovery-sha")):
+        raise context.WorkflowError("invalid-request", "protocol SHA")
+    if "sf-recovery-until" in values:
+        timeguard.recovery(values["sf-recovery-until"], now=datetime.now(timezone.utc))
+    return _write_tags(target, values)
+
+
+def set_maintenance(target, until, *, now):
+    context.require_host(target)
+    return _write_tags(target, {"sf-maintenance-until": timeguard.maintenance(until, now=now)})
+
+
+def user_delegation_sas(target, account, container, *, expires, now, permissions="acw", identity=None):
+    # Azure CLI accepts UTC minute precision here; tag values retain ISO offsets.
+    # https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas
+    expiry = timeguard.instant(timeguard.capped(expires, timedelta(days=7), now=now)).strftime("%Y-%m-%dT%H:%MZ")
+    if permissions not in ("acw", "cw", "r", "rl") or not re.fullmatch(r"[a-z0-9]{3,24}", account) or not re.fullmatch(r"[a-z0-9-]{3,63}", container):
+        raise ValueError("SAS scope refused")
+    return az("storage", "container", "generate-sas", "--account-name", account, "--name", container,
+              "--auth-mode", "login", "--as-user", "--https-only", "--permissions", permissions,
+              "--expiry", expiry, target=target, identity=identity, side="vault")
+
+
+def delegation_key_probe():
+    target = os.environ["SF_TARGET"]
+    _login_entry(target, side="vault")
+    token = az("account", "get-access-token", "--resource", "https://storage.azure.com/", target=target, side="vault")["accessToken"]
+    account = os.environ["SF_RECEIPT_ACCOUNT"]
+    if not re.fullmatch(r"[a-z0-9]{3,24}", account):
+        raise ValueError("invalid storage account")
+    now = datetime.now(timezone.utc)
+    end = now + timedelta(minutes=5)
+    body = ("<KeyInfo><Start>" + now.isoformat() + "</Start><Expiry>" + end.isoformat() + "</Expiry></KeyInfo>").encode()
+    request = urllib.request.Request("https://" + account + ".blob.core.windows.net/?restype=service&comp=userdelegationkey", data=body, method="POST",
+        headers={"Authorization": "Bearer " + token, "x-ms-version": "2023-11-03", "x-ms-date": email.utils.format_datetime(now, usegmt=True)})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            response.read()
+        return "allowed"
+    except urllib.error.HTTPError as exc:
+        if exc.code == 403:
+            return "denied"
+        raise context.WorkflowError("probe-unavailable") from None
+
+
+def blob_list(target, account, container, prefix="", *, identity=None):
+    return az("storage", "blob", "list", "--account-name", account, "--container-name", container,
+              "--prefix", prefix, "--auth-mode", "login", target=target, side="vault", identity=identity)
+
+
+def blob_properties(target, account, container, name, *, identity=None):
+    return az("storage", "blob", "show", "--account-name", account, "--container-name", container,
+              "--name", name, "--auth-mode", "login", target=target, side="vault", identity=identity)
+
+
+def blob_write(target, account, container, name, data, *, identity=None):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "receipt.json"
+        path.write_text(json.dumps(data))
+        return az("storage", "blob", "upload", "--account-name", account, "--container-name", container,
+                  "--name", name, "--file", str(path), "--auth-mode", "login", "--overwrite", "false",
+                  target=target, side="vault", identity=identity)
+
+
+def _activity_page(url, token):
+    # https://learn.microsoft.com/en-us/rest/api/monitor/activity-logs/list
+    for attempt in range(4):
+        try:
+            request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code != 429 or attempt == 3:
+                raise
+            value = exc.headers.get("Retry-After", "1")
+            try:
+                delay = float(value)
+            except ValueError:
+                delay = (email.utils.parsedate_to_datetime(value) - datetime.now(timezone.utc)).total_seconds()
+            if not 0 <= delay <= 60:
+                raise ValueError("Retry-After outside bounded retry budget") from None
+            time.sleep(delay)
+    raise ValueError("retry budget exhausted")
+
+
+def activity_log(subscription, rg, start, end):
+    target = os.environ["SF_TARGET"]
+    context.require_host(target)
+    host = config.host(target)
+    if subscription != host["subscription_id"] or rg != host["resource_group_name"]:
+        raise context.WorkflowError("invalid-request", "Activity Log target mismatch")
+    entry = _login_entry(target, "deploy")
+    if entry["client_id"].lower() != config.client_id(target, "deploy", "target"):
+        raise context.WorkflowError("invalid-state", "deploy login/config mismatch")
+    token = az("account", "get-access-token", "--resource", "https://management.azure.com/",
+               target=target, identity="deploy")["accessToken"]
+    base = "https://management.azure.com"
+    path = f"/subscriptions/{subscription}/providers/Microsoft.Insights/eventtypes/management/values"
+    filter_text = (f"eventTimestamp ge '{timeguard.instant(start).isoformat()}' and "
+                   f"eventTimestamp le '{timeguard.instant(end).isoformat()}' and resourceGroupName eq '{rg}'")
+    url = base + path + "?" + urllib.parse.urlencode({"api-version": "2015-04-01", "$filter": filter_text})
+    origin = urllib.parse.urlsplit(base)
+    seen, events = set(), []
+    try:
+        while url:
+            parsed = urllib.parse.urlsplit(url)
+            if (parsed.scheme, parsed.netloc) != (origin.scheme, origin.netloc) or parsed.path.lower() != path.lower() or url in seen or len(seen) >= 10000:
+                raise ValueError("unsafe, looping or unfollowed nextLink")
+            seen.add(url)
+            page = _activity_page(url, token)
+            if not isinstance(page, dict) or not isinstance(page.get("value"), list):
+                raise ValueError("malformed Activity Log page")
+            for event in page["value"]:
+                _event_fields(event)
+                events.append(event)
+            url = page.get("nextLink")
+            if url is not None and (not isinstance(url, str) or not url):
+                raise ValueError("malformed nextLink")
+        return events
+    except Exception:
+        raise context.WorkflowError("recipient-unproven", "activity-log-unavailable",
+            "re-run; if it persists, check that deploy can read the Activity Log for this RG") from None
+
+
+def _event_fields(event):
+    if not isinstance(event, dict):
+        raise ValueError("malformed event")
+    try:
+        values = tuple(event[key]["value"] for key in ("operationName", "status", "category"))
+        resource, timestamp = event["resourceId"], timeguard.instant(event["eventTimestamp"])
+        caller = event.get("claims", {}).get("appid", "")
+        if any(not isinstance(v, str) or not v for v in (*values, resource)) or not isinstance(caller, str):
+            raise ValueError()
+        return (*[v.lower() for v in values], resource.lower(), timestamp, caller.lower())
+    except (KeyError, TypeError, AttributeError, ValueError):
+        raise ValueError("malformed event") from None
+
+
+def provenance(events, vm, principals, op):
+    created = timeguard.instant(vm["timeCreated"])
+    resource = vm["id"].lower()
+    creator = False
+    for event in events:
+        operation, status, category, event_resource, timestamp, caller = _event_fields(event)
+        if event_resource != resource and not event_resource.startswith(resource + "/"):
+            continue
+        # Tag, extension and run-command writes are all Administrative.
+        # https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/activity-log-schema
+        if category not in ("administrative", "policy"):
+            continue
+        if category == "policy" or operation.startswith("microsoft.maintenance/"):
+            return False, "background-writer"
+        if operation == "microsoft.compute/virtualmachines/write" and status == "succeeded" and created - timedelta(minutes=5) <= timestamp <= created + timedelta(minutes=60) and caller == principals["deploy"]:
+            creator = True
+        if caller == principals["deploy"]:
+            continue
+        if operation in {"microsoft.compute/virtualmachines/" + action + "/action" for action in ("start", "deallocate", "poweroff", "restart")}:
+            continue
+        run_command = operation == "microsoft.compute/virtualmachines/runcommand/action" or operation.startswith("microsoft.compute/virtualmachines/runcommands/")
+        if run_command and op in ("rebuild", "move-prepare") and caller in (principals["ops"], principals["restore"]):
+            continue
+        background = "/extensions/" in operation or "/assesspatches/" in operation or "/installpatches/" in operation
+        return False, "background-writer" if background else "foreign-event"
+    return creator, "" if creator else "creating-event-missing"
+
+
+def _read_watermarks(events, vm, deploy, read_ids):
+    required = {vm["id"].lower() + "/runcommands/sf-agent-" + command + "-" + marker for command, marker in read_ids.items()}
+    found = set()
+    for event in events:
+        operation, status, category, resource, _, caller = _event_fields(event)
+        if (operation == "microsoft.compute/virtualmachines/runcommands/write"
+                and status == "succeeded" and category == "administrative" and caller == deploy):
+            found.add(resource)
+    return required <= found
+
+
+def agent_digest(custom_data):
+    """Strict extraction of the exact merged cloud-init gz+b64 agent entry."""
+    try:
+        if not isinstance(custom_data, (str, bytes)):
+            raise ValueError()
+        text = base64.b64decode(custom_data, validate=True).decode("utf-8")
+        if "\r" in text:
+            raise ValueError()
+        lines = text.split("\n")
+        indices = [i for i, line in enumerate(lines) if line == "  - path: /usr/local/sbin/sf-host-agent"]
+        if len(indices) != 1:
+            raise ValueError()
+        i = indices[0]
+        if lines[i + 1] != "    encoding: gz+b64" or not lines[i + 2].startswith("    content: "):
+            raise ValueError()
+        value = lines[i + 2][len("    content: "):]
+        if not re.fullmatch(r"[A-Za-z0-9+/]+={0,2}", value):
+            raise ValueError()
+        return hashlib.sha256(gzip.decompress(base64.b64decode(value, validate=True))).hexdigest()
+    except (ValueError, TypeError, IndexError, OSError, EOFError, zlib.error):
+        raise context.WorkflowError("recipient-unproven", "custom-data-agent-extraction") from None
+
+
+def _guidance(op):
+    return {"first-install": "override_replace", "rebuild": "dispatch ph-restore phase=rebuild again",
+            "move-prepare": "run ph-teardown of the destination, then ph-move phase=prepare again"}[op]
+
+
+def _unfinished(op, vm, result, status=None, *, target):
+    if op == "first-install":
+        if result.installation_complete is None:
+            raise context.WorkflowError("invalid-request", "completed installation lookup required")
+        if "sf-approved-sha" in vm["tags"] or result.installation_complete:
+            raise context.WorkflowError("refused", "phase-finished", "installation already complete, use the upgrade path")
+    elif op == "move-prepare" and "sf-approved-sha" in vm["tags"]:
+        raise context.WorkflowError("refused", "phase-finished", "destination already authorized")
+    elif op == "rebuild" and status is not None and status.get("current") is not None:
+        from . import runcmd
+        expected = result.kit_commit or vm["tags"].get("sf-approved-sha")
+        if not expected or status["current"] != expected or runcmd.host_initialized(runcmd.kit_status(target), vm["id"], vm["timeCreated"]) is not None:
+            raise context.WorkflowError("refused", "phase-finished", "no rebuild needed")
+
+
+def _utcnow():
+    # The one wall-clock read in pinning; tests pin it so lag windows do not depend on the run date.
+    return datetime.now(timezone.utc)
+
+
+def pin_recipient(target, host_apply, *, now):
+    # Initial attempt plus at most two re-entries, each with fresh read watermarks.
+    for _ in range(3):
+        result = _pin_recipient_attempt(target, host_apply, now=now)
+        if result is not None:
+            return result
+    raise context.WorkflowError("recipient-unproven", "recipient re-entry limit")
+
+
+def _pin_recipient_attempt(target, host_apply, *, now):
+    from . import receipts, runcmd, terraform
+    # Guard job and stamp before even reading ARM.
+    context.require_host(target)
+    op = PIN_JOBS.get(context.job())
+    if op is None or not isinstance(host_apply, terraform.HostApplyResult) or host_apply.stamp != context.stamp():
+        raise context.WorkflowError("invalid-request", "pinning job or host apply stamp")
+    vm = vm_show(target)
+    if not vm or not all(key in vm for key in ("id", "vmId", "timeCreated", "tags")) or not vm["timeCreated"] or vm["vmId"] != host_apply.apply_vm_id:
+        raise context.WorkflowError("invalid-state", "post-apply VM identity mismatch")
+    try:
+        created = timeguard.instant(vm["timeCreated"])
+        now = timeguard.instant(now)
+    except ValueError:
+        raise context.WorkflowError("invalid-state", "VM timeCreated") from None
+    state = envelope.tag_state(vm["tags"].get("sf-delivery-recipient"), vm["vmId"])
+    s1, raw1 = runcmd.agent(target, "status")
+    if state == envelope.CURRENT:
+        recipient = runcmd.agent(target, "recipient")
+        try:
+            envelope.check_recipient(vm["tags"]["sf-delivery-recipient"], vm["vmId"], recipient)
+        except envelope.RecipientMismatch:
+            raise context.WorkflowError("recipient-mismatch", guidance="approved rebuild required") from None
+        _unfinished(op, vm, host_apply, s1, target=target)
+        return {"outcome": "kept", "vmId": vm["vmId"], "recipient_fp": envelope.fingerprint(recipient)}
+    read_ids = {command: uuid.uuid4().hex for command in ("recipient", "status")}
+    recipient = runcmd.agent(target, "recipient", activity_id=read_ids["recipient"])
+    _, raw2 = runcmd.agent(target, "status", activity_id=read_ids["status"])
+    if raw1 != raw2:
+        raise context.WorkflowError("retry-later", "agent status changed")
+    # Missing/failed cloud-init is availability; an unsafe key is a failed P predicate.
+    if s1.get("delivery_key") == "unsafe" and s1.get("cloud_init") == "done":
+        raise context.WorkflowError("recipient-unproven", "unsafe delivery key", _guidance(op))
+    runcmd.readiness(s1)
+    b1 = (host_apply.plan_creates_vm and host_apply.apply_ok
+          and (host_apply.pre_vm_id is None or host_apply.pre_vm_id != vm["vmId"])
+          and vm["vmId"] == host_apply.apply_vm_id)
+    try:
+        expected = host_apply.rendered_agent_sha256 if b1 else agent_digest(host_apply.custom_data)
+    except context.WorkflowError as exc:
+        raise context.WorkflowError("recipient-unproven", exc.reason, _guidance(op)) from None
+    pristine = (s1.get("current", False) is None and s1.get("checkouts") == []
+                and s1.get("truncated") is False and s1.get("last", False) is None
+                and isinstance(expected, str) and re.fullmatch(r"[0-9a-f]{64}", expected)
+                and s1.get("agent_sha256") == expected)
+    if b1:
+        pristine = pristine and expected == runcmd.contract()["agent_sha256"]
+    if not pristine:
+        raise context.WorkflowError("recipient-unproven", "host-not-pristine", _guidance(op))
+    if not b1:
+        try:
+            _unfinished(op, vm, host_apply, target=target)
+        except context.WorkflowError as exc:
+            if exc.outcome == "invalid-request":
+                raise
+            raise context.WorkflowError("recipient-unproven", "phase-finished", _guidance(op)) from None
+        if not timedelta(0) <= now - created <= timedelta(hours=168):
+            raise context.WorkflowError("recipient-unproven", "unpinned-age", _guidance(op))
+        host = config.host(target)
+        principals = {identity: config.client_id(target, identity, "target") for identity in ("deploy", "ops", "restore")}
+        if _login_entry(target, "deploy")["client_id"].lower() != principals["deploy"]:
+            raise context.WorkflowError("invalid-state", "deploy login/config mismatch")
+        try:
+            # A foreign event may arrive after the creating event. Wait for this
+            # invocation's final status and recipient reads, not an earlier run.
+            # Ordering/completeness of this watermark remains an L-pin assumption.
+            for attempt in range(3):
+                query_end = max(now, _utcnow())
+                events = activity_log(host["subscription_id"], host["resource_group_name"], created - timedelta(minutes=5), query_end)
+                valid, reason = provenance(events, vm, principals, op)
+                if not valid or _read_watermarks(events, vm, principals["deploy"], read_ids):
+                    break
+                valid, reason = False, "read-watermark-missing"
+                if attempt < 2:
+                    time.sleep(2)
+        except context.WorkflowError:
+            raise
+        except Exception:
+            raise context.WorkflowError("recipient-unproven", "activity-log-unavailable",
+                "re-run; if it persists, check that deploy can read the Activity Log for this RG") from None
+        if not valid:
+            if reason == "read-watermark-missing":
+                raise context.WorkflowError("refused", reason,
+                    "Activity Log ingestion has not proven these reads; leave the host intact and "
+                    "have the operator investigate ingestion latency with L-pin before further pinning")
+            if reason == "creating-event-missing" and max(now, _utcnow()) - created < timedelta(minutes=30):
+                raise context.WorkflowError("retry-later", "Activity Log lag: " + reason)
+            guidance = _guidance(op)
+            if reason == "background-writer":
+                guidance += "; Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent (AMA) and Update Manager are incompatible with resuming an unpinned host"
+            raise context.WorkflowError("recipient-unproven", reason, guidance)
+    value = recipient + ";vm=" + vm["vmId"]
+    # Re-read immediately before writing to detect another protocol writer.
+    before_write = vm_show(target)
+    if before_write != vm:
+        if before_write and before_write["vmId"] == vm["vmId"] and envelope.tag_state(before_write["tags"].get("sf-delivery-recipient"), vm["vmId"]) == envelope.CURRENT:
+            return None
+        raise context.WorkflowError("invalid-state", "VM changed before pin")
+    _write_tags(target, {"sf-delivery-recipient": value})
+    readback = vm_show(target)
+    if not readback or readback["vmId"] != vm["vmId"] or readback["tags"].get("sf-delivery-recipient") != value:
+        if readback and readback["vmId"] == vm["vmId"] and envelope.tag_state(readback["tags"].get("sf-delivery-recipient"), vm["vmId"]) == envelope.CURRENT:
+            return None
+        raise context.WorkflowError("refused", "recipient readback mismatch")
+    branch = "pinned-new" if b1 else "pinned-resume"
+    if "mint" in os.environ.get("SF_IDENTITIES", "").split():
+        receipts.write_pin(target, vm["vmId"], {"op": op, "run_id": context.stamp()[0], "attempt": context.stamp()[1], "branch": branch})
+    return {"outcome": branch, "vmId": vm["vmId"], "recipient_fp": envelope.fingerprint(recipient)}

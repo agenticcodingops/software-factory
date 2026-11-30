@@ -1,0 +1,245 @@
+"""Managed run-command resource lifetime, command boundaries and host evidence."""
+
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from test_sfwf_stdlib import TOOLS
+from test_sfwf_config import guid, target_config
+from test_sfwf_azure import RESOURCE, RECIPIENT, DIGEST, pristine
+from sfwf import azure, config, context, envelope, runcmd
+
+
+class RunCommandTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.log = self.root / "calls"
+        self.log.touch()
+        stub = self.root / "az"
+        stub.write_text("#!" + sys.executable + "\n" + '''
+import json, os, sys
+with open(os.environ['STUB_LOG'], 'a') as stream:
+    stream.write(json.dumps(sys.argv[1:]) + '\\n')
+if sys.argv[1:4] == ['vm', 'run-command', 'create'] and os.environ.get('CREATE_FAIL'):
+    sys.exit(1)
+if sys.argv[1:4] == ['vm', 'run-command', 'show']:
+    if os.environ.get('NO_VIEW'):
+        print('{}')
+    else:
+        print(json.dumps({'instanceView': {'exitCode': int(os.environ.get('EXIT_CODE', '0')), 'output': os.environ['COMMAND_OUTPUT']}}))
+else:
+    print('{}')
+''')
+        stub.chmod(0o755)
+        patch = mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], STUB_LOG=str(self.log), SF_TARGET="demo", SF_JOB_KIND="host", COMMAND_OUTPUT=json.dumps(pristine()))
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(config, "target", return_value=target_config())
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(azure, "vm_show", return_value=dict(id=RESOURCE))
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(azure, "_login_entry", return_value={"directory": str(self.root)})
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def test_resource_deleted_on_success_and_exception(self):
+        command = runcmd.RunCommand("demo", "sf-fixture", "normal")
+        self.assertEqual(command.run(["sfctl", "status"]).exit_code, 0)
+        self.assertEqual([call[2] for call in self.calls()], ["create", "show", "delete"])
+        self.log.write_text("")
+        with mock.patch.dict(os.environ, CREATE_FAIL="yes"), self.assertRaises(runcmd.RunCommandTransportError):
+            command.run(["sfctl", "status"])
+        self.assertEqual([call[2] for call in self.calls()], ["create", "delete"])
+
+    def test_plaintext_and_disallowed_commands_before_az(self):
+        for argv, protected in ((["sfctl", "set-backup-credential"], "plaintext"), (["rm", "-rf", "/"], None), (["sfctl", "delivery-recipient"], None), (["sf-host-agent", "fetch", "abc"], None), (["sf-host-agent", "fetch", "a" * 40 + "\n"], None)):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                runcmd.RunCommand("demo", "sf-fixture").run(argv, protected=protected)
+        self.assertEqual(self.calls(), [])
+        ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
+        runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "set-backup-credential"], protected=ciphertext)
+        self.assertIn("--protected-parameters", self.calls()[0])
+
+    def test_protected_script_reads_named_environment_parameter(self):
+        ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
+        kit = self.root / "kit"
+        kit.mkdir()
+        (kit / "sfctl").write_text("#!/bin/sh\ncat > received\n")
+        (kit / "sfctl").chmod(0o755)
+        (kit / "backup.sh").write_text("#!/bin/sh\nprintf canary > canary\n")
+        (kit / "backup.sh").chmod(0o755)
+        cases = ((["sfctl", "set-backup-credential"], "normal", False),
+                 (["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], "normal", False),
+                 (["sfctl", "set-backup-credential"], "recovery", True))
+        for argv, mode, canary in cases:
+            with self.subTest(argv=argv, mode=mode):
+                self.log.write_text("")
+                runcmd.RunCommand("demo", "sf-fixture", mode).run(argv, protected=ciphertext, canary=canary)
+                create = self.calls()[0]
+                script = create[create.index("--script") + 1].replace(runcmd.KIT, str(kit))
+                parameters = json.loads(create[create.index("--protected-parameters") + 1])
+                env = dict(os.environ, **{item["name"]: item["value"] for item in parameters})
+                result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((kit / "received").read_bytes(), ciphertext.data)
+                if canary:
+                    self.assertEqual((kit / "canary").read_text(), "canary")
+
+    def test_cleanup_failure_preserves_completed_result(self):
+        def run(*args, **kwargs):
+            if args[2] == "delete":
+                raise RuntimeError("ARM unavailable")
+            return {"instanceView": {"exitCode": 7, "output": "completed", "error": "command stderr"}}
+        with mock.patch.object(azure, "az", side_effect=run) as transport:
+            result = runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
+        self.assertEqual((result.exit_code, result.stdout, result.stderr), (7, "completed", "command stderr"))
+        self.assertTrue(result.cleanup_failed)
+        self.assertEqual([call.args[2] for call in transport.call_args_list], ["create", "show", "delete"])
+        with mock.patch.object(azure, "az", side_effect=RuntimeError("unavailable")), \
+                self.assertRaisesRegex(runcmd.RunCommandTransportError, r"^managed run-command transport failed; cleanup also failed, the run-command resource may be left behind$"):
+            runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
+        def no_view(*args, **kwargs):
+            if args[2] == "delete":
+                raise RuntimeError("ARM unavailable")
+            return {}
+        with mock.patch.object(azure, "az", side_effect=no_view), \
+                self.assertRaisesRegex(runcmd.RunCommandTransportError, r"^no instanceView result; cleanup also failed"):
+            runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
+
+    def test_agent_timeouts_and_outcomes(self):
+        contract = runcmd.contract()
+        for command, args in (("recipient", []), ("status", []), ("fetch", ["a" * 40])):
+            with self.subTest(command=command):
+                _, timeout, _ = runcmd.validate(["sf-host-agent", command, *args])
+                self.assertGreater(timeout, contract["max_runtime_seconds"][command])
+        for code in (*contract["exit"].values(), 127, 99):
+            with self.subTest(code=code):
+                self.assertEqual(runcmd.CommandResult(code, "").outcome, contract["runtime_outcome"].get(str(code), contract["runtime_outcome"]["unknown"]))
+
+    def test_helpers_record_cleanup_failure_without_repeating_command(self):
+        cases = ((lambda: runcmd.agent("demo", "recipient"), RECIPIENT, RECIPIENT, "sf-agent-recipient"),
+                 (lambda: runcmd.agent("demo", "status"), json.dumps(pristine()), (pristine(), json.dumps(pristine())), "sf-agent-status"),
+                 (lambda: runcmd.agent("demo", "fetch", "a" * 40), '{"fetched": true}', {"fetched": True}, "sf-agent-fetch"),
+                 (lambda: runcmd.kit_status("demo"), '{"healthy": true}', {"healthy": True}, "sf-kit-status"),
+                 (lambda: runcmd.health("demo"), '{"healthy": true}', {"healthy": True}, "sf-kit-health"))
+        for call, output, expected, name in cases:
+            for code in (0, 1):
+                def transport(*args, **kwargs):
+                    if args[2] == "delete":
+                        raise RuntimeError("ARM unavailable")
+                    return {"instanceView": {"exitCode": code, "output": output}}
+                with self.subTest(name=name, code=code), mock.patch.object(azure, "az", side_effect=transport) as run:
+                    with self.assertLogs("sfwf.runcmd", level="ERROR") as logged:
+                        if code and name.startswith("sf-agent-"):
+                            with self.assertRaises(context.WorkflowError):
+                                call()
+                        else:
+                            self.assertEqual(call(), None if code else expected)
+                    self.assertEqual([call.args[2] for call in run.call_args_list], ["create", "show", "delete"])
+                    self.assertEqual(len(logged.output), 1)
+                    self.assertIn("cleanup failed", logged.output[0])
+                    self.assertIn("demo/" + name, logged.output[0])
+                    self.assertIn("do not repeat", logged.output[0])
+
+    def test_agent_recipient_missing_key_refuses(self):
+        with mock.patch.dict(os.environ, EXIT_CODE="3"), self.assertRaisesRegex(context.WorkflowError, "agent-unavailable"):
+            runcmd.agent("demo", "recipient")
+        self.assertFalse(any(call[0] == "tag" for call in self.calls()))
+
+    def test_agent_commands_without_kit(self):
+        for command, args, output in (("recipient", [], RECIPIENT), ("fetch", ["a" * 40], json.dumps({"fetched": "a" * 40, "path": "/opt/software-factory/kit-fixture"})), ("fetch", ["a" * 40, "--prepare-only"], json.dumps({"fetched": "a" * 40, "prepared": True})), ("status", [], json.dumps(pristine()))):
+            with self.subTest(command=command, args=args), mock.patch.dict(os.environ, COMMAND_OUTPUT=output):
+                self.log.write_text("")
+                value = runcmd.agent("demo", command, *args)
+                self.assertIsNotNone(value)
+                script = self.calls()[0][self.calls()[0].index("--script") + 1]
+                self.assertNotIn("sfctl", script)
+                self.assertNotIn(runcmd.KIT, script)
+                self.assertIn("/usr/local/sbin/sf-host-agent", script)
+
+    def test_pin_activity_markers_use_deploy_and_unique_names(self):
+        for command, output in (("recipient", RECIPIENT), ("status", json.dumps(pristine()))):
+            with self.subTest(command=command), mock.patch.dict(os.environ, COMMAND_OUTPUT=output), mock.patch.object(azure, "az", wraps=azure.az) as run:
+                self.log.write_text("")
+                marker = "a" * 32
+                runcmd.agent("demo", command, activity_id=marker)
+                calls = self.calls()
+                self.assertEqual([call[2] for call in calls], ["create", "show", "delete"])
+                self.assertTrue(all(call[call.index("--name") + 1] == "sf-agent-" + command + "-" + marker for call in calls))
+                self.assertTrue(all(call.kwargs.get("identity") == "deploy" for call in run.call_args_list))
+        with self.assertRaises(ValueError):
+            runcmd.agent("demo", "recipient", activity_id="bad")
+
+    def test_require_agent(self):
+        for code, outcome in ((127, "agent-unavailable"), (3, "agent-unavailable"), (1, "agent-unavailable"), (99, "agent-unavailable"), (8, "retry-later")):
+            with self.subTest(code=code), mock.patch.dict(os.environ, EXIT_CODE=str(code)), self.assertRaisesRegex(context.WorkflowError, outcome):
+                runcmd.require_agent("demo", DIGEST)
+        for cloud, outcome in (("running", "retry-later"), ("unknown", "retry-later"), ("error", "agent-unavailable")):
+            with self.subTest(cloud=cloud), mock.patch.dict(os.environ, COMMAND_OUTPUT=json.dumps(dict(pristine(), cloud_init=cloud))), self.assertRaisesRegex(context.WorkflowError, outcome):
+                runcmd.require_agent("demo", DIGEST)
+        with self.assertRaisesRegex(context.WorkflowError, "digest mismatch"):
+            runcmd.require_agent("demo", "b" * 64)
+
+    def test_recipient_and_status_stdout_refusals(self):
+        for output in ("garbage", RECIPIENT + "extra", "", RECIPIENT + "\n\n"):
+            with self.subTest(output=output), mock.patch.dict(os.environ, COMMAND_OUTPUT=output), self.assertRaisesRegex(context.WorkflowError, "agent-unavailable"):
+                runcmd.agent("demo", "recipient")
+        for output in ("[]", "{}\n{}", " " * (runcmd.contract()["status_max_bytes"] + 1)):
+            with self.subTest(output=output[:20]), mock.patch.dict(os.environ, COMMAND_OUTPUT=output), self.assertRaises(context.WorkflowError):
+                runcmd.agent("demo", "status")
+
+    def test_kit_allowlist(self):
+        initialize = ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"]
+        configure = ["sfctl", "configure-host"]
+        for argv in (initialize, configure):
+            with self.subTest(argv=argv):
+                runcmd.validate(argv)
+                for mode, command in (("normal", argv + ["--prepare-only"]), ("recovery", argv)):
+                    with self.assertRaises(ValueError):
+                        runcmd.RunCommand("demo", "sf-fixture", mode).run(command)
+        base = ["backup.sh", "--reason", "pre-stop", "--stop-operation-id", "stop_1"]
+        for argv in (base, base + ["--target", "demo", "--vm-id", RESOURCE]):
+            runcmd.validate(argv, "recovery")
+        for argv in (["backup.sh", "--reason", "pre-stop"], base[:-1] + ["bad id"], base + ["--target", "demo"], base + ["--target", "demo", "--vm-id", guid(1)], ["sfctl", "configure-host", "--prepare-only"]):
+            with self.subTest(argv=argv), self.assertRaises(ValueError):
+                runcmd.RunCommand("demo", "sf-fixture", "recovery").run(argv)
+        self.assertEqual(self.calls(), [])
+        allowed = [["sfctl", "status"], ["sfctl", "health"], ["sfctl", "upgrade", "a" * 40, "--run-id", "run_1"], ["sfctl", "rollback"], ["sfctl", "recover", "--point", "/data/point"], ["sfctl", "restore-key-ephemeral"], ["sfctl", "set-hostname", "host.example.ts.net"], ["sfctl", "messaging", "off"], ["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], ["backup.sh", "--canary"], ["restore.sh", "--fenced", "--archive", "/run/archive.age", "--identity", "/run/restore.key", "--target", "/data/new"]]
+        for argv in allowed:
+            with self.subTest(argv=argv):
+                runcmd.validate(argv)
+        with self.assertRaises(ValueError):
+            runcmd.validate(["sfctl", "set-backup-credential"], "recovery")
+        runcmd.validate(["sfctl", "set-backup-credential"], "recovery", canary=True)
+
+    def test_host_initialized(self):
+        created = "2026-11-30T10:00:00Z"
+        before, after = "2026-11-29T10:00:00Z", "2026-11-30T10:01:00Z"
+        backup = dict(success=True, data_backup=True, vm_id=RESOURCE, completed_at=after)
+        restore = dict(operation="restore", phase="complete", completed_at=after)
+        cases = [(dict(**{"last-backup": backup}), created, "backup"), ({"last-backup": dict(backup, vm_id=RESOURCE.upper())}, created, "backup"), ({"last-op": restore}, created, "restore"),
+                 ({"last-backup": dict(backup, completed_at=before)}, created, None), ({"last-backup": dict(backup, vm_id=RESOURCE + "-other")}, created, None), ({"last-op": dict(restore, completed_at=before)}, created, None),
+                 ({"last-op": dict(restore, phase="failed")}, created, None), ({"last-op": dict(restore, phase="running")}, created, None), ({"last-op": dict(restore, operation="backup"), "last-backup": None}, created, None),
+                 ({"last-op": dict(restore, operation="backup"), "last-backup": dict(backup, completed_at=before)}, created, None), ({"last-op": dict(restore, operation="upgrade"), "last-backup": dict(backup, completed_at=before)}, created, None),
+                 (None, created, None), ("not json", created, None), ({"last-backup": backup}, None, None)]
+        for status, timestamp, expected in cases:
+            with self.subTest(status=status, timestamp=timestamp):
+                self.assertEqual(runcmd.host_initialized(status, RESOURCE, timestamp), expected)
+        for output, code in (("not JSON", "0"), ("{}", "1")):
+            with self.subTest(output=output), mock.patch.dict(os.environ, COMMAND_OUTPUT=output, EXIT_CODE=code):
+                self.assertIsNone(runcmd.kit_status("demo"))
+        with mock.patch.dict(os.environ, NO_VIEW="yes"), self.assertRaises(runcmd.RunCommandTransportError):
+            runcmd.kit_status("demo")

@@ -1,0 +1,42 @@
+# ph-ops.yml
+  target-demo:
+    if: inputs.target == '' || inputs.target == 'demo'
+    permissions:
+      contents: read
+      id-token: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-ops.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v0.1.0
+    with:
+      target: demo
+
+# ph-power.yml
+  target-demo:
+    if: inputs.target == '' || inputs.target == 'demo'
+    permissions:
+      contents: read
+      id-token: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-power.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v0.1.0
+    with:
+      target: demo
+      action: ${{ inputs.action }}
+
+# ph-cost-guard.yml
+  target-demo:
+    if: inputs.target == '' || inputs.target == 'demo'
+    permissions:
+      contents: read
+      id-token: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-cost-guard.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v0.1.0
+    with:
+      target: demo
+
+# ph-backup-verify.yml
+  target-demo:
+    if: inputs.target == '' || inputs.target == 'demo'
+    permissions:
+      contents: read
+      id-token: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-backup-verify.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v0.1.0
+    with:
+      target: demo
+      delegation_probe: ${{ inputs.delegation_probe == true }}
+

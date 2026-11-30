@@ -1,0 +1,6 @@
+paths:
+  .github/workflows/ph-*.yml:
+    ignore:
+      # https://github.com/rhysd/actionlint/issues/657
+      # Remove once actionlint supports the queue concurrency key.
+      - 'unexpected key "queue" for "concurrency"'

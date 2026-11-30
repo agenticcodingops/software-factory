@@ -9,6 +9,11 @@
     "custom.regex",
     "npm"
   ],
+  "github-actions": {
+    "managerFilePatterns": [
+      "/^hosting/paperclip-hermes/workflows/[^/]+\\.ya?ml$/"
+    ]
+  },
   "semanticCommits": "enabled",
   "semanticCommitScope": "deps",
   "automerge": false,

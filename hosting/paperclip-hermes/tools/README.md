@@ -1,0 +1,629 @@
+# Shared workflow runtime
+
+`sf-workflow.py` and `sfwf/` use Python's standard library only. Every CLI inserts
+its own tools directory before package imports because [isolated Python](https://docs.python.org/3/using/cmdline.html#cmdoption-I)
+omits the script directory and user site-packages. Configuration is never read
+from the runner's working tree.
+
+## Self checkout and caller context
+
+[The canonical fragment](../workflows/self-checkout.yml) is a bare steps list.
+Jobs inherit literal `SF_WORKFLOW` from job env; step a has exactly
+`SF_JOB_CONTEXT: ${{ toJSON(job) }}` and
+`SF_GATE_CLEARANCE: ${{ vars.SF_MERGE_GATE_CLEARANCE }}` in that order.
+It verifies four workflow fields, including the full immutable workflow ref,
+and outputs repo and SHA. Owner and repository components made only of dots
+are refused before any outputs are written. Step b checks out this repository under `sf/` with
+credentials persistence disabled. OIDC jobs add step c, `self-verify`, which
+compares those fields with the GitHub-issued `job_workflow_ref` and
+`job_workflow_sha` before credential use. Missing fields refuse.
+See [job context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context),
+[job environment inheritance](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#env),
+[reusable workflow configuration](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations)
+and [OIDC](https://docs.github.com/en/actions/reference/security/oidc).
+`print_context` prints one `SF_JOB_CONTEXT` line; `print_claims` prints one
+`SF_OIDC_CLAIMS` line, never the bearer token.
+
+The login table is identity-specific:
+
+| Workflow | Identity | Accepted events |
+|---|---|---|
+| ph-plan | plan | pull_request with default-branch base; schedule or workflow_dispatch on default branch |
+| sf-merge-gate | plan | pull_request with default-branch base |
+| ph-tailnet-import | plan | workflow_dispatch on default branch |
+| Every other pair | its held identity | schedule, workflow_dispatch or push on default branch |
+
+Every configuration SHA must be reachable from the default branch, verified with the
+[compare API](https://docs.github.com/en/rest/commits/commits#compare-two-commits).
+The [contents API](https://docs.github.com/en/rest/repos/contents#get-repository-content)
+reads `config/instance.tfvars.json` and `config/targets/<name>.json` from the
+caller repository at the verified PR `pull_request.base.sha` for PR events
+(never the head or merge SHA), or verified `GITHUB_SHA` for other events,
+with the job's `GITHUB_TOKEN`
+and raw JSON Accept header. HTTP errors and malformed objects raise ConfigError.
+Every job supplies `GITHUB_TOKEN: ${{ github.token }}` through job env.
+Targets use the bootstrap schema: `subscription_resource_id`,
+`resource_group_name`, `location`, `status`, `tenant`, `client_ids.vault`,
+`client_ids.target`, `role_home_target`, `plan_inputs`, `authorization` and
+`ops_workflow_refs`. Only `status == active` is active. Mint has no target twin.
+
+## Static caller grammar
+
+Run names follow `ph-<op> <target|all|push> <action|run>`; displayed job names
+follow `<caller job> / <called job>`, for example `target-demo / host`,
+`run / host` and `target-demo / rebuild`.
+
+`callers.parse(text, caller, source=callers.SOURCE)` accepts only the four basenames below and returns
+CallerJob objects containing target, pinned uses, permissions and zero-based,
+half-open line spans. Header text is exactly `callers.header(caller)`.
+Caller [schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onschedule)
+use UTC and follow ADR 0001 lines 407, 409 and 410: ops uses
+`0 7-23/2 * * *`, cost guard `0 7 * * *`, backup verify `0 7 * * 0`.
+The ADR specifies daily/weekly frequencies without times; 07:00 UTC and Sunday
+are explicit assumptions. ph-power remains dispatch-only. Empty schedule inputs
+render run names as `ph-<op> all run`.
+Dispatch target is optional string; ph-power declares a required start/stop
+choice; ph-backup-verify declares optional boolean delegation_probe, default
+false. Permissions are explicit block mappings. All job keys are ordered
+`if`, `permissions`, `uses`, `with`; no aliases, anchors, flow style, tabs or CR.
+The source is a validated literal owner/repository name; forks pass it by keyword.
+The default source remains unchanged. The four canonical job bodies are
+[recorded together](tests/fixtures/policy/ops-caller-stanza.yml).
+
+| Caller | Ordered with entries |
+|---|---|
+| ph-ops.yml | target: demo |
+| ph-cost-guard.yml | target: demo |
+| ph-power.yml | target: demo; action: `${{ inputs.action }}` |
+| ph-backup-verify.yml | target: demo; delegation_probe: `${{ inputs.delegation_probe == true }}` |
+
+The boolean comparison is false for null schedule inputs; dispatch preserves
+boolean inputs. See [expression operators](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#operators)
+and [inputs context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#inputs-context).
+The monitor caller is deliberately excluded; PR3 checks its line diff.
+
+## Assumptions for live probes
+
+- P12: hosted reusable jobs expose all four `toJSON(job)` workflow fields. The
+  documented job context does not establish them; missing values fail closed.
+- P16: `vars.SF_MERGE_GATE_CLEARANCE` reaches both instance-called reusable jobs
+  and ruleset required-workflow runs. The latter is undocumented. An empty
+  clearance latches in PR3. [Variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
+  are caller-repository data and never become shell or expression text.
+- The caller job's GITHUB_TOKEN can read raw caller repository contents at the
+  verified SHA from a reusable workflow. An HTTP failure refuses configuration.
+
+## Workflow policy and lint exception E1
+
+`check-workflows.py` retains the tree-wide immutable pin/explicit permissions
+checks and invokes `workflow_policy.py` for `ph-*` reusable workflows,
+sf-merge-gate and template callers. Rules a-n and p-s implement trigger,
+permissions, environments, identity allowlists, probe isolation, host locks,
+exact opening bytes, entry-point restrictions and latch plumbing. C1-C6 enforce
+thin callers and the exact union of called permissions. It passes before any
+ph-* workflow exists. No later workflow is implemented here.
+
+Rule h resolves Python string bindings within each function and its enclosing
+scopes. It conservatively keeps all assigned values within a scope, so a later
+GET assignment cannot hide a possible POST to a pull request endpoint. A
+separate function's GET-only calls remain permitted.
+Defaults and decorators use the enclosing scope; methods do not inherit class
+attribute bindings as local names.
+
+Host jobs need resolve, set the resolved SF_TARGET and hold exactly
+`group: sf-host-${{ needs.resolve.outputs.target }}`, `cancel-in-progress: false`,
+`queue: max`. Hostless/probe jobs hold no group except the exact
+`sf-host-monitor`, cancel false block on ph-host-monitor's monitor job.
+[Concurrency](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency)
+is a static check: job context exposes no concurrency field. There is no runtime
+concurrency-group check. Host jobs never depend on another host job.
+
+Rule n indents every nonempty fragment line to the job's step column and compares
+opening bytes, including quoting, key order, comments and whitespace. PR3 may call
+`workflow_policy.register_hook(name, job=..., opening=..., runs=[...])` to register
+its classify and gate openings and their rule-q run text. Hooks work only in
+sf-merge-gate.yml. They never loosen selfref.CHECK for ph-* files.
+
+E1 is the sole new exception: `.github/actionlint.yaml` contains only a paths
+entry for `.github/workflows/ph-*.yml` and the diagnostic regex
+`unexpected key "queue" for "concurrency"`. Remove E1 once actionlint supports
+queue. Offline actionlint 1.7.7 confirms path scoping and accepts both self-step
+env expressions (P5b). See [configuration](https://github.com/rhysd/actionlint/blob/main/docs/config.md),
+[issue 657](https://github.com/rhysd/actionlint/issues/657) and
+[issue 705](https://github.com/rhysd/actionlint/issues/705).
+The existing artipacked exception remains the only zizmor exception; see
+[zizmor configuration](https://docs.zizmor.sh/configuration/).
+Renovate's additive [managerFilePatterns](https://docs.renovatebot.com/configuration-options/)
+covers the fragment; its bare list has two-space indentation so Renovate 45.1.0
+can extract the checkout line. Rule n preserves those bytes and adds only the
+relative job indentation. Ordinary checkout updates include both workflow and
+fragment with identical new versions and digests; gate streams stay separate.
+
+### Expected host jobs
+
+| Files | Host jobs |
+|---|---|
+| ph-ops, ph-power, ph-cost-guard, and every other single-host-job file | `host` |
+| ph-restore | `rebuild`, `restore` |
+| ph-vault-move | `fence`, `verify` (barrier-check and switch are hostless) |
+| ph-move | `prepare`, `fence`, `restore`, `authorize`, `release-source`, `cutover`, `decommission` |
+| ph-backup-verify, ph-plan, ph-tailnet-import, ph-host-monitor | none (hostless) |
+
+A phase-conditioned host job's ID is the phase; every other host job is `host`
+and has no name key. Section 6's higher-priority pinning contract names
+ph-deploy's pinning job `deploy`. Its later workflow owner must reconcile that
+with the single-host-job table; PR2 adds no ph-deploy workflow.
+
+## Host command and initialization contract
+
+The owner is `wp6/host-agent`, merged in PR #25 for issue 7. Consume the checkout's
+[contract.json](../terraform/modules/host/bootstrap/contract.json) at runtime;
+see its [machine contract and ordering](../terraform/modules/host/bootstrap/README.md).
+The agent has exactly recipient, fetch SHA with optional --prepare-only, and
+status. It works without a kit checkout. Agent timeoutInSeconds exceeds each
+contract maximum; exit outcomes come from the contract. Readiness maps running
+or unknown cloud-init to retry-later; error, missing key or unavailable agent
+to agent-unavailable; a digest mismatch refuses. Recipient reads always use the
+agent. No delivery-recipient kit entry exists in this runtime.
+
+All kit commands use `/opt/software-factory/current/hosting/paperclip-hermes/kit`
+and validated argv, never downloaded scripts. Full initialization is exactly
+`bash $KIT/bootstrap.sh --non-interactive /data`. Timer configuration is exactly
+`$KIT/sfctl configure-host`. Neither accepts --prepare-only; preparation belongs
+to the agent's fetch. The remaining allowlist mirrors the merged sfctl,
+backup.sh and restore.sh interfaces. Recovery allows only status, health,
+set-backup-credential followed by a canary, rollback, recover and the exact
+pre-stop backup with a required stop-operation-id and optional paired target
+and full ARM VM resource ID. Initialization is forbidden in recovery.
+
+[Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
+resources are deleted in finally; protected parameters require Ciphertext.
+Named protected `ciphertext` is read from its environment variable and base64
+decoded into command stdin. A cleanup failure after an instanceView result keeps
+that command's exit code/output and sets `CommandResult.cleanup_failed`; callers
+must handle the leftover resource without repeating the completed command.
+The wrapper also emits an ERROR record through the `sfwf.runcmd` logger with
+the target and resource name. It appears on stderr by default and remains
+visible when agent, kit-status or health helpers return parsed output. Callers
+can route that record to an alert or Status line; reconcile deletion without
+repeating the completed command. Logging uses the standard library's
+[logging API](https://docs.python.org/3/library/logging.html).
+A cleanup failure without a result remains `RunCommandTransportError`.
+The health parser reads one JSON object line. A completed failed command or no
+JSON produces None; ARM/timeout/missing-instanceView transport failures raise
+RunCommandTransportError.
+
+`host_initialized(status, resource_id, timeCreated)` returns backup only for a
+successful data backup with the full matching ARM ID (case-insensitive),
+completed at or after this VM's creation. A completed restore at or after
+creation returns restore if the backup test fails; all other states return
+None. The restore result is transient: a canary rewrites last-op and an upgrade
+journal rewrites it without a backup. Callers must turn restore into backup via
+a data backup with --vm-id before any canary, upgrade or non-data backup.
+A retained disk's pre-rebuild backup cannot initialize a newly created VM.
+
+## Recipient pinning protocol
+
+The sf-delivery-recipient tag is the sole authority for encryption of SAS,
+Tailscale join keys and restore read SAS. VM/tag write belongs only to deploy
+(and its tenant twin) and the subscription Owner. Ops and restore have SF Host
+Operator (read/start/deallocate/runCommands); the deallocator can only
+deallocate. Root on the current instance is outside the model. A CURRENT tag's
+writer is not checked: within the model only deploy writes it. Activity Log
+checks are defence in depth against Owner/out-of-run commands and external
+VM-only writers. They are not a substitute for this role model.
+
+Tag values are strictly `<age recipient>;vm=<properties.vmId>`: lowercase age
+alphabet and a normalized lowercase GUID, 102 characters. CURRENT means the
+GUID equals the live vmId. Another GUID or malformed value is STALE; missing
+is ABSENT. The ARM resource ID is stable across a rebuild and cannot bind a
+recipient. Every delivery requires CURRENT and the same agent recipient;
+anything else raises RecipientMismatch and delivers nothing. See the
+[VM GET schema](https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/get)
+and [RG VM listing](https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/list).
+Exactly one VM is required; no VM signals fresh render; two VMs refuse.
+
+`pin_recipient(target, host_apply, now=...)` derives its operation from verified
+OIDC job workflow, GITHUB_JOB and environment. Only ph-deploy/deploy/production,
+ph-restore/rebuild/production and ph-move/prepare/production are permitted.
+The latter pins to_target and uses its deploy twin. The host/target guard and
+this job's HostApplyResult run/attempt/job stamp are checked before ARM reads.
+Nothing from an earlier job is accepted. The caller supplies completed
+installation lookup and intended kit_commit to host_apply.
+
+A CURRENT tag never repins. Read agent status and recipient, compare, then
+return kept only while the phase is unfinished: no approved SHA/completion
+record for first-install; no destination approval for prepare; for rebuild,
+current is null, or current equals the intended fetch SHA and kit status is
+uninitialized for this VM. Rebuild only calls sfctl when current is set.
+Phase completion refuses with the operation's upgrade/no-rebuild/already-
+authorized guidance. This branch never reads Activity Log.
+
+ABSENT or STALE reads status S1, recipient, status S2. The JSON bytes must be
+identical. Running/unknown cloud-init retries without alert; cloud-init error
+or a missing delivery key is agent-unavailable. Unsafe keys and other failed
+pristine fields are recipient-unproven. No sfctl runs on this branch.
+
+B1 requires a saved plan create/replacement, successful apply, changed or absent
+pre-vmId, and live vmId equal to the immediate post-apply result. B2 handles
+every other case: an unfinished first install/prepare, proven creation and all
+subsequent VM/child events, and age at most 168 hours. Rebuild has no kit-status
+precondition on B2. No run-attempt counter or receipt authorizes pinning.
+
+Concurrent tag changes permit at most two re-entries, each taking fresh read
+watermarks. Continued changes refuse with `recipient-unproven`.
+
+Both require pristine P: cloud_init done, delivery_key ok, current null,
+checkouts empty, truncated false, last null and the expected agent SHA-256.
+B1's expected digest is the fresh saved plan digest and must equal the checkout
+contract. B2 derives it from the custom_data bytes accepted by plan-guard in
+this job: strict base64 outer decoding, LF UTF-8, exactly one fixed agent path,
+exact gz+b64 encoding and an unquoted, unwrapped base64 content line, then
+strict decoding, gunzip and hashing. No receipt digest is used. P relies on
+agent/host integrity: unreadable last.json can report null and a failed install
+scan can report empty checkouts. It is not tamper evidence.
+
+B2 queries every Activity Log page from creation minus 5 minutes through now,
+filtered on the destination RG. It keeps Administrative and Policy events for
+the exact VM ID or a case-insensitive VM child prefix, counting all statuses,
+including Failed. A Succeeded VM write by the configured target deploy appid
+within creation minus 5 to plus 60 minutes is mandatory. Any deploy event is
+permitted except Policy/Maintenance. Power start/deallocate/powerOff/restart is
+permitted for anyone. Run commands require deploy; rebuild/prepare also permit
+configured ops/restore. All other events refuse. Extensions, Policy,
+Maintenance and patch operations name Policy DeployIfNotExists, Defender for
+Cloud, Azure Monitor Agent and Update Manager in recovery guidance.
+
+An HTTP error (including 403), malformed event, bad nextLink or exhaustion of
+three Retry-After-bounded throttling retries is recipient-unproven with reason
+activity-log-unavailable, never retry-later. A complete query missing creation
+retries only when the VM is under 30 minutes old. Other failures use
+recipient-unproven with override_replace / rebuild-again / teardown-and-prepare
+operation guidance. No tag is written on refusal.
+
+The write merge-updates only sf-delivery-recipient and reads it back. A changed
+or mismatched readback refuses; an observed concurrent CURRENT pin returns to
+the CURRENT branch. Success returns pinned-new or pinned-resume with vmId and
+recipient fingerprint. Mint-holding jobs write audit-only
+`receipts/<target>/pin-<vmId>.json` with op, run, attempt and branch.
+Residual audit risk: the recipient tag is committed and verified before the
+receipt upload. An interrupted job or failed upload can leave a current pin
+without a receipt; the CURRENT branch validates the recipient and unfinished
+phase but does not repair that receipt. Uploads are create-only, and re-entry
+cannot reconstruct the original writer's run, attempt or pinning branch.
+Blindly uploading again could fail on an existing receipt or attribute the pin
+to the wrong run. Safe reconciliation needs a separate missing-record check
+and an explicit repair record format; it is deferred. Receipts are audit data,
+never an authorization control.
+
+### Host plan and custom_data preservation
+
+host_plan passes ARM protocol tags unchanged, sets allow_disk_destroy false
+outside the authorized teardown path, runs prerequisites before production
+plans, uses -lock=false for plan environment and runs the merged plan-guard
+CLI before apply. Only explicit override_replace adds its override flag.
+The merged renderer must authorize an isolated destroy tree first.
+
+Fresh hosts plan null custom_data with render_for_new_vm true, writing an
+audit-only `receipts/<target>/render-<run_id>-<attempt>.json` before apply when
+holding mint. Rebuild holds no mint. Existing hosts with receipt bytes plan
+those exact bytes with the flag false (result source label render-record).
+Existing hosts without a receipt try this SHA's render, then render records
+newest first; every candidate passes the merged plan-guard before use.
+Accepted bytes and their extracted digest return for the caller's step-3
+receipt. A forged record cannot change an existing VM fingerprint through
+plan-guard. No accepted candidate gives Re-run failed jobs at the interrupted
+SHA or rebuild guidance. ARM VM absent from host state refuses orphan-vm;
+there is no import.
+
+Speculative rendering is a deliberate deviation from bootstrap README step 1:
+in the same initialized host directory, one never-applied plan uses
+-refresh=false, -lock=false, null custom_data, render_for_new_vm true and empty
+protocol_tags. Read exactly module.host.terraform_data.invariants change.after.input,
+reject missing/unknown values, and delete the plan. It is never applied or
+passed to plan-guard. Python never reimplements Terraform's templatefile or
+base64gzip.
+
+### Residual risks
+
+1. Out-of-model principals with VM or tag write can write a CURRENT tag directly; no check here stops it.
+2. During the at most 168 h unpinned window, deploy (and for rebuild and move-prepare also ops and restore) can run commands as root on the fresh host; any principal holding those identities' rights is trusted.
+3. P relies on agent and host integrity (6.4.P).
+4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (override_replace, a new rebuild, or teardown and prepare again).
+
+## Notifications and merge-gate latch
+
+No ph-* or gate decision reads an issue, label or comment as input. Closing,
+editing or deleting an alert grants nothing. Only alerts.py and status.py call
+the issues API; public notification functions return None. Alert markers are
+`<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
+Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`; each
+uses that same marker format and deduplication, reopening and resolution rules. All matching issues
+are listed state=all, the lowest number is updated and reopened before duplicates
+are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
+notification text. Recipient-unproven requires a reason. Kit stderr generates
+fixed text to avoid echoing possible host secrets. KINDS lists all 32 protocol
+notification kinds, including display-only merge-gate-missing.
+
+Status has one issue, re-pinned on every update with
+[pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).
+Each writer/target owns a full section delimited by
+`<!-- sf-status writer=<workflow> target=<name|all> -->` and
+`<!-- /sf-status -->`. Outside text is dropped; pin refusal is recorded in the
+body. Another writer's section is preserved as display data only when updates
+are sequential. Alert and Status matching requires github-actions[bot] authorship
+and an exact first-line marker. Human issues and embedded copied markers are
+never rewritten. Alert text/reasons escape HTML comment starts. Status text
+rejects both opening and closing section delimiters before making API calls.
+
+Residual risk: Status updates are read-modify-write without an atomic Issues API
+compare-and-swap. Concurrent writers can lose a section or create duplicates;
+the next update repairs duplicates, and each writer's next run repairs its own
+section. Adding a shared writer concurrency group would conflict with rule c's
+host and hostless group model; this needs a later design decision. Status remains
+display data only. Bot authorship also does not authenticate subsequent edits by
+repository collaborators. See [issue updates](https://docs.github.com/en/rest/issues/issues#update-an-issue).
+
+The latch is the Owner-written repository variable SF_MERGE_GATE_CLEARANCE plus
+the append-only commit-status context sf/merge-gate-latch, specified by
+wp6/merge-gate (PR3). Commit statuses have create, list and combined-read
+endpoints, with no update or delete. The dedicated latch writer has exactly
+contents read and statuses write, no environment, no secrets, no OIDC or Azure
+login. Every Azure login job has statuses read and the exact variable env line.
+Every other decision derives from VM tags, default-branch files, Actions run
+metadata, receipts or the host journal. See the
+[statuses API](https://docs.github.com/en/rest/commits/statuses).
+
+Ruleset audit at 0ff2be8: public-repo.json requires checks bound to integration
+15368 (GitHub Actions), which GITHUB_TOKEN statuses can satisfy. Instance and
+org rulesets have no required_status_checks. This PR does not worsen the public
+context: reusable latch jobs use the instance token; a public branch writer
+could already change checks. Here the only existing statuses writer is
+release-notes-gate.yml notes, trusted default-branch code under
+pull_request_target, posting release-notes-gate. Rule r asserts the tree-wide
+writer restriction. No issues API decision exception exists.
+
+## Supporting entry points and installation
+
+Receipts expose naming, stop correlation, dead-man runtime accounting and
+migration-map resolution; none makes pin/render records authoritative.
+`dead_man` requires single-target input: callers supply only that target's
+running intervals (start/end pairs), backups and stops. Missing or mixed target
+names raise `ValueError` before accounting. Successful data backups with missing
+or invalid completion times are excluded and returned in `invalid_backups`;
+valid evidence still contributes, and no valid backup means all supplied runtime
+counts. Invalid receipts cannot match stops or reset the runtime clock.
+Time guards use aware timestamps, the 150-minute shutdown window in the
+instance timezone, a 2-hour maintenance cap and 24-hour recovery cap.
+User-delegation SAS permissions are exactly `acw`, `cw`, `r` or `rl`; `cw`
+matches the kit backup credential contract. All other permission sets refuse.
+SAS CLI expiry is UTC `YYYY-MM-DDTHH:MMZ` (seconds round down); timestamp tags
+retain ISO-8601 offsets. See [generate-sas](https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas).
+SAS expires within [7 days](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas).
+Cost query/forecast and Retail Prices fail on authorization errors (401/403),
+never treating them as zero. Query/forecast HTTP 204 returns `None` for no data,
+which callers must distinguish from zero spend. Cost requests reject every HTTP
+redirect, including HTTPS cross-host and HTTPS-to-HTTP redirects, so bearer
+headers are never forwarded to another hop. Retail pagination requires the same
+scheme, hostname, effective port and path; HTTPS `:443` is equivalent to an
+omitted port. Different ports/hosts/paths, credentials and repeated links refuse. Headroom refuses invalid/negative/non-finite values.
+See [query](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage),
+[forecast](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage)
+and [Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices).
+
+push-branch accepts `--branch sf/<name> --files <JSON path-to-text object>`;
+.github paths, traversal and existing branches without --refresh are refused.
+It writes a branch through [Git data APIs](https://docs.github.com/en/rest/git/refs),
+never opens a PR. No module calls a pulls API.
+Refresh replaces the branch tree from the trusted configuration commit plus
+only the supplied files; omitted branch edits revert to trusted content (and
+branch-only files disappear). The existing branch tip remains the new commit's
+parent, and the ref update is non-force, so a concurrent branch update refuses.
+
+`install age|terraform|nmap` maps one to one to
+`bash sf/ci/install-host-tools.sh <destination> --only <tool>`.
+These installers live apart from `ci/install-tools.sh`, which stays unchanged:
+the release-notes gate runs that script as part of its trusted base, so any
+change to it needs the operator.
+Empty signing-key validity records refuse with a clear diagnostic before the
+two-file signature awk runs.
+Opt-in age is v1.2.1 with the supplied hash. Terraform reads the repository's
+exact .terraform-version from the script location, validates the HashiCorp
+signature (exactly one VALIDSIG whose primary fingerprint is the pin, made by a
+key that is neither expired nor revoked) and the archive checksum, then installs
+only the binary. Nmap requires noble and its exact release-pocket package version.
+
+## Additional assumptions and follow-ups
+
+L-pin gates merging the provenance predicate as final. The operator must verify
+[Activity Log](https://learn.microsoft.com/en-us/rest/api/monitor/activity-logs/list)
+operationName.value, status.value, category.value, resourceId, eventTimestamp,
+claims.appid; Contributor's RG-scoped read, including a cross-tenant deploy twin;
+VM child resourceIds; background writers and event lag. B2 now queries through
+the real clock after S1/recipient/S2 and requires successful deploy runCommands/write
+events for this invocation's recipient and final status reads. Those reads use
+unpredictable per-call resource-name suffixes and explicitly select deploy, so
+old reads and another session cannot satisfy the watermark. The checker makes
+three bounded queries, with two-second waits, then fails closed. Missing read
+watermarks return `refused` with reason `read-watermark-missing` at every VM age,
+with guidance to leave the host intact and investigate ingestion latency using
+L-pin. This outcome never prescribes replacement, teardown or automatic re-entry:
+fresh markers on every invocation mean a later run is not guaranteed to help.
+No marker state is persisted. A missing creating event retains the separate
+30-minute retry-later bound, followed by recipient-unproven.
+L-pin must establish whether observing both own events is a sufficient ingestion
+watermark for intervening foreign writes; this is not an asserted Azure ordering
+guarantee. No new external watermark protocol or persistent state is introduced.
+If Azure exposes this attempt's reads before an earlier disqualifying write,
+the predicate can accept an ineligible host. This ordering dependency remains
+an operator-verified L-pin assumption, not a guarantee established by PR2.
+Offline synthetic pages
+cannot establish those facts. No L-pin evidence was supplied.
+
+apply_vm_id comes from vm_show immediately after this job's successful apply,
+not a prior job or receipt. The live probe must confirm vmId and timeCreated
+presence in the VM listing response and this ordering. Managed Linux Run Command
+named protected-parameter environment delivery and complete instanceView output also
+need confirmation; unavailable/malformed output fails closed.
+
+Follow-ups outside WP6: orphan import needs a plan-guard change; agent status
+needs to distinguish absent last.json from unreadable; bootstrap README step 1
+must distinguish fresh from speculative resume rendering, and step 3's receipt
+digest is superseded for pinning by digest extraction from accepted bytes.
+ADR lines 98, 445-447 and 672 remain for PR8 in the fixed edit order.
+
+Installer pin audit: age archive SHA-256 is
+`7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50`;
+HashiCorp primary fingerprint is `C874011F0AB405110D02105534365D9472D7468F`,
+expiring 2030-03-01; nmap is `7.94+git20230807.3be01efb1+dfsg-3build2` from
+noble Release. The shell rejects missing/unknown opt-in targets before downloads,
+invalid Terraform versions, absent/expired/revoked signatures, absent/duplicate
+checksum lines, mismatched hashes and wrong distribution/package versions.
+
+Canonical caller permission keys are alphabetical. Probe jobs pass the nonce
+through `SF_NONCE: ${{ inputs.nonce }}` and execute only self-verification and
+public-claim logging. Normal paths require the explicit probe exclusion or a
+resolve dependency that is itself excluded; always() cannot bypass that skip.
+Rule q rejects expression interpolation as well as shell operators in CLI run
+blocks. The fragment itself is checked against selfref.CHECK and its exact env.
+
+Host runtime details: SF_IDENTITIES is whitespace-separated. Azure sessions use
+separate private directories for each identity/side login; GITHUB_ENV records
+only directory and public client ID so later CLI processes can select the same
+session. A reloaded directory must be absolute, owned by this user and mode
+0700. VM/tag operations always recheck host kind and target. Host state is read
+as typed Terraform JSON, so orphan detection does not guess an AVM resource
+address from the VM name.
+
+Merged-code conflict: plan-guard at 0ff2be8 rejects VM delete-and-create even with
+--override-replace; its override permits VM delete-only. The runtime preserves
+that refusal. Saved-plan classification recognizes replacements, and synthetic
+pin tests cover B1 replacement evidence, but a successful replacement apply
+cannot be demonstrated through the merged guard. Resolving that is outside this
+PR's authorized files. No guard bypass was added.
+
+Merged recipient stdout is one line ending in LF (sf-host-agent recipient uses
+print). The runtime removes exactly that delimiter, then fullmatches the contract
+pattern. Extra newlines or whitespace refuse; this follows merged behavior over
+the brief's literal whole-stdout wording.
+
+Notification API boundaries are exercised against a local HTTP server, including
+closed-alert rewriting, duplicate collapse, independent Status sections and pin
+refusal. Cost authorization and branch publication use the same offline fake API
+pattern. Public alert/Status writers return None and never expose issue state.
+
+Renovate fixtures cover the fragment and a ph-fixture reusable workflow beside
+the ordinary action fixture. For patch/minor/major streams they require one
+ordinary checkout branch containing all three with equal version/digest, and a
+separate gate stream containing no fragment. Manager patterns add to Renovate's
+defaults; the instance preset inherits the shared setting.
+
+Malformed accepted resume bytes retain the operation-specific recovery guidance
+when digest extraction refuses. The no-PR audit also inspects Python API call
+arguments, including method keywords and post methods, while allowing read-only
+PR metadata calls required by later gate code.
+
+Positive policy workflow fixtures also run through actionlint. They declare the
+resolve output explicitly, use a real output step ID and serialize concurrency
+cancellation as a YAML boolean, so the policy tests cannot accept an otherwise
+invalid workflow merely because BaseLoader normalizes scalar types.
+
+## Review hardening of workflow authoring
+
+The generic checker refuses workflow env/defaults, job defaults/containers/services,
+step shell/working-directory and all step env except the canonical self step (or
+an exact registered gate opening). This prevents execution before the self check.
+Job env is a closed set: SF_JOB_KIND, SF_IDENTITIES, SF_WORKFLOW, GITHUB_TOKEN,
+SF_TARGET, SF_NONCE and SF_RECEIPT_ACCOUNT. The target is the resolved output for
+host jobs, otherwise a literal target or inputs.target; nonce is inputs.nonce on
+probes only; receipt account is a literal storage account or vars.SF_RECEIPT_ACCOUNT.
+Clearance, job context and Azure session variables cannot be authored in job env.
+See [env precedence and workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#env).
+
+Only the opening checkout action is currently registered. Later actions, including
+another checkout, are refused; their inputs are also scanned for Tailscale and
+protocol state. A future action needs an explicit policy registration. Probes use
+exactly the canonical three steps plus print-claims. Resolve exports only its
+single resolve step's target output. Dependent jobs use implicit success with no
+condition or an exact inputs.phase equality; status functions cannot override the
+probe skip ([status checks](https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#status-check-functions)).
+Template callers pin callers.SOURCE, use exactly three run-name fields, and accept
+only inputs.target and inputs.action expressions in their respective name fields.
+The runtime PR API scan resolves literal endpoint/method call arguments, including
+split string constants, and permits read-only PR metadata operations. Unknown
+operations on PR endpoints refuse; GraphQL createPullRequest remains forbidden.
+Parsed job permissions reject PR write grants regardless of YAML quoting/flow
+syntax. Invalid job/env/permissions/steps containers return syntax findings before
+probe scans. Workflow and fragment reads preserve CRLF for rejection. The
+canonical checkout independently requires the verified repository and SHA,
+`path: sf`, and `persist-credentials: false`, even if all copies change together.
+
+Terraform signature verification requires one VALIDSIG with the pinned primary
+fingerprint, and rejects bad, errored, expired or revoked signatures. GnuPG's colon
+key listing ties expiry/revocation to the actual signing fingerprint: KEYEXPIRED
+for an unused historical subkey does not reject a valid current signer. No key
+or version pin changed. The default four-tool installation path is unchanged.
+
+Step a persists only its four checked workflow fields as SF_JOB_CONTEXT and the
+repository clearance as SF_GATE_CLEARANCE through GITHUB_ENV. Later self-verify
+and login steps inherit them. Clearance uses a fresh multiline delimiter so its
+contents cannot inject additional environment records. See [environment files](https://docs.github.com/en/actions/reference/workflow-commands-for-github-actions#setting-an-environment-variable).
+
+Activity Log bearer requests always use `https://management.azure.com` and require
+same-origin HTTPS pagination. Process environment cannot choose an ARM endpoint;
+local API tests redirect only the patched transport.
+
+### Terraform session authentication
+
+Every Terraform child, including version, init, state, show, plan, apply and
+output, receives an explicitly selected `azure.login(identity, side)` session.
+The low-level `tf` helper requires target and identity, and `tailnet_plan`
+requires target, identity and side. Host operations default to plan, deploy or
+restore identity for their corresponding environment, on the target side;
+callers can select identity and side explicitly.
+
+The child uses `AZURE_CONFIG_DIR` for that private Azure CLI session and
+`ARM_SUBSCRIPTION_ID` / `ARM_TENANT_ID` from the selected target or vault.
+Ambient `ARM_*` and `AZURE_*` values are removed before the CLI authentication
+settings are added. Terraform logging and ambient CLI arguments are also
+removed, so they cannot record sensitive output or change authentication.
+This follows the documented
+[azurerm CLI authentication](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/azure_cli),
+[azuread CLI authentication](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/guides/azure_cli)
+and [azurerm backend authentication](https://developer.hashicorp.com/terraform/language/backend/azurerm).
+Backend init reconfigures CLI authentication, overriding the stacks' OIDC
+defaults before plans or host state reads. Only the storage account, resource
+group, container and key are retained from the initialized backend's state
+address; cached credentials are discarded. See
+[backend initialization](https://developer.hashicorp.com/terraform/language/backend#initialization).
+
+Join-key issuance guards and applies the saved plan before reading its
+sensitive state output directly into encryption. An unknown planned output is
+expected for first issuance and rotation; a rejected plan never reaches apply.
+
+## Cost guard dispatch interface
+
+Only `ph-cost-guard.yml` may add the hostless `dispatch` job. Its exact condition
+is `${{ !inputs.probe_only && needs.host.outputs.park == 'true' }}`, with
+`needs: [resolve, host]`, permissions `{actions: write, contents: read}`, no
+environment or OIDC, the two canonical opening steps, and a single
+`python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py cost-dispatch` step.
+The condition consumes a [job output](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs).
+Its env is the standard hostless context plus
+`SF_TARGET: ${{ needs.resolve.outputs.target }}`. The host exposes only
+`park: ${{ steps.cost.outputs.park }}` from the step with `id: cost` running
+`sf-workflow.py cost-guard`. All other host dependencies, output forms and
+expression-bearing run blocks remain refused. PR7 implements both commands;
+static policy does not require a CLI stub.
+
+### Caller permission union limitation
+
+Residual risk (C6): the permission union uses the called workflow in the supplied
+working tree, not its pinned revision. GitHub runs the revision named by `uses`
+([reusable workflow references](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#calling-a-reusable-workflow)).
+CI uses checkout's default single-commit history
+([fetch-depth](https://github.com/actions/checkout#usage)); arbitrary caller pins
+are unavailable to this offline checker, and tests do not read git history.
+A future revision-aware source contract is needed. Until then, reviewers must
+compare permissions with the pinned workflow when its jobs differ from the tree;
+C6 can otherwise reject a valid caller or accept insufficient permissions.

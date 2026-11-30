@@ -7,6 +7,7 @@ from pathlib import Path
 import yaml
 
 from repo_files import files
+from workflow_policy import check_repository
 
 PIN = re.compile(r"[\w.-]+/[\w./-]+@[a-f0-9]{40}$")
 VERSION = re.compile(r"#\s+v?\d+\.\d+(?:\.\d+)?\b")
@@ -67,6 +68,10 @@ def main() -> int:
             if not isinstance(ref, str) or not PIN.fullmatch(ref) or not VERSION.search(text.splitlines()[line]):
                 print(f"{path.relative_to(Path.cwd())}:{line + 1}: uses must pin a full commit SHA with a version comment")
                 count += 1
+    findings = check_repository(Path.cwd(), files(Path.cwd()))
+    for finding in findings:
+        print(finding)
+    count += len(findings)
     print(f"workflow policy: {count} finding(s)")
     return int(count != 0)
 
