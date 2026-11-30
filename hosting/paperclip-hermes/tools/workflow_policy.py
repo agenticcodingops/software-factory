@@ -24,19 +24,49 @@ def _opens_pr(text):
     if FORBIDDEN_PR.search(text):
         return True
     tree = ast.parse(text)
-    bindings = {target.id: node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
-                for target in node.targets if isinstance(target, ast.Name)}
+    parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    scope_types = (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+
+    def scope(node):
+        while not isinstance(node, scope_types):
+            node = parents[node]
+        return node
+
+    bindings = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    bindings.setdefault(scope(node), {}).setdefault(target.id, []).append(node.value)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            # Parameters shadow outer bindings and have unknown values.
+            args = [*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+                    node.args.vararg, node.args.kwarg]
+            for arg in args:
+                if arg is not None:
+                    bindings.setdefault(node, {}).setdefault(arg.arg, []).append(ast.Constant(value=""))
 
     def literal(node, seen=()):
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            return node.value
-        if isinstance(node, ast.Name) and node.id in bindings and node.id not in seen:
-            return literal(bindings[node.id], (*seen, node.id))
+            return {node.value}
+        if isinstance(node, ast.Name):
+            owner = scope(node)
+            while node.id not in bindings.get(owner, {}) and owner in parents:
+                owner = scope(parents[owner])
+            key = (owner, node.id)
+            if key not in seen and node.id in bindings.get(owner, {}):
+                # Keep every possible value in this scope, including later or
+                # conditional assignments; a GET cannot erase a possible POST.
+                return set().union(*(literal(value, (*seen, key)) for value in bindings[owner][node.id]))
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            return literal(node.left, seen) + literal(node.right, seen)
+            return {left + right for left in literal(node.left, seen) for right in literal(node.right, seen)}
         if isinstance(node, ast.JoinedStr):
-            return "".join(literal(part.value if isinstance(part, ast.FormattedValue) else part, seen) for part in node.values)
-        return ""
+            values = {""}
+            for part in node.values:
+                values = {left + right for left in values for right in literal(part.value if isinstance(part, ast.FormattedValue) else part, seen)}
+            return values
+        return {""}
 
     # Preserve split/implicit GraphQL creation detection without banning reads.
     constants = "".join(node.value for node in ast.walk(tree)
@@ -46,20 +76,20 @@ def _opens_pr(text):
     for call in (node for node in ast.walk(tree) if isinstance(node, ast.Call)):
         args = [literal(arg) for arg in call.args]
         keywords = {arg.arg: literal(arg.value) for arg in call.keywords}
-        if not any("/pulls" in value for value in [*args, *keywords.values()]):
+        if not any("/pulls" in value for values in [*args, *keywords.values()] for value in values):
             continue
         function = call.func.attr if isinstance(call.func, ast.Attribute) else getattr(call.func, "id", "")
         if function.lower() in ("get", "head", "post", "put", "patch", "delete"):
-            method = function.upper()
+            methods = {function.upper()}
         elif "method" in keywords:
-            method = keywords["method"].upper()
+            methods = {value.upper() for value in keywords["method"]}
         elif function == "github":
-            method = args[1].upper() if len(args) > 1 else "GET"
-        elif args and args[0].upper() in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"):
-            method = args[0].upper()
+            methods = {value.upper() for value in args[1]} if len(args) > 1 else {"GET"}
+        elif args and any(value.upper() in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE") for value in args[0]):
+            methods = {value.upper() for value in args[0]}
         else:
-            method = ""  # Unknown operations on PR endpoints fail closed.
-        if method not in ("GET", "HEAD"):
+            methods = {""}  # Unknown operations on PR endpoints fail closed.
+        if methods - {"GET", "HEAD"}:
             return True
     return False
 

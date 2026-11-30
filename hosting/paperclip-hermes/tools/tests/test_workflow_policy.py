@@ -571,6 +571,18 @@ class WorkflowPolicyTests(unittest.TestCase):
             with self.subTest(source=source):
                 self.assertTrue(policy._opens_pr(source))
 
+    def test_runtime_pr_api_bindings_are_local_to_functions(self):
+        post = 'def create():\n    method = "POST"\n    github("/pulls", method=method)\n'
+        get = 'def read():\n    method = "GET"\n    github("/pulls/1", method=method)\n'
+        for source, forbidden in ((post + get, True), (get, False), (get + post, True),
+                                  ('def create():\n    method = "POST"\n    github("/pulls", method=method)\n    method = "GET"\n', True)):
+            with self.subTest(source=source):
+                path = self.root / "hosting/paperclip-hermes/tools/sfwf/fixture.py"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(source)
+                findings = policy.check_repository(self.root, [path])
+                self.assertEqual(any("rule h:" in item for item in findings), forbidden, findings)
+
     def test_expected_host_jobs_table(self):
         readme = (TOOLS / "README.md").read_text()
         self.assert_host_jobs_table(readme, ROOT)

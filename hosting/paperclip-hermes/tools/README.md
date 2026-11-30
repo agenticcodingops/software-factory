@@ -103,6 +103,11 @@ exact opening bytes, entry-point restrictions and latch plumbing. C1-C6 enforce
 thin callers and the exact union of called permissions. It passes before any
 ph-* workflow exists. No later workflow is implemented here.
 
+Rule h resolves Python string bindings within each function and its enclosing
+scopes. It conservatively keeps all assigned values within a scope, so a later
+GET assignment cannot hide a possible POST to a pull request endpoint. A
+separate function's GET-only calls remain permitted.
+
 Host jobs need resolve, set the resolved SF_TARGET and hold exactly
 `group: sf-host-${{ needs.resolve.outputs.target }}`, `cancel-in-progress: false`,
 `queue: max`. Hostless/probe jobs hold no group except the exact
