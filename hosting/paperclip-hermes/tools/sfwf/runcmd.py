@@ -167,23 +167,28 @@ class RunCommand:
         if protected:
             args += ["--protected-parameters", json.dumps([{"name": "ciphertext", "value": base64.b64encode(protected.data).decode("ascii")}])]
         completed = None
+        failure = "managed run-command produced no result"
         try:
             azure.az(*args, target=self.target, identity=self.identity, timeout=timeout + 120)
             result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target, identity=self.identity)
             view = result.get("instanceView", result.get("properties", {}).get("instanceView"))
             if not isinstance(view, dict) or view.get("executionState") in ("TimedOut", "Canceled") or type(view.get("exitCode")) is not int or not isinstance(view.get("output"), str):
-                raise RunCommandTransportError("no instanceView result")
+                failure = "no instanceView result"
+                raise RunCommandTransportError(failure)
             completed = CommandResult(view["exitCode"], view["output"], view.get("error", ""))
         except RunCommandTransportError:
             raise
         except Exception:
-            raise RunCommandTransportError("managed run-command transport failed") from None
+            failure = "managed run-command transport failed"
+            raise RunCommandTransportError(failure) from None
         finally:
             try:
                 azure.az("vm", "run-command", "delete", *common, "--yes", target=self.target, identity=self.identity)
             except Exception:
                 if completed is None:
-                    raise RunCommandTransportError("managed run-command cleanup failed") from None
+                    # Keep the original failure visible: the leftover resource is the extra fact.
+                    raise RunCommandTransportError(
+                        failure + "; cleanup also failed, the run-command resource may be left behind") from None
                 completed = CommandResult(completed.exit_code, completed.stdout, completed.stderr, cleanup_failed=True)
         return completed
 

@@ -79,6 +79,8 @@ class CostTests(FakeAPITestCase):
                     with self.assertRaises(cost.context.WorkflowError):
                         cost.retail_prices("fixture")
                     self.assertEqual(request.call_count, 1)
+        with mock.patch.object(cost, "_request", return_value=None), self.assertRaisesRegex(cost.context.WorkflowError, "invalid-state"):
+            cost.retail_prices("fixture")
         first = "https://prices.azure.com/api/retail/prices?%24filter=fixture"
         with mock.patch.object(cost, "_request", return_value={"Items": [], "NextPageLink": first}), self.assertRaises(cost.context.WorkflowError):
             cost.retail_prices("fixture")

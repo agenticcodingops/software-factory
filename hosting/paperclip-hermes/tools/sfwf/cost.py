@@ -69,6 +69,10 @@ def retail_prices(filter_text, *, endpoint="https://prices.azure.com/api/retail/
             raise context.WorkflowError("invalid-state", "unsafe Retail Prices next page")
         seen.add(url)
         page = _request(url)
+        # _request returns None for 204; Retail Prices does not document 204, so a missing page is
+        # an invalid state, never "no prices".
+        if page is None:
+            raise context.WorkflowError("invalid-state", "Retail Prices returned no page")
         if not isinstance(page.get("Items"), list):
             raise ValueError("Retail Prices Items required")
         values.extend(page["Items"])

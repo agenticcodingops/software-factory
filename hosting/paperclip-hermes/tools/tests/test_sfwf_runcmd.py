@@ -108,7 +108,15 @@ else:
         self.assertEqual((result.exit_code, result.stdout, result.stderr), (7, "completed", "command stderr"))
         self.assertTrue(result.cleanup_failed)
         self.assertEqual([call.args[2] for call in transport.call_args_list], ["create", "show", "delete"])
-        with mock.patch.object(azure, "az", side_effect=RuntimeError("unavailable")), self.assertRaises(runcmd.RunCommandTransportError):
+        with mock.patch.object(azure, "az", side_effect=RuntimeError("unavailable")), \
+                self.assertRaisesRegex(runcmd.RunCommandTransportError, r"^managed run-command transport failed; cleanup also failed, the run-command resource may be left behind$"):
+            runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
+        def no_view(*args, **kwargs):
+            if args[2] == "delete":
+                raise RuntimeError("ARM unavailable")
+            return {}
+        with mock.patch.object(azure, "az", side_effect=no_view), \
+                self.assertRaisesRegex(runcmd.RunCommandTransportError, r"^no instanceView result; cleanup also failed"):
             runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
 
     def test_agent_timeouts_and_outcomes(self):
