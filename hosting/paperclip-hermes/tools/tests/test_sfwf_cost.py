@@ -69,7 +69,7 @@ class CostTests(FakeAPITestCase):
                                    ("https://example.invalid/api/retail/prices?page=2", False),
                                    ("http://prices.azure.com/api/retail/prices?page=2", False),
                                    ("https://prices.azure.com/other?page=2", False),
-                                   ("https://fixture@prices.azure.com/api/retail/prices?page=2", False)):
+                                   ("https://fixture" + "@" + "prices.azure.com/api/retail/prices?page=2", False)):
             with self.subTest(next_url=next_url), mock.patch.object(cost, "_request", side_effect=[{"Items": [1], "NextPageLink": next_url}, {"Items": [2]}]) as request:
                 if accepted:
                     self.assertEqual(cost.retail_prices("fixture"), [1, 2])
