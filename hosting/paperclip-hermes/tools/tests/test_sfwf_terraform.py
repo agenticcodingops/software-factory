@@ -13,13 +13,16 @@ from unittest import mock
 from test_sfwf_stdlib import TOOLS, ROOT
 from test_sfwf_azure import CUSTOM, DIGEST, RESOURCE
 from test_sfwf_config import guid, target_config
-from sfwf import azure, config, context, envelope, receipts, terraform
+from sfwf import azure, claims, config, context, envelope, receipts, terraform
 
 STUB = r'''
 import hashlib, json, os, pathlib, sys
 args = sys.argv[1:]
 with open(os.environ['STUB_LOG'], 'a') as out:
     out.write(json.dumps(['terraform', *args]) + '\n')
+if os.environ.get('STUB_ENV_LOG'):
+    with open(os.environ['STUB_ENV_LOG'], 'a') as out:
+        out.write(json.dumps({'args': args, 'env': dict(os.environ)}) + '\n')
 if args[0] == 'version':
     print(json.dumps({'terraform_version': os.environ['TF_VERSION']})); sys.exit()
 args = args[1:]
@@ -55,6 +58,8 @@ elif args[0] == 'output':
 elif args[0] == 'apply':
     if os.environ.get('APPLY_FAIL'): sys.exit(1)
     pathlib.Path(os.environ['STUB_LOG'] + '.applied').touch()
+elif args[0] == 'init':
+    pass
 elif args[0] != 'apply':
     sys.exit(1)
 '''
@@ -234,8 +239,12 @@ class TerraformTests(unittest.TestCase):
                             self.assertNotIn(plaintext, item.read_bytes())
                     self.assertFalse(any(plaintext.decode() in value for value in os.environ.values()))
                     return "fixture ciphertext"
-                with mock.patch.object(terraform, "_guard", wraps=terraform._guard) as guard, mock.patch.object(envelope, "encrypt", side_effect=encrypt) as encryptor:
-                    result = terraform.tailnet_plan(working_dir=self.root, variables={"issue_join_key": True, "join_generation": generation}, recipient="fixture recipient", age_binary="fixture-age")
+                real_guard = terraform._guard
+                def guarded(plan):
+                    self.assertFalse(any("apply" in call or "output" in call for call in self.calls()))
+                    real_guard(plan)
+                with mock.patch.object(terraform, "_guard", side_effect=guarded) as guard, mock.patch.object(envelope, "encrypt", side_effect=encrypt) as encryptor:
+                    result = terraform.tailnet_plan(target="demo", identity="deploy", side="target", working_dir=self.root, variables={"issue_join_key": True, "join_generation": generation}, recipient="fixture recipient", age_binary="fixture-age")
                 self.assertEqual(result, "fixture ciphertext")
                 guard.assert_called_once()
                 encryptor.assert_called_once()
@@ -246,7 +255,7 @@ class TerraformTests(unittest.TestCase):
             with self.subTest(marker=marker), mock.patch.dict(os.environ, **{marker: "1"}), mock.patch.object(envelope, "encrypt") as encryptor:
                 self.log.write_text("")
                 with self.assertRaises(context.WorkflowError) as failure:
-                    terraform.tailnet_plan(working_dir=self.root, variables={"issue_join_key": True}, recipient="fixture recipient", age_binary="fixture-age")
+                    terraform.tailnet_plan(target="demo", identity="deploy", side="target", working_dir=self.root, variables={"issue_join_key": True}, recipient="fixture recipient", age_binary="fixture-age")
                 self.assertEqual(failure.exception.outcome, outcome)
                 encryptor.assert_not_called()
                 if marker == "REJECT_TAILNET":
@@ -256,6 +265,97 @@ class TerraformTests(unittest.TestCase):
                 plan_call = next(call for call in self.calls() if "plan" in call)
                 path = next(arg.split("=", 1)[1] for arg in plan_call if arg.startswith("-out="))
                 self.assertFalse(Path(path).parent.exists())
+
+    def test_host_terraform_environment_ignores_ambient_credentials(self):
+        env_log = self.root / "environments"
+        for environment, identity in (("plan", "plan"), ("production", "deploy"), ("restore", "restore")):
+            with self.subTest(environment=environment), mock.patch.dict(os.environ, STUB_ENV_LOG=str(env_log), AZURE_CONFIG_DIR="ambient-directory", ARM_CLIENT_SECRET="ambient-fixture"):
+                env_log.write_text("")
+                plan = terraform.host_plan("demo", env=environment, apply=False, override_replace=False, working_dir=self.root, custom_data=CUSTOM)
+                plan.close()
+                if environment != "plan":
+                    self.reads = 0
+                    self.apply(receipt=None, env=environment)
+                records = [json.loads(line) for line in env_log.read_text().splitlines()]
+                self.assertTrue(records)
+                for record in records:
+                    self.assertEqual(record["env"]["AZURE_CONFIG_DIR"], str(self.root))
+                    self.assertNotIn("ARM_CLIENT_SECRET", record["env"])
+                azure._login_entry.assert_any_call("demo", identity, "target")
+
+    def test_terraform_selected_session_environment(self):
+        # Use real login/session selection with only federation and az stubbed.
+        self.patchers[-1].stop()
+        env_log = self.root / "environments"
+        Path(str(self.log) + ".applied").touch()
+        contamination = {key: "ambient-fixture" for key in (
+            "ARM_CLIENT_ID", "ARM_CLIENT_SECRET", "ARM_CLIENT_CERTIFICATE_PATH", "ARM_CLIENT_CERTIFICATE_PASSWORD",
+            "ARM_USE_MSI", "ARM_USE_OIDC", "ARM_OIDC_TOKEN", "ARM_OIDC_TOKEN_FILE_PATH", "ARM_OIDC_REQUEST_TOKEN",
+            "ARM_OIDC_REQUEST_URL", "ARM_USE_AKS_WORKLOAD_IDENTITY", "ARM_SUBSCRIPTION_ID", "ARM_TENANT_ID",
+            "AZURE_CLIENT_ID", "AZURE_TENANT_ID", "AZURE_CLIENT_SECRET", "AZURE_FEDERATED_TOKEN_FILE",
+            "AZURE_AUTHORITY_HOST", "AZURE_CONFIG_DIR", "ARM_ACCESS_KEY", "ARM_SAS_TOKEN",
+            "TF_LOG", "TF_LOG_PATH", "TF_CLI_ARGS", "TF_CLI_ARGS_init", "TF_CLI_ARGS_plan")}
+        with mock.patch.dict(azure.LOGINS, {}, clear=True), mock.patch.object(config, "vault_for", return_value={"vault_subscription_id": guid(21), "vault_tenant_id": guid(22)}), mock.patch.object(context, "trusted"), mock.patch.object(claims, "request_token", return_value="federation-fixture"), mock.patch.dict(os.environ, SF_IDENTITIES="plan deploy restore", RUNNER_TEMP=str(self.root), **contamination):
+            sessions = {}
+            for identity in ("plan", "deploy", "restore"):
+                for side in ("target", "vault"):
+                    sessions[identity, side] = azure.login(identity, side)
+            for identity in ("plan", "deploy", "restore"):
+                for side in ("target", "vault"):
+                    with self.subTest(identity=identity, side=side):
+                        env_log.write_text("")
+                        with mock.patch.dict(os.environ, STUB_ENV_LOG=str(env_log)):
+                            for args in (("init", "-input=false"), ("plan", "-input=false"), ("apply", "fixture.tfplan"), ("output", "-json", "join_key")):
+                                if args[0] == "plan":
+                                    # Exercise the high-level saved-plan path, including init/show.
+                                    plan = terraform._saved_plan(self.root, {"issue_join_key": True}, target="demo", identity=identity, side=side)
+                                    plan.close()
+                                elif args[0] == "output":
+                                    with mock.patch.object(envelope, "encrypt", return_value="fixture ciphertext"):
+                                        terraform.tailnet_plan(target="demo", identity=identity, side=side, working_dir=self.root, variables={"issue_join_key": True}, recipient="fixture recipient", age_binary="fixture-age")
+                                else:
+                                    terraform.tf(self.root, *args, target="demo", identity=identity, side=side)
+                        records = [json.loads(line) for line in env_log.read_text().splitlines()]
+                        self.assertTrue(records)
+                        self.assertTrue(any(record["args"] == ["version", "-json"] for record in records))
+                        for record in records:
+                            child = record["env"]
+                            self.assertEqual(child["AZURE_CONFIG_DIR"], sessions[identity, side])
+                            self.assertEqual(child["ARM_SUBSCRIPTION_ID"], guid(1 if side == "target" else 21))
+                            self.assertEqual(child["ARM_TENANT_ID"], guid(2 if side == "target" else 22))
+                            self.assertEqual(child["ARM_USE_CLI"], "true")
+                            self.assertEqual(child["ARM_USE_OIDC"], "false")
+                            self.assertEqual(child["ARM_USE_MSI"], "false")
+                            self.assertEqual(child["ARM_USE_AKS_WORKLOAD_IDENTITY"], "false")
+                            self.assertEqual(child["ARM_USE_AZUREAD"], "true")
+                            self.assertFalse(any(value == "ambient-fixture" for key, value in child.items() if key.startswith(("ARM_", "AZURE_", "TF_LOG", "TF_CLI_ARGS"))))
+                            self.assertNotIn("ARM_CLIENT_ID", child)
+                            self.assertFalse(any("federation-fixture" in value for value in child.values()))
+                            if "init" in record["args"]:
+                                for option in ("use_oidc=false", "use_cli=true", "use_msi=false", "use_azuread_auth=true", "tenant_id=" + child["ARM_TENANT_ID"], "subscription_id=" + child["ARM_SUBSCRIPTION_ID"]):
+                                    self.assertIn("-backend-config=" + option, record["args"])
+                                self.assertIn("-reconfigure", record["args"])
+            self.assertEqual(os.environ["ARM_CLIENT_SECRET"], "ambient-fixture")
+            with mock.patch.dict(azure.LOGINS, {}, clear=True), self.assertRaisesRegex(context.WorkflowError, "login required"):
+                terraform.tf(self.root, "version", target="demo", identity="deploy", side="target")
+
+    def test_backend_reconfigure_preserves_only_state_location(self):
+        directory = self.root / ".terraform"
+        directory.mkdir()
+        location = dict(storage_account_name="fixturestate", resource_group_name="rg-state", container_name="tfstate", key="host.tfstate")
+        cached = dict(location, client_secret="cached-fixture", oidc_token="cached-token", use_oidc=True)
+        (directory / "terraform.tfstate").write_text(json.dumps({"backend": {"type": "azurerm", "config": cached}}))
+        terraform.tf(self.root, "init", "-input=false", target="demo", identity="deploy")
+        call = next(call for call in self.calls() if "init" in call)
+        for key, value in location.items():
+            self.assertIn("-backend-config=" + key + "=" + value, call)
+        self.assertFalse(any("cached-fixture" in arg or "cached-token" in arg for arg in call))
+
+    def test_terraform_requires_explicit_valid_identity_and_side(self):
+        for identity, side in ((None, "target"), ("", "target"), ("unknown", "vault"), ("deploy", "other")):
+            with self.subTest(identity=identity, side=side), self.assertRaises(context.WorkflowError):
+                terraform.tf(self.root, "version", target="demo", identity=identity, side=side)
+        self.assertEqual(self.calls(), [])
 
     def test_policy_lint_refusals(self):
         with self.assertRaises(context.WorkflowError):

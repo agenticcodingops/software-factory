@@ -43,17 +43,79 @@ class HostPlan:
         self.directory.cleanup()
 
 
-def tf(working_dir, *args):
-    version = subprocess.run(["terraform", "version", "-json"], check=True, capture_output=True, text=True)
+def _environment(target, identity, side):
+    if identity not in ("plan", "ops", "deploy", "restore", "mint") or side not in ("target", "vault"):
+        raise context.WorkflowError("invalid-request", "Terraform session identity/side")
+    entry = azure._login_entry(target, identity, side)
+    if side == "target":
+        subscription = azure.config.host(target)["subscription_id"]
+        tenant = azure.config.target(target)["tenant"]
+    elif side == "vault":
+        vault = azure.config.vault_for(target)
+        subscription, tenant = vault["vault_subscription_id"], vault["vault_tenant_id"]
+    else:
+        raise context.WorkflowError("invalid-request", "Terraform session side")
+    # CLI authentication for both providers and the backend. No ambient service
+    # principal, OIDC, MSI, CLI arguments or logging may override this session.
+    # https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/azure_cli
+    # https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/guides/azure_cli
+    # https://developer.hashicorp.com/terraform/language/backend/azurerm
+    child = {key: value for key, value in os.environ.items()
+             if not key.upper().startswith(("ARM_", "AZURE_", "TF_LOG", "TF_CLI_ARGS"))}
+    child.update(AZURE_CONFIG_DIR=entry["directory"],
+                 ARM_SUBSCRIPTION_ID=azure.config.guid(subscription), ARM_TENANT_ID=azure.config.guid(tenant),
+                 ARM_USE_CLI="true", ARM_USE_OIDC="false", ARM_USE_MSI="false",
+                 ARM_USE_AKS_WORKLOAD_IDENTITY="false", ARM_USE_AZUREAD="true")
+    return child
+
+
+def _backend_location(working_dir):
+    # Initialization records partial backend configuration here. Preserve only
+    # its state address when replacing cached authentication with our session.
+    # https://developer.hashicorp.com/terraform/language/backend#initialization
+    directory = Path(os.environ.get("TF_DATA_DIR", ".terraform"))
+    if not directory.is_absolute():
+        directory = Path(working_dir) / directory
+    path = directory / "terraform.tfstate"
+    if not path.exists():
+        return []
+    try:
+        backend = json.loads(path.read_text())["backend"]
+        if backend["type"] != "azurerm" or not isinstance(backend["config"], dict):
+            raise ValueError()
+        args = []
+        for key in ("storage_account_name", "resource_group_name", "container_name", "key"):
+            value = backend["config"].get(key)
+            if value is not None:
+                if not isinstance(value, str) or not value:
+                    raise ValueError()
+                args.append("-backend-config=" + key + "=" + value)
+        return args
+    except (OSError, ValueError, KeyError, TypeError):
+        raise context.WorkflowError("invalid-state", "invalid initialized backend configuration") from None
+
+
+def tf(working_dir, *args, target, identity, side="target"):
+    child = _environment(target, identity, side)
+    version = subprocess.run(["terraform", "version", "-json"], env=child, capture_output=True, text=True)
+    if version.returncode:
+        raise context.WorkflowError("terraform-failed", "version check")
     if json.loads(version.stdout).get("terraform_version") != (ROOT / ".terraform-version").read_text().strip():
         raise context.WorkflowError("invalid-state", "Terraform version mismatch")
-    result = subprocess.run(["terraform", "-chdir=" + str(working_dir), *args], capture_output=True, text=True)
+    if args and args[0] == "init":
+        # Override the stacks' OIDC defaults and discard any previously cached
+        # backend authentication; all later state access uses this CLI session.
+        args = (*args, *_backend_location(working_dir), "-reconfigure", "-backend-config=use_oidc=false", "-backend-config=use_cli=true",
+                "-backend-config=use_msi=false", "-backend-config=use_azuread_auth=true",
+                "-backend-config=subscription_id=" + child["ARM_SUBSCRIPTION_ID"],
+                "-backend-config=tenant_id=" + child["ARM_TENANT_ID"])
+    result = subprocess.run(["terraform", "-chdir=" + str(working_dir), *args], env=child, capture_output=True, text=True)
     if result.returncode:
         raise context.WorkflowError("terraform-failed", "saved plan operation")
     return result.stdout
 
 
-def _saved_plan(working_dir, variables, *, speculative=False, env="production"):
+def _saved_plan(working_dir, variables, *, target, identity, side="target", speculative=False, env="production"):
     directory = tempfile.TemporaryDirectory(prefix="sf-host-plan-")
     try:
         path = Path(directory.name) / "host.tfplan"
@@ -64,8 +126,10 @@ def _saved_plan(working_dir, variables, *, speculative=False, env="production"):
             args.append("-lock=false")
         if speculative:
             args.append("-refresh=false")
-        tf(working_dir, *args)
-        data = json.loads(tf(working_dir, "show", "-json", str(path)))
+        auth = dict(target=target, identity=identity, side=side)
+        tf(working_dir, "init", "-input=false", **auth)
+        tf(working_dir, *args, **auth)
+        data = json.loads(tf(working_dir, "show", "-json", str(path), **auth))
         return HostPlan(path, data, variables, Path(working_dir), directory)
     except Exception:
         directory.cleanup()
@@ -84,7 +148,8 @@ def _guard(plan, override_replace=False):
 
 
 def host_plan(target, *, env, apply, override_replace, destroy_path=False, restore_mode=False,
-              working_dir=None, variables=None, custom_data=None, render_for_new_vm=False, protocol_tags=None):
+              working_dir=None, variables=None, custom_data=None, render_for_new_vm=False, protocol_tags=None,
+              identity=None, side="target"):
     context.require_host(target)
     if env not in ("plan", "production", "restore") or env == "plan" and apply:
         raise context.WorkflowError("invalid-request", "host environment/apply")
@@ -94,9 +159,9 @@ def host_plan(target, *, env, apply, override_replace, destroy_path=False, resto
     # Destruction additionally needs a tree authorized by the merged render-host.py.
     if destroy_path and "prevent_destroy = false" not in (directory.parent.parent / "modules/host/main.tf").read_text():
         raise context.WorkflowError("invalid-request", "authorized isolated destroy tree required")
+    auth = dict(target=target, identity=identity or ("plan" if env == "plan" else "restore" if env == "restore" else "deploy"), side=side)
     if env == "production":
-        entry = azure._login_entry(target, "deploy")
-        child_env = dict(os.environ, AZURE_CONFIG_DIR=entry["directory"])
+        child_env = _environment(**auth)
         result = subprocess.run(["bash", str(TOOLS / "check-azure-prerequisites.sh"), azure.config.host(target)["subscription_id"]], env=child_env, capture_output=True)
         if result.returncode:
             raise context.WorkflowError("prerequisites-failed")
@@ -109,7 +174,7 @@ def host_plan(target, *, env, apply, override_replace, destroy_path=False, resto
     values.update(bootstrap_custom_data=custom_data, bootstrap_render_for_new_vm=render_for_new_vm,
                   protocol_tags={key: value for key, value in tags.items() if key in azure.PROTOCOL},
                   allow_disk_destroy=bool(destroy_path))
-    plan = _saved_plan(directory, values, env=env)
+    plan = _saved_plan(directory, values, env=env, **auth)
     try:
         _guard(plan, override_replace)
     except Exception:
@@ -127,9 +192,9 @@ def _invariants(plan):
     return value
 
 
-def _speculative_render(working_dir, variables):
+def _speculative_render(working_dir, variables, **auth):
     values = dict(variables or {}, bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={}, allow_disk_destroy=False)
-    plan = _saved_plan(working_dir, values, speculative=True)
+    plan = _saved_plan(working_dir, values, speculative=True, **auth)
     try:
         matches = [entry for entry in plan.data.get("resource_changes", []) if entry.get("address") == "module.host.terraform_data.invariants"]
         if len(matches) != 1:
@@ -159,11 +224,12 @@ def _creates_vm(data):
     return any(_vm_resource(resource) and "create" in resource.get("change", {}).get("actions", []) for resource in data.get("resource_changes", []))
 
 
-def _state_has_vm(directory, vm):
-    addresses = tf(directory, "state", "list").splitlines()
+def _state_has_vm(directory, vm, **auth):
+    tf(directory, "init", "-input=false", **auth)
+    addresses = tf(directory, "state", "list", **auth).splitlines()
     if not addresses:
         return False
-    state = json.loads(tf(directory, "show", "-json"))
+    state = json.loads(tf(directory, "show", "-json", **auth))
     def resources(module):
         yield from module.get("resources", [])
         for child in module.get("child_modules", []):
@@ -175,18 +241,20 @@ def _state_has_vm(directory, vm):
 
 def host_apply(target, *, receipt_custom_data, render_records, holds_mint, override_replace,
                env="production", working_dir=None, variables=None, destroy_path=False, restore_mode=False,
-               completed_installation=None, kit_commit=None):
+               completed_installation=None, kit_commit=None, identity=None, side="target"):
     from . import receipts
     context.require_host(target)
     stamp = context.stamp()
     pre = azure.vm_show(target)
     directory = Path(working_dir or TOOLS.parent / "terraform/stacks/host")
-    if pre and not _state_has_vm(directory, pre):
+    auth = dict(target=target, identity=identity or ("plan" if env == "plan" else "restore" if env == "restore" else "deploy"), side=side)
+    if pre and not _state_has_vm(directory, pre, **auth):
         raise context.WorkflowError("invalid-state", "orphan-vm", "delete the orphan VM, keep the data disk, re-run")
     tags = pre["tags"] if pre else {}
     source, plan, rendered_digest = "fresh-render", None, None
     common = dict(env=env, apply=True, override_replace=override_replace, destroy_path=destroy_path,
-                  restore_mode=restore_mode, working_dir=directory, variables=variables, protocol_tags=tags)
+                  restore_mode=restore_mode, working_dir=directory, variables=variables, protocol_tags=tags,
+                  identity=auth["identity"], side=side)
     try:
         if pre is None:
             plan = host_plan(target, **common, custom_data=None, render_for_new_vm=True)
@@ -203,7 +271,7 @@ def host_apply(target, *, receipt_custom_data, render_records, holds_mint, overr
             plan = host_plan(target, **common, custom_data=accepted)
         else:
             # This flag-true plan is read and discarded, never guarded or applied.
-            candidate = _speculative_render(directory, variables)
+            candidate = _speculative_render(directory, variables, **auth)
             def candidates():
                 yield "resume-render", candidate
                 records = list(render_records())
@@ -225,7 +293,7 @@ def host_apply(target, *, receipt_custom_data, render_records, holds_mint, overr
                 raise context.WorkflowError("refused", "no accepted custom_data candidate", "resume from the interrupted run's SHA (Re-run failed jobs) or rebuild")
         derived = azure.agent_digest(accepted)
         creates = _creates_vm(plan.data)
-        tf(directory, "apply", "-input=false", str(plan.path))
+        tf(directory, "apply", "-input=false", str(plan.path), **auth)
         post = azure.vm_show(target)
         if not post:
             raise context.WorkflowError("invalid-state", "post-apply VM absent")
@@ -240,16 +308,17 @@ def host_apply(target, *, receipt_custom_data, render_records, holds_mint, overr
             plan.close()
 
 
-def tailnet_plan(*, working_dir, variables, recipient, age_binary):
+def tailnet_plan(*, target, identity, side, working_dir, variables, recipient, age_binary):
     from . import envelope
-    plan = _saved_plan(working_dir, variables)
+    auth = dict(target=target, identity=identity, side=side)
+    plan = _saved_plan(working_dir, variables, **auth)
     try:
         _guard(plan)
-        tf(working_dir, "apply", "-input=false", str(plan.path))
+        tf(working_dir, "apply", "-input=false", str(plan.path), **auth)
         # The sensitive value is unknown in a create/rotation plan. Capture state
         # output only in memory and send it directly to age, never diagnostics.
         try:
-            output = json.loads(tf(working_dir, "output", "-json", "join_key"))
+            output = json.loads(tf(working_dir, "output", "-json", "join_key", **auth))
         except ValueError:
             raise context.WorkflowError("invalid-state", "unknown join key") from None
         if not isinstance(output, str) or not output:

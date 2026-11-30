@@ -494,3 +494,31 @@ contents cannot inject additional environment records. See [environment files](h
 Activity Log bearer requests always use `https://management.azure.com` and require
 same-origin HTTPS pagination. Process environment cannot choose an ARM endpoint;
 local API tests redirect only the patched transport.
+
+### Terraform session authentication
+
+Every Terraform child, including version, init, state, show, plan, apply and
+output, receives an explicitly selected `azure.login(identity, side)` session.
+The low-level `tf` helper requires target and identity, and `tailnet_plan`
+requires target, identity and side. Host operations default to plan, deploy or
+restore identity for their corresponding environment, on the target side;
+callers can select identity and side explicitly.
+
+The child uses `AZURE_CONFIG_DIR` for that private Azure CLI session and
+`ARM_SUBSCRIPTION_ID` / `ARM_TENANT_ID` from the selected target or vault.
+Ambient `ARM_*` and `AZURE_*` values are removed before the CLI authentication
+settings are added. Terraform logging and ambient CLI arguments are also
+removed, so they cannot record sensitive output or change authentication.
+This follows the documented
+[azurerm CLI authentication](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/azure_cli),
+[azuread CLI authentication](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/guides/azure_cli)
+and [azurerm backend authentication](https://developer.hashicorp.com/terraform/language/backend/azurerm).
+Backend init reconfigures CLI authentication, overriding the stacks' OIDC
+defaults before plans or host state reads. Only the storage account, resource
+group, container and key are retained from the initialized backend's state
+address; cached credentials are discarded. See
+[backend initialization](https://developer.hashicorp.com/terraform/language/backend#initialization).
+
+Join-key issuance guards and applies the saved plan before reading its
+sensitive state output directly into encryption. An unknown planned output is
+expected for first issuance and rotation; a rejected plan never reaches apply.
