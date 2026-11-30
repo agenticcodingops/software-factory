@@ -13,7 +13,7 @@ from unittest import mock
 from test_sfwf_stdlib import TOOLS, ROOT
 from test_sfwf_azure import CUSTOM, DIGEST, RESOURCE
 from test_sfwf_config import guid, target_config
-from sfwf import azure, config, context, receipts, terraform
+from sfwf import azure, config, context, envelope, receipts, terraform
 
 STUB = r'''
 import hashlib, json, os, pathlib, sys
@@ -27,6 +27,14 @@ if args[:2] == ['state', 'list']:
     print('' if os.environ.get('ORPHAN') else os.environ['VM_ADDRESS']); sys.exit()
 if args[0] == 'plan':
     variables = json.loads(pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-var-file='))).read_text())
+    if variables.get('issue_join_key'):
+        actions = ['delete', 'create'] if variables.get('join_generation') else ['create']
+        value = {'resource_changes': [{'address': 'module.tailnet.tailscale_tailnet_key.join[0]', 'type': 'tailscale_tailnet_key', 'change': {'actions': actions, 'after': {}, 'after_unknown': {'key': True}}}], 'planned_values': {'outputs': {'join_key': {'sensitive': True}}}, 'output_changes': {'join_key': {'after_unknown': True, 'after_sensitive': True}}}
+        if os.environ.get('REJECT_TAILNET'):
+            value['resource_changes'].append({'type': 'tailscale_acl', 'change': {'actions': ['delete'], 'before': {'acl': 'fixture policy'}, 'after': None}})
+        path = pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-out=')))
+        path.write_text(json.dumps(value))
+        sys.exit()
     raw = variables['bootstrap_custom_data']
     custom = os.environ['RENDER_DATA'] if raw is None else raw
     before = {} if os.environ.get('NEW_VM') else {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags': variables['protocol_tags'], 'custom_data': os.environ['STATE_DATA'], 'replace_triggers_external_values':[hashlib.sha256(os.environ['STATE_DATA'].encode()).hexdigest()]}
@@ -41,6 +49,12 @@ elif args[:2] == ['show','-json']:
         print(json.dumps({'values':{'root_module':{'resources':[{'address':os.environ['VM_ADDRESS'], 'type':'azapi_resource', 'values':{'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'id':os.environ['VM_RESOURCE']}}]}}}))
     else:
         print(pathlib.Path(args[-1]).read_text())
+elif args[0] == 'output':
+    if not pathlib.Path(os.environ['STUB_LOG'] + '.applied').exists(): sys.exit(1)
+    print(json.dumps(None if os.environ.get('EMPTY_JOIN_KEY') else 'join-' + 'fixture'))
+elif args[0] == 'apply':
+    if os.environ.get('APPLY_FAIL'): sys.exit(1)
+    pathlib.Path(os.environ['STUB_LOG'] + '.applied').touch()
 elif args[0] != 'apply':
     sys.exit(1)
 '''
@@ -195,6 +209,53 @@ class TerraformTests(unittest.TestCase):
             terraform.host_plan("demo", env="production", apply=False, override_replace=False, working_dir=self.root, custom_data=CUSTOM)
         self.assertTrue(any(call[0] == "az" for call in self.calls()))
         self.assertFalse(any(call[0] == "terraform" and ("plan" in call or "apply" in call) for call in self.calls()))
+
+    def test_tailnet_unknown_join_key_applied_then_encrypted(self):
+        for generation in (0, 1):
+            with self.subTest(generation=generation):
+                self.log.write_text("")
+                Path(str(self.log) + ".applied").unlink(missing_ok=True)
+                def encrypt(plaintext, recipient, *, binary):
+                    self.assertEqual(plaintext, b"join-" + b"fixture")
+                    self.assertEqual((recipient, binary), ("fixture recipient", "fixture-age"))
+                    calls = [call for call in self.calls() if call[0] == "terraform"]
+                    apply_call = next(call for call in calls if "apply" in call)
+                    plan_call = next(call for call in calls if "plan" in call)
+                    path = next(arg.split("=", 1)[1] for arg in plan_call if arg.startswith("-out="))
+                    self.assertEqual(apply_call[-1], path)
+                    self.assertIn("-input=false", apply_call)
+                    self.assertLess(calls.index(apply_call), next(i for i, call in enumerate(calls) if "output" in call))
+                    # The helper must never persist or export the sensitive output.
+                    for item in self.root.rglob("*"):
+                        if item.is_file():
+                            self.assertNotIn(plaintext, item.read_bytes())
+                    for item in Path(path).parent.rglob("*"):
+                        if item.is_file():
+                            self.assertNotIn(plaintext, item.read_bytes())
+                    self.assertFalse(any(plaintext.decode() in value for value in os.environ.values()))
+                    return "fixture ciphertext"
+                with mock.patch.object(terraform, "_guard", wraps=terraform._guard) as guard, mock.patch.object(envelope, "encrypt", side_effect=encrypt) as encryptor:
+                    result = terraform.tailnet_plan(working_dir=self.root, variables={"issue_join_key": True, "join_generation": generation}, recipient="fixture recipient", age_binary="fixture-age")
+                self.assertEqual(result, "fixture ciphertext")
+                guard.assert_called_once()
+                encryptor.assert_called_once()
+                self.assertFalse(guard.call_args.args[0].path.exists())
+
+    def test_tailnet_guard_or_apply_failure_never_delivers(self):
+        for marker, outcome in (("REJECT_TAILNET", "plan-refused"), ("APPLY_FAIL", "terraform-failed"), ("EMPTY_JOIN_KEY", "invalid-state")):
+            with self.subTest(marker=marker), mock.patch.dict(os.environ, **{marker: "1"}), mock.patch.object(envelope, "encrypt") as encryptor:
+                self.log.write_text("")
+                with self.assertRaises(context.WorkflowError) as failure:
+                    terraform.tailnet_plan(working_dir=self.root, variables={"issue_join_key": True}, recipient="fixture recipient", age_binary="fixture-age")
+                self.assertEqual(failure.exception.outcome, outcome)
+                encryptor.assert_not_called()
+                if marker == "REJECT_TAILNET":
+                    self.assertFalse(any("apply" in call or "output" in call for call in self.calls()))
+                elif marker == "APPLY_FAIL":
+                    self.assertFalse(any("output" in call for call in self.calls()))
+                plan_call = next(call for call in self.calls() if "plan" in call)
+                path = next(arg.split("=", 1)[1] for arg in plan_call if arg.startswith("-out="))
+                self.assertFalse(Path(path).parent.exists())
 
     def test_policy_lint_refusals(self):
         with self.assertRaises(context.WorkflowError):

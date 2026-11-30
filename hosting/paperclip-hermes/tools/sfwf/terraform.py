@@ -242,10 +242,16 @@ def host_apply(target, *, receipt_custom_data, render_records, holds_mint, overr
 
 def tailnet_plan(*, working_dir, variables, recipient, age_binary):
     from . import envelope
-    plan = _saved_plan(working_dir, variables, env="plan")
+    plan = _saved_plan(working_dir, variables)
     try:
         _guard(plan)
-        output = plan.data["planned_values"]["outputs"]["join_key"]["value"]
+        tf(working_dir, "apply", "-input=false", str(plan.path))
+        # The sensitive value is unknown in a create/rotation plan. Capture state
+        # output only in memory and send it directly to age, never diagnostics.
+        try:
+            output = json.loads(tf(working_dir, "output", "-json", "join_key"))
+        except ValueError:
+            raise context.WorkflowError("invalid-state", "unknown join key") from None
         if not isinstance(output, str) or not output:
             raise context.WorkflowError("invalid-state", "unknown join key")
         return envelope.encrypt(output.encode(), recipient, binary=age_binary)
