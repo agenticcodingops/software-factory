@@ -126,7 +126,7 @@ class WorkflowPolicyTests(unittest.TestCase):
                 value = model()
                 value["jobs"]["host"]["extra_steps"] = "      - run: " + command + " anything\n"
                 self.assert_rule("q", value)
-        for suffix in ("status | cat", "status; true", "status && true", "status $(bash)"):
+        for suffix in ("status | cat", "status; true", "status && true", "status $(bash)", "resolve --target ${{ inputs.target }}"):
             with self.subTest(suffix=suffix):
                 value = model()
                 value["jobs"]["host"]["command"] = suffix
@@ -135,6 +135,16 @@ class WorkflowPolicyTests(unittest.TestCase):
         value = model()
         value["jobs"]["host"]["extra_steps"] = "      - run: |\n          " + policy.CLI + "print-context\n          bash anything\n"
         self.assert_rule("q", value)
+
+    def test_probe_isolation_and_fragment_drift(self):
+        value = model()
+        value["jobs"]["probe"]["env"].pop("SF_NONCE")
+        self.assert_rule("f", value)
+        value = model()
+        value["jobs"]["resolve"]["if"] = "inputs.probe_only || !inputs.probe_only"
+        self.assert_rule("f", value)
+        self.fragment.write_text(FRAGMENT.replace("unverified job workflow context", "changed check"))
+        self.assert_rule("s")
 
     def test_host_job_ids(self):
         value = model()

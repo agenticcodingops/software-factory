@@ -75,6 +75,12 @@ function assertActionStreams(events, types) {
   for (const type of types) {
     const ordinary = checkoutPlans.filter(b => b.updateType === type && b.upgrades.every(u => u.packageFile !== gateFile));
     assert.equal(ordinary.length, 1, `one non-gate checkout ${type} branch`);
+    const expectedFiles = ['.github/workflows/fixture-actions.yml', '.github/workflows/ph-fixture.yml', 'hosting/paperclip-hermes/workflows/self-checkout.yml'];
+    const upgrades = expectedFiles.map(file => ordinary[0].upgrades.find(u => u.depName === 'actions/checkout' && u.packageFile === file));
+    assert.ok(upgrades.every(Boolean), `ordinary ${type} stream must include workflow and steps fragment`);
+    assert.equal(new Set(upgrades.map(u => u.newValue)).size, 1);
+    assert.equal(new Set(upgrades.map(u => u.newDigest)).size, 1);
+    assert.ok(gatePlans.every(b => b.upgrades.every(u => u.packageFile !== expectedFiles[2])));
     assert.ok(ordinary[0].addLabels.includes(type === 'major' ? 'needs-operator' : 'agent-merge'));
     assert.ok(!ordinary[0].addLabels.includes(type === 'major' ? 'agent-merge' : 'needs-operator'));
     const candidate = deps.find(d => d.depName === 'actions/checkout' && d.packageFile !== gateFile).updates.find(u => u.updateType === type);
@@ -265,6 +271,8 @@ try {
         '.github/workflows/release.yml': '.github/workflows/release.yml',
       })) write(dir, file, fs.readFileSync(path.join(root, source), 'utf8'));
       write(dir,'.github/workflows/fixture-actions.yml', `name: Fixture\non: push\npermissions: {}\njobs:\n  check:\n    permissions: {}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@${'a'.repeat(40)} # v7.0.1\n`);
+      write(dir,'hosting/paperclip-hermes/workflows/self-checkout.yml', `- uses: actions/checkout@${'a'.repeat(40)} # v7.0.1\n  with:\n    persist-credentials: false\n`);
+      write(dir,'.github/workflows/ph-fixture.yml', `name: Fixture\non: workflow_call\npermissions: {}\njobs:\n  check:\n    permissions: {}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@${'a'.repeat(40)} # v7.0.1\n        with:\n          persist-credentials: false\n`);
       write(dir,'.github/workflows/release-notes-gate.yml', fs.readFileSync(path.join(dir, '.github/workflows/fixture-actions.yml'), 'utf8'));
       write(dir,'.github/workflows/ci.yml', `name: CI\non: push\npermissions: {}\njobs:\n  check:\n    permissions: {}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/setup-node@${'a'.repeat(40)} # v7.0.1\n        with:\n          node-version: '24.22.3'\n`);
     }

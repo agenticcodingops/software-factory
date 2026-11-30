@@ -414,3 +414,9 @@ Notification API boundaries are exercised against a local HTTP server, including
 closed-alert rewriting, duplicate collapse, independent Status sections and pin
 refusal. Cost authorization and branch publication use the same offline fake API
 pattern. Public alert/Status writers return None and never expose issue state.
+
+Renovate fixtures cover the fragment and a ph-fixture reusable workflow beside
+the ordinary action fixture. For patch/minor/major streams they require one
+ordinary checkout branch containing all three with equal version/digest, and a
+separate gate stream containing no fragment. Manager patterns add to Renovate's
+defaults; the instance preset inherits the shared setting.
