@@ -3,6 +3,10 @@ set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 export PYTHONDONTWRITEBYTECODE=1
 
+if [[ $# == 1 && $1 == --mutation ]]; then
+  exec python3 ci/check-mutation.py
+fi
+
 python3 ci/check-tree.py
 python3 hosting/paperclip-hermes/tools/check-workflows.py
 python3 hosting/paperclip-hermes/tools/deny-list.py
