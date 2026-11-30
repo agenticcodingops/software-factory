@@ -250,6 +250,16 @@ class TerraformTests(unittest.TestCase):
                 encryptor.assert_called_once()
                 self.assertFalse(guard.call_args.args[0].path.exists())
 
+    def test_guard_does_not_persist_sensitive_plan_json(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "saved.tfplan"
+            path.write_bytes(b"saved plan fixture")
+            data = {"resource_changes": [], "planned_values": {"outputs": {"join_key": {"sensitive": True, "value": "join-" + "fixture"}}}}
+            plan = terraform.HostPlan(path, data, {}, self.root, None)
+            terraform._guard(plan)
+            for item in Path(directory).iterdir():
+                self.assertNotIn(b"join-" + b"fixture", item.read_bytes())
+
     def test_tailnet_guard_or_apply_failure_never_delivers(self):
         for marker, outcome in (("REJECT_TAILNET", "plan-refused"), ("APPLY_FAIL", "terraform-failed"), ("EMPTY_JOIN_KEY", "invalid-state")):
             with self.subTest(marker=marker), mock.patch.dict(os.environ, **{marker: "1"}), mock.patch.object(envelope, "encrypt") as encryptor:

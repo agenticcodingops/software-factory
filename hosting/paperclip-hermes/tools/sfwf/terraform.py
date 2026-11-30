@@ -137,12 +137,12 @@ def _saved_plan(working_dir, variables, *, target, identity, side="target", spec
 
 
 def _guard(plan, override_replace=False):
-    path = plan.path.with_suffix(".json")
-    path.write_text(json.dumps(plan.data))
-    args = [sys.executable, "-I", str(TOOLS / "plan-guard.py"), str(path)]
+    # show JSON can contain a previous sensitive key even when the new key is
+    # unknown. Feed the merged guard through stdin without another disk copy.
+    args = [sys.executable, "-I", str(TOOLS / "plan-guard.py"), "/dev/stdin"]
     if override_replace:
         args.append("--override-replace")
-    result = subprocess.run(args, capture_output=True, text=True)
+    result = subprocess.run(args, input=json.dumps(plan.data), capture_output=True, text=True)
     if result.returncode:
         raise context.WorkflowError("plan-refused", "plan-guard rejected saved plan")
 
