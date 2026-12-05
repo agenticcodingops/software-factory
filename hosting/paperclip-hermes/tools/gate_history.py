@@ -23,28 +23,26 @@ def gate_runs_cover(instance, anchor, ref, gate_sha, get):
                 batch = get(root + "/commits?" + urllib.parse.urlencode(dict(sha=ref, path=path, per_page=100, page=page)))
                 if not isinstance(batch, list) or len(batch) > 100:
                     return False
-                ended = False
                 for commit in batch:
                     sha = commit["sha"]
                     if not gate.valid_sha(sha):
                         return False
                     status = get(root + f"/compare/{anchor}...{sha}")["status"]
                     if status in ("identical", "behind"):
-                        ended = True
-                        break
+                        continue
                     if status != "ahead":
                         return False
                     if path == ".github/workflows":
                         files = gate.pages(root + f"/commits/{sha}", get, key="files")
                         if len(files) >= 3000:
                             return False
-                        if not any(re.fullmatch(r"\.github/workflows/ph-[a-z-]+\.ya?ml", name)
+                        if not any(re.fullmatch(r"\.github/workflows/ph-[^/]*\.ya?ml", name)
                                    for file in files for name in (file["filename"], file.get("previous_filename", ""))):
                             continue
                     touching.add(sha)
                     if len(touching) > 200:
                         return False
-                if ended or len(batch) < 100:
+                if len(batch) < 100:
                     complete = True
                     break
             if not complete:

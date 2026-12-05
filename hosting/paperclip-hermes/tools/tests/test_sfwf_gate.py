@@ -113,6 +113,8 @@ class GateFixture(FakeAPITestCase):
             return (404, {}) if digest is None else (200, json.loads(self.blobs[digest]))
         if route.endswith("/statuses"):
             return 200, page(self.statuses.get(route.split("/commits/", 1)[1].split("/")[0], []))
+        if route == root + "/compare/main..." + BASE:
+            return 200, dict(status="behind", merge_base_commit={"sha": BASE})
         if "/compare/" in route:
             return 200, dict(status="ahead", merge_base_commit={"sha": ANCHOR})
         if route == root + "/commits":
@@ -263,6 +265,15 @@ class GateTests(GateFixture):
                 self.assertNotEqual(self.step(gate.GATE_SELF_RUN)[0].returncode, 0)
                 self.rules, self.source_name = saved, callers.SOURCE
 
+    def test_classify_output_failure_fails_workflow(self):
+        for source in (False, True):
+            with self.subTest(source=source):
+                if source: self.rules = []
+                job = dict(self.job_context(), workflow_repository=INSTANCE)
+                result, _, _ = self.step(gate.CLASSIFY_RUN, SF_JOB_CONTEXT=json.dumps(job),
+                    GITHUB_OUTPUT=str(self.directory))
+                self.assertNotEqual(result.returncode, 0)
+
     def test_clearance_parse(self):
         text = self.clearance()
         self.assertEqual(gate.parse_clearance(text)["anchor"], ANCHOR)
@@ -361,12 +372,39 @@ class GateTests(GateFixture):
         self.commit_files = [{"filename": ".github/workflows/unrelated.yml"}]
         self.runs = []
         self.assertFalse(self.is_latched())
+        self.commit_files = [{"filename": ".github/workflows/ph-ops.yml"}]
         for status in ("identical", "behind"):
             with self.subTest(status=status):
                 self.overrides[f"/repos/{INSTANCE}/compare/{ANCHOR}...{COMMIT}"] = (200, dict(status=status))
                 self.assertFalse(self.is_latched())
+        self.overrides[f"/repos/{INSTANCE}/compare/{ANCHOR}...{COMMIT}"] = (200, dict(status="ahead"))
+        self.assertTrue(self.is_latched())
         self.put(BASE, ".github/CODEOWNERS", ".github/** @owner\n")
         self.assertFalse(self.is_latched(self.clearance(mode="operator-only"), history=mock.Mock(side_effect=AssertionError("must not run"))))
+
+    def test_history_covers_all_carved_out_names_and_renames(self):
+        self.commits[".github/workflows"] = [dict(sha=COMMIT)]
+        for name in ("ph-x1.yml", "ph-plan2.yml", "ph-Evil.yml", "ph-X.yml", "ph-a_b.yml", "ph-a.b.yml", "ph-x1.yaml"):
+            for renamed in (False, True):
+                with self.subTest(name=name, renamed=renamed):
+                    path = ".github/workflows/" + name
+                    self.commit_files = [dict(filename="docs/moved.yml", previous_filename=path) if renamed else dict(filename=path)]
+                    runs = self.runs
+                    self.runs = []
+                    self.assertTrue(self.is_latched())
+                    self.runs = runs
+                    self.assertFalse(self.is_latched())
+
+    def test_history_scans_past_ancestors_on_later_pages(self):
+        self.commits[".github/workflows"] = [dict(sha=ANCHOR)] * 100 + [dict(sha=COMMIT)]
+        self.runs = []
+        route = f"/repos/{INSTANCE}/compare/{ANCHOR}...{ANCHOR}"
+        for status in ("identical", "behind"):
+            with self.subTest(status=status):
+                self.overrides[route] = (200, dict(status=status))
+                self.calls.clear()
+                self.assertTrue(self.is_latched())
+                self.assertTrue(any("page=2" in path and "/commits?" in path for _, path, _, _ in self.calls))
 
     def test_gate_history_is_get_only(self):
         tree = ast.parse((TOOLS / "gate_history.py").read_text())
@@ -407,6 +445,93 @@ class GateTests(GateFixture):
                 self.rules = rules
         tree = ast.parse((TOOLS / "sfwf/context.py").read_text())
         self.assertFalse(any(isinstance(node, ast.Attribute) and node.attr == "latched_without_history" for node in ast.walk(tree)))
+
+    def latch_cli(self, **extra):
+        result = subprocess.run([sys.executable, "-I", str(TOOLS / "sf-workflow.py"), "gate-latch"],
+            env=dict(os.environ, **extra), capture_output=True, text=True)
+        value = json.loads(result.stdout.split("SF_GATE_LATCH=", 1)[1])
+        return result, value
+
+    def test_latch_read_errors_never_post_permanent_status(self):
+        for route, response in ((f"/repos/{INSTANCE}/rules/branches/main", (502, {})),
+                                (f"/repos/{INSTANCE}/rules/branches/main", (403, {})),
+                                (f"/repos/{INSTANCE}/git/trees/{BASE}", (500, {}))):
+            with self.subTest(route=route, status=response[0]):
+                self.overrides = {route: response}
+                self.calls.clear()
+                self.assertEqual(gate.refuses_login(INSTANCE, gate.rest_get, ref=BASE,
+                    clearance_text=self.clearance(), history=gate.HISTORY), "merge-gate-missing")
+                result, value = self.latch_cli()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(value, dict(window_open=True, clearance_valid=True, latched=True, posted=False))
+                self.assertFalse(any(method == "POST" for method, _, _, _ in self.calls))
+                self.assertEqual(self.statuses, {})
+        self.overrides.clear()
+        self.put(BASE, ".github/CODEOWNERS", b"# invalid UTF-8: \xff\n.github/** @owner\n")
+        result, value = self.latch_cli()
+        self.assertEqual(result.returncode, 2)
+        self.assertTrue(value["window_open"])
+        self.assertFalse(value["posted"])
+        self.assertEqual(self.statuses, {})
+
+    def test_utf8_codeowners_comments_preserve_mode_and_login(self):
+        for mode in ("operator-only", "carve-out"):
+            with self.subTest(mode=mode):
+                text = "# caf\u00e9\n.github/** @owner\n"
+                if mode == "carve-out": text += gate.CARVE_OUT_LINE + "\n"
+                self.put(BASE, ".github/CODEOWNERS", text)
+                clearance = self.clearance(mode=mode)
+                self.assertFalse(gate.window_open(INSTANCE, gate.rest_get, ref=BASE))
+                self.assertFalse(self.is_latched(clearance))
+                self.assertIsNone(gate.refuses_login(INSTANCE, gate.rest_get, ref=BASE,
+                    clearance_text=clearance, history=gate.HISTORY))
+                result, value = self.latch_cli(SF_GATE_CLEARANCE=clearance)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(value, dict(window_open=False, clearance_valid=True, latched=False, posted=False))
+                self.assertEqual(self.statuses, {})
+
+    def test_latch_is_idempotent_when_anchor_already_latched(self):
+        self.rules = []
+        self.statuses[ANCHOR] = [dict(context=gate.LATCH_CONTEXT, state="failure")] * 1000
+        self.post_code = 422
+        result, value = self.latch_cli()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(value, dict(window_open=True, clearance_valid=True, latched=True, posted=True))
+        self.assertFalse(any(method == "POST" for method, _, _, _ in self.calls))
+        self.assertEqual(len(self.statuses[ANCHOR]), 1000)
+
+    def test_latch_evaluation_errors_report_distinct_exit(self):
+        active_rules = copy.deepcopy(self.rules)
+        for scenario in ("non-default-base", "bad-event", "missing-repository", "bad-output", "missing-run-id"):
+            with self.subTest(scenario=scenario):
+                self.rules = []
+                self.calls.clear()
+                self.write_event()
+                env = dict(os.environ)
+                if scenario == "non-default-base":
+                    event = copy.deepcopy(self.event)
+                    event["pull_request"]["base"]["ref"] = "other"
+                    self.event_path.write_text(json.dumps(event))
+                if scenario == "bad-event": self.event_path.write_text("{")
+                if scenario == "missing-repository": env.pop("GITHUB_REPOSITORY")
+                if scenario == "bad-output":
+                    self.rules = copy.deepcopy(active_rules)
+                    env["GITHUB_OUTPUT"] = str(self.directory)
+                if scenario == "missing-run-id": env.pop("GITHUB_RUN_ID")
+                result = subprocess.run([sys.executable, "-I", str(TOOLS / "sf-workflow.py"), "gate-latch"],
+                    env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                value = json.loads(result.stdout.split("SF_GATE_LATCH=", 1)[1])
+                self.assertTrue(value["clearance_valid"])
+                self.assertFalse(value["posted"])
+                self.assertFalse(any(method == "POST" for method, _, _, _ in self.calls))
+
+    def test_latch_positive_rule_mismatch_posts(self):
+        self.rules[0]["parameters"]["workflows"][0]["sha"] = HEAD
+        result, value = self.latch_cli()
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(value["posted"])
+        self.assertEqual(len(self.statuses[ANCHOR]), 1)
 
     def test_malformed_blobs_and_incomplete_history_refuse(self):
         tree = f"/repos/{INSTANCE}/git/trees/{BASE}"

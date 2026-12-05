@@ -76,12 +76,10 @@ jobs:
               print("SF_JOB_CONTEXT=" + json.dumps({key: job.get(key) for key in FIELDS}, separators=(",", ":")))
           except Exception:
               print("SF_JOB_CONTEXT={}")
-          try:
-              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
-                  stream.write("kind=" + kind + "\n")
-          except Exception:
-              pass
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+              stream.write("kind=" + kind + "\n")
           PY
+
   gate:
     needs: classify
     if: needs.classify.outputs.kind == 'instance'

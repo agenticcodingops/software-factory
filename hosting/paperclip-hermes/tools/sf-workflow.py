@@ -35,26 +35,45 @@ def main(argv=None):
         if args.command == "gate-latch":
             import os
             from sfwf import context
-            instance = os.environ["GITHUB_REPOSITORY"]
             clearance = context.gate_clearance_text()
-            ref = gate.trusted_base_sha()
-            window = gate.window_open(instance, gate.rest_get, ref=ref)
-            valid = gate.parse_clearance(clearance) is not None
+            parsed = gate.parse_clearance(clearance)
+            valid = parsed is not None
+            window, latched, posted, code = True, True, False, 0
             try:
-                receipt = gate.read_receipt(instance, ref, gate.rest_get)
+                instance = os.environ["GITHUB_REPOSITORY"]
+                ref = gate.trusted_base_sha()
+                # Unlike window_open, this raises on read failure. Only a
+                # completed read showing a missing/altered gate can append a latch.
+                window = gate.gate_missing(instance, gate.rest_get, ref=ref)
+                try:
+                    receipt = gate.read_receipt(instance, ref, gate.rest_get)
+                except Exception:
+                    receipt = None
+                latched = gate.latched_without_history(instance, clearance, receipt, gate.rest_get, ref=ref)
+                if window and valid:
+                    try:
+                        posted = bool(gate.latch_statuses(instance, parsed["anchor"], gate.rest_get))
+                    except Exception:
+                        # Missing status evidence cannot undo the positive
+                        # missing-gate evidence; attempting the append is safe.
+                        posted = False
+                    if not posted:
+                        url = os.environ["GITHUB_SERVER_URL"] + "/" + instance + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]
+                        posted = gate.mark_latched(instance, clearance, url, lambda path, body: context.github(path, "POST", body))
+                        code = int(not posted)
             except Exception:
-                receipt = None
-            latched = gate.latched_without_history(instance, clearance, receipt, gate.rest_get, ref=ref)
-            posted = False
-            if window and valid:
-                url = os.environ["GITHUB_SERVER_URL"] + "/" + instance + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]
-                posted = gate.mark_latched(instance, clearance, url, lambda path, body: context.github(path, "POST", body))
+                code = 2
             result = dict(window_open=window, clearance_valid=valid, latched=latched, posted=posted)
             print("SF_GATE_LATCH=" + json.dumps(result, separators=(",", ":")))
-            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
-                for key, value in result.items():
-                    stream.write(key + "=" + str(value).lower() + "\n")
-            return int(window and valid and not posted)
+            try:
+                with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+                    for key, value in result.items():
+                        stream.write(key + "=" + str(value).lower() + "\n")
+            except Exception:
+                if code != 1: code = 2
+            if code == 2:
+                print("gate-latch evaluation or output unavailable", file=sys.stderr)
+            return code
         elif args.command == "self-verify":
             from sfwf.selfref import verify
             verify()

@@ -157,16 +157,21 @@ def codeowners_mode(text):
     return "carve-out" if any(line.rstrip() == CARVE_OUT_LINE for line in text.splitlines()) else "operator-only"
 
 
+def gate_missing(instance, get, *, ref):
+    """Positive evidence only; unreadable evidence raises instead of latching."""
+    mode = codeowners_mode(read_blob(instance, ref, ".github/CODEOWNERS", get).decode("utf-8"))
+    if mode != "carve-out":
+        return False
+    receipt = read_receipt(instance, ref, get)
+    branch = get(f"/repos/{instance}")["default_branch"]
+    rule = gate_rule(instance, branch, get)
+    return (rule is None or rule["ruleset_id"] != receipt.get("rulesets", {}).get("org-merge-gate")
+            or rule["sha"] != receipt["gate_sha"] or rule["repository_id"] != receipt["source_repository_id"])
+
+
 def window_open(instance, get, *, ref):
     try:
-        mode = codeowners_mode(read_blob(instance, ref, ".github/CODEOWNERS", get).decode("ascii"))
-        if mode != "carve-out":
-            return False
-        try:
-            receipt = read_receipt(instance, ref, get)
-        except Exception:
-            return True
-        return not rule_active(instance, receipt, get)
+        return gate_missing(instance, get, ref=ref)
     except Exception:
         return True
 
@@ -221,7 +226,7 @@ def _latched(instance, clearance_text, receipt, get, *, ref, history, check_hist
         clearance = parse_clearance(clearance_text)
         if clearance is None:
             return True
-        mode = codeowners_mode(read_blob(instance, ref, ".github/CODEOWNERS", get).decode("ascii"))
+        mode = codeowners_mode(read_blob(instance, ref, ".github/CODEOWNERS", get).decode("utf-8"))
         if clearance["mode"] != mode:
             return True
         if mode == "carve-out":
@@ -351,11 +356,8 @@ try:
     print("SF_JOB_CONTEXT=" + json.dumps({key: job.get(key) for key in FIELDS}, separators=(",", ":")))
 except Exception:
     print("SF_JOB_CONTEXT={}")
-try:
-    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
-        stream.write("kind=" + kind + "\\n")
-except Exception:
-    pass
+with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+    stream.write("kind=" + kind + "\\n")
 PY
 '''
 GATE_SELF_RUN = "python3 -I <<'PY'\n" + _INLINE + "SOURCE = " + repr(SOURCE) + "\n" + '''try:
