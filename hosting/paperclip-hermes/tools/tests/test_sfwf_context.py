@@ -85,7 +85,7 @@ from test_sfwf_gate import GateFixture, INSTANCE, BASE, HEAD, ANCHOR
 from sfwf import gate
 
 
-class ContextGateTests(GateFixture):
+class ContextGateTests(GateFixture, unittest.TestCase):
     def allowed_event(self, workflow):
         self.event["pull_request"]["base"]["sha"] = BASE
         self.write_event()

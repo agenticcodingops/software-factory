@@ -6,6 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import unittest
 from unittest import mock
 
 import yaml
@@ -19,7 +20,7 @@ WORKFLOW = ROOT / gate.GATE_PATH
 FRAGMENT = TOOLS.parent / "workflows/self-checkout.yml"
 
 
-class MergeGateWorkflowTests(BumpFixture):
+class MergeGateWorkflowTests(BumpFixture, unittest.TestCase):
     def setUp(self):
         super().setUp()
         self.text = WORKFLOW.read_text()

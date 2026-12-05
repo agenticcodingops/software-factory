@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stdout
+import unittest
 from unittest import mock
 import urllib.parse
 import uuid
@@ -139,7 +140,7 @@ class BumpFixture(GateFixture):
         return target
 
 
-class RefBumpTests(BumpFixture):
+class RefBumpTests(BumpFixture, unittest.TestCase):
     def test_renovate_shaped_bump_is_verified(self):
         with self.subTest(grouped=False):
             self.assertEqual(self.verdict().kind, "bump-verified")
