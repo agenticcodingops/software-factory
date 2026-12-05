@@ -36,6 +36,29 @@ CLAIMS = ["repo", "context", "job_workflow_ref"]
 REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_-]+\.ya?ml@[a-f0-9]{40}")
 TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_id", "target_tenant_id", "targets", "role_home_target", "target_client_id", "operator_object_id", "state_account_name", "sub_claim_prefix", "workflow_refs", "custody", "pilot_end_date", "container_retention_fallback"}
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
+# Union of reusable job permissions (workflow_policy C6), checked by ops tests.
+OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
+                          'id-token': 'write',
+                          'issues': 'write',
+                          'statuses': 'read'},
+ 'ph-cost-guard.yml': {'actions': 'read',
+                       'contents': 'read',
+                       'id-token': 'write',
+                       'issues': 'write',
+                       'pull-requests': 'read',
+                       'statuses': 'read'},
+ 'ph-ops.yml': {'actions': 'read',
+                'contents': 'read',
+                'id-token': 'write',
+                'issues': 'write',
+                'pull-requests': 'read',
+                'statuses': 'read'},
+ 'ph-power.yml': {'actions': 'read',
+                  'contents': 'read',
+                  'id-token': 'write',
+                  'issues': 'write',
+                  'pull-requests': 'read',
+                  'statuses': 'read'}}
 PROVIDERS = ("Microsoft.Compute", "Microsoft.Network", "Microsoft.Logic", "Microsoft.Insights", "Microsoft.Consumption", "Microsoft.DevTestLab", "Microsoft.ManagedIdentity", "Microsoft.Storage", "Microsoft.KeyVault")
 INTERRUPTS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "AZURE_CONFIG_DIR"}
