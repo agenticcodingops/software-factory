@@ -34,7 +34,7 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         Path(args[args.index("--file")+1]).write_bytes(self.header)
 
     def verify(self):
-        try:return backupcheck.verify("primary",clock=lambda:self.now)
+        try:return backupcheck.verify("primary")
         except context.WorkflowError as exc:
             self.assertEqual(exc.outcome,"ops-failed");return None
 

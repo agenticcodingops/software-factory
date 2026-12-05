@@ -49,7 +49,7 @@ def running_days(starts, stops, now):
 def verify(target=None, *, clock=None):
     preflight()
     target = target or os.environ["SF_TARGET"]
-    run = ops.Run(target, "ph-backup-verify.yml", clock or (lambda: datetime.now(timezone.utc)))
+    run = ops.Run(target, "ph-backup-verify.yml", clock or ops._utcnow)
     def check():
         failed, passed = set(), {"retention", "transport", "receipts", "name", "ops"}
         def finding(text, key):

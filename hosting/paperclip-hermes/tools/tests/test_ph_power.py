@@ -16,7 +16,7 @@ class PowerTests(Fixture, unittest.TestCase):
 
     def power(self):
         try:
-            return ops.power("primary",clock=lambda:self.now,sleep=self.sleep)
+            return ops.power("primary",sleep=self.sleep)
         except context.WorkflowError as exc:
             if exc.outcome != "ops-failed":
                 raise

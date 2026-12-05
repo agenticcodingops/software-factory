@@ -26,7 +26,7 @@ class CostTests(Fixture,unittest.TestCase):
         self.project=self.patch(mock.patch.object(cost,"forecast",side_effect=lambda t,b:response(self.forecast)))
 
     def guard(self):
-        try:return ops.cost_guard("primary",clock=lambda:self.now,sleep=self.sleep)
+        try:return ops.cost_guard("primary",sleep=self.sleep)
         except context.WorkflowError as exc:
             self.assertEqual(exc.outcome,"ops-failed");return None
 

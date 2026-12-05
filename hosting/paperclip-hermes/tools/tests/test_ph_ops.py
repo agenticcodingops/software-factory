@@ -317,6 +317,8 @@ class OpsTests(Fixture, unittest.TestCase):
         ops.ops_decommission("primary");self.assertNotIn("status",[v[0] for v in self.log])
         with mock.patch.object(config,"target",return_value={"status":"decommissioning"}):ops.ops_decommission("primary")
         self.assertIn("decommission-unreachable",self.alert_kinds())
+        alert = next(v for v in self.log if v[0] == "alert")
+        self.assertEqual(alert[1][2], self.now.date().isoformat())
 
     def test_handoff_alerts(self):
         for remaining,kind in ((23,"handoff-pending"),(2,"handoff-expiring"),(-1,"handoff-expired")):
@@ -521,7 +523,8 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         def download(*args,**kw):
             downloads.append(args);Path(args[args.index("--file")+1]).write_text('{}')
         with mock.patch.object(ops,"read_receipts",REAL_READ_RECEIPTS), mock.patch.object(azure,"blob_list",return_value=items) as listing, mock.patch.object(azure,"az",side_effect=download):
-            run=ops.Run("primary","ph-ops.yml",lambda:self.now);run.vm=self.vm
+            run=ops.Run("primary","ph-ops.yml");run.vm=self.vm
+            self.assertEqual(run.now(), self.now)
             run.records();run.records()
         listing.assert_called_once()
         self.assertLessEqual(len(downloads),48)
@@ -579,7 +582,7 @@ class SessionTests(unittest.TestCase):
             cfg["client_ids"]["target"]["ops"]=guid(20);cfg["client_ids"]["vault"]["ops"]=guid(21)
             for side,path,client in (("TARGET",target,guid(20)),("VAULT",vault,guid(21))):
                 env["SF_AZURE_PRIMARY_OPS_"+side+"_DIR"]=str(path);env["SF_AZURE_PRIMARY_OPS_"+side+"_CLIENT_ID"]=client
-            with mock.patch.dict(os.environ,env),mock.patch.dict(azure.LOGINS,{},clear=True),mock.patch.object(config,"target",return_value=cfg),mock.patch.object(config,"instance",return_value={"prefix":"example","age_recipient":RECIPIENT}),mock.patch.object(config,"load",return_value={}),mock.patch.object(ops,"gate_window_open",return_value=False),mock.patch.object(selfref,"verify",return_value={"workflow_sha":"a"*40}),mock.patch.object(ops.Notifications,"open"),mock.patch.object(ops.Notifications,"resolve"),mock.patch.object(envelope,"encrypt",return_value=envelope.Ciphertext(b"age-encryption.org/v1\nfixture")):
+            with mock.patch.object(ops,"_utcnow",return_value=NOW),mock.patch.dict(os.environ,env),mock.patch.dict(azure.LOGINS,{},clear=True),mock.patch.object(config,"target",return_value=cfg),mock.patch.object(config,"instance",return_value={"prefix":"example","age_recipient":RECIPIENT}),mock.patch.object(config,"load",return_value={}),mock.patch.object(ops,"gate_window_open",return_value=False),mock.patch.object(selfref,"verify",return_value={"workflow_sha":"a"*40}),mock.patch.object(ops.Notifications,"open"),mock.patch.object(ops.Notifications,"resolve"),mock.patch.object(envelope,"encrypt",return_value=envelope.Ciphertext(b"age-encryption.org/v1\nfixture")):
                 run=ops.Run("primary","ph-ops.yml",lambda:NOW,deadline=NOW+timedelta(minutes=270))
                 self.assertTrue(run.begin())
                 def sas(t,a,c,**kw):

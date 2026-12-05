@@ -32,6 +32,7 @@ class Fixture:
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.now = NOW
+        self.patch(mock.patch.object(ops, "_utcnow", side_effect=lambda: self.now))
         self.log, self.writes, self.records, self.plain = [], [], [], []
         self.vm = dict(id=RESOURCE, vmId=str(uuid.UUID(int=2)), timeCreated=(NOW - timedelta(days=2)).isoformat(),
                        tags={"sf-approved-sha": "a" * 40, "sf-delivery-recipient": RECIPIENT + ";vm=" + str(uuid.UUID(int=2))})
@@ -155,7 +156,7 @@ class Fixture:
 
     def run_ops(self, **kwargs):
         try:
-            return ops.ops("primary", clock=lambda:self.now, sleep=self.sleep, **kwargs)
+            return ops.ops("primary", sleep=self.sleep, **kwargs)
         except context.WorkflowError as exc:
             self.assertEqual(exc.outcome, "ops-failed")
             return None

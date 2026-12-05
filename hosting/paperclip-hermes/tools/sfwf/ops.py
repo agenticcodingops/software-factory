@@ -47,6 +47,11 @@ BACKUP_FIELDS = ("target", "vm_id", "blob", "sha256", "size", "backup_id", "comp
                  "success", "data_backup", "stop_operation_id")
 
 
+def _utcnow():
+    # Keep default clocks patchable so receipt windows and daily keys use fixture time.
+    return datetime.now(timezone.utc)
+
+
 def gate_window_open():
     """PR3 owns the latch; absence and errors mean deallocate-only."""
     try:
@@ -117,7 +122,7 @@ def read_receipts(target, *, now=None, days=47):
     service timestamps fail closed without downloading an unbounded history.
     The trust/vault owner may separately add receipts/ retention in Terraform.
     """
-    now = timeguard.instant(now or datetime.now(timezone.utc))
+    now = timeguard.instant(now or _utcnow())
     prefix = f"receipts/{target}/"
     result = []
     for item in azure.blob_list(target, account(), "backups", prefix, identity="ops"):
@@ -299,7 +304,7 @@ def job_deadline(target):
 class Run:
     target: str
     writer: str
-    clock: object = lambda: datetime.now(timezone.utc)
+    clock: object = lambda: _utcnow()
     sleep: object = time.sleep
     deadline: object = None
     lines: list = field(default_factory=list)
@@ -830,7 +835,7 @@ def handoff(run):
 def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     target = target or os.environ["SF_TARGET"]
     context.require_host(target)
-    run = Run(target, "ph-ops.yml", clock or (lambda: datetime.now(timezone.utc)), sleep, deadline)
+    run = Run(target, "ph-ops.yml", clock or _utcnow, sleep, deadline)
     try:
         run.begin()
         if run.vm is None and run.vm_observed:
@@ -884,7 +889,7 @@ def ops_decommission(target=None):
     target = target or os.environ["SF_TARGET"]
     if config.target(target).get("status") != "decommissioning":
         return
-    today = datetime.now(timezone.utc).date().isoformat()
+    today = _utcnow().date().isoformat()
     text = "Decommissioning target is unreachable by active-target ops; request a new approved destroy run."
     alerts.open_or_update("decommission-unreachable", target, today, "Decommission requires approval", text)
     status.update("ph-ops.yml", target, text)
@@ -896,7 +901,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     action = event_input("action")
     if action not in ("start", "stop"):
         raise context.WorkflowError("invalid-request", "action must be start or stop from workflow_dispatch")
-    run = Run(target, "ph-power.yml", clock or (lambda: datetime.now(timezone.utc)), sleep, deadline)
+    run = Run(target, "ph-power.yml", clock or _utcnow, sleep, deadline)
     run.vm = azure.vm_show(target)
     if run.vm is None:
         raise context.WorkflowError("invalid-request", "no VM")
@@ -1015,7 +1020,7 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
             output.write("park=" + value + "\n")
     park_output("false")
-    run = Run(target, "ph-cost-guard.yml", clock or (lambda: datetime.now(timezone.utc)), sleep, deadline)
+    run = Run(target, "ph-cost-guard.yml", clock or _utcnow, sleep, deadline)
     if config.is_drill(target):
         run.lines.append("drill: cost checks skipped")
         run.finish()
