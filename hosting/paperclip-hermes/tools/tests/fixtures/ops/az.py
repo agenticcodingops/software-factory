@@ -40,7 +40,7 @@ elif args[:3]==["vm","run-command","show"]:
     else:sys.exit(91)
     value={"instanceView":{"executionState":"Succeeded","exitCode":0,"output":output,"error":""}}
 elif args[:3]==["storage","blob","list"]:
-    value=[{"name":name,"properties":{"contentLength":len(json.dumps(data))}} for name,data in db["blobs"].items()]
+    value=[{"name":name,"properties":{"contentLength":len(json.dumps(data)),"creationTime":db["started"]}} for name,data in db["blobs"].items()]
 elif args[:3]==["storage","blob","upload"]:
     name=flag("--name")
     if name in db["blobs"]:sys.exit(92)

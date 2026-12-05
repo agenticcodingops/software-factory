@@ -110,43 +110,47 @@ def write_receipt(target, kind, key, record):
     return azure.blob_write(target, account(), "backups", receipts.naming(target, kind, key), record, identity="ops")
 
 
-def read_receipts(target):
-    """Download bounded JSON receipts only; listed names are untrusted data.
+def read_receipts(target, *, now=None, days=47):
+    """Filter listing metadata BEFORE downloading; receipts have no lifecycle.
 
-    CLI download output is a live-probe assumption. The transport consumes its
-    JSON result; only the temporary file is parsed, never a backup archive.
+    Only the duty horizon is read, including seven days of SAS receipts. Missing
+    service timestamps fail closed without downloading an unbounded history.
+    The trust/vault owner may separately add receipts/ retention in Terraform.
     """
+    now = timeguard.instant(now or datetime.now(timezone.utc))
     prefix = f"receipts/{target}/"
     result = []
-    def unparseable(name):
-        if re.fullmatch(r"sas-[A-Za-z0-9_-]+\.json", name[len(prefix):]):
-            result.append((name[len(prefix):], {}))
     for item in azure.blob_list(target, account(), "backups", prefix, identity="ops"):
         name = item.get("name", "")
-        if not isinstance(name, str) or not name.startswith(prefix) or "/" in name[len(prefix):]:
+        if not isinstance(name, str) or not name.startswith(prefix):
+            continue
+        short = name[len(prefix):]
+        if not re.fullmatch(r"(?:[0-9a-f]{32}|(?:sas|start|stop|backup)-[A-Za-z0-9_-]+)\.json", short):
             continue
         try:
             receipts.resolve(name)
-            size = item["properties"]["contentLength"]
-            if type(size) is not int or not 0 <= size <= 65536:
-                unparseable(name)
+            props = item["properties"]
+            created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
+            if created < now - timedelta(days=7 if short.startswith("sas-") else days):
                 continue
+            size = props["contentLength"]
+            if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
+                raise ValueError("invalid listing")
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "receipt.json"
                 azure.az("storage", "blob", "download", "--account-name", account(),
                          "--container-name", "backups", "--name", name, "--file", str(path),
                          "--auth-mode", "login", target=target, identity="ops", side="vault")
                 if path.stat().st_size > 65536:
-                    unparseable(name)
-                    continue
+                    raise ValueError("oversized receipt")
                 value = json.loads(path.read_bytes())
-            if isinstance(value, dict):
-                result.append((name[len(prefix):], value))
-            else:
-                unparseable(name)
-        except (ValueError, KeyError, TypeError, OSError):
-            unparseable(name)
-            continue
+            if not isinstance(value, dict):
+                raise ValueError("invalid receipt")
+            result.append((short, value))
+        except Exception:
+            # Preserve unreadable start/stop/backup evidence as an invalid record;
+            # one corrupt WORM object must not disable the rest of the duty.
+            result.append((short, {}))
     return result
 
 
@@ -172,23 +176,93 @@ def correlate(backup, stop, window):
             or receipts.correlate(correlation_record(backup), stop, window_minutes=window))
 
 
-def receipt_groups(records):
+def receipt_groups(records, *, target, vm_id=None, now, invalid=None):
+    """Validate every untrusted record independently, bound to its consumer."""
     backups, starts, stops = {}, [], []
     for name, value in records:
-        if re.fullmatch(r"[0-9a-f]{32}\.json|backup-[A-Za-z0-9_-]+-[0-9a-f]{32}\.json", name):
-            if value.get("success") is True and value.get("data_backup") is True:
-                timeguard.instant(value["completed_at"])
+        try:
+            if name.startswith("sas-"):
+                continue
+            if value.get("target") != target or vm_id is not None and value.get("vm_id") != vm_id:
+                raise ValueError("receipt binding")
+            if not isinstance(value.get("vm_id"), str) or not value["vm_id"]:
+                raise ValueError("receipt VM")
+            if re.fullmatch(r"[0-9a-f]{32}\.json|backup-[A-Za-z0-9_-]+-[0-9a-f]{32}\.json", name):
+                if value.get("success") is not True or value.get("data_backup") is not True:
+                    continue
+                stamp = timeguard.instant(value["completed_at"])
+                if not re.fullmatch(r"[0-9a-f]{32}", value["backup_id"]):
+                    raise ValueError("backup id")
                 record = normalized(value)
                 if re.fullmatch(r"[0-9a-f]{32}\.json", name) and value.get("pre_stop") != "true":
                     record.pop("pre_stop", None)
-                backups[value["backup_id"]] = record
-        elif re.fullmatch(r"start-[A-Za-z0-9_-]+\.json", name):
-            timeguard.instant(value["started_at"])
-            starts.append(value)
-        elif re.fullmatch(r"stop-[A-Za-z0-9_-]+\.json", name):
-            timeguard.instant(value["stopped_at"])
-            stops.append(value)
+                destination = backups
+            elif re.fullmatch(r"start-[A-Za-z0-9_-]+\.json", name):
+                stamp = timeguard.instant(value["started_at"])
+                record, destination = value, starts
+            elif re.fullmatch(r"stop-[A-Za-z0-9_-]+\.json", name):
+                stamp = timeguard.instant(value["stopped_at"])
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", value["stop_operation_id"]):
+                    raise ValueError("stop operation")
+                record, destination = value, stops
+            else:
+                continue
+            if stamp > now + timedelta(minutes=5):
+                raise ValueError("future receipt")
+            if destination is backups:
+                # Ops' validated pre-stop wrapper takes precedence over kit data.
+                if value["backup_id"] not in backups or name.startswith("backup-"):
+                    backups[value["backup_id"]] = record
+            else:
+                destination.append(record)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            if invalid is not None:
+                invalid.append(name)
     return list(backups.values()), starts, stops
+
+
+class Notifications:
+    """One issue snapshot per run; notification state never decides a duty.
+
+    Reuse PR2's markers/ownership rules and reopen the canonical issue before
+    closing duplicates. Already closed or unchanged notifications need no PATCH.
+    """
+    def __init__(self):
+        self.snapshot = None
+
+    def matches(self, kind, target, key):
+        marker = alerts._marker(kind, target, key)
+        if self.snapshot is None:
+            self.snapshot = alerts._issues()
+        return marker, sorted((v for v in self.snapshot if alerts._owned_marker(v, marker)), key=lambda v:v["number"])
+
+    def patch(self, issue, payload):
+        current = dict(issue)
+        if isinstance(current.get("labels"), list):
+            current["labels"] = [v.get("name") if isinstance(v, dict) else v for v in current["labels"]]
+        if any(current.get(k) != v for k, v in payload.items()):
+            context.github(context.repo_path()+"/issues/"+str(issue["number"]), "PATCH", payload)
+            issue.update(payload)
+
+    def open(self, kind, target, key, title, text, *, reason=None):
+        marker, matches = self.matches(kind, target, key)
+        body = marker+"\n"+("reason: "+alerts._safe_text(reason)+"\n" if reason is not None else "")+alerts._safe_text(text)
+        payload = dict(title=title, body=body, labels=["ops-alert"], state="open")
+        if matches:
+            self.patch(matches[0], payload)
+        else:
+            issue = context.github(context.repo_path()+"/issues", "POST", payload)
+            self.snapshot.append({**issue, **payload, "user":{"login":"github-actions[bot]"}})
+        for issue in matches[1:]:
+            if issue.get("state") != "closed":
+                self.patch(issue, dict(state="closed", body=alerts.DUPLICATE))
+
+    def resolve(self, kind, target, key):
+        marker, matches = self.matches(kind, target, key)
+        for index, issue in enumerate(matches):
+            if issue.get("state") != "closed":
+                self.patch(issue, dict(state="closed", title=kind+": "+target, labels=["ops-alert"],
+                    body=marker+"\nResolved by the workflow's authoritative state check." if index == 0 else alerts.DUPLICATE))
 
 
 def job_deadline(target):
@@ -235,6 +309,30 @@ class Run:
     slots: int = 0
     transport_failed: bool = False
 
+    receipt_cache: object = None
+    notifications: object = field(default_factory=Notifications)
+
+    def records(self):
+        if self.receipt_cache is None:
+            hours = configured(self.target, "backup_runtime_threshold_hours", 24)
+            self.receipt_cache = read_receipts(self.target, now=self.now(), days=max(47, hours/24+2))
+        return self.receipt_cache
+
+    def save_receipt(self, kind, key, record):
+        write_receipt(self.target, kind, key, record)
+        if self.receipt_cache is not None:
+            self.receipt_cache.append((kind+"-"+key+".json", record))
+
+    def groups(self):
+        invalid = []
+        grouped = receipt_groups(self.records(), target=self.target,
+            vm_id=self.vm["id"] if self.vm else None, now=self.now(), invalid=invalid)
+        if invalid:
+            kind = "backup-verify-failed" if self.writer == "ph-backup-verify.yml" else "dead-man"
+            self.duty("receipt validation", lambda: self.finding(kind,
+                "Invalid or unreadable receipts ignored: " + str(len(invalid)), "receipts"))
+        return grouped
+
     def now(self):
         return timeguard.instant(self.clock())
 
@@ -242,10 +340,10 @@ class Run:
         self.lines.append(kind + ": " + text)
         if kind in ("dead-man", "backup-failed", "backup-verify-failed"):
             self.failed = True
-        alerts.open_or_update(kind, self.target, key, kind + ": " + self.target, text, **kwargs)
+        self.notifications.open(kind, self.target, key, kind + ": " + self.target, text, **kwargs)
 
     def clear(self, kind, key="ops"):
-        alerts.resolve(kind, self.target, key)
+        self.notifications.resolve(kind, self.target, key)
 
     def transport(self):
         self.transport_failed = True
@@ -339,10 +437,17 @@ def remint(run, *, force=False):
         return False
     newest = []
     invalid_receipt = False
-    for name, value in read_receipts(run.target):
+    for name, value in run.records():
         if re.fullmatch(r"sas-[A-Za-z0-9_-]+\.json", name):
             try:
-                newest.append((timeguard.instant(value["minted_at"]), value))
+                minted = timeguard.instant(value["minted_at"])
+                expiry = timeguard.instant(value["expires_at"])
+                if (value.get("target") != run.target or value.get("vm_id") != run.vm["id"]
+                        or value.get("vm_guid") != run.vm["vmId"]
+                        or value.get("recipient_fp") != envelope.fingerprint(run.vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
+                        or minted > run.now()+timedelta(minutes=5) or not minted < expiry <= minted+timedelta(days=7)):
+                    raise ValueError("SAS receipt binding")
+                newest.append((minted, value))
             except (KeyError, ValueError, TypeError):
                 invalid_receipt = True
     if invalid_receipt:
@@ -373,9 +478,10 @@ def remint(run, *, force=False):
         run.failed = True
         run.lines.append("re-mint: credential delivery failed or deferred")
         return False
-    write_receipt(run.target, "sas", operation(), dict(expires_at=expires.isoformat(), minted_at=now.isoformat(),
-        vm_id=run.vm["id"], vm_guid=run.vm["vmId"], recipient_fp=envelope.fingerprint(recipient),
-        run=context.stamp()[0], attempt=context.stamp()[1]))
+    run.duty("SAS receipt", lambda: run.save_receipt("sas", operation(), dict(target=run.target,
+        expires_at=expires.isoformat(), minted_at=now.isoformat(), vm_id=run.vm["id"], vm_guid=run.vm["vmId"],
+        recipient_fp=envelope.fingerprint(recipient), run=context.stamp()[0], attempt=context.stamp()[1])))
+    # A delivered credential remains delivered when its bookkeeping upload fails.
     return True
 
 
@@ -451,7 +557,7 @@ def stop(run, reason="pre-stop"):
                 raise ValueError("backup id invalid")
             timeguard.instant(receipt["completed_at"])
             receipt["pre_stop"] = True
-            write_receipt(run.target, "backup", op + "-" + receipt["backup_id"], receipt)
+            run.save_receipt("backup", op + "-" + receipt["backup_id"], receipt)
             backups.append(receipt)
         except Exception as exc:
             if isinstance(exc, runcmd.RunCommandTransportError):
@@ -468,7 +574,7 @@ def stop(run, reason="pre-stop"):
     run.power = "deallocated"
     record = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, stopped_at=run.now().isoformat(),
                   initialized=host_initialized(run.state) and run.mode != "refuse" and not run.transport_failed, mode=run.mode)
-    write_receipt(run.target, "stop", op, record)
+    run.save_receipt("stop", op, record)
     run.lines.append("stop: deallocated: " + reason)
     if not any(correlate(backup, record, window) for backup in backups):
         run.finding("dead-man", "Stop has no correlated data backup.", "stop-" + op)
@@ -495,31 +601,40 @@ def intervals(starts, stops, now, current=None):
 
 
 def dead_man(run):
-    backups, starts, stops = receipt_groups(read_receipts(run.target))
+    if run.vm is None:
+        run.failed = True
+        run.lines.append("dead-man: current VM identity unavailable; no receipt trusted")
+        return None
+    backups, starts, stops = run.groups()
     now = run.now()
     if run.power == "deallocated" and starts and (not stops or max(timeguard.instant(v["started_at"]) for v in starts) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
         observed = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id="observed-" + operation(),
                         stopped_at=now.isoformat(), initialized=False, mode=run.mode)
-        write_receipt(run.target, "stop", observed["stop_operation_id"], observed)
+        run.save_receipt("stop", observed["stop_operation_id"], observed)
         stops.append(observed)
-    running = intervals(starts, stops, now, azure.start_time(run.target) if run.power == "running" else None)
+    current = running_start(run, starts, stops) if run.power == "running" else None
+    running = intervals(starts, stops, now, current)
     window = configured(run.target, "pre_stop_backup_window_minutes", 15)
     adapted = [normalized(b) if any(receipts.correlate(normalized(b), s, window_minutes=window) for s in stops) else correlation_record(b) for b in backups]
     result = receipts.dead_man(adapted, stops, running,
         threshold_hours=configured(run.target, "backup_runtime_threshold_hours", 24), window_minutes=window)
     if result["runtime_exceeded"]:
         run.finding("dead-man", "Runtime since latest successful data backup exceeds threshold.", "runtime")
-    else:
+    elif run.power == "deallocated" or current is not None or starts:
         run.clear("dead-man", "runtime")
     matched = [s for s in stops if any(correlate(b, s, window) for b in backups)]
     latest = max((timeguard.instant(s["stopped_at"]) for s in matched), default=None)
     for s in stops:
         key = "stop-" + s["stop_operation_id"]
+        if s.get("initialized") is False and not s["stop_operation_id"].startswith("observed-"):
+            run.clear("dead-man", key)
+            continue
         if s in result["unmatched_stops"] and (latest is None or timeguard.instant(s["stopped_at"]) > latest):
             run.finding("dead-man", "Stop has no correlated data backup.", key)
         else:
             if s in result["unmatched_stops"]:
-                run.lines.append("dead-man history: " + key)
+                if "dead-man history: older unmatched stops superseded" not in run.lines:
+                    run.lines.append("dead-man history: older unmatched stops superseded")
             run.clear("dead-man", key)
     return result
 
@@ -536,21 +651,36 @@ def duty_window(run):
         return False
 
 
+def running_start(run, starts=None, stops=None):
+    try:
+        return azure.start_time(run.target)
+    except Exception:
+        if starts is None:
+            _, starts, stops = run.groups()
+        latest_stop = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
+        candidates = [timeguard.instant(v["started_at"]) for v in starts
+                      if latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop]
+        if candidates:
+            run.lines.append("uptime: using newest current-VM start receipt")
+            return max(candidates)
+        run.failed = True
+        run.lines.append("uptime unavailable: no ARM time or current start receipt; unmatched stops still checked")
+        return None
+
+
 def stop_due(run):
     if run.power != "running":
         return False
     due = False
-    try:
-        uptime = run.now() - azure.start_time(run.target)
+    started = running_start(run)
+    if started is not None:
+        uptime = run.now()-started
         due = uptime > timedelta(hours=14)
         try:
             due |= uptime > timedelta(hours=configured(run.target, "daily_run_hours", 14))
         except Exception:
             run.failed = True
             run.lines.append("stop due: invalid daily_run_hours; hard cap remains active")
-    except Exception:
-        run.failed = True
-        run.lines.append("stop due: uptime unavailable")
     try:
         due |= timeguard.instant(run.vm["tags"].get("expires")) <= run.now()
     except (ValueError, TypeError):

@@ -138,7 +138,7 @@ class OpsTests(Fixture, unittest.TestCase):
             with self.subTest(expires=expires):
                 self.records=[];self.log.clear();self.writes.clear();self.plain.clear()
                 if expires is not None:
-                    self.records=[("sas-99-1.json",dict(minted_at=self.now.isoformat(), vm_id=RESOURCE,
+                    self.records=[("sas-99-1.json",dict(target="primary", vm_guid=self.vm["vmId"], recipient_fp=envelope.fingerprint(RECIPIENT), minted_at=self.now.isoformat(), vm_id=RESOURCE,
                         expires_at=(self.now+timedelta(hours=expires)).isoformat() if type(expires)==int else expires))]
                 with mock.patch.object(azure,"user_delegation_sas",return_value="fixture-sas") as mint:
                     self.run_ops()
@@ -163,7 +163,7 @@ class OpsTests(Fixture, unittest.TestCase):
     def test_handoff_uses_verified_fork_source(self):
         fork="example-org/example-instance"
         text=(callers.header("ph-ops.yml")+stanza("ph-ops.yml")).replace(callers.SOURCE,fork)
-        with mock.patch.object(selfref,"verify",return_value={"workflow_repository":fork}), mock.patch.object(context,"github",return_value={"content":base64.b64encode(text.encode()).decode()}) as github:
+        with mock.patch.object(selfref,"verify",return_value={"workflow_repository":fork}), mock.patch.object(context,"github",side_effect=lambda path:self.contents(path) if fork==callers.SOURCE else {"content":base64.b64encode(base64.b64decode(self.contents(path)["content"]).decode().replace(callers.SOURCE,fork).encode()).decode()}) as github:
             run=ops.Run("primary","ph-ops.yml",lambda:self.now,deadline=self.now+timedelta(minutes=270))
             run.vm=self.vm
             ops.handoff(run)
@@ -172,7 +172,7 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertTrue(any(v[0]=="resolve" and v[1][0]=="handoff-pending" for v in self.log))
 
     def test_unparseable_newer_sas_cannot_reuse_an_older_receipt(self):
-        self.records=[("sas-99-1.json",dict(minted_at=self.now.isoformat(),vm_id=RESOURCE,expires_at=(self.now+timedelta(days=5)).isoformat())),("sas-100-1.json",{})]
+        self.records=[("sas-99-1.json",dict(target="primary", vm_guid=self.vm["vmId"], recipient_fp=envelope.fingerprint(RECIPIENT),minted_at=self.now.isoformat(),vm_id=RESOURCE,expires_at=(self.now+timedelta(days=5)).isoformat())),("sas-100-1.json",{})]
         self.run_ops()
         self.assertTrue(self.commands())
         self.assertIn("re-mint required",self.status_text())
@@ -249,7 +249,7 @@ class OpsTests(Fixture, unittest.TestCase):
                 if case in ("nightly","canary"):
                     self.records.append((backed["backup_id"]+".json",self.backup(data_backup=case=="nightly")))
                 if case=="observed":
-                    self.power_state="deallocated";self.records.append(("start-80-1.json",dict(started_at=(self.now-timedelta(hours=2)).isoformat())))
+                    self.power_state="deallocated";self.records.append(("start-80-1.json",dict(target="primary",vm_id=RESOURCE,started_at=(self.now-timedelta(hours=2)).isoformat())))
                 if case=="history":
                     newer=dict(stopped,stop_operation_id="91-1",stopped_at=(self.now+timedelta(minutes=1)).isoformat())
                     self.records.extend([("stop-91-1.json",newer),(backed["backup_id"]+".json",dict(backed,stop_operation_id="91-1"))])
@@ -265,7 +265,7 @@ class OpsTests(Fixture, unittest.TestCase):
                     self.assertFalse(any(v[0]=="alert" and v[1][2]=="stop-90-1" for v in self.log))
 
     def test_receipt_body_bounds(self):
-        items=[{"name":"receipts/primary/"+n,"properties":{"contentLength":size}} for n,size in (("large.json",65537),("valid.json",100),("../bad.json",1))]
+        items=[{"name":"receipts/primary/"+n,"properties":{"contentLength":size,"creationTime":self.now.isoformat()}} for n,size in (("stop-large.json",65537),("start-valid.json",100),("../bad.json",1))]
         items.append({"name":"backups/archive.tar.age","properties":{"contentLength":10}})
         downloaded=[]
         def download(*args,**kw):
@@ -274,8 +274,8 @@ class OpsTests(Fixture, unittest.TestCase):
         original=ops.read_receipts.side_effect
         with mock.patch.object(azure,"blob_list",return_value=items),mock.patch.object(azure,"az",side_effect=download):
             # fixture keeps its original callable on module load below
-            result=REAL_READ_RECEIPTS("primary")
-        self.assertEqual(len(result),1);self.assertEqual(len(downloaded),1)
+            result=REAL_READ_RECEIPTS("primary",now=self.now)
+        self.assertEqual(len(result),2);self.assertEqual(len(downloaded),1)
         self.assertEqual(downloaded[0][1]["side"],"vault")
         self.assertFalse(Path(downloaded[0][0][downloaded[0][0].index("--file")+1]).exists())
         self.assertIsNotNone(original)
@@ -411,6 +411,83 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(union,expected);self.assertEqual(table[file],expected)
 
 
+class Round3OpsTests(Fixture, unittest.TestCase):
+    def setUp(self):
+        self.setup_fixture()
+
+
+    def test_r3_bad_receipts_do_not_mask_runtime_or_stops(self):
+        self.started = self.now - timedelta(hours=25)
+        self.records = [("start-bad.json", {}), ("stop-bad.json", {"stopped_at":"bad"}),
+            ("a"*32+".json", self.backup(completed_at=(self.now+timedelta(days=30)).isoformat())),
+            ("b"*32+".json", self.backup(target="other")),
+            ("c"*32+".json", self.backup(vm_id=RESOURCE+"other")),
+            ("stop-good.json", dict(target="primary", vm_id=RESOURCE, stop_operation_id="good", stopped_at=self.now.isoformat()))]
+        run = ops.Run("primary", "ph-ops.yml", lambda:self.now, self.sleep)
+        run.vm = self.vm; run.power = "running"
+        result = ops.dead_man(run)
+        self.assertTrue(result["runtime_exceeded"])
+        self.assertEqual(len(result["unmatched_stops"]), 1)
+        self.assertIn("receipt", " ".join(run.lines).lower())
+
+    def test_r3_start_time_fallback_and_unmatched_stop(self):
+        self.records = [("start-old.json", dict(target="primary", vm_id=RESOURCE,
+            started_at=(self.now-timedelta(hours=25)).isoformat())),
+            ("stop-good.json", dict(target="primary", vm_id=RESOURCE,
+            stop_operation_id="good", stopped_at=(self.now-timedelta(hours=26)).isoformat()))]
+        with mock.patch.object(azure, "start_time", side_effect=RuntimeError):
+            self.run_ops()
+        self.assertIn(("deallocate",), self.log)
+        self.assertIn("start receipt", self.status_text())
+        self.log.clear(); self.records = self.records[:2]; self.writes.clear()
+        self.records[1][1]["stopped_at"] = self.now.isoformat()
+        run = ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
+        with mock.patch.object(azure,"start_time",side_effect=RuntimeError):ops.dead_man(run)
+        self.assertTrue(any(v[0]=="alert" and v[1][2]=="stop-good" for v in self.log))
+
+
+
+
+
+    def test_r3_sas_binding_and_delivery_bookkeeping(self):
+        valid = dict(target="primary", vm_id=RESOURCE, vm_guid=self.vm["vmId"],
+            recipient_fp=envelope.fingerprint(RECIPIENT), minted_at=self.now.isoformat(),
+            expires_at=(self.now+timedelta(days=5)).isoformat())
+        for key, value in (("target","other"), ("vm_guid",str(uuid.UUID(int=9))), ("recipient_fp","wrong"),
+                           ("minted_at",(self.now+timedelta(days=1)).isoformat())):
+            with self.subTest(key=key):
+                self.records=[("sas-old.json",dict(valid, **{key:value}))]
+                self.log.clear();self.writes.clear()
+                self.run_ops()
+                self.assertTrue(self.commands())
+        self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
+        self.records=[];self.log.clear()
+        with mock.patch.object(azure,"blob_write",side_effect=RuntimeError):
+            self.run_ops()
+        self.assertTrue(any(v[1][0]=="backup.sh" for v in self.commands()))
+        self.assertNotIn("host-first-backup-failed", self.alert_kinds())
+        self.assertIn("SAS receipt", self.status_text())
+
+
+
+    def test_r3_receipt_download_window_and_cache(self):
+        items=[]
+        for day in range(400):
+            items.append({"name":f"receipts/primary/start-{day}.json", "properties":{
+                "contentLength":100,"creationTime":(self.now-timedelta(days=day)).isoformat()}})
+        items.append({"name":"receipts/primary/pin-other.json","properties":{"contentLength":100,"creationTime":self.now.isoformat()}})
+        downloads=[]
+        def download(*args,**kw):
+            downloads.append(args);Path(args[args.index("--file")+1]).write_text('{}')
+        with mock.patch.object(ops,"read_receipts",REAL_READ_RECEIPTS), mock.patch.object(azure,"blob_list",return_value=items) as listing, mock.patch.object(azure,"az",side_effect=download):
+            run=ops.Run("primary","ph-ops.yml",lambda:self.now);run.vm=self.vm
+            run.records();run.records()
+        listing.assert_called_once()
+        self.assertLessEqual(len(downloads),48)
+        self.assertGreater(len(downloads),0)
+
+
+
 REAL_READ_RECEIPTS=ops.read_receipts
 
 
@@ -431,7 +508,7 @@ class SessionTests(unittest.TestCase):
             cfg["client_ids"]["target"]["ops"]=guid(20);cfg["client_ids"]["vault"]["ops"]=guid(21)
             for side,path,client in (("TARGET",target,guid(20)),("VAULT",vault,guid(21))):
                 env["SF_AZURE_PRIMARY_OPS_"+side+"_DIR"]=str(path);env["SF_AZURE_PRIMARY_OPS_"+side+"_CLIENT_ID"]=client
-            with mock.patch.dict(os.environ,env),mock.patch.dict(azure.LOGINS,{},clear=True),mock.patch.object(config,"target",return_value=cfg),mock.patch.object(config,"instance",return_value={"prefix":"example","age_recipient":RECIPIENT}),mock.patch.object(config,"load",return_value={}),mock.patch.object(ops,"gate_window_open",return_value=False),mock.patch.object(selfref,"verify",return_value={"workflow_sha":"a"*40}),mock.patch.object(alerts,"open_or_update"),mock.patch.object(alerts,"resolve"),mock.patch.object(envelope,"encrypt",return_value=envelope.Ciphertext(b"age-encryption.org/v1\nfixture")):
+            with mock.patch.dict(os.environ,env),mock.patch.dict(azure.LOGINS,{},clear=True),mock.patch.object(config,"target",return_value=cfg),mock.patch.object(config,"instance",return_value={"prefix":"example","age_recipient":RECIPIENT}),mock.patch.object(config,"load",return_value={}),mock.patch.object(ops,"gate_window_open",return_value=False),mock.patch.object(selfref,"verify",return_value={"workflow_sha":"a"*40}),mock.patch.object(ops.Notifications,"open"),mock.patch.object(ops.Notifications,"resolve"),mock.patch.object(envelope,"encrypt",return_value=envelope.Ciphertext(b"age-encryption.org/v1\nfixture")):
                 run=ops.Run("primary","ph-ops.yml",lambda:NOW,deadline=NOW+timedelta(minutes=270))
                 self.assertTrue(run.begin())
                 def sas(t,a,c,**kw):
@@ -465,7 +542,10 @@ class HandoffAPITests(FakeAPITestCase):
                 issues=[] if prior=="deleted" else [{"number":1,"user":{"login":"github-actions[bot]"},"state":"closed","body":"<!-- sf-alert kind=handoff-pending target=primary key=ops -->\nold"}]
                 def respond(method,path,body):
                     if "/contents/" in path:
-                        return 200,{"content":base64.b64encode((callers.header("ph-ops.yml")+stanza("ph-ops.yml",sha="b"*40)).encode()).decode()}
+                        file=path.split("/workflows/")[1].split("?")[0]
+                        permissions={"contents":"read","id-token":"write","issues":"write","statuses":"read"}
+                        if file=="ph-cost-guard.yml":permissions["actions"]="write"
+                        return 200,{"content":base64.b64encode((callers.header(file)+stanza(file,sha="b"*40,permissions=permissions)).encode()).decode()}
                     if method=="GET":return 200,copy.deepcopy(issues)
                     if method=="POST":
                         issue=dict(body,number=len(issues)+1,user={"login":"github-actions[bot]"});issues.append(issue);return 201,issue
@@ -488,3 +568,36 @@ class HandoffAPITests(FakeAPITestCase):
                 with self.subTest(jobs=jobs):
                     self.respond=lambda *args:(200,{"jobs":jobs})
                     with self.assertRaises((ValueError,TypeError)):ops.job_deadline("primary")
+
+
+class ReceiptAlertAPITests(FakeAPITestCase):
+    def test_r3_notifications_list_once_and_do_not_patch_closed_issues(self):
+        issues=[dict(number=i+1,state="closed",user={"login":"github-actions[bot]"},
+            body=alerts._marker("dead-man","primary",f"stop-{i}")+"\nold") for i in range(10)]
+        def respond(method,path,body):
+            if method=="GET":return 200,copy.deepcopy(issues)
+            issue=next(v for v in issues if str(v["number"])==path.rsplit("/",1)[1])
+            issue.update(body);return 200,issue
+        self.respond=respond
+        run=ops.Run("primary","ph-ops.yml",lambda:NOW)
+        for i in range(10):run.clear("dead-man",f"stop-{i}")
+        run.finding("dead-man","Still missing a backup.","stop-0")
+        run.finding("dead-man","Still missing a backup.","stop-0")
+        self.assertEqual(sum(method=="GET" for method,*_ in self.calls),1)
+        patches=[(path,body) for method,path,body,_ in self.calls if method=="PATCH"]
+        self.assertEqual(len(patches),1)
+        self.assertEqual(patches[0][1]["state"],"open")
+
+    def test_r3_notifications_reopen_canonical_before_closing_duplicate(self):
+        marker=alerts._marker("dead-man","primary","runtime")
+        issues=[dict(number=n,state=state,user={"login":"github-actions[bot]"},body=marker+"\nold")
+                for n,state in ((1,"closed"),(2,"open"))]
+        def respond(method,path,body):
+            if method=="GET":return 200,copy.deepcopy(issues)
+            return 200,{}
+        self.respond=respond
+        run=ops.Run("primary","ph-ops.yml",lambda:NOW)
+        run.finding("dead-man","Runtime exceeded.","runtime")
+        patches=[(path,body["state"]) for method,path,body,_ in self.calls if method=="PATCH"]
+        self.assertEqual(patches,[("/repos/example-org/example-instance/issues/1","open"),
+                                  ("/repos/example-org/example-instance/issues/2","closed")])
