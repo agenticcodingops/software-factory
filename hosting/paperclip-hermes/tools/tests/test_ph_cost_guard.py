@@ -142,6 +142,61 @@ class CostTests(Fixture,unittest.TestCase):
         self.guard();self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
 
 
+    def test_r3_park_survives_unrelated_stop_failure(self):
+        self.rg=100;self.forecast=951;self.fail_command="backup.sh"
+        self.assertIsNotNone(self.guard())
+        self.assertIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())
+        self.assertIn("backup-failed",self.alert_kinds())
+        self.assertIn("dispatch pending",self.status_text())
+
+    def test_r3_deallocated_threshold_has_no_receipt_or_dead_man(self):
+        self.power_state="deallocated";self.rg=100;self.forecast=951
+        self.assertIsNotNone(self.guard())
+        self.assertNotIn(("deallocate",),self.log)
+        self.assertFalse(self.writes)
+        self.assertNotIn("dead-man",self.alert_kinds())
+        self.assertIn("already deallocated",self.status_text())
+
+    def test_r3_refuse_stop_does_not_raise_dead_man(self):
+        self.rg=100;self.sha="b"*40
+        self.guard()
+        self.assertIn(("deallocate",),self.log)
+        self.assertNotIn("dead-man",self.alert_kinds())
+
+    def test_r3_forecast_failure_does_not_disable_actual_stop(self):
+        self.rg=100
+        with mock.patch.object(cost,"forecast",side_effect=RuntimeError):self.guard()
+        self.assertIn(("deallocate",),self.log)
+        self.assertIn("cost-forecast",self.alert_kinds())
+
+    def test_r3_forecast_daily_and_unavailable_is_not_zero(self):
+        self.guard()
+        self.assertEqual(self.project.call_args.args[1]["dataset"]["granularity"],"Daily")
+        for props in (dict(response(1)["properties"],rows=[]),dict(response(1)["properties"],nextLink="https://example.test/page")):
+            with self.subTest(props=props):
+                self.log.clear()
+                with mock.patch.object(cost,"forecast",return_value={"properties":props}):self.guard()
+                self.assertIn("cost-forecast",self.alert_kinds())
+                self.assertFalse(any(v[0]=="resolve" and v[1][0]=="cost-forecast" for v in self.log))
+
+
+    def test_r3_park_survives_host_and_notification_outages(self):
+        self.forecast=951
+        with mock.patch.object(azure,"vm_show",side_effect=RuntimeError), mock.patch.object(alerts,"resolve",side_effect=RuntimeError), mock.patch.object(alerts,"open_or_update",side_effect=RuntimeError):
+            self.assertIsNotNone(self.guard())
+        self.assertIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())
+        self.assertIn("duty failures",self.status_text())
+
+    def test_r3_intentional_stop_does_not_become_observed_or_dead_man(self):
+        self.rg=100;self.sha="b"*40
+        self.records=[("start-old.json",dict(target="primary",vm_id=RESOURCE,
+            started_at=(self.now-timedelta(hours=2)).isoformat()))]
+        run=self.guard()
+        ops.dead_man(run)
+        self.assertNotIn("dead-man",self.alert_kinds())
+        self.assertFalse(any("stop-observed-" in name for name,_ in self.writes))
+
+
 class CostHTTPTests(FakeAPITestCase):
     def test_cost_http_authorization_and_amount_columns(self):
         for code in (401,403):
@@ -165,3 +220,17 @@ class CostHTTPTests(FakeAPITestCase):
                         self.respond=lambda *args:(code,{"message":"fixture"})
                         with self.assertRaises(context.WorkflowError):ops.park_dispatch("primary")
                         self.assertEqual(alert.call_args.args[0],"cost-forecast")
+
+
+    def test_r3_dispatch_notification_403_preserves_outcome(self):
+        with tempfile.TemporaryDirectory() as directory:
+            event=Path(directory)/"event.json"
+            event.write_text(json.dumps({"repository":{"default_branch":"main"}}))
+            def respond(method,path,body):
+                if "/issues?" in path:return 200,[]
+                return (403 if path.endswith("/issues") else 404), {"message":"fixture"}
+            self.respond=respond
+            with mock.patch.dict(os.environ,GITHUB_EVENT_PATH=str(event)),mock.patch.object(config,"host",return_value={"resource_group_name":"rg-example"}):
+                with self.assertRaises(context.WorkflowError) as failure:ops.park_dispatch("primary")
+                self.assertEqual(failure.exception.outcome,"park-dispatch-failed")
+            self.assertTrue(any(path.endswith("/issues") for _,path,_,_ in self.calls))

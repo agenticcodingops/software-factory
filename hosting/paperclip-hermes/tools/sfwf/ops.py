@@ -932,8 +932,10 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     return run
 
 
-def amount(value):
+def amount(value, *, forecast=False):
     properties = value["properties"]
+    if properties.get("nextLink") or forecast and not properties["rows"]:
+        raise ValueError("incomplete cost data")
     columns = [i for i, col in enumerate(properties["columns"]) if col["name"].lower() in ("cost", "totalcost", "pretaxcost")]
     if len(columns) != 1:
         raise ValueError("exactly one cost amount column required")
@@ -971,7 +973,10 @@ def park_dispatch(target):
             "target": target, "mode": "park", "confirm": config.host(target)["resource_group_name"]}}
         context.github(context.repo_path() + "/actions/workflows/ph-teardown.yml/dispatches", "POST", body)
     except Exception:
-        alerts.open_or_update("cost-forecast", target, "ops", "Park dispatch failed", "park dispatch failed")
+        try:
+            alerts.open_or_update("cost-forecast", target, "ops", "Park dispatch failed", "park dispatch failed")
+        except Exception:
+            pass  # Registered dispatch token has no issues:write; retain outcome.
         raise context.WorkflowError("park-dispatch-failed", "park dispatch failed") from None
 
 
@@ -993,6 +998,7 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         run.lines.append("drill: cost checks skipped")
         run.finish()
         return run
+    park = []
     def evaluate():
         try:
             start, end, credit, budget = cost_settings(target, run.now())
@@ -1007,8 +1013,6 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             subscription = amount(cost.query(target, body))
             rg_body = dict(body, dataset=dict(body["dataset"], filter={"dimensions": {"name": "ResourceGroupName", "operator": "In", "values": [config.host(target)["resource_group_name"]]}}))
             rg = amount(cost.query(target, rg_body))
-            forecast_body = dict(body, type="Usage", timePeriod={"from": start.isoformat(), "to": end.isoformat()}, includeActualCost=True)
-            projected = amount(cost.forecast(target, forecast_body))
         except cost.CostAuthz:
             run.finding("cost-authz", "Cost Management authorization failed; evaluation failed closed.")
             run.failed = True
@@ -1017,24 +1021,40 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.finding("cost-forecast", "Cost response malformed or unavailable; evaluation failed closed.")
             run.failed = True
             return
-        run.clear("cost-authz")
+        run.duty("cost authorization alert resolution", lambda: run.clear("cost-authz"))
         hits = thresholds(subscription, rg, credit, budget, (run.now() - start).total_seconds() / 86400)
         run.lines.append("cost thresholds: " + json.dumps(hits, sort_keys=True))
-        if any(hits.values()):
+        if any(hits.values()) and run.vm is not None:
             run.duty("stop", lambda: stop(run, "cost threshold"))
+        # Forecast GranularityType is Daily or Monthly, unlike Query's None.
+        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+        forecast_body = {"type":"Usage", "timeframe":"Custom", "includeActualCost":True,
+            "timePeriod":{"from":start.isoformat(), "to":end.isoformat()},
+            "dataset":{"granularity":"Daily", "aggregation":{"totalCost":{"name":"Cost", "function":"Sum"}}}}
+        try:
+            projected = amount(cost.forecast(target, forecast_body), forecast=True)
+        except cost.CostAuthz:
+            run.failed = True
+            run.finding("cost-authz", "Forecast authorization failed; evaluation failed closed.")
+            return
+        except Exception:
+            run.failed = True
+            run.finding("cost-forecast", "Forecast malformed or unavailable; evaluation failed closed.")
+            return
         if projected > .95 * credit:
-            text = "park requested: ph-teardown mode=park confirm=" + config.host(target)["resource_group_name"]
+            text = "park requested; dispatch pending: ph-teardown mode=park confirm=" + config.host(target)["resource_group_name"]
             if run.gate:
                 text += "; park is blocked by merge-gate-missing"
-            run.finding("cost-forecast", text)
             park_output("true")
+            park.append(True)
+            run.finding("cost-forecast", text)
         else:
             run.clear("cost-forecast")
-    observations = []
-    run.duty("host observation", lambda: observations.append(run.begin()))
-    if observations == [False]:
-        run.finish()
-        return run
+    run.duty("host observation", run.begin)
     run.duty("cost evaluation", evaluate)
-    run.finish()
+    if park:
+        # PR2 registers an if-form with implicit success(). Preserve that shape:
+        # Status keeps every failure; a valid park request must reach dispatch.
+        run.lines.append("park dispatch pending: host completion preserved despite duty failures" if run.failed else "park dispatch pending")
+    run.finish(park=bool(park))
     return run
