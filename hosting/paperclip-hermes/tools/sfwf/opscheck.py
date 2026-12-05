@@ -2,6 +2,8 @@
 
 Deadlines use aware datetimes: https://docs.python.org/3/library/datetime.html
 Recovery mirrors kit/kit-control.py and sfwf/runcmd.py; tag writes are never ops.
+Pinned kit contract sources (read locally, never downloaded):
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/README.md
 """
 
 import re

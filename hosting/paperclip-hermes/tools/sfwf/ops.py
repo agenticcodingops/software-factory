@@ -18,6 +18,10 @@ https://docs.python.org/3/library/tempfile.html
 https://docs.python.org/3/library/zoneinfo.html
 https://docs.python.org/3/library/inspect.html#inspect.signature
 https://docs.python.org/3/library/datetime.html
+Pinned kit contract sources (read locally, never downloaded):
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/README.md
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/kit-control.py
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/backup-restore.py
 """
 
 import base64

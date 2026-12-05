@@ -4,6 +4,8 @@ Kit/backup-restore.py publish_backup defines the metadata and receipt fields.
 https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob-properties
 https://learn.microsoft.com/en-us/rest/api/storageservices/specifying-the-range-header-for-blob-service-operations
 https://docs.python.org/3/library/tempfile.html
+Pinned kit contract sources (read locally, never downloaded):
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/backup-restore.py
 """
 
 from datetime import datetime, timedelta, timezone
