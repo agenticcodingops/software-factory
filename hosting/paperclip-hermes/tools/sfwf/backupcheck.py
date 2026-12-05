@@ -75,6 +75,10 @@ def verify(target=None, *, clock=None):
                     finding("Oldest backup is not younger than 47 days.", "retention")
             except (KeyError, ValueError, TypeError):
                 finding("Stored backup creation timestamp unavailable.", "retention")
+        # Stop correlation uses every validated receipt in the receipt horizon:
+        # lifecycle deletes a backup blob after 45 days, but its stop receipt
+        # is still read for up to 47, and a receipt proves the backup happened.
+        history = list(backups)
         backups = [v for v in backups if v.get("blob") in names or
                    run.now()-timeguard.instant(v["completed_at"]) <= timedelta(days=45)]
         days, previous = set(), None
@@ -130,7 +134,7 @@ def verify(target=None, *, clock=None):
             key = "stop-"+stopped["stop_operation_id"]
             passed.add(key)
             if stopped.get("initialized") is True and not stopped["stop_operation_id"].startswith("observed-"):
-                if not any(ops.correlate(backup, stopped, window) for backup in backups):
+                if not any(ops.correlate(backup, stopped, window) for backup in history):
                     finding("Stop receipt has no correlated data backup.", key)
         for key in sorted(passed-failed):
             run.clear("backup-verify-failed", key)

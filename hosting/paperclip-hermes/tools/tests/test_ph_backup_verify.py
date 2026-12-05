@@ -140,6 +140,27 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
             self.assertIsNotNone(self.verify())
         self.assertEqual(self.props.call_count,1)
 
+    def test_stop_correlates_with_receipt_after_lifecycle_deletes_its_blob(self):
+        # Lifecycle deletes backup blobs after 45 days; stop receipts are read
+        # for 47. A stop whose pre-stop backup receipt is valid still correlates.
+        def case(stop_id,with_backup):
+            done=self.now-timedelta(days=46)
+            if with_backup:
+                old=self.backup(backup_id="b"*32,completed_at=done.isoformat(),pre_stop="true",
+                    stop_operation_id=stop_id,blob="backups/paperclip-hermes-20261020T120000Z-abcd.tar.age")
+                self.records.append((old["backup_id"]+".json",old))
+            self.records.append(("stop-"+stop_id+".json",dict(target="primary",vm_id=RESOURCE,initialized=True,
+                stop_operation_id=stop_id,stopped_at=(done+timedelta(minutes=5)).isoformat())))
+            listed=[{"name":self.backup()["blob"],"properties":{"creationTime":self.now.isoformat()}}]
+            with mock.patch.object(azure,"blob_list",return_value=listed):
+                return self.verify()
+        self.assertIsNotNone(case("77-1",True))
+        self.assertEqual(self.props.call_count,1)
+        self.assertNotIn("Stop receipt has no correlated data backup",self.status_text())
+        self.log.clear();self.records=[(self.backup()["backup_id"]+".json",self.backup())]
+        self.assertIsNone(case("78-1",False))
+        self.assertIn("Stop receipt has no correlated data backup",self.status_text())
+
     def test_r3_observed_and_uninitialized_stops_are_not_pre_stop(self):
         for op,initialized in (("observed-99",False),("refuse-99",False)):
             self.records.append(("stop-"+op+".json",dict(target="primary",vm_id=RESOURCE,
