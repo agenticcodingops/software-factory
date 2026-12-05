@@ -12,6 +12,7 @@ setup() {
   for tool in az gh terraform tailscale curl age age-keygen escrow key-reader; do
     ln -s "$BATS_TEST_DIRNAME/fixture.py" "$BATS_TEST_TMPDIR/bin/$tool"
   done
+  ln -s "$BATS_TEST_DIRNAME/python-clock.py" "$BATS_TEST_TMPDIR/bin/python3"
   export VAULT_SUB TARGET_SUB
   VAULT_SUB=$(python3 -c "import uuid; print(uuid.uuid5(uuid.NAMESPACE_DNS, 'vault.example.test'))")
   TARGET_SUB=$(python3 -c "import uuid; print(uuid.uuid5(uuid.NAMESPACE_DNS, 'target.example.test'))")
@@ -1234,7 +1235,7 @@ if mode in ('ops','recovery','finalized','expired','future','incomplete','unpubl
   from datetime import datetime, timezone, timedelta
   set_refs('ops',ops,'b'*40,'-old')
   hours={'recovery':12,'finalized':12,'expired':-1,'future':25}[mode]
-  cloud['target_tags']={'sf-approved-sha':'a'*40,'sf-recovery-sha':'b'*40,'sf-recovery-until':(datetime.now(timezone.utc)+timedelta(hours=hours)).isoformat()}
+  cloud['target_tags']={'sf-approved-sha':'a'*40,'sf-recovery-sha':'b'*40,'sf-recovery-until':(datetime(2026, 11, 30, 12, tzinfo=timezone.utc)+timedelta(hours=hours)).isoformat()}
   cloud['release_shas']=['a'*40,'b'*40]
   if mode=='finalized': cloud['target_tags']={'sf-approved-sha':'a'*40}
  if mode=='incomplete':
