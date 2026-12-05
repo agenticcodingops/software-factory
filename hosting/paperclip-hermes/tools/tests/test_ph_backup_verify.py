@@ -102,6 +102,22 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         self.records.append((previous["backup_id"]+".json",previous));self.records[0][1].update(pre_stop="true",stop_operation_id="99-1")
         self.assertIsNotNone(self.verify())
 
+    def test_only_completed_utc_days_require_backups(self):
+        from datetime import datetime, timezone
+        saturday=datetime(2026,11,28,23,tzinfo=timezone.utc)
+        backup=self.backup(completed_at=(saturday+timedelta(minutes=1)).isoformat(),
+            blob="backups/paperclip-hermes-20261128T230100Z-abcd.tar.age")
+        self.records=[(backup["backup_id"]+".json",backup),
+            ("start-90-1.json",dict(target="primary",vm_id=RESOURCE,started_at=saturday.isoformat()))]
+        # Sunday 07:00: still running since Saturday 23:00; Sunday is not over.
+        self.now=datetime(2026,11,29,7,tzinfo=timezone.utc)
+        self.assertIsNotNone(self.verify())
+        # Monday 07:00: Sunday is complete and has no backup.
+        self.log.clear();self.now=datetime(2026,11,30,7,tzinfo=timezone.utc)
+        self.assertIsNone(self.verify())
+        self.assertIn("No data backup for a day the VM ran: 2026-11-29",self.status_text())
+        self.assertNotIn("2026-11-30",self.status_text())
+
     def test_transport_failure_is_a_verification_finding(self):
         with mock.patch.object(azure,"az",side_effect=context.WorkflowError("azure-error")):
             self.assertIsNone(self.verify())

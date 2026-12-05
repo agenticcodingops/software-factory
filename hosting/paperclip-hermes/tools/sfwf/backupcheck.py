@@ -115,7 +115,9 @@ def verify(target=None, *, clock=None):
         oldest_day = (run.now()-timedelta(days=45)).date()
         bounded_starts = [dict(v, started_at=max(timeguard.instant(v["started_at"]),
             run.now()-timedelta(days=45)).isoformat()) for v in starts]
-        expected = running_days(bounded_starts, stops, run.now())
+        # The current UTC day is unfinished and its backup may still arrive, so
+        # only completed days are required; the next weekly run covers today.
+        expected = {day for day in running_days(bounded_starts, stops, run.now()) if day < run.now().date()}
         for day in sorted(expected | days):
             key = "day-"+day.isoformat()
             if day < oldest_day:
