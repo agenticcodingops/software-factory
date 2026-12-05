@@ -72,11 +72,13 @@ jobs:
           COVERAGE_HTML_DIR: ${{ runner.temp }}/coverage-html
         run: bash ci/check.sh
       - name: Upload Python coverage report
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-coverage
           path: ${{ runner.temp }}/coverage-html/
-          if-no-files-found: error
+          if-no-files-found: warn
+          retention-days: 14
 
   vulnerabilities:
     needs: [vulnerability-scope]

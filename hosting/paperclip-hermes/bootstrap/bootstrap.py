@@ -42,6 +42,11 @@ CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOM
 OUTPUT_FAILED = False
 
 
+def _utcnow():
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc)
+
+
 def progress(*args, **kwargs):
     """Logging must never prevent a mutation or its cleanup after terminal loss."""
     global OUTPUT_FAILED
@@ -1033,9 +1038,8 @@ class Bootstrap:
         progress(f"Cost headroom: {variables['monthly_credit'] - sum(float(row[amounts[0]]) for row in rows):.2f}")
 
     def pilot_config(self, variables):
-        from datetime import datetime, timezone
         end = tool("lock-backup-versions").timestamp(variables["pilot_end_date"])
-        require(end <= datetime.now(timezone.utc), "Pilot has not ended")
+        require(end <= _utcnow(), "Pilot has not ended")
         config = self.load("pilot-closure.json", {})
         require(config.get("paused") is True and config.get("lock_id"), "Pilot closure requires paused uploads/workflows and the instance lease")
         return config
@@ -1118,7 +1122,7 @@ class Bootstrap:
                         f"Identity {identity} ref {ref} must name configured source_repo {self.cfg('source_repo')}")
 
     def validate_ops_refs(self, variables):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
         self.validate_source_refs(variables.get("workflow_refs", {}))
         groups = {}
         for key, ref in variables.get("workflow_refs", {}).get("ops", {}).items():
@@ -1130,7 +1134,7 @@ class Bootstrap:
         for sha, entries in groups.items():
             require({workflow_file(ref) for _, ref in entries} == expected,
                     f"Ops SHA {sha}: register all four ops-plane files together")
-        approved, now = set(), datetime.now(timezone.utc)
+        approved, now = set(), _utcnow()
         for key, target in variables.get("targets", {}).items():
             status = self.load(f"config/targets/{key}.json", {}).get("status", "active")
             if status != "active":
@@ -1687,15 +1691,15 @@ class Bootstrap:
                 require(result.get("metadata", {}) == blob.get("metadata", {}), "Copied metadata mismatch")
                 policy = result.get("properties", {}).get("immutabilityPolicy", {})
                 require(policy.get("policyMode") in ("Locked", "Unlocked") and policy.get("expiryTime"), "Destination retention missing")
-                from datetime import datetime, timezone, timedelta
+                from datetime import datetime, timedelta
                 expiry = datetime.fromisoformat(policy["expiryTime"].replace("Z", "+00:00"))
-                minimum = datetime.now(timezone.utc) + (timedelta() if copied_before else timedelta(days=29))
+                minimum = _utcnow() + (timedelta() if copied_before else timedelta(days=29))
                 original_policy = blob.get("properties", {}).get("immutabilityPolicy", {})
                 if original_policy.get("expiryTime"):
                     minimum = max(minimum, datetime.fromisoformat(original_policy["expiryTime"].replace("Z", "+00:00")))
                 require(expiry >= minimum, "Destination retention is shorter than required WORM")
                 end = self.load("config/instance.tfvars.json", {}).get("pilot_end_date")
-                if end and datetime.fromisoformat(end.replace("Z", "+00:00")) <= datetime.now(timezone.utc):
+                if end and datetime.fromisoformat(end.replace("Z", "+00:00")) <= _utcnow():
                     require(policy["policyMode"] == "Locked", "Destination WORM must be Locked after pilot end")
                 receipt["blobs"][source_key] = {"name": destination, "sha256": digest(copied), "version": result.get("versionId"), "retention": policy}
                 self.save("config/receipts/vault-move.json", receipt)
@@ -1857,10 +1861,14 @@ def main():
             progress(json.dumps(receipt, sort_keys=True))
 
 
-if __name__ == "__main__":
+def cli():
     try:
         main()
     except (Refusal, KeyError, ValueError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         # Never interpolate SDK responses or arbitrary exception text.
         progress("REFUSED: " + (str(error) if isinstance(error, Refusal) else "Invalid configuration or tool response; no secret diagnostics emitted"), file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    cli()

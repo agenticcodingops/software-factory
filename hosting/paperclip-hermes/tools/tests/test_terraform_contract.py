@@ -20,6 +20,7 @@ renderer = module("render-host")
 trust_renderer = module("render-trust")
 inspector = module("check-mock-plans")
 budget_alerts = module("check-budget-alerts")
+RENDER_NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 
 
 class PinTests(unittest.TestCase):
@@ -121,6 +122,9 @@ class PinTests(unittest.TestCase):
 
 
 class RendererTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.object(renderer, "_utcnow", return_value=RENDER_NOW))
+
     def test_trust_composes_static_subscription_providers_and_moves(self):
         targets = trust_targets()
         for third in (False, True):
@@ -146,7 +150,7 @@ class RendererTests(unittest.TestCase):
                 trust_renderer.composition(targets)
 
     def receipt(self):
-        return {"target": "alpha", "run_id": "7", "environment": "production", "approved": True, "confirm_destroy": "DESTROY alpha", "backup": {"target": "alpha", "vm_id": "/mock/vm", "blob": "backups/final", "version": "fixture", "ciphertext_sha256": "0" * 64, "recipient_fp": "fixture", "size": 42, "verified": True, "successful": True, "reason": "final", "writers_stopped": True, "completed_at": datetime.now(timezone.utc).isoformat()}}
+        return {"target": "alpha", "run_id": "7", "environment": "production", "approved": True, "confirm_destroy": "DESTROY alpha", "backup": {"target": "alpha", "vm_id": "/mock/vm", "blob": "backups/final", "version": "fixture", "ciphertext_sha256": "0" * 64, "recipient_fp": "fixture", "size": 42, "verified": True, "successful": True, "reason": "final", "writers_stopped": True, "completed_at": RENDER_NOW.isoformat()}}
 
     def test_gated_render_keeps_address_and_changes_only_two_literals(self):
         with tempfile.TemporaryDirectory() as tmp:

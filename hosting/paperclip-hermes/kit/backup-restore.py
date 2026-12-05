@@ -181,13 +181,17 @@ def parser():
     return result
 
 
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
 def sas_url(value):
     # User delegation only. Shared Key is never a fallback. Duplicate fields
     # are ambiguous and the key expiry bounds both the grant and the SAS.
     try:
         url = urlsplit(value)
         query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True)
-        now = datetime.now(timezone.utc)
+        now = _utcnow()
         def when(name):
             value = query[name][0]
             if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?(?:Z|\+00:00)', value):
@@ -606,7 +610,7 @@ def manifest(stage, images, schema, name, started):
 
 
 def utc():
-    return datetime.now(timezone.utc).isoformat()
+    return _utcnow().isoformat()
 
 
 def validate_staging_parent(parent):
@@ -912,7 +916,7 @@ def data_backup(args):
                 process.kill()
                 process.wait()
                 raise
-        name = 'paperclip-hermes-' + datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex + '.tar.age'
+        name = 'paperclip-hermes-' + _utcnow().strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex + '.tar.age'
         receipt = publish_backup(args, public_key, container, stage / 'backup.age', name, record)
         if reason in ('pre-stop', 'final'):
             compose('stop', '--timeout', '90', *(s for s in SERVICES if s in running))

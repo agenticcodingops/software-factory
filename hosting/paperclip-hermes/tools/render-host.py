@@ -10,13 +10,17 @@ import shutil
 import sys
 
 
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
 def authorize(receipt, target, run_id, now=None):
     """Validate the non-secret receipt from the trusted production workflow.
 
     Authenticating the approval and blob hash is the workflow's responsibility;
     this local renderer cannot turn caller-supplied JSON into GitHub approval.
     """
-    now = now or datetime.now(timezone.utc)
+    now = now or _utcnow()
     if not target or not run_id or receipt.get("target") != target or str(receipt.get("run_id")) != run_id:
         raise ValueError("authorization must match the selected target and run")
     if receipt.get("environment") != "production" or receipt.get("approved") is not True or receipt.get("confirm_destroy") != f"DESTROY {target}":

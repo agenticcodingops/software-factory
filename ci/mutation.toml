@@ -1,0 +1,36 @@
+[tool.mutmut]
+source_paths = ["hosting/paperclip-hermes/tools/plan-guard.py"]
+also_copy = ["hosting/paperclip-hermes/tools", "hosting/paperclip-hermes/terraform", "docs/adr"]
+pytest_add_cli_args = ["-p", "no:cacheprovider"]
+pytest_add_cli_args_test_selection = [
+    "hosting/paperclip-hermes/tools/tests/test_terraform_guards.py::PlanTests",
+    "hosting/paperclip-hermes/tools/tests/test_review_regressions.py",
+    "hosting/paperclip-hermes/tools/tests/test_plan_guard_arm.py",
+    "hosting/paperclip-hermes/tools/tests/test_plan_guard_cli.py",
+    "hosting/paperclip-hermes/tools/tests/test_plan_guard_storage.py",
+]
+
+# Equivalent mutants reviewed in ci/plan-guard-mutation.md.
+[plan_guard.accepted_survivors]
+"hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_8" = "A missing key yields `None` instead of `False`. Both stop further traversal or yield a false result at the leaf."
+"hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_10" = "A missing key yields `None` instead of `False`. Both stop further traversal or yield a false result at the leaf."
+"hosting.paperclip-hermes.tools.plan-guard.x_azapi_kind__mutmut_9" = "The alternate missing resource type also lacks the `azapi_` prefix."
+"hosting.paperclip-hermes.tools.plan-guard.x_azapi_kind__mutmut_12" = "The alternate non-AzAPI sentinel matches none of the ARM resource kinds used by the guard."
+"hosting.paperclip-hermes.tools.plan-guard.x_azapi_kind__mutmut_17" = "Changing the split limit leaves the first segment before `@` unchanged."
+"hosting.paperclip-hermes.tools.plan-guard.x_azapi_kind__mutmut_32" = "Changing the split limit leaves the first segment before `@` unchanged."
+"hosting.paperclip-hermes.tools.plan-guard.x_azapi_kind__mutmut_18" = "Right-splitting gives the same first segment for provider-emitted ARM types, which have at most one `@` separator."
+"hosting.paperclip-hermes.tools.plan-guard.x_unknown_disk_deletion__mutmut_18" = "For a missing key, both defaults are non-mappings, non-lists and distinct from `True`."
+"hosting.paperclip-hermes.tools.plan-guard.x_unknown_disk_deletion__mutmut_20" = "For a missing key, both defaults are non-mappings, non-lists and distinct from `True`."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_85" = "The alternate missing resource type matches no guarded family and produces no finding."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_185" = "Each missing `when` default differs from `destroy`, so the action is still treated as state-only removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_187" = "Each missing `when` default differs from `destroy`, so the action is still treated as state-only removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_190" = "Each missing `when` default differs from `destroy`, so the action is still treated as state-only removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_191" = "Each missing `when` default differs from `destroy`, so the action is still treated as state-only removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_231" = "Each missing `when` default differs from `destroy`, so an action is still skipped on delete-only state removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_233" = "Each missing `when` default differs from `destroy`, so an action is still skipped on delete-only state removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_236" = "Each missing `when` default differs from `destroy`, so an action is still skipped on delete-only state removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_237" = "Each missing `when` default differs from `destroy`, so an action is still skipped on delete-only state removal."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_253" = "The default HTTP method is uppercased, so `post` and `POST` become the same value."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_308" = "Each missing resource ID default becomes text that lacks the VM resource path."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_310" = "Each missing resource ID default becomes text that lacks the VM resource path."
+"hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_311" = "Each missing resource ID default becomes text that lacks the VM resource path."

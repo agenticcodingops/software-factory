@@ -25,10 +25,12 @@ spec = importlib.util.spec_from_file_location('control', KIT / 'kit-control.py')
 c = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(c)
 r = c.r
+NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 
 
 @pytest.fixture(autouse=True)
 def isolate_host_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, '_utcnow', lambda: NOW)
     monkeypatch.setattr(r, 'STATE_DIR', tmp_path / 'default-state')
     monkeypatch.setattr(c, 'STATE', tmp_path / 'default-state')
     monkeypatch.setattr(r, 'LOCK_DIR', tmp_path / 'default-lock')
@@ -38,7 +40,7 @@ def isolate_host_state(tmp_path, monkeypatch):
 
 
 def delegation(**changes):
-    now = datetime.now(timezone.utc)
+    now = NOW
     query = dict(sv='2023-11-03', sr='c', sp='cw', spr='https', sig=base64.b64encode(secrets.token_bytes(32)).decode(),
                  skoid=str(uuid.uuid4()), sktid=str(uuid.uuid4()), sks='b', skv='2023-11-03',
                  skt=(now - timedelta(minutes=1)).isoformat(),
@@ -64,10 +66,10 @@ def test_create_only_sas_rejected_before_any_upload():
 @pytest.mark.parametrize('change', [dict(si='policy'), dict(skoid=None), dict(sktid=None),
     dict(ske=None), dict(skt=None), dict(sks='f'), dict(se=None), dict(sp='wc'), dict(sp='rcw'),
     dict(sp='cwl'), dict(sp='cwd'), dict(sr='b'), dict(ss='b'), dict(srt='co'),
-    dict(ske=(datetime.now(timezone.utc)+timedelta(days=8)).isoformat()),
-    dict(ske=(datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat()),
-    dict(se=(datetime.now(timezone.utc)+timedelta(days=7)).isoformat()),
-    dict(skt=(datetime.now(timezone.utc)+timedelta(minutes=5)).isoformat()),
+    dict(ske=(NOW+timedelta(days=8)).isoformat()),
+    dict(ske=(NOW-timedelta(seconds=1)).isoformat()),
+    dict(se=(NOW+timedelta(days=7)).isoformat()),
+    dict(skt=(NOW+timedelta(minutes=5)).isoformat()),
     dict(ske='unparseable'), dict(ske='2026-01-01')])
 def test_shared_key_disabled_rejects_service_account_policy_and_broad_sas(change):
     # Local acceptance gate rejects these before any request; disabling Shared
@@ -1054,7 +1056,7 @@ def test_incomplete_preparation_restart_failure_remains_recoverable(tmp_path):
 
 
 @pytest.mark.parametrize('change', [
-    {'st': (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()},
+    {'st': (NOW + timedelta(days=1)).isoformat()},
     {'st': '2026-99-01T00:00:00Z'}, {'st': ''}, {'st': '2026-01-01'},
     {'se': '2026-99-01T00:00:00Z'}, {'skt': '2026-01-01T00:00:00+01:00'},
     {'sv': '2023-99-99'}, {'sv': '2099-01-01'}, {'skv': 'nonsense'},
@@ -1079,8 +1081,8 @@ def test_invalid_sas_never_replaces_working_credential(tmp_path, change):
     assert (host / 'backup.env').read_text() == original
 
 
-@pytest.mark.parametrize('start', [None, (datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat(),
-                                   (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()])
+@pytest.mark.parametrize('start', [None, (NOW - timedelta(seconds=10)).isoformat(),
+                                   (NOW - timedelta(days=1)).isoformat()])
 def test_sas_optional_active_start(start):
     assert r.sas_url(delegation(st=start))
 
@@ -1700,15 +1702,11 @@ def test_backup_retry_runbook_resolves_pending_operation_before_restart():
 ])
 def test_sas_signed_lifetime_is_at_most_seven_days(start, expiry, accepted):
     now = datetime(2026, 11, 26, tzinfo=timezone.utc)
-    class Clock(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return now
     url = delegation(st=None if start is None else (now + timedelta(days=start)).isoformat(),
                      se=(now + timedelta(days=expiry)).isoformat(),
                      skt=(now - timedelta(hours=1)).isoformat(),
                      ske=(now + timedelta(days=6, hours=1)).isoformat())
-    with patch.object(r, 'datetime', Clock):
+    with patch.object(r, '_utcnow', return_value=now):
         if accepted:
             assert r.sas_url(url)
         else:

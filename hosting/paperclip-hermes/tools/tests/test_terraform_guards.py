@@ -14,7 +14,8 @@ FIXTURES = Path(__file__).with_name("fixtures")
 
 
 def module(name):
-    spec = importlib.util.spec_from_file_location(name, TOOLS / f"{name}.py")
+    # Mutmut matches functions to tests using the module name derived from the repository path.
+    spec = importlib.util.spec_from_file_location(f"hosting.paperclip-hermes.tools.{name}", TOOLS / f"{name}.py")
     result = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(result)
     return result
@@ -152,6 +153,66 @@ class PolicyTests(unittest.TestCase):
 
 
 class PlanTests(unittest.TestCase):
+    live_tags = ("sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient", "sf-maintenance-until")
+
+    def findings_for(self, typ, *, override=False, **change):
+        resource = {"type": typ, "address": "fixture", "change": change}
+        return plan.guard({"resource_changes": [resource]}, override_replace=override)
+
+    def test_plan_shape_and_completeness(self):
+        for invalid in (None, [], "plan"):
+            with self.subTest(plan=invalid), self.assertRaisesRegex(ValueError, "^plan must be a JSON object$"):
+                plan.guard(invalid)
+        for invalid in ({}, {"resource_changes": None}, {"resource_changes": {}}):
+            with self.subTest(plan=invalid):
+                self.assertEqual(plan.guard(invalid), ["plan has no resource_changes array"])
+        for invalid in (None, {}, {"change": []}):
+            with self.subTest(resource=invalid), self.assertRaisesRegex(ValueError, "^malformed resource change$"):
+                plan.guard({"resource_changes": [invalid]})
+        for flags in ({"errored": True}, {"deferred_changes": [{}]}, {"complete": False}):
+            with self.subTest(flags=flags):
+                self.assertEqual(plan.guard({"resource_changes": [], **flags}), ["plan is incomplete or errored"])
+        self.assertEqual(plan.guard({"resource_changes": [], "complete": True, "errored": False, "deferred_changes": []}), [])
+        self.assertEqual(plan.guard({"resource_changes": []}), [])
+
+    def test_missing_and_unknown_arm_type(self):
+        for after, unknown in (({}, {}), ({"type": ""}, {}), ({"type": "Microsoft.Network/networkSecurityGroups"}, {"type": True})):
+            with self.subTest(after=after, unknown=unknown):
+                self.assertEqual(self.findings_for("azapi_resource", actions=["create"], after=after, after_unknown=unknown),
+                                 ["fixture: missing/unknown ARM resource type"])
+        self.assertEqual(self.findings_for("azurerm_network_security_group", actions=["create"], after={}), [])
+
+    def test_protected_arm_resource_families(self):
+        other = {"type": "Microsoft.Network/networkSecurityGroups@2024-07-01"}
+        kinds = (
+            "Microsoft.Compute/disks",
+            "Microsoft.KeyVault/vaults/secrets",
+            "Microsoft.Resources/resourceGroups",
+            "Microsoft.Resources/subscriptions",
+            "Microsoft.Storage/storageAccounts/blobServices/containers",
+            "Microsoft.Subscription/aliases",
+        )
+        for kind in kinds:
+            with self.subTest(kind=kind):
+                before = {"type": kind + "@2024-07-01"}
+                self.assertEqual(self.findings_for("azapi_resource", override=True, actions=["delete"], before=before),
+                                 ["fixture: protected resource delete/replace"])
+                self.assertEqual(self.findings_for("azapi_resource", override=True, actions=["forget"], before=before),
+                                 ["fixture: protected resource removed from Terraform ownership"])
+                self.assertEqual(self.findings_for("azapi_resource", override=True, actions=["delete", "create"], before=other, after=before),
+                                 ["fixture: protected resource delete/replace"])
+        self.assertEqual(self.findings_for("azapi_resource", actions=["delete"], before=other), [])
+        self.assertEqual(self.findings_for("azapi_resource", actions=["forget"], before=other), [])
+
+    def test_findings_use_resource_type_when_address_is_missing(self):
+        resource = {"type": "azurerm_managed_disk", "change": {"actions": ["delete"]}}
+        self.assertEqual(plan.guard({"resource_changes": [resource]}), ["azurerm_managed_disk: protected resource delete/replace"])
+
+    def test_untyped_resource_without_protected_changes(self):
+        for change in ({}, {"actions": ["no-op"]}):
+            with self.subTest(change=change):
+                self.assertEqual(plan.guard({"resource_changes": [{"change": change}]}), [])
+
     def test_override_cannot_delete_non_vm_protected_resources(self):
         cases = [(typ, {}) for typ in plan.PROTECTED if "virtual_machine" not in typ]
         cases += [("azapi_resource", {"type": kind + "@2023-05-01"}) for kind in (
@@ -188,19 +249,48 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan.guard(fixture("plan-vm-replace.json"), True))
         self.assertTrue(plan.guard(fixture("plan-lifecycle-change.json"), True))
 
+    def test_new_vm_without_protocol_tags_is_safe(self):
+        p = fixture("plan-safe.json")
+        change = p["resource_changes"][0]["change"]
+        change["before"] = None
+        change["actions"] = ["create"]
+        change["after"]["tags"] = {}
+        self.assertEqual(plan.guard(p), [])
+
     def test_custom_data_never_overridden(self):
         for name in ("change", "unknown"):
-            self.assertTrue(plan.guard(fixture(f"plan-custom-data-{name}.json"), True))
+            p = fixture(f"plan-custom-data-{name}.json")
+            address = p["resource_changes"][0]["address"]
+            self.assertEqual(plan.guard(p, True), [f"{address}: custom_data changed/unknown"])
+
+    def test_arm_vm_custom_data_is_preserved(self):
+        kind = "Microsoft.Compute/virtualMachines@2024-07-01"
+        before = {"type": kind, "body": {"properties": {"osProfile": {"customData": "original"}}}}
+        for after, unknown, findings in (
+            (before, {}, []),
+            ({"type": kind, "body": {"properties": {"osProfile": {"customData": "different"}}}}, {},
+             ["fixture: custom_data changed/unknown"]),
+            ({"type": kind, "body": {"properties": {"osProfile": None}}}, {},
+             ["fixture: custom_data changed/unknown"]),
+            (before, {"body": {"properties": {"osProfile": {"customData": True}}}},
+             ["fixture: custom_data changed/unknown"]),
+        ):
+            with self.subTest(after=after, unknown=unknown):
+                self.assertEqual(self.findings_for("azapi_resource", override=True, actions=["update"],
+                                                   before=before, after=after, after_unknown=unknown), findings)
 
     def test_all_protocol_tags_changes_removals_and_unknown(self):
-        for tag in plan.LIVE_TAGS:
+        for tag in self.live_tags:
             for new, unknown in (("candidate", {}), (None, {}), ("previous", {"tags": {tag: True}}), ("previous", {"tags": True})):
                 p = fixture("plan-safe.json")
                 change = p["resource_changes"][0]["change"]
                 change["before"]["tags"] = {tag: "previous"}
                 change["after"]["tags"] = {} if new is None else {tag: new}
                 change["after_unknown"] = unknown
-                self.assertTrue(plan.guard(p, True), (tag, new, unknown))
+                address = p["resource_changes"][0]["address"]
+                affected = self.live_tags if unknown == {"tags": True} else (tag,)
+                self.assertEqual(plan.guard(p, True), [f"{address}: protocol tag changed/unknown: {key}" for key in affected],
+                                 (tag, new, unknown))
 
     def test_azapi_vm_fingerprint_and_new_host(self):
         for triggers in (["changed"], None):
@@ -227,27 +317,77 @@ class PlanTests(unittest.TestCase):
             self.assertTrue(plan.guard(p, True))
 
     def test_new_vm_cannot_publish_approval_tags(self):
-        p = fixture("plan-safe.json")
-        p["resource_changes"][0]["change"]["before"] = None
-        p["resource_changes"][0]["change"]["actions"] = ["create"]
-        self.assertTrue(plan.guard(p, True))
-        p["resource_changes"][0]["change"]["after"]["tags"] = {}
-        self.assertFalse(plan.guard(p))
+        typ = "azurerm_linux_virtual_machine"
+        finding = ["fixture: new VM must not receive protocol tags before health approval"]
+        for tag in self.live_tags:
+            with self.subTest(tag=tag):
+                self.assertEqual(self.findings_for(typ, actions=["create"], after={"tags": {tag: "candidate"}}), finding)
+                self.assertEqual(self.findings_for(typ, override=True, actions=["create"], after={"tags": None},
+                                                   after_unknown={"tags": {tag: True}}), finding)
+        self.assertEqual(self.findings_for(typ, actions=["create"], after={"tags": {"test": "fixture"}}), [])
+        self.assertEqual(self.findings_for(typ, actions=["create"], after={"tags": {}},
+                                           after_unknown={"tags": {"test": True}}), [])
 
     def test_forgetting_protected_resources_is_never_an_override(self):
         p = fixture("plan-vm-replace.json")
         p["resource_changes"][0]["change"]["actions"] = ["forget"]
         self.assertTrue(plan.guard(p, True))
-        with self.assertRaises(ValueError):
-            plan.guard([])
 
-    def test_protected_deletes_and_incomplete_plans(self):
+    def test_protected_deletes(self):
         for typ in plan.PROTECTED:
-            p = fixture("plan-vm-replace.json")
-            p["resource_changes"][0]["type"] = typ
-            self.assertTrue(plan.guard(p))
-        for p in ({}, {"resource_changes": [], "complete": False}, {"resource_changes": [], "deferred_changes": [{}]}):
-            self.assertTrue(plan.guard(p))
+            for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
+                with self.subTest(type=typ, actions=actions):
+                    self.assertEqual(self.findings_for(typ, actions=actions), ["fixture: protected resource delete/replace"])
+
+    def test_vm_data_disk_deletion_options(self):
+        finding = ["fixture: VM may delete protected data disks indirectly"]
+        typ = "azurerm_virtual_machine"
+        key = "delete_data_disks_on_termination"
+        self.assertEqual(self.findings_for(typ, actions=["create"], after={key: True}), finding)
+        self.assertEqual(self.findings_for(typ, actions=["create"], after={key: False}, after_unknown={key: True}), finding)
+        self.assertEqual(self.findings_for(typ, actions=["create"], after={key: False}, after_unknown={key: False}), [])
+        self.assertEqual(self.findings_for(typ, override=True, actions=["delete"], before={key: True}), finding)
+
+        def disk_profile(disks):
+            return {"body": {"properties": {"storageProfile": {"dataDisks": disks}}}}
+
+        arm_vm = "azapi_resource"
+        kind = {"type": "Microsoft.Compute/virtualMachines@2024-07-01"}
+        detach = {**kind, **disk_profile([{"deleteOption": "Detach"}])}
+        for options, expected in (({}, []), ({"deleteOption": "Delete"}, finding), ({"deleteOption": "Detach"}, [])):
+            with self.subTest(options=options):
+                values = {**kind, **disk_profile([options])}
+                self.assertEqual(self.findings_for(arm_vm, actions=["create"], after=values), expected)
+                self.assertEqual(self.findings_for(arm_vm, override=True, actions=["delete"], before=values), expected)
+        for unknown, expected in ((True, finding), ([True], finding), ([{"deleteOption": True}], finding),
+                                  ([{"managedDisk": {"id": True}}], []), ([False], [])):
+            with self.subTest(unknown=unknown):
+                self.assertEqual(self.findings_for(arm_vm, actions=["create"], after=detach,
+                                                   after_unknown=disk_profile(unknown)), expected)
+        for unknown in ({"body": True}, {"body": {"properties": True}}, {"body": {"properties": {"storageProfile": True}}}):
+            with self.subTest(unknown=unknown):
+                self.assertEqual(self.findings_for(arm_vm, actions=["create"], after=detach, after_unknown=unknown), finding)
+
+    def test_unknown_non_vm_body_is_not_a_data_disk_change(self):
+        self.assertEqual(self.findings_for("azapi_resource", actions=["create"],
+                                           after={"type": "Microsoft.Network/networkSecurityGroups@2024-07-01"},
+                                           after_unknown={"body": True}), [])
+
+    def test_azapi_vm_fingerprint_representation_and_unknowns(self):
+        kind = "Microsoft.Compute/virtualMachines@2024-07-01"
+        triggers = "replace_triggers_external_values"
+        before = {"type": kind, triggers: '["bootstrap", "other-setting"]'}
+        after = {"type": kind, triggers: ["bootstrap", "changed-setting"]}
+        self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after), [])
+        finding = ["fixture: AVM custom_data fingerprint changed/unknown"]
+        for key in (triggers, "sensitive_body"):
+            with self.subTest(key=key):
+                self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after,
+                                                   after_unknown={key: True}), finding)
+        after[triggers] = ["changed-bootstrap", "other-setting"]
+        self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after), finding)
+        after[triggers] = []
+        self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after), finding)
 
 
 if __name__ == "__main__":
