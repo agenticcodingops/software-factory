@@ -424,3 +424,13 @@ class RefBumpTests(BumpFixture):
             self.approve(login="user" + str(number), head=OLD)
         self.approve()
         self.assertEqual(self.verdict().kind, "codeowner-approved")
+
+
+    def test_ops_check_requires_explicit_true(self):
+        self.reset_files(); self.add_file("ph-ops.yml")
+        for result in (None, False, 1, "yes"):
+            with self.subTest(result=result):
+                self.ops_check.return_value = result
+                self.needs_owner()
+        self.ops_check.return_value = True
+        self.assertEqual(self.verdict().kind, "bump-verified")

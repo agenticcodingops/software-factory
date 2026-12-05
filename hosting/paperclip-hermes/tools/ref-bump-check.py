@@ -107,7 +107,7 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
                 return False
             for index, _, after in changes:
                 entries = [job for job in new_jobs if job.start <= index < job.end]
-                if len(entries) != 1 or not ops_check(entries[0].target, basename, after[4]):
+                if len(entries) != 1 or ops_check(entries[0].target, basename, after[4]) is not True:
                     return False
             return True
         if basename == "ph-host-monitor.yml":
