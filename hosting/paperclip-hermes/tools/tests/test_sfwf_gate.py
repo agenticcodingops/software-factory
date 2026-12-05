@@ -215,6 +215,14 @@ class GateTests(GateFixture):
                 self.assertEqual(self.step(gate.CLASSIFY_RUN, SF_JOB_CONTEXT=json.dumps(job))[1], "kind=instance\n")
         self.rules = []
         valid = dict(self.job_context(), workflow_repository=INSTANCE)
+        with self.subTest(source_base="feature/slash"):
+            self.event["pull_request"]["base"]["ref"] = "feature/slash"
+            self.write_event()
+            result, output, _ = self.step(gate.CLASSIFY_RUN, SF_JOB_CONTEXT=json.dumps(valid))
+            self.assertEqual((result.returncode, output), (0, "kind=source\n"))
+            self.assertTrue(any("/rules/branches/feature%2Fslash?" in path for _, path, _, _ in self.calls))
+            self.event["pull_request"]["base"]["ref"] = "main"
+            self.write_event()
         variants = ["", "broken", "null", "[]", "{}", json.dumps(self.job_context())]
         variants += [json.dumps({key: value for key, value in valid.items() if key != missing}) for missing in valid]
         for value in variants:

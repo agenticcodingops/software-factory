@@ -309,11 +309,12 @@ def get(path):
         "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
     with urllib.request.urlopen(request, timeout=30) as response:
         return json.load(response)
-def rules():
+def rules(require_default=False):
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
         event = json.load(stream)
     branch = event["pull_request"]["base"]["ref"]
-    if not isinstance(branch, str) or not branch or branch != event["repository"]["default_branch"]:
+    if (not isinstance(branch, str) or not branch
+            or require_default and branch != event["repository"]["default_branch"]):
         raise ValueError("untrusted base")
     values = []
     for page in range(1, 101):
@@ -359,7 +360,7 @@ PY
 '''
 GATE_SELF_RUN = "python3 -I <<'PY'\n" + _INLINE + "SOURCE = " + repr(SOURCE) + "\n" + '''try:
     matches = []
-    for rule in rules():
+    for rule in rules(require_default=True):
         for workflow in listed(rule):
             if (rule.get("ruleset_source_type") != "Organization" or "ref" in workflow
                     or type(rule.get("ruleset_id")) is not int or rule["ruleset_id"] <= 0
