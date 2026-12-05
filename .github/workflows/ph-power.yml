@@ -55,6 +55,7 @@ jobs:
           ref = context.get("workflow_ref", "")
           workflow = os.environ["SF_WORKFLOW"]
           if not (isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and all(component.strip(".") for component in repo.split("/"))
                   and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
                   and path == ".github/workflows/" + workflow
                   and ref == repo + "/" + path + "@" + sha):
@@ -111,6 +112,7 @@ jobs:
           ref = context.get("workflow_ref", "")
           workflow = os.environ["SF_WORKFLOW"]
           if not (isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and all(component.strip(".") for component in repo.split("/"))
                   and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
                   and path == ".github/workflows/" + workflow
                   and ref == repo + "/" + path + "@" + sha):
@@ -176,6 +178,7 @@ jobs:
           ref = context.get("workflow_ref", "")
           workflow = os.environ["SF_WORKFLOW"]
           if not (isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and all(component.strip(".") for component in repo.split("/"))
                   and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
                   and path == ".github/workflows/" + workflow
                   and ref == repo + "/" + path + "@" + sha):

@@ -50,7 +50,7 @@ class Fixture:
         self.event.write_text(json.dumps({"inputs": {"action": "start"}, "repository": {"default_branch": "main"}}))
         self.patch(mock.patch.dict(os.environ, SF_JOB_KIND="host", SF_TARGET="primary", SF_IDENTITIES="ops",
             SF_WORKFLOW="ph-ops.yml", GITHUB_JOB="host", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1",
-            RUNNER_TEMP=self.directory.name, GITHUB_REPOSITORY="example-org/example-instance",
+            RUNNER_TEMP=self.directory.name, GITHUB_OUTPUT=str(Path(self.directory.name) / "output"), GITHUB_REPOSITORY="example-org/example-instance",
             GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_EVENT_PATH=str(self.event)))
         self.patch(mock.patch.object(config, "instance", side_effect=lambda: copy.deepcopy(self.values)))
         self.patch(mock.patch.object(config, "load", side_effect=self.config_load))

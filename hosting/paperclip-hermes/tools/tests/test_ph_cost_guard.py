@@ -97,13 +97,30 @@ class CostTests(Fixture,unittest.TestCase):
             with self.subTest(columns=columns):
                 with self.assertRaises(ValueError):ops.amount({"properties":{"columns":[{"name":n} for n in columns],"rows":[]}})
 
-    def test_forecast_park_fallback(self):
+    def test_forecast_park_output(self):
         self.forecast=951
         with mock.patch.object(ops,"gate_window_open",return_value=True):self.guard()
         self.assertIn("cost-forecast",self.alert_kinds())
-        self.assertIn("automatic dispatch blocked by workflow policy rule d",self.status_text())
+        self.assertIn("park requested",self.status_text())
+        self.assertEqual(Path(os.environ["GITHUB_OUTPUT"]).read_text(),"park=false\npark=true\n")
         self.assertIn("park is blocked by merge-gate-missing",self.status_text())
         self.assertFalse(any("dispatches" in str(call) for call in context.github.call_args_list))
+
+    def test_no_park_output_for_safe_failed_or_drill_evaluations(self):
+        for case in ("safe", "missing", "authz", "drill"):
+            with self.subTest(case=case):
+                output=Path(os.environ["GITHUB_OUTPUT"])
+                output.write_text("")
+                if case=="missing":self.values.pop("billing_period_start_day")
+                with mock.patch.object(config,"is_drill",return_value=case=="drill"), mock.patch.object(cost,"query",side_effect=cost.CostAuthz() if case=="authz" else self.query.side_effect):
+                    self.guard()
+                self.values["billing_period_start_day"]=1
+                self.assertEqual(output.read_text(),"park=false\n")
+
+    def test_cost_dispatch_uses_resolved_target(self):
+        with mock.patch.dict(os.environ,SF_TARGET="primary"),mock.patch.object(ops,"park_dispatch") as dispatch:
+            ops.cost_dispatch()
+        dispatch.assert_called_once_with("primary")
 
     def test_park_dispatch(self):
         with mock.patch.object(context,"github") as github:

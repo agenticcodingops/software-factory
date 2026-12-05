@@ -66,8 +66,7 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
             with self.subTest(mismatch=key):
                 saved=self.metadata[key];self.metadata[key]="other"
                 self.assertIsNone(self.verify());self.metadata[key]=saved
-        if "backup-verify-failed" in alerts.KINDS:self.assertIn("backup-verify-failed",self.alert_kinds())
-        else:self.assertNotIn("backup-verify-failed",self.alert_kinds())
+        self.assertIn("backup-verify-failed",self.alert_kinds())
 
     def test_header(self):
         for value in (b"not age",b"age-encryption.org/v1\n"+b"x"*64):
@@ -101,8 +100,7 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         with mock.patch.object(azure,"az",side_effect=context.WorkflowError("azure-error")):
             self.assertIsNone(self.verify())
         self.assertIn("backup-verify-failed",self.status_text())
-        if "backup-verify-failed" in alerts.KINDS:
-            self.assertIn("backup-verify-failed",self.alert_kinds())
+        self.assertIn("backup-verify-failed",self.alert_kinds())
 
     def test_no_age_or_other_binary_invoked(self):
         with mock.patch("subprocess.run",side_effect=AssertionError("unexpected binary")) as run,mock.patch("subprocess.Popen",side_effect=AssertionError("unexpected binary")) as popen:

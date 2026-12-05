@@ -16,7 +16,6 @@ https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workf
 https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#inputs-context
 https://docs.python.org/3/library/tempfile.html
 https://docs.python.org/3/library/zoneinfo.html
-https://docs.python.org/3/library/inspect.html#inspect.signature
 https://docs.python.org/3/library/datetime.html
 Pinned kit contract sources (read locally, never downloaded):
 https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/README.md
@@ -27,7 +26,6 @@ https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290
 import base64
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-import inspect
 import json
 import math
 import os
@@ -242,14 +240,12 @@ class Run:
 
     def finding(self, kind, text, key="ops", **kwargs):
         self.lines.append(kind + ": " + text)
-        if kind in alerts.KINDS:
-            alerts.open_or_update(kind, self.target, key, kind + ": " + self.target, text, **kwargs)
-        else:
+        if kind in ("dead-man", "backup-failed", "backup-verify-failed"):
             self.failed = True
+        alerts.open_or_update(kind, self.target, key, kind + ": " + self.target, text, **kwargs)
 
     def clear(self, kind, key="ops"):
-        if kind in alerts.KINDS:
-            alerts.resolve(kind, self.target, key)
+        alerts.resolve(kind, self.target, key)
 
     def transport(self):
         self.transport_failed = True
@@ -361,12 +357,7 @@ def remint(run, *, force=False):
             pass
     now = run.now()
     expires = now + timedelta(days=7)
-    try:
-        sas = azure.user_delegation_sas(run.target, account(), "backups", expires=expires, now=now, permissions="cw", identity="ops")
-    except ValueError:
-        run.lines.append("SAS re-mint blocked: runtime lacks sp=cw (owner PR2)")
-        run.failed = True
-        return False
+    sas = azure.user_delegation_sas(run.target, account(), "backups", expires=expires, now=now, permissions="cw", identity="ops")
     recipient = runcmd.agent(run.target, "recipient")
     try:
         envelope.check_recipient(run.vm["tags"].get("sf-delivery-recipient"), run.vm["vmId"], recipient)
@@ -623,8 +614,7 @@ def handoff(run):
     path = context.repo_path() + "/contents/.github/workflows/ph-ops.yml?" + urllib.parse.urlencode({"ref": context.trusted_config_sha()})
     value = context.github(path)
     text = base64.b64decode(value["content"], validate=False).decode("ascii")
-    kwargs = {"source": selfref.verify()["workflow_repository"]} if "source" in inspect.signature(callers.parse).parameters else {}
-    jobs = callers.parse(text, "ph-ops.yml", **kwargs)
+    jobs = callers.parse(text, "ph-ops.yml", source=selfref.verify()["workflow_repository"])
     entry = next((job for job in jobs if job.target == run.target), None)
     unresolved = bool(tags.get("sf-recovery-sha")) or entry is None or entry.uses.rsplit("@", 1)[1] != tags.get("sf-approved-sha")
     kinds = ("handoff-pending", "handoff-expiring", "handoff-expired")
@@ -800,6 +790,12 @@ def cost_dispatch():
 def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     target = target or os.environ["SF_TARGET"]
     context.require_host(target)
+    # GitHub step outputs are consumed only by the registered hostless dispatch job.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter
+    def park_output(value):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+            output.write("park=" + value + "\n")
+    park_output("false")
     run = Run(target, "ph-cost-guard.yml", clock or (lambda: datetime.now(timezone.utc)), sleep, deadline)
     if config.is_drill(target):
         run.lines.append("drill: cost checks skipped")
@@ -835,11 +831,11 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         if any(hits.values()):
             run.duty("stop", lambda: stop(run, "cost threshold"))
         if projected > .95 * credit:
-            text = ("park required: dispatch ph-teardown mode=park confirm=" + config.host(target)["resource_group_name"]
-                    + " (automatic dispatch blocked by workflow policy rule d)")
+            text = "park requested: ph-teardown mode=park confirm=" + config.host(target)["resource_group_name"]
             if run.gate:
                 text += "; park is blocked by merge-gate-missing"
             run.finding("cost-forecast", text)
+            park_output("true")
         else:
             run.clear("cost-forecast")
     observations = []

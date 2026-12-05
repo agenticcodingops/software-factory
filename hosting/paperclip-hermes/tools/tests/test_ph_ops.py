@@ -18,7 +18,7 @@ import uuid
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
 from support import Fixture, NOW, RECIPIENT, RESOURCE, stanza
-from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd
+from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref
 import workflow_policy as policy
 
 
@@ -154,9 +154,22 @@ class OpsTests(Fixture, unittest.TestCase):
         with mock.patch.object(envelope,"check_recipient",side_effect=envelope.RecipientMismatch):
             self.run_ops()
         self.assertFalse(self.commands());self.assertIn("recipient-mismatch",self.alert_kinds())
+        self.log.clear()
         with mock.patch.object(azure,"user_delegation_sas",side_effect=ValueError):
-            self.run_ops()
-        self.assertIn("SAS re-mint blocked: runtime lacks sp=cw (owner PR2)",self.status_text())
+            self.assertIsNone(self.run_ops())
+        self.assertFalse(self.commands())
+        self.assertIn("re-mint: failed",self.status_text())
+
+    def test_handoff_uses_verified_fork_source(self):
+        fork="example-org/example-instance"
+        text=(callers.header("ph-ops.yml")+stanza("ph-ops.yml")).replace(callers.SOURCE,fork)
+        with mock.patch.object(selfref,"verify",return_value={"workflow_repository":fork}), mock.patch.object(context,"github",return_value={"content":base64.b64encode(text.encode()).decode()}) as github:
+            run=ops.Run("primary","ph-ops.yml",lambda:self.now,deadline=self.now+timedelta(minutes=270))
+            run.vm=self.vm
+            ops.handoff(run)
+        self.assertTrue(github.called)
+        self.assertNotIn("handoff-pending",self.alert_kinds())
+        self.assertTrue(any(v[0]=="resolve" and v[1][0]=="handoff-pending" for v in self.log))
 
     def test_unparseable_newer_sas_cannot_reuse_an_older_receipt(self):
         self.records=[("sas-99-1.json",dict(minted_at=self.now.isoformat(),vm_id=RESOURCE,expires_at=(self.now+timedelta(days=5)).isoformat())),("sas-100-1.json",{})]
@@ -198,8 +211,7 @@ class OpsTests(Fixture, unittest.TestCase):
         self.fail_command="backup.sh";self.run_ops()
         self.assertIn(("deallocate",),self.log)
         self.assertTrue(any(n.endswith("backup-failed-100-1-1.json") for n,v in self.writes))
-        if "backup-failed" in alerts.KINDS:self.assertIn("backup-failed",self.alert_kinds())
-        else:self.assertIn("backup-failed",self.status_text())
+        self.assertIn("backup-failed",self.alert_kinds())
         self.fail_command=None;self.power_state="running";self.log.clear();self.writes=[];self.records=[]
         self.run_ops(deadline=self.now+timedelta(minutes=124))
         self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
@@ -346,18 +358,19 @@ class OpsTests(Fixture, unittest.TestCase):
                 inputs=data["on"]["workflow_call"]["inputs"]
                 self.assertEqual(inputs["target"],{"type":"string","required":"false","default":""})
                 self.assertEqual(set(inputs),{"environment","nonce","probe_only","target"}|({"action"} if file=="ph-power.yml" else {"delegation_probe"} if file=="ph-backup-verify.yml" else set()))
-                expected_jobs={"probe","verify"} if file=="ph-backup-verify.yml" else {"probe","resolve","host"}|({"decommission"} if file=="ph-ops.yml" else set())
+                expected_jobs={"probe","verify"} if file=="ph-backup-verify.yml" else {"probe","resolve","host"}|({"decommission"} if file=="ph-ops.yml" else {"dispatch"} if file=="ph-cost-guard.yml" else set())
                 self.assertEqual(set(jobs),expected_jobs)
                 for name,job in jobs.items():
                     kind="probe" if name=="probe" else "host" if name=="host" else "hostless"
                     env=dict(SF_JOB_KIND=kind,SF_IDENTITIES="ops" if name in ("probe","host","verify") else "",SF_WORKFLOW=file,GITHUB_TOKEN="${{ github.token }}")
-                    env["SF_NONCE" if name=="probe" else "SF_TARGET"]=("${{ inputs.nonce }}" if name=="probe" else "${{ needs.resolve.outputs.target }}" if name=="host" else "${{ inputs.target }}")
+                    env["SF_NONCE" if name=="probe" else "SF_TARGET"]=("${{ inputs.nonce }}" if name=="probe" else "${{ needs.resolve.outputs.target }}" if name in ("host","dispatch") else "${{ inputs.target }}")
                     self.assertEqual(job["env"],env)
                     self.assertEqual(job["runs-on"],"ubuntu-24.04")
                     perms={"contents":"read"}
                     if name in ("probe","host","verify"):perms.update({"id-token":"write","statuses":"read"})
                     if name in ("host","verify","decommission"):perms["issues"]="write"
                     if name=="host":perms.update({"actions":"read","pull-requests":"read"})
+                    if name=="dispatch":perms["actions"]="write"
                     self.assertEqual(job["permissions"],perms)
                     self.assertEqual(job.get("environment"),"${{ inputs.environment }}" if name=="probe" else "ops" if name in ("host","verify") else None)
                     self.assertEqual(int(job["timeout-minutes"]),285 if name=="host" else 30 if name=="verify" else 5)
@@ -365,7 +378,13 @@ class OpsTests(Fixture, unittest.TestCase):
                     self.assertEqual(jobs["host"]["concurrency"],policy.HOST_GROUP)
                     commands=[v["run"].split("sf-workflow.py ")[-1] for v in jobs["host"]["steps"][3:]]
                     self.assertEqual(commands,["login ops --side target","login ops --side vault"]+(["install age"] if file!="ph-cost-guard.yml" else [])+[file[3:-4]])
-                else:
+                if "dispatch" in jobs:
+                    dispatch=jobs["dispatch"]
+                    self.assertEqual(dispatch["needs"],["resolve","host"])
+                    self.assertEqual(dispatch["if"],policy.COST_DISPATCH_IF)
+                    self.assertEqual(jobs["host"]["outputs"],policy.COST_PARK_OUTPUT)
+                    self.assertEqual(dispatch["steps"],jobs["host"]["steps"][:2]+[{"run":policy.CLI+"cost-dispatch"}])
+                if "verify" in jobs:
                     self.assertNotIn("sf-host",text)
                     self.assertEqual([v["run"].split("sf-workflow.py ")[-1] for v in jobs["verify"]["steps"][3:]], ["backup-verify-preflight","login ops --side vault","backup-verify"])
 
@@ -388,6 +407,7 @@ class OpsTests(Fixture, unittest.TestCase):
                         if level=="write" or key not in union:union[key]=level
                 expected={"contents":"read","id-token":"write","issues":"write","statuses":"read"}
                 if file!="ph-backup-verify.yml":expected.update({"actions":"read","pull-requests":"read"})
+                if file=="ph-cost-guard.yml":expected["actions"]="write"
                 self.assertEqual(union,expected);self.assertEqual(table[file],expected)
 
 
@@ -453,7 +473,7 @@ class HandoffAPITests(FakeAPITestCase):
                 self.respond=respond
                 run=ops.Run("primary","ph-ops.yml",lambda:NOW,deadline=NOW+timedelta(minutes=270))
                 run.vm={"tags":{"sf-approved-sha":"a"*40,"sf-recovery-sha":"b"*40,"sf-recovery-until":(NOW+timedelta(hours=22)).isoformat()}}
-                with mock.patch.object(context,"trusted_config_sha",return_value="c"*40):ops.handoff(run)
+                with mock.patch.object(context,"trusted_config_sha",return_value="c"*40), mock.patch.object(selfref,"verify",return_value={"workflow_repository":callers.SOURCE}):ops.handoff(run)
                 self.assertTrue(any(v["state"]=="open" and "kind=handoff-pending" in v["body"] for v in issues))
                 content_calls=[v for v in self.calls if "/contents/" in v[1]]
                 self.assertTrue(content_calls)
