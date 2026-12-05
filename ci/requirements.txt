@@ -4,3 +4,5 @@ coverage==7.18.0
 ruamel.yaml==0.19.1
 checkov==3.4.11
 zizmor==1.16.3
+cvss==3.6
+packaging==23.2
