@@ -3,6 +3,11 @@
 Run `bash ci/check.sh --mutation` after installing `ci/requirements-mutation.txt`.
 The reported score is the number of killed mutants divided by the number generated.
 The weekly workflow includes equivalent survivors in that denominator so the raw score is reproducible.
+`ci/mutation.toml` records the accepted survivor IDs and their one-line reasons.
+The check fails for any unexpected survivor, any mutant with no tests, any accepted
+ID that no longer survives, or any other unresolved outcome. Update the list and
+this document together after reviewing an equivalent mutant; a score alone does
+not allow a regression through.
 
 ## Equivalent survivors
 

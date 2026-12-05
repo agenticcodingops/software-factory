@@ -10,6 +10,7 @@ fi
 python3 ci/check-tree.py
 python3 hosting/paperclip-hermes/tools/check-workflows.py
 python3 hosting/paperclip-hermes/tools/deny-list.py
+python3 -m unittest discover -s ci/tests -v
 python3 -m unittest discover -s hosting/paperclip-hermes/tools/tests -v
 # RootPathTests exercise root-only ownership and symlink protections.
 if [[ $(id -u) == 0 ]]; then
