@@ -323,6 +323,31 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.run_ops()
                 self.assertEqual(any(v[1]==["sfctl","recover"] for v in self.commands()),phase!="healthy-awaiting-handoff")
 
+    def test_service_journal_selects_recovery(self):
+        # kit backup-restore.py main() can leave last-op failed with service-op
+        # running; kit-control.py recover_service_operation() reads service-op.
+        cases=(("backup","failed","running",True),("restore","failed","running",True),
+               ("backup","running","running",True),("backup","running","complete",False),
+               ("restore","running",None,False),("backup","complete","complete",False))
+        for operation,last,service,expected in cases:
+            with self.subTest(operation=operation,last=last,service=service):
+                self.log.clear();self.writes=[];self.records=[]
+                self.kit["last-op"]={"operation":operation,"phase":last}
+                self.kit["service-op"]=None if service is None else {"protocol":1,"operation":operation,"phase":service}
+                self.run_ops()
+                self.assertEqual(any(v[1]==["sfctl","recover"] for v in self.commands()),expected)
+        with self.subTest(handoff="service-op running"):
+            self.log.clear();self.writes=[];self.records=[]
+            self.kit["last-op"]={"operation":"upgrade","phase":"healthy-awaiting-handoff"}
+            self.kit["service-op"]={"protocol":1,"operation":"restore","phase":"running"}
+            self.run_ops()
+            self.assertTrue(any(v[1]==["sfctl","recover"] for v in self.commands()))
+        with self.subTest(handoff="no service-op"):
+            self.log.clear();self.writes=[];self.records=[];self.kit["service-op"]=None
+            self.run_ops()
+            self.assertFalse(any(v[1]==["sfctl","recover"] for v in self.commands()))
+            self.assertIn("healthy-awaiting-handoff",self.status_text())
+
     def test_token_expiry(self):
         for expires,alert in ((None,True),("2026-12-07 12:00:00 UTC",True),("2026-12-08 12:00:00 UTC",False)):
             with self.subTest(expires=expires):

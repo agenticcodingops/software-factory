@@ -818,9 +818,17 @@ def stop_due(run):
 
 def recover(run):
     op = (run.kit or {}).get("last-op") or {}
-    interrupted = (op.get("operation") == "upgrade" and op.get("phase") in RECOVERY_PHASES - {"healthy-awaiting-handoff"}
-                   or op.get("operation") in ("backup", "restore") and op.get("phase") == "running")
-    if op.get("phase") == "healthy-awaiting-handoff":
+    # A backup or restore is unresolved while the kit's service-op journal is
+    # not complete (backup-restore.py require_no_service_operation), whatever
+    # last-op says: main() can mark last-op failed while service-op is still
+    # running. kit-control.py recover_service_operation() handles that journal
+    # first and returns without touching an upgrade, so it also precedes the
+    # handoff report; with no unresolved journal, recover only handles upgrades.
+    service = (run.kit or {}).get("service-op")
+    service_unresolved = isinstance(service, dict) and service.get("phase") != "complete"
+    interrupted = (service_unresolved or op.get("operation") == "upgrade"
+                   and op.get("phase") in RECOVERY_PHASES - {"healthy-awaiting-handoff"})
+    if op.get("phase") == "healthy-awaiting-handoff" and not service_unresolved:
         run.lines.append("recover: healthy-awaiting-handoff; awaiting reviewed caller handoff")
     elif interrupted and host_initialized(run.state) and opscheck.allowed(run.mode, "recover"):
         result = run.long("sf-recover", ["sfctl", "recover"])
