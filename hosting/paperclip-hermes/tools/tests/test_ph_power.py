@@ -84,3 +84,10 @@ class PowerTests(Fixture, unittest.TestCase):
         self.power()
         self.assertFalse(self.commands()[0][2]["canary"])
         self.assertEqual(self.commands()[1][1][2],"nightly")
+
+    def test_recovery_start_is_outside_the_command_vocabulary(self):
+        self.sha="b"*40
+        self.vm["tags"].update({"sf-recovery-sha":self.sha,"sf-recovery-until":(self.now+timedelta(hours=1)).isoformat()})
+        self.assertIsNone(self.power())
+        self.assertNotIn(("start",),self.log)
+        self.assertFalse(self.commands())

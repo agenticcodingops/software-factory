@@ -25,7 +25,7 @@ jobs:
   probe:
     if: inputs.probe_only
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
       id-token: write
@@ -82,7 +82,7 @@ jobs:
   resolve:
     if: ${{ !inputs.probe_only }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 5
     permissions:
       contents: read
     env:
@@ -153,6 +153,7 @@ jobs:
       SF_TARGET: ${{ needs.resolve.outputs.target }}
     needs: resolve
     environment: ops
+    # https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
     concurrency:
       group: sf-host-${{ needs.resolve.outputs.target }}
       cancel-in-progress: false

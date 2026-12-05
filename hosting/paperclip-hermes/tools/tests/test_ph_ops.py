@@ -337,7 +337,7 @@ class OpsTests(Fixture, unittest.TestCase):
                     if name=="host":perms.update({"actions":"read","pull-requests":"read"})
                     self.assertEqual(job["permissions"],perms)
                     self.assertEqual(job.get("environment"),"${{ inputs.environment }}" if name=="probe" else "ops" if name in ("host","verify") else None)
-                    self.assertEqual(int(job["timeout-minutes"]),285 if name=="host" else 30 if name=="verify" else 10)
+                    self.assertEqual(int(job["timeout-minutes"]),285 if name=="host" else 30 if name=="verify" else 5)
                 if "host" in jobs:
                     self.assertEqual(jobs["host"]["concurrency"],policy.HOST_GROUP)
                     commands=[v["run"].split("sf-workflow.py ")[-1] for v in jobs["host"]["steps"][3:]]

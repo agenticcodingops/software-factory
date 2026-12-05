@@ -16,6 +16,8 @@ https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workf
 https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#inputs-context
 https://docs.python.org/3/library/tempfile.html
 https://docs.python.org/3/library/zoneinfo.html
+https://docs.python.org/3/library/inspect.html#inspect.signature
+https://docs.python.org/3/library/datetime.html
 """
 
 import base64
@@ -625,6 +627,8 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         if run.begin():
             inside = duty_window(run)
             due = stop_due(run)
+            if run.proof == "restore" and run.mode == "recovery" and (due or not inside):
+                run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))
             if due:
                 run.lines.append("re-mint, first-sight backup, recover: deferred: stop due")
             elif inside and host_initialized(run.state) and run.mode != "refuse":
@@ -680,9 +684,9 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         raise context.WorkflowError("invalid-request", "no VM")
     if action == "start":
         run.duty("authorization", run.decide)
-        if run.mode == "refuse":
+        if not opscheck.allowed(run.mode, "start"):
             run.failed = True
-            run.lines.append("start: refused")
+            run.lines.append("start: refused: command outside the authorized mode")
             run.finish()
         azure.start(target)
         end = run.now() + timedelta(minutes=10)
