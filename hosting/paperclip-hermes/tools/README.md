@@ -663,9 +663,9 @@ require sf-approved-sha, never sf-recovery-sha, and credentials on every used op
 identity. Monitor bumps require a matching base ops handoff and no other changes.
 
 On pull_request events gate, latch and history instance-file reads use validated
-base SHA through trees/blobs. `context.trusted_config_sha()` also returns that base
-for sf-merge-gate, including azure.login client-ID and tenant reads through the
-contents API. Other workflows retain PR2's semantics.
+base SHA through trees/blobs. PR2's `context.trusted_config_sha()` validates and
+returns the reachable PR base SHA for every pull_request config read, including
+azure.login client-ID and tenant reads through the contents API.
 
 `sf-workflow.py gate-latch` does no Azure login or issue operation. Its ordered
 SF_GATE_LATCH keys and GITHUB_OUTPUT keys are window_open, clearance_valid, latched,
@@ -690,10 +690,8 @@ PR7 grants actions, pull-requests and statuses read in callers. PR3 does not edi
 callers.py. Bootstrap's older if/permission stanza is noncanonical and takes the
 CODEOWNER path until PR5/PR7 reconcile it.
 
-ph-plan's pull_request logins still read config from the merge commit under PR2's
-design; its reviewers must assess that separately. Only sf-merge-gate gets the
-base-SHA config branch here. PR13 must remove the monitor from the Renovate
-production group; until then grouped monitor bumps require CODEOWNER approval.
+PR13 must remove the monitor from the Renovate production group; until then
+grouped monitor bumps require CODEOWNER approval.
 
 ### Merge-gate live assumptions
 

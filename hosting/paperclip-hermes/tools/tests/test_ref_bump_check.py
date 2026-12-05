@@ -141,6 +141,16 @@ class BumpFixture(GateFixture):
 
 
 class RefBumpTests(BumpFixture, unittest.TestCase):
+    def test_fixtures_match_canonical_headers_and_stanzas(self):
+        stanzas = (TOOLS / "tests/fixtures/policy/ops-caller-stanza.yml").read_text()
+        for caller in callers.CALLERS:
+            with self.subTest(caller=caller):
+                stanza = stanzas.split("# " + caller + "\n", 1)[1].split("\n# ", 1)[0].rstrip() + "\n"
+                expected = callers.header(caller) + stanza
+                self.assertEqual((FIXTURES / caller).read_text(), expected)
+                self.assertEqual(canonical(caller), expected)
+                self.assertTrue(callers.parse(expected, caller, source=callers.SOURCE))
+
     def test_renovate_shaped_bump_is_verified(self):
         with self.subTest(grouped=False):
             self.assertEqual(self.verdict().kind, "bump-verified")

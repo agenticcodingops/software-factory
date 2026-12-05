@@ -102,7 +102,7 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
         if not changes:
             return False
         if basename in callers.CALLERS:
-            old_jobs, new_jobs = callers.parse(old, basename), callers.parse(new, basename)
+            old_jobs, new_jobs = callers.parse(old, basename, source=callers.SOURCE), callers.parse(new, basename, source=callers.SOURCE)
             if [job.target for job in old_jobs] != [job.target for job in new_jobs]:
                 return False
             for index, _, after in changes:
@@ -117,7 +117,7 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
             matching = False
             for caller in callers.CALLERS:
                 text = _text(instance, base, ".github/workflows/" + caller, get)
-                jobs = callers.parse(text, caller)
+                jobs = callers.parse(text, caller, source=callers.SOURCE)
                 for job in jobs:
                     for line in text.splitlines()[job.start:job.end]:
                         match = BUMP.fullmatch(line)

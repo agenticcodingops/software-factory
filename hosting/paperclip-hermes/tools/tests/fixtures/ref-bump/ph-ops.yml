@@ -6,6 +6,8 @@ on:
       target:
         required: false
         type: string
+  schedule:
+    - cron: '0 7-23/2 * * *'
 permissions: {}
 jobs:
   target-demo:

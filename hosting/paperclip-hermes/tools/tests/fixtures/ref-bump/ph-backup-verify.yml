@@ -10,6 +10,8 @@ on:
         required: false
         type: boolean
         default: false
+  schedule:
+    - cron: '0 7 * * 0'
 permissions: {}
 jobs:
   target-demo:

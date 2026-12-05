@@ -88,11 +88,7 @@ def trusted_config_sha():
     # Resolve is hostless with contents:read only; its event is checked without OIDC.
     workflow = os.environ["SF_WORKFLOW"]
     identity = "plan" if workflow in TABLE else None
-    sha = _event_sha(identity, workflow)
-    if workflow == "sf-merge-gate.yml" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
-        from . import gate
-        return gate.trusted_base_sha()
-    return sha
+    return _event_sha(identity, workflow)
 
 
 def gate_window_open():

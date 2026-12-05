@@ -144,7 +144,7 @@ class ContextGateTests(GateFixture, unittest.TestCase):
         from contextlib import redirect_stdout
         value = dict(job_workflow_ref=callers_source() + "/" + gate.GATE_PATH + "@refs/heads/main", job_workflow_sha=self.rules[0]["parameters"]["workflows"][0]["sha"])
         with mock.patch("sfwf.selfref.verify", side_effect=AssertionError("strict check called")), mock.patch.object(claims, "request_token", return_value="fixture"), mock.patch.object(claims, "decode", return_value=value), redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(context.trusted("plan", "sf-merge-gate.yml"), "f" * 40)
+            self.assertEqual(context.trusted("plan", "sf-merge-gate.yml"), BASE)
             self.assertIn("SF_GATE_SELF=", output.getvalue())
         self.assertEqual(context.trusted_config_sha(), BASE)
 
