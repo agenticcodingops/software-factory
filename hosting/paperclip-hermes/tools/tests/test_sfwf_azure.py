@@ -634,7 +634,7 @@ class AzureBaseTests(unittest.TestCase):
         self.assertEqual(write.call_args.args[1]["sf-maintenance-until"], "2026-11-30T11:00:00+00:00")
 
     def test_sas_and_maintenance_caps(self):
-        now = datetime.now(timezone.utc)
+        now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
         with mock.patch.object(azure, "az") as run, self.assertRaises(ValueError):
             azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=8), now=now)
         run.assert_not_called()
