@@ -1,0 +1,18 @@
+name: ph-ops
+run-name: ph-ops ${{ inputs.target || 'all' }} run
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        required: false
+        type: string
+permissions: {}
+jobs:
+  target-demo:
+    if: inputs.target == '' || inputs.target == 'demo'
+    permissions:
+      contents: read
+      id-token: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-ops.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v0.1.0
+    with:
+      target: demo

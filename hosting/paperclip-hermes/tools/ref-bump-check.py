@@ -16,7 +16,7 @@ import gate_history
 from sfwf import azure, callers, config, context, gate, timeguard
 
 gate.register_history(gate_history.gate_runs_cover)
-NON_OPS = frozenset("ph-plan ph-deploy ph-restore ph-move ph-vault-move ph-teardown ph-rotate-age ph-tailnet-import ph-selftest ph-host-monitor".split())
+NON_OPS = frozenset(name + ".yml" for name in "ph-plan ph-deploy ph-restore ph-move ph-vault-move ph-teardown ph-rotate-age ph-tailnet-import ph-selftest ph-host-monitor".split())
 BUMP = re.compile(r"^( *)uses: (" + re.escape(callers.SOURCE) + r"/\.github/workflows/(ph-[a-z-]+\.ya?ml))@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$")
 MONITOR_REASON = "the monitor ref becomes gate-verifiable once a target's ops handoff to this SHA has merged; use sf-handoff.py monitor --target <T> and re-run this job"
 RERUN = "after approving, re-run this job, or close and reopen the PR"
@@ -80,7 +80,7 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
         basename = path.rsplit("/", 1)[-1]
         if (file["status"] != "modified" or len(paths(file)) != 1
                 or not re.fullmatch(r"\.github/workflows/ph-[a-z-]+\.ya?ml", path)
-                or basename not in callers.CALLERS and basename.removesuffix(".yml").removesuffix(".yaml") not in NON_OPS):
+                or basename not in callers.CALLERS and basename not in NON_OPS):
             return False
         old, new = (_text(instance, sha, path, get) for sha in (base, head))
         left, right = old.splitlines(keepends=True), new.splitlines(keepends=True)
@@ -94,7 +94,7 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
             if a.endswith("\n") != b.endswith("\n"):
                 return False
             before, after = BUMP.fullmatch(a.removesuffix("\n")), BUMP.fullmatch(b.removesuffix("\n"))
-            if not before or not after or before[1:4] != after[1:4] or after[3] != basename:
+            if not before or not after or before.groups()[:3] != after.groups()[:3] or after[3] != basename:
                 return False
             if not _published(after[4], after[5], get):
                 return False
@@ -121,7 +121,7 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
                 for job in jobs:
                     for line in text.splitlines()[job.start:job.end]:
                         match = BUMP.fullmatch(line)
-                        if match and match[4:6] == after[4:6]:
+                        if match and match.groups()[3:5] == after.groups()[3:5]:
                             matching = True
             return matching
         return all(_version(after[5]) > _version(before[5]) for _, before, after in changes)
