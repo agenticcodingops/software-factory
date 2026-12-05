@@ -551,6 +551,14 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         self.assertFalse(any(v[0]=="alert" and v[1][:3]==("dead-man","primary","runtime") for v in self.log))
 
 
+    def test_r3_absent_vm_succeeds_without_evaluating_receipts(self):
+        with mock.patch.object(azure,"vm_show",return_value=None):
+            self.assertIsNotNone(self.run_ops())
+        self.assertIn("no VM",self.status_text())
+        self.assertFalse(self.commands())
+        self.assertNotIn("read_receipts",[v[0] for v in self.log])
+
+
 REAL_READ_RECEIPTS=ops.read_receipts
 
 

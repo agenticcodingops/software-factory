@@ -197,6 +197,13 @@ class CostTests(Fixture,unittest.TestCase):
         self.assertFalse(any("stop-observed-" in name for name,_ in self.writes))
 
 
+    def test_r3_absent_vm_succeeds_without_cost_evaluation(self):
+        with mock.patch.object(azure,"vm_show",return_value=None):
+            self.assertIsNotNone(self.guard())
+        self.query.assert_not_called();self.project.assert_not_called()
+        self.assertIn("no VM",self.status_text())
+
+
 class CostHTTPTests(FakeAPITestCase):
     def test_cost_http_authorization_and_amount_columns(self):
         for code in (401,403):

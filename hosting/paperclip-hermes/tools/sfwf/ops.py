@@ -305,6 +305,7 @@ class Run:
     lines: list = field(default_factory=list)
     failed: bool = False
     vm: object = None
+    vm_observed: bool = False
     mode: str = "refuse"
     power: object = None
     state: str = "uninitialized"
@@ -398,9 +399,12 @@ class Run:
                 self.clear("host-uninitialized")
 
     def begin(self):
-        self.duty("VM observation", lambda: setattr(self, "vm", azure.vm_show(self.target)))
+        def observe_vm():
+            self.vm = azure.vm_show(self.target)
+            self.vm_observed = True
+        self.duty("VM observation", observe_vm)
         if self.vm is None:
-            self.lines.append("no VM")
+            self.lines.append("no VM" if self.vm_observed else "VM observation unavailable")
             return False
         self.duty("power observation", lambda: setattr(self, "power", azure.power_state(self.target)))
         self.duty("authorization", self.decide)
@@ -829,6 +833,9 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     run = Run(target, "ph-ops.yml", clock or (lambda: datetime.now(timezone.utc)), sleep, deadline)
     try:
         run.begin()
+        if run.vm is None and run.vm_observed:
+            run.finish()
+            return run
         if run.vm is not None:
             inside = duty_window(run)
             due_values = []
@@ -1066,6 +1073,9 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         else:
             run.clear("cost-forecast")
     run.duty("host observation", run.begin)
+    if run.vm is None and run.vm_observed:
+        run.finish()
+        return run
     run.duty("cost evaluation", evaluate)
     if park:
         # PR2 registers an if-form with implicit success(). Preserve that shape:
