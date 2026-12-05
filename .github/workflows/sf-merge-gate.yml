@@ -1,0 +1,185 @@
+name: sf-merge-gate
+on: pull_request
+permissions: {}
+jobs:
+  classify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env:
+      SF_JOB_KIND: hostless
+      SF_IDENTITIES: ""
+      SF_WORKFLOW: sf-merge-gate.yml
+      GITHUB_TOKEN: ${{ github.token }}
+    outputs:
+      kind: ${{ steps.classify.outputs.kind }}
+    steps:
+      - id: classify
+        env:
+          SF_JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          python3 -I <<'PY'
+          import json
+          import os
+          import re
+          import urllib.parse
+          import urllib.request
+          import uuid
+          FIELDS = ("workflow_repository", "workflow_sha", "workflow_file_path", "workflow_ref")
+          GATE_PATH = ".github/workflows/sf-merge-gate.yml"
+          def get(path):
+              base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+              request = urllib.request.Request(base + path, headers={
+                  "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+                  "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+          def rules():
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+                  event = json.load(stream)
+              branch = event["pull_request"]["base"]["ref"]
+              if not isinstance(branch, str) or not branch or branch != event["repository"]["default_branch"]:
+                  raise ValueError("untrusted base")
+              values = []
+              for page in range(1, 101):
+                  batch = get("/repos/" + os.environ["GITHUB_REPOSITORY"] + "/rules/branches/" +
+                              urllib.parse.quote(branch, safe="") + "?per_page=100&page=" + str(page))
+                  if not isinstance(batch, list) or len(batch) > 100 or any(not isinstance(item, dict) for item in batch):
+                      raise ValueError("malformed rules")
+                  values.extend(batch)
+                  if len(batch) < 100:
+                      return values
+              raise ValueError("incomplete rules")
+          def listed(rule):
+              if rule.get("type") != "workflows":
+                  return []
+              entries = rule["parameters"]["workflows"]
+              if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+                  raise ValueError("malformed workflows")
+              return [item for item in entries if item.get("path") == GATE_PATH]
+          kind = "instance"
+          job = {}
+          try:
+              job = json.loads(os.environ["SF_JOB_CONTEXT"])
+              if not isinstance(job, dict) or any(not isinstance(job.get(key), str) or not job[key] for key in FIELDS):
+                  raise ValueError("missing job fields")
+              if (job["workflow_repository"] == os.environ["GITHUB_REPOSITORY"]
+                      and job["workflow_file_path"] == GATE_PATH
+                      and re.fullmatch(r"[0-9a-f]{40}", job["workflow_sha"])
+                      and not any(listed(rule) for rule in rules())):
+                  kind = "source"
+          except Exception:
+              pass
+          try:
+              print("SF_JOB_CONTEXT=" + json.dumps({key: job.get(key) for key in FIELDS}, separators=(",", ":")))
+          except Exception:
+              print("SF_JOB_CONTEXT={}")
+          try:
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+                  stream.write("kind=" + kind + "\n")
+          except Exception:
+              pass
+          PY
+  gate:
+    needs: classify
+    if: needs.classify.outputs.kind == 'instance'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment: plan
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      pull-requests: read
+      statuses: read
+    env:
+      SF_JOB_KIND: hostless
+      SF_IDENTITIES: plan
+      SF_WORKFLOW: sf-merge-gate.yml
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - id: self
+        env:
+          SF_JOB_CONTEXT: ${{ toJSON(job) }}
+          SF_GATE_CLEARANCE: ${{ vars.SF_MERGE_GATE_CLEARANCE }}
+        run: |
+          python3 -I <<'PY'
+          import json
+          import os
+          import re
+          import urllib.parse
+          import urllib.request
+          import uuid
+          FIELDS = ("workflow_repository", "workflow_sha", "workflow_file_path", "workflow_ref")
+          GATE_PATH = ".github/workflows/sf-merge-gate.yml"
+          def get(path):
+              base = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
+              request = urllib.request.Request(base + path, headers={
+                  "Authorization": "Bearer " + os.environ["GITHUB_TOKEN"],
+                  "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+              with urllib.request.urlopen(request, timeout=30) as response:
+                  return json.load(response)
+          def rules():
+              with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+                  event = json.load(stream)
+              branch = event["pull_request"]["base"]["ref"]
+              if not isinstance(branch, str) or not branch or branch != event["repository"]["default_branch"]:
+                  raise ValueError("untrusted base")
+              values = []
+              for page in range(1, 101):
+                  batch = get("/repos/" + os.environ["GITHUB_REPOSITORY"] + "/rules/branches/" +
+                              urllib.parse.quote(branch, safe="") + "?per_page=100&page=" + str(page))
+                  if not isinstance(batch, list) or len(batch) > 100 or any(not isinstance(item, dict) for item in batch):
+                      raise ValueError("malformed rules")
+                  values.extend(batch)
+                  if len(batch) < 100:
+                      return values
+              raise ValueError("incomplete rules")
+          def listed(rule):
+              if rule.get("type") != "workflows":
+                  return []
+              entries = rule["parameters"]["workflows"]
+              if not isinstance(entries, list) or any(not isinstance(item, dict) for item in entries):
+                  raise ValueError("malformed workflows")
+              return [item for item in entries if item.get("path") == GATE_PATH]
+          SOURCE = 'agenticcodingops/software-factory'
+          try:
+              matches = []
+              for rule in rules():
+                  for workflow in listed(rule):
+                      if (rule.get("ruleset_source_type") != "Organization" or "ref" in workflow
+                              or type(rule.get("ruleset_id")) is not int or rule["ruleset_id"] <= 0
+                              or type(workflow.get("repository_id")) is not int or workflow["repository_id"] <= 0
+                              or not isinstance(workflow.get("sha"), str) or not re.fullmatch(r"[0-9a-f]{40}", workflow["sha"])):
+                          raise ValueError("invalid gate rule")
+                      matches.append(workflow)
+              if len(matches) != 1 or get("/repositories/" + str(matches[0]["repository_id"]))["full_name"] != SOURCE:
+                  raise ValueError("untrusted gate source")
+              job = json.loads(os.environ["SF_JOB_CONTEXT"])
+              if not isinstance(job, dict) or any(not isinstance(job.get(key), str) for key in FIELDS):
+                  raise ValueError("missing context")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+                  stream.write("repo=" + SOURCE + "\nsha=" + matches[0]["sha"] + "\n")
+              with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+                  stream.write("SF_JOB_CONTEXT=" + json.dumps({key: job[key] for key in FIELDS}, separators=(",", ":")) + "\n")
+                  clearance = os.environ["SF_GATE_CLEARANCE"]
+                  delimiter = uuid.uuid4().hex
+                  while delimiter in clearance.splitlines():
+                      delimiter = uuid.uuid4().hex
+                  stream.write("SF_GATE_CLEARANCE<<" + delimiter + "\n" + clearance + "\n" + delimiter + "\n")
+          except Exception:
+              raise SystemExit("unverified gate source") from None
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.self.outputs.repo }}
+          ref: ${{ steps.self.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      - run: |
+          python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py print-context
+      - run: |
+          python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py print-claims
+      - run: |
+          cd "$RUNNER_TEMP" && python3 -I "$GITHUB_WORKSPACE/sf/hosting/paperclip-hermes/tools/ref-bump-check.py"

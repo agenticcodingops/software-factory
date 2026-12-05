@@ -27,7 +27,7 @@ class ContextTests(unittest.TestCase):
         self.addCleanup(mock.patch.stopall)
 
     def test_login_table(self):
-        with mock.patch("sfwf.selfref.verify", side_effect=lambda: {"workflow": os.environ["SF_WORKFLOW"]}):
+        with mock.patch("sfwf.selfref.verify", side_effect=lambda: {"workflow": os.environ["SF_WORKFLOW"]}), mock.patch("sfwf.gate.verify_self", return_value=None), mock.patch("sfwf.gate.refuses_login", return_value=None):
             for workflow, identity, allowed in [("ph-plan.yml", "plan", True), ("sf-merge-gate.yml", "plan", True), ("ph-tailnet-import.yml", "plan", False)] + [("ph-ops.yml", name, False) for name in ("ops", "deploy", "mint", "restore")]:
                 with self.subTest(workflow=workflow, identity=identity), mock.patch.dict(os.environ, SF_WORKFLOW=workflow, GITHUB_EVENT_NAME="pull_request"):
                     if allowed:

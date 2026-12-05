@@ -69,18 +69,39 @@ def _event_sha(identity, workflow):
 
 
 def trusted(identity, workflow):
-    from . import selfref
-    verified = selfref.verify()
-    if workflow != verified["workflow"]:
-        raise WorkflowError("untrusted-context", "workflow")
-    return _event_sha(identity, workflow)
+    from . import gate, selfref
+    if workflow == "sf-merge-gate.yml":
+        gate.verify_self()
+    else:
+        verified = selfref.verify()
+        if workflow != verified["workflow"]:
+            raise WorkflowError("untrusted-context", "workflow")
+    sha = _event_sha(identity, workflow)
+    if identity != "ops" and gate.refuses_login(os.environ["GITHUB_REPOSITORY"], gate.rest_get,
+            ref=gate.trusted_base_sha(), clearance_text=gate_clearance_text(), history=gate.HISTORY) is not None:
+        raise WorkflowError("untrusted-context", "merge-gate-missing",
+            "only the Owner's sf-bootstrap.sh gate-clear lifts the latch")
+    return sha
 
 
 def trusted_config_sha():
     # Resolve is hostless with contents:read only; its event is checked without OIDC.
     workflow = os.environ["SF_WORKFLOW"]
     identity = "plan" if workflow in TABLE else None
-    return _event_sha(identity, workflow)
+    sha = _event_sha(identity, workflow)
+    if workflow == "sf-merge-gate.yml" and os.environ.get("GITHUB_EVENT_NAME") == "pull_request":
+        from . import gate
+        return gate.trusted_base_sha()
+    return sha
+
+
+def gate_window_open():
+    from . import gate
+    try:
+        return gate.refuses_login(os.environ["GITHUB_REPOSITORY"], gate.rest_get,
+            ref=gate.trusted_base_sha(), clearance_text=gate_clearance_text(), history=gate.HISTORY) is not None
+    except Exception:
+        return True
 
 
 def job():

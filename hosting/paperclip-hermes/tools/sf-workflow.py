@@ -11,9 +11,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 
 def main(argv=None):
+    import gate_history
+    from sfwf import gate
+    gate.register_history(gate_history.gate_runs_cover)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("self-verify", "print-context", "print-claims"):
+    for name in ("self-verify", "print-context", "print-claims", "gate-latch"):
         commands.add_parser(name)
     resolve = commands.add_parser("resolve")
     resolve.add_argument("--target", required=True)
@@ -29,7 +32,30 @@ def main(argv=None):
     push.add_argument("--refresh", action="store_true")
     args = parser.parse_args(argv)
     try:
-        if args.command == "self-verify":
+        if args.command == "gate-latch":
+            import os
+            from sfwf import context
+            instance = os.environ["GITHUB_REPOSITORY"]
+            clearance = context.gate_clearance_text()
+            ref = gate.trusted_base_sha()
+            window = gate.window_open(instance, gate.rest_get, ref=ref)
+            valid = gate.parse_clearance(clearance) is not None
+            try:
+                receipt = gate.read_receipt(instance, ref, gate.rest_get)
+            except Exception:
+                receipt = None
+            latched = gate.latched_without_history(instance, clearance, receipt, gate.rest_get, ref=ref)
+            posted = False
+            if window and valid:
+                url = os.environ["GITHUB_SERVER_URL"] + "/" + instance + "/actions/runs/" + os.environ["GITHUB_RUN_ID"]
+                posted = gate.mark_latched(instance, clearance, url, lambda path, body: context.github(path, "POST", body))
+            result = dict(window_open=window, clearance_valid=valid, latched=latched, posted=posted)
+            print("SF_GATE_LATCH=" + json.dumps(result, separators=(",", ":")))
+            with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+                for key, value in result.items():
+                    stream.write(key + "=" + str(value).lower() + "\n")
+            return int(window and valid and not posted)
+        elif args.command == "self-verify":
             from sfwf.selfref import verify
             verify()
         elif args.command == "print-context":
