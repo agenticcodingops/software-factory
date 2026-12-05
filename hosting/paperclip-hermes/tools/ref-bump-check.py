@@ -56,8 +56,11 @@ def _published(sha, tag, get):
     if obj["sha"] != sha:
         return False
     release = get(root + "/releases/tags/" + urllib.parse.quote(tag, safe=""))
+    branch = get(root + "/git/ref/heads/main")["object"]
+    if branch["type"] != "commit" or not gate.valid_sha(branch["sha"]):
+        return False
     return (release["draft"] is False and release["prerelease"] is False and release["tag_name"] == tag
-            and get(root + f"/compare/{sha}...main")["status"] in ("ahead", "identical"))
+            and get(root + f"/compare/{sha}...{branch['sha']}")["status"] in ("ahead", "identical"))
 
 
 def _version(tag):
@@ -74,7 +77,7 @@ def _text(instance, sha, path, get):
     return data.decode("ascii")
 
 
-def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
+def _mechanical(file, instance, base, head, get, ops_check, *, file_count, merge_base):
     try:
         path = file["filename"]
         basename = path.rsplit("/", 1)[-1]
@@ -82,7 +85,7 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count):
                 or not re.fullmatch(r"\.github/workflows/ph-[a-z-]+\.ya?ml", path)
                 or basename not in callers.CALLERS and basename not in NON_OPS):
             return False
-        old, new = (_text(instance, sha, path, get) for sha in (base, head))
+        old, new = (_text(instance, sha, path, get) for sha in (merge_base, head))
         left, right = old.splitlines(keepends=True), new.splitlines(keepends=True)
         if len(left) != len(right):
             return False
@@ -153,7 +156,7 @@ def _owners(text, path):
 
 def _approved(instance, base, head, gated_paths, number, get):
     try:
-        text = gate.read_blob(instance, base, ".github/CODEOWNERS", get).decode("ascii")
+        text = gate.read_blob(instance, base, ".github/CODEOWNERS", get).decode("utf-8")
         latest = {}
         for review in gate.pages(f"/repos/{instance}/pulls/{number}/reviews", get):
             if review["state"] not in ("APPROVED", "CHANGES_REQUESTED", "DISMISSED"):
@@ -166,7 +169,16 @@ def _approved(instance, base, head, gated_paths, number, get):
             if login not in latest or stamp > latest[login][0]:
                 latest[login] = (stamp, review["state"], review["commit_id"])
         approved = {login for login, (_, state, commit) in latest.items() if state == "APPROVED" and commit == head}
-        return all(approved.intersection(_owners(text, path)) for path in gated_paths)
+        owners = {path: set(_owners(text, path)) for path in gated_paths}
+        writable = set()
+        for login in approved.intersection(set().union(*owners.values())):
+            try:
+                permission = get(f"/repos/{instance}/collaborators/" + urllib.parse.quote(login, safe="") + "/permission")
+                if permission["permission"] in ("write", "maintain", "admin"):
+                    writable.add(login)
+            except Exception:
+                pass
+        return all(writable.intersection(candidates) for candidates in owners.values())
     except Exception:
         return False
 
@@ -291,7 +303,15 @@ def evaluate(event_name, event, get, *, instance, clearance_text, ops_check=None
         else:
             reason = gate.refuses_login(instance, get, ref=base, clearance_text=clearance_text, history=gate.HISTORY)
             check = ops_check if ops_check is not None else ops_checker(instance, base, get)
-            if reason is None and all(_mechanical(file, instance, base, head, get, check, file_count=len(files)) for file in files):
+            mechanical = False
+            if reason is None:
+                try:
+                    merge_base = get(f"/repos/{instance}/compare/{base}...{head}")["merge_base_commit"]["sha"]
+                    mechanical = gate.valid_sha(merge_base) and all(_mechanical(file, instance, base, head, get, check,
+                        file_count=len(files), merge_base=merge_base) for file in files)
+                except Exception:
+                    pass
+            if mechanical:
                 verdict = Verdict("bump-verified", ())
             else:
                 reasons = (reason,) if reason is not None else ("CODEOWNER approval of the current head required",)

@@ -51,6 +51,8 @@ class BumpFixture(GateFixture):
         self.tag_object = dict(object=dict(type="commit", sha=NEW))
         self.release = dict(draft=False, prerelease=False, tag_name="v0.2.0")
         self.main_status = "ahead"
+        self.merge_base = BASE
+        self.permissions = {"owner": "write"}
         self.respond = self.bump_serve
         self.ops_check = mock.Mock(return_value=True)
         self.put(BASE, ".github/CODEOWNERS", ".github/** @earlier\n.github/** @owner\nconfig/** @owner\n" + gate.CARVE_OUT_LINE + "\n")
@@ -74,7 +76,12 @@ class BumpFixture(GateFixture):
             return 200, pr
         if route == root + "/files": return 200, page(self.pr_files)
         if route == root + "/reviews": return 200, page(self.reviews)
+        if route.startswith(f"/repos/{INSTANCE}/collaborators/") and route.endswith("/permission"):
+            return 200, dict(permission=self.permissions.get(route.split("/")[-2], "read"))
+        if route == f"/repos/{INSTANCE}/compare/{BASE}...{HEAD}":
+            return 200, dict(status="diverged", merge_base_commit=dict(sha=self.merge_base))
         source = f"/repos/{callers.SOURCE}"
+        if route == source + "/git/ref/heads/main": return 200, dict(object=dict(type="commit", sha=PIN))
         if route.startswith(source + "/git/ref/tags/"): return 200, self.tag_object
         if route.startswith(source + "/git/tags/"): return 200, dict(object=dict(type="commit", sha=NEW))
         if route.startswith(source + "/releases/tags/"): return 200, self.release
@@ -223,8 +230,11 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
             with self.subTest(state=state): self.main_status = state; self.needs_owner()
 
     def test_downgrade_needs_codeowner(self):
-        self.reset_files(); self.add_file("ph-plan.yml", old=plain("ph-plan.yml", tag="v0.3.0"))
-        self.needs_owner()
+        for tag in ("v0.3.0", "v0.2.0"):
+            with self.subTest(old_tag=tag):
+                self.reset_files()
+                self.add_file("ph-plan.yml", old=plain("ph-plan.yml", tag=tag))
+                self.needs_owner()
 
     def test_ops_rollback_equal_to_approved_verified(self):
         self.reset_files(); self.add_file("ph-ops.yml", old=canonical("ph-ops.yml", tag="v0.3.0"))
@@ -281,9 +291,17 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
                 self.needs_owner()
 
     def test_depname_change_blocked(self):
-        self.reset_files()
-        self.add_file("ph-plan.yml", new=plain("ph-deploy.yml", NEW, "v0.2.0"))
-        self.needs_owner()
+        for variant in ("depname", "indentation", "wrong-basename"):
+            with self.subTest(variant=variant):
+                self.reset_files()
+                old, new = plain("ph-plan.yml"), plain("ph-plan.yml", NEW, "v0.2.0")
+                if variant == "depname": new = new.replace("workflows/ph-plan.yml@", "workflows/ph-deploy.yml@")
+                if variant == "indentation": new = new.replace("    uses:", "      uses:")
+                if variant == "wrong-basename":
+                    old = old.replace("workflows/ph-plan.yml@", "workflows/ph-deploy.yml@")
+                    new = new.replace("workflows/ph-plan.yml@", "workflows/ph-deploy.yml@")
+                self.add_file("ph-plan.yml", old=old, new=new)
+                self.needs_owner()
 
     def test_added_or_removed_ops_entry_needs_codeowner(self):
         for variant in ("added", "removed"):
@@ -325,6 +343,12 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
         for caller in callers.CALLERS:
             self.put(BASE, ".github/workflows/" + caller, canonical(caller, target="a", sha=NEW, tag="v0.2.0"))
         self.assertEqual(self.verdict().kind, "bump-verified")
+        self.reset_files()
+        self.release["tag_name"] = "v0.3.0"
+        self.add_file("ph-host-monitor.yml", new=plain("ph-host-monitor.yml", NEW, "v0.3.0"))
+        self.assertEqual(self.verdict().kind, "blocked")
+        self.release["tag_name"] = "v0.2.0"
+        self.reset_files(); self.add_file("ph-host-monitor.yml")
         self.add_file("ph-deploy.yml"); self.needs_owner()
         self.reset_files(); self.add_file("ph-host-monitor.yml", old=plain("ph-host-monitor.yml", tag="v0.3.0"))
         self.assertEqual(self.verdict().kind, "bump-verified")
@@ -352,6 +376,59 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
             verdict = self.verdict(); self.assertEqual(verdict.kind, "blocked")
             self.assertIn("merge-gate-missing", verdict.reasons)
             self.approve(); self.assertEqual(self.verdict().kind, "codeowner-approved")
+
+    def test_mechanical_diff_uses_merge_base_not_base_tip(self):
+        self.merge_base = ANCHOR
+        path = ".github/workflows/ph-plan.yml"
+        initial = plain("ph-plan.yml")
+        tip = initial.replace("target: demo", "target: other")
+        self.put(ANCHOR, path, initial)
+        self.reset_files()
+        self.add_file("ph-plan.yml", old=tip)
+        self.needs_owner()
+        # A genuine bump on the PR branch remains mechanical even if main has
+        # since gained an unrelated change to this same file.
+        self.put(HEAD, path, plain("ph-plan.yml", NEW, "v0.2.0"))
+        self.assertEqual(self.verdict().kind, "bump-verified")
+
+    def test_unreadable_merge_base_needs_owner(self):
+        route = f"/repos/{INSTANCE}/compare/{BASE}...{HEAD}"
+        for response in ((502, {}), (200, {}), (200, dict(merge_base_commit=dict(sha="bad")))):
+            with self.subTest(response=response):
+                self.overrides[route] = response
+                self.needs_owner()
+
+    def test_codeowner_needs_current_write_permission(self):
+        self.reset_files(); self.add_file("ph-ops.yml")
+        self.ops_check.return_value = False
+        self.approve()
+        for permission in ("read", "triage", "none", None, "write", "maintain", "admin"):
+            with self.subTest(permission=permission):
+                self.permissions["owner"] = permission
+                self.assertEqual(self.verdict().kind,
+                    "codeowner-approved" if permission in ("write", "maintain", "admin") else "blocked")
+        self.permissions["owner"] = "write"
+        route = f"/repos/{INSTANCE}/collaborators/owner/permission"
+        for response in ((403, {}), (502, {}), (200, {})):
+            with self.subTest(response=response):
+                self.overrides[route] = response
+                self.assertEqual(self.verdict().kind, "blocked")
+
+    def test_utf8_codeowners_comment_allows_current_owner(self):
+        self.reset_files(); self.add_file("ph-ops.yml")
+        self.ops_check.return_value = False
+        self.put(BASE, ".github/CODEOWNERS", "# caf\u00e9\n.github/** @owner\n" + gate.CARVE_OUT_LINE + "\n")
+        self.needs_owner()
+
+    def test_main_tag_cannot_replace_source_branch(self):
+        source = f"/repos/{callers.SOURCE}"
+        # The fake models a colliding tag that would make the bare-ref compare
+        # succeed, while the resolved branch commit excludes the release.
+        self.overrides[source + "/git/ref/tags/main"] = (200, dict(object=dict(type="commit", sha=NEW)))
+        self.overrides[source + f"/compare/{NEW}...main"] = (200, dict(status="ahead"))
+        self.overrides[source + f"/compare/{NEW}...{PIN}"] = (200, dict(status="diverged"))
+        self.needs_owner()
+        self.assertTrue(any(path == source + "/git/ref/heads/main" for _, path, _, _ in self.calls))
 
     def test_verdict_line_and_summary(self):
         for kind, code in (("not-gated", 0), ("bump-verified", 0), ("codeowner-approved", 0), ("blocked", 1)):
