@@ -5,6 +5,9 @@
 setup() {
   export SF_INSTANCE_DIR="$BATS_TEST_TMPDIR/private"
   export FAKE_DB="$BATS_TEST_TMPDIR/cloud.json" CALLS="$BATS_TEST_TMPDIR/calls"
+  # The clock shim runs under the interpreter the environment selected (a venv included).
+  local selected_python
+  selected_python=$(command -v python3)
   export PATH="$BATS_TEST_TMPDIR/bin:$PATH"
   bootstrap="$BATS_TEST_DIRNAME/../sf-bootstrap.sh"
   helper="$BATS_TEST_DIRNAME/../sf"
@@ -12,7 +15,10 @@ setup() {
   for tool in az gh terraform tailscale curl age age-keygen escrow key-reader; do
     ln -s "$BATS_TEST_DIRNAME/fixture.py" "$BATS_TEST_TMPDIR/bin/$tool"
   done
-  ln -s "$BATS_TEST_DIRNAME/python-clock.py" "$BATS_TEST_TMPDIR/bin/python3"
+  # shellcheck disable=SC2016 # "$@" belongs to the generated wrapper.
+  printf '#!/usr/bin/env bash\nexec %q %q "$@"\n' "$selected_python" "$BATS_TEST_DIRNAME/python-clock.py" \
+    > "$BATS_TEST_TMPDIR/bin/python3"
+  chmod +x "$BATS_TEST_TMPDIR/bin/python3"
   export VAULT_SUB TARGET_SUB
   VAULT_SUB=$(python3 -c "import uuid; print(uuid.uuid5(uuid.NAMESPACE_DNS, 'vault.example.test'))")
   TARGET_SUB=$(python3 -c "import uuid; print(uuid.uuid5(uuid.NAMESPACE_DNS, 'target.example.test'))")
