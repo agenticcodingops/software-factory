@@ -542,6 +542,15 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         self.assertIn("handoff-pending",self.alert_kinds())
 
 
+    def test_r3_first_sight_backup_updates_shared_receipt_cache(self):
+        self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
+        self.records=[("start-old.json",dict(target="primary",vm_id=RESOURCE,
+            started_at=(self.now-timedelta(hours=30)).isoformat()))]
+        self.run_ops()
+        self.assertEqual(sum(v[0]=="read_receipts" for v in self.log),1)
+        self.assertFalse(any(v[0]=="alert" and v[1][:3]==("dead-man","primary","runtime") for v in self.log))
+
+
 REAL_READ_RECEIPTS=ops.read_receipts
 
 

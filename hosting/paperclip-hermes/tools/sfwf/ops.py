@@ -508,6 +508,16 @@ def nightly(run):
         run.finding("host-first-backup-failed" if run.proof == "restore" else "backup-failed",
                     "Data backup failed; re-run approved ph-restore phase=restore or arrange operator action.")
         return False
+    if run.receipt_cache is not None:
+        def remember_backup():
+            record = (runcmd.kit_status(run.target) or {}).get("last-backup", {})
+            name = record["backup_id"]+".json"
+            valid, _, _ = receipt_groups([(name, record)], target=run.target,
+                vm_id=run.vm["id"], now=run.now())
+            if len(valid) != 1:
+                raise ValueError("completed backup receipt unavailable")
+            run.receipt_cache.append((name, record))
+        run.duty("backup receipt observation", remember_backup)
     return True
 
 

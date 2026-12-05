@@ -125,6 +125,9 @@ class Fixture:
                     backup_id=uuid.UUID(int=self.sequence).hex)
                 if "pre-stop" in argv:
                     self.kit["last-backup"].update(pre_stop="true", stop_operation_id=argv[4])
+                # The real kit publishes its vault receipt before returning.
+                receipt = copy.deepcopy(self.kit["last-backup"])
+                self.records.append((receipt["backup_id"]+".json", receipt))
             return runcmd.CommandResult(0, "")
         return mock.Mock(run=run)
 
