@@ -9,7 +9,9 @@ subscription moves. See [ADR 0001](docs/adr/0001-azure-deployment.md).
 WP1 provides the repository scaffold, CI, release automation and ruleset payloads. The
 [Compose kit](hosting/paperclip-hermes/kit/README.md) is already imported. WP5 adds the
 [operator bootstrap and acceptance matrix](hosting/paperclip-hermes/bootstrap/README.md).
-Automated Azure deployment and the instance merge gate remain future work; this scaffold is not deployable.
+The instance merge gate and ref-bump checker are implemented. Automated Azure deployment
+remains incomplete; live enforcement needs the operator's ruleset apply and the
+[merge-gate probes](hosting/paperclip-hermes/rulesets/README.md#instance-merge-gate).
 
 Repository paths follow the ADR: kit, Terraform, tools, bootstrap and rulesets live under
 `hosting/paperclip-hermes/`; reusable workflows live directly in `.github/workflows/`.
@@ -91,8 +93,10 @@ proofs](renovate/README.md). For each stack, CI requires a tracked
 then regenerates provider checksums for **linux_amd64 and windows_amd64** and rejects drift.
 Root providers and registry modules must use exact version pins; Git modules must pin a full commit.
 Reusable modules follow the ADR's bounded provider-range convention. CI inspects every verbose mock
-plan for secret resources, private key material and network/storage controls. The ref-bump tool remains
-future work. Ops credentials require owner-authorized exact workflow identities; environment-only
+plan for secret resources, private key material and network/storage controls. The
+[ref-bump tool](hosting/paperclip-hermes/tools/ref-bump-check.py) verifies instance caller changes.
+Without organization required workflows, retain `merge_mode: operator-only`: the operator
+merges every caller change. Ops credentials require owner-authorized exact workflow identities; environment-only
 federation is unavailable. Live token-exchange and controller acceptance still block deployment release.
 The `kit-e2e` workflow exercises container upgrade rollback and cross-version restore.
 Azure and GitHub settings checks require later packages and operator infrastructure.

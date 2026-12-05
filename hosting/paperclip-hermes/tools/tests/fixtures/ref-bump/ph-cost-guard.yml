@@ -1,0 +1,20 @@
+name: ph-cost-guard
+run-name: ph-cost-guard ${{ inputs.target || 'all' }} run
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        required: false
+        type: string
+  schedule:
+    - cron: '0 7 * * *'
+permissions: {}
+jobs:
+  target-demo:
+    if: inputs.target == '' || inputs.target == 'demo'
+    permissions:
+      contents: read
+      id-token: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-cost-guard.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa # v0.1.0
+    with:
+      target: demo
