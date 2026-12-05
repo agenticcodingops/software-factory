@@ -23,6 +23,9 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         self.downloads=[];self.properties={"properties":{"contentLength":100},"metadata":self.metadata}
         self.props=self.patch(mock.patch.object(azure,"blob_properties",side_effect=lambda *a,**k:copy.deepcopy(self.properties)))
         self.patch(mock.patch.object(azure,"az",side_effect=self.download))
+        self.patch(mock.patch.object(azure,"blob_list",side_effect=lambda *a,**k:[
+            {"name":v["blob"],"properties":{"creationTime":v["completed_at"]}}
+            for n,v in self.records if "blob" in v]))
         self.records=[(self.backup()["backup_id"]+".json",self.backup())]
 
     def download(self,*args,**kw):
@@ -83,14 +86,17 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
                 self.assertEqual(self.verify() is not None,valid)
 
     def test_oldest_retention(self):
+        # Retention measures listed blobs, including blobs with no live receipt.
         for days,valid in ((46,True),(47,False)):
             with self.subTest(days=days):
-                self.records=[("a"*32+".json",self.backup(completed_at=(self.now-timedelta(days=days)).isoformat()))]
-                self.assertEqual(self.verify() is not None,valid)
+                listed=[{"name":self.backup()["blob"],"properties":{
+                    "creationTime":(self.now-timedelta(days=days)).isoformat()}}]
+                with mock.patch.object(azure,"blob_list",return_value=listed):
+                    self.assertEqual(self.verify() is not None,valid)
 
     def test_running_day_and_stop_correlation(self):
-        self.records.extend([("start-99-1.json",dict(started_at=(self.now-timedelta(days=1)).isoformat())),
-                             ("stop-99-1.json",dict(target="primary",vm_id=RESOURCE,stop_operation_id="99-1",stopped_at=self.now.isoformat()))])
+        self.records.extend([("start-99-1.json",dict(target="primary",vm_id=RESOURCE,started_at=(self.now-timedelta(days=1)).isoformat())),
+                             ("stop-99-1.json",dict(target="primary",vm_id=RESOURCE,initialized=True,stop_operation_id="99-1",stopped_at=self.now.isoformat()))])
         self.assertIsNone(self.verify());self.assertIn("No data backup for a day",self.status_text())
         previous=self.backup(backup_id="b"*32,completed_at=(self.now-timedelta(days=1)).isoformat())
         self.records.append((previous["backup_id"]+".json",previous));self.records[0][1].update(pre_stop="true",stop_operation_id="99-1")
@@ -106,3 +112,32 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         with mock.patch("subprocess.run",side_effect=AssertionError("unexpected binary")) as run,mock.patch("subprocess.Popen",side_effect=AssertionError("unexpected binary")) as popen:
             self.assertIsNotNone(self.verify())
             run.assert_not_called();popen.assert_not_called()
+
+
+    def test_r3_aged_out_receipt_is_expected(self):
+        old=self.backup(backup_id="b"*32, completed_at=(self.now-timedelta(days=60)).isoformat(),
+            blob="backups/paperclip-hermes-20260930T120000Z-abcd.tar.age")
+        self.records.append((old["backup_id"]+".json",old))
+        current=self.backup()
+        listed=[{"name":current["blob"],"properties":{"creationTime":self.now.isoformat()}}]
+        with mock.patch.object(azure,"blob_list",return_value=listed):
+            self.assertIsNotNone(self.verify())
+        self.assertEqual(self.props.call_count,1)
+
+    def test_r3_observed_and_uninitialized_stops_are_not_pre_stop(self):
+        for op,initialized in (("observed-99",False),("refuse-99",False)):
+            self.records.append(("stop-"+op+".json",dict(target="primary",vm_id=RESOURCE,
+                stopped_at=self.now.isoformat(),stop_operation_id=op,initialized=initialized)))
+        self.assertIsNotNone(self.verify())
+
+    def test_r3_success_resolves_verification_keys(self):
+        self.verify()
+        keys=[v[1][2] for v in self.log if v[0]=="resolve" and v[1][0]=="backup-verify-failed"]
+        for key in ("retention","transport","receipts",self.backup()["backup_id"]):
+            self.assertIn(key,keys)
+
+    def test_r3_bad_record_preserves_other_backup_checks(self):
+        self.records.append(("start-invalid.json",{}));self.header=b"invalid"
+        self.verify()
+        self.assertEqual(len(self.downloads),1)
+        self.assertIn("Invalid age ciphertext header",self.status_text())

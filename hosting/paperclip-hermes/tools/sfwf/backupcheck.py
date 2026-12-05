@@ -51,50 +51,85 @@ def verify(target=None, *, clock=None):
     target = target or os.environ["SF_TARGET"]
     run = ops.Run(target, "ph-backup-verify.yml", clock or (lambda: datetime.now(timezone.utc)))
     def check():
-        backups, starts, stops = ops.receipt_groups(ops.read_receipts(target))
+        failed, passed = set(), {"retention", "transport", "receipts", "name", "ops"}
+        def finding(text, key):
+            failed.add(key)
+            run.finding("backup-verify-failed", text, key)
+        backups, starts, stops = run.groups()
+        if run.failed:
+            finding("Invalid or unreadable receipt records were ignored.", "receipts")
         backups.sort(key=lambda value: timeguard.instant(value["completed_at"]))
+        # Lifecycle applies to backups/, never to receipts/. Retention therefore
+        # measures service timestamps of blobs that still exist, not old receipts.
+        listed = azure.blob_list(target, ops.account(), "backups", "backups/", identity="ops")
+        names = set()
+        for blob in listed:
+            name = blob.get("name", "")
+            names.add(name)
+            try:
+                props = blob["properties"]
+                created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
+                if run.now()-created >= timedelta(days=47):
+                    finding("Oldest backup is not younger than 47 days.", "retention")
+            except (KeyError, ValueError, TypeError):
+                finding("Stored backup creation timestamp unavailable.", "retention")
+        backups = [v for v in backups if v.get("blob") in names or
+                   run.now()-timeguard.instant(v["completed_at"]) <= timedelta(days=45)]
         days, previous = set(), None
         if not backups:
-            run.finding("backup-verify-failed", "No successful data backup receipts found.")
-        elif run.now() - timeguard.instant(backups[0]["completed_at"]) >= timedelta(days=47):
-            run.finding("backup-verify-failed", "Oldest backup is not younger than 47 days.", "retention")
+            finding("No successful data backup receipts found in the verification window.", "ops")
         for backup in backups:
-            def blob_check(backup=backup):
+            key = backup["backup_id"]
+            passed.add(key)
+            days.add(timeguard.instant(backup["completed_at"]).date())
+            def blob_check(backup=backup, key=key):
                 nonlocal previous
                 name = backup.get("blob", "")
                 if not re.fullmatch(r"backups/paperclip-hermes-[A-Za-z0-9_-]+-[0-9a-f]+\.tar\.age", name):
-                    run.finding("backup-verify-failed", "Invalid backup blob name.", "name")
+                    finding("Invalid backup blob name.", "name")
                     return
                 props = azure.blob_properties(target, ops.account(), "backups", name, identity="ops")
                 metadata = props.get("metadata") or {}
-                key = backup["backup_id"]
                 if any(k not in metadata or metadata[k] is None or metadata[k] == "" for k in METADATA):
-                    run.finding("backup-verify-failed", "Required backup metadata missing.", key)
+                    finding("Required backup metadata missing.", key)
                 if metadata.get("target") != target or metadata.get("vm_id") != backup.get("vm_id"):
-                    run.finding("backup-verify-failed", "Backup metadata target or VM identity differs from its receipt.", key)
+                    finding("Backup metadata target or VM identity differs from its receipt.", key)
                 size = props.get("properties", {}).get("contentLength")
                 if type(size) is not int or size <= 0:
-                    run.finding("backup-verify-failed", "Invalid blob size.", key)
+                    finding("Invalid blob size.", key)
                 else:
-                    if previous is not None and abs(size - previous) > previous * .20:
-                        run.finding("backup-verify-failed", "Backup size changed by more than 20 percent.", key)
+                    if previous is not None and abs(size-previous) > previous*.20:
+                        finding("Backup size changed by more than 20 percent.", key)
                     previous = size
                 if not header(target, name):
-                    run.finding("backup-verify-failed", "Invalid age ciphertext header.", key)
-                days.add(timeguard.instant(backup["completed_at"]).date())
-            def guarded_blob_check():
-                try:
-                    blob_check()
-                except Exception:
-                    run.failed = True
-                    run.finding("backup-verify-failed", "Blob metadata or header verification could not be completed.", "transport")
-            run.duty("blob verification", guarded_blob_check)
-        for day in sorted(running_days(starts, stops, run.now()) - days):
-            run.finding("backup-verify-failed", "No data backup for a day the VM ran: " + day.isoformat(), "day-" + day.isoformat())
+                    finding("Invalid age ciphertext header.", key)
+            try:
+                blob_check()
+            except Exception:
+                passed.discard(key)
+                finding("Blob metadata or header verification could not be completed.", "transport")
+        # Restrict daily coverage to the backup lifecycle window, even if a
+        # receipt timestamp claims a much older start.
+        oldest_day = (run.now()-timedelta(days=45)).date()
+        bounded_starts = [dict(v, started_at=max(timeguard.instant(v["started_at"]),
+            run.now()-timedelta(days=45)).isoformat()) for v in starts]
+        expected = running_days(bounded_starts, stops, run.now())
+        for day in sorted(expected | days):
+            key = "day-"+day.isoformat()
+            if day < oldest_day:
+                continue
+            passed.add(key)
+            if day in expected-days:
+                finding("No data backup for a day the VM ran: "+day.isoformat(), key)
         window = ops.configured(target, "pre_stop_backup_window_minutes", 15)
         for stopped in stops:
-            if not any(ops.correlate(backup, stopped, window) for backup in backups):
-                run.finding("backup-verify-failed", "Stop receipt has no correlated data backup.", "stop-" + stopped["stop_operation_id"])
+            key = "stop-"+stopped["stop_operation_id"]
+            passed.add(key)
+            if stopped.get("initialized") is True and not stopped["stop_operation_id"].startswith("observed-"):
+                if not any(ops.correlate(backup, stopped, window) for backup in backups):
+                    finding("Stop receipt has no correlated data backup.", key)
+        for key in sorted(passed-failed):
+            run.clear("backup-verify-failed", key)
     def guarded_check():
         try:
             check()
