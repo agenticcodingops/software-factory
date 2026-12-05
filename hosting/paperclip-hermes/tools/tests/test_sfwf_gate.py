@@ -267,8 +267,9 @@ class GateTests(GateFixture):
         for value in variants:
             with self.subTest(value=value): self.assertIsNone(gate.parse_clearance(value))
         self.assertIsNotNone(gate.parse_clearance(self.clearance(mode="operator-only")))
-        with self.assertRaises(gate.GateError):
-            self.clearance(anchor="bad")
+        for changes in ({"anchor": "bad"}, {"anchor": object()}, {"mode": object()}, {"ruleset_id": True}):
+            with self.subTest(changes=changes), self.assertRaises(gate.GateError):
+                self.clearance(**changes)
 
     def test_latch_survives_rule_restore(self):
         rules = copy.deepcopy(self.rules)

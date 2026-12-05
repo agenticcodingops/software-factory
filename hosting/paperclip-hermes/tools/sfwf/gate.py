@@ -195,10 +195,13 @@ def parse_clearance(text):
 
 def format_clearance(*, mode, anchor, ruleset_id, gate_sha, cleared_at):
     value = dict(v=1, mode=mode, anchor=anchor, ruleset_id=ruleset_id, gate_sha=gate_sha, cleared_at=cleared_at)
-    text = json.dumps(value, separators=(",", ":"))
-    if parse_clearance(text) is None:
-        raise GateError("invalid clearance")
-    return text
+    try:
+        text = json.dumps(value, separators=(",", ":"))
+        if parse_clearance(text) is None:
+            raise GateError("invalid clearance")
+        return text
+    except Exception:
+        raise GateError("invalid clearance") from None
 
 
 def latch_statuses(instance, sha, get):
