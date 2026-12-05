@@ -249,6 +249,14 @@ class PlanTests(unittest.TestCase):
         self.assertTrue(plan.guard(fixture("plan-vm-replace.json"), True))
         self.assertTrue(plan.guard(fixture("plan-lifecycle-change.json"), True))
 
+    def test_new_vm_without_protocol_tags_is_safe(self):
+        p = fixture("plan-safe.json")
+        change = p["resource_changes"][0]["change"]
+        change["before"] = None
+        change["actions"] = ["create"]
+        change["after"]["tags"] = {}
+        self.assertEqual(plan.guard(p), [])
+
     def test_custom_data_never_overridden(self):
         for name in ("change", "unknown"):
             p = fixture(f"plan-custom-data-{name}.json")
@@ -327,8 +335,9 @@ class PlanTests(unittest.TestCase):
 
     def test_protected_deletes(self):
         for typ in plan.PROTECTED:
-            with self.subTest(type=typ):
-                self.assertEqual(self.findings_for(typ, actions=["delete"]), ["fixture: protected resource delete/replace"])
+            for actions in (["delete"], ["delete", "create"], ["create", "delete"]):
+                with self.subTest(type=typ, actions=actions):
+                    self.assertEqual(self.findings_for(typ, actions=actions), ["fixture: protected resource delete/replace"])
 
     def test_vm_data_disk_deletion_options(self):
         finding = ["fixture: VM may delete protected data disks indirectly"]
