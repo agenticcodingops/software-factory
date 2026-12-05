@@ -268,8 +268,8 @@ class Notifications:
 def job_deadline(target):
     """Use the current attempt's job start, never duty-start wall time.
 
-    Job names for static reusable callers are a live-probe assumption; absence,
-    ambiguity or API failure defers long commands while ARM stop remains usable.
+    Job names for static reusable callers are a live-probe assumption. Run.long
+    falls back to the earlier run-created timestamp when this lookup fails.
     https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
     """
     run, attempt, _ = context.stamp()
@@ -308,7 +308,6 @@ class Run:
     gate: bool = True
     slots: int = 0
     transport_failed: bool = False
-
     receipt_cache: object = None
     notifications: object = field(default_factory=Notifications)
 
@@ -373,11 +372,11 @@ class Run:
         self.gate = gate_window_open()
         self.mode, alert = opscheck.decide(selfref.verify()["workflow_sha"], self.vm["tags"], self.now(), gate_window_open=self.gate)
         if alert == "sha-mismatch":
-            self.duty("SHA alert", lambda: self.finding(alert, "Workflow SHA is not authorized for this target."))
+            self.duty("SHA alert", lambda: self.finding(alert, "Workflow SHA is not authorized for this target.", "ops-"+self.writer.removesuffix(".yml")))
         elif alert == "merge-gate-missing":
             self.lines.append("merge gate window open: ops is deallocate-only")
         elif self.mode == "normal":
-            self.duty("SHA alert resolution", lambda: self.clear("sha-mismatch"))
+            self.duty("SHA alert resolution", lambda: self.clear("sha-mismatch", "ops-"+self.writer.removesuffix(".yml")))
 
     def observe_host(self):
         if self.power == "running" and self.mode != "refuse" and not self.transport_failed:
@@ -387,17 +386,18 @@ class Run:
                 self.state, self.proof = host_state(self.kit, health, self.vm["id"], self.vm["timeCreated"])
             except runcmd.RunCommandTransportError:
                 self.transport()
+                return
             if self.proof is None:
                 self.finding("host-uninitialized", "No current-VM data backup or completed restore proof; approved restore required.")
             else:
                 self.clear("host-uninitialized")
 
     def begin(self):
-        self.vm = azure.vm_show(self.target)
+        self.duty("VM observation", lambda: setattr(self, "vm", azure.vm_show(self.target)))
         if self.vm is None:
             self.lines.append("no VM")
             return False
-        self.power = azure.power_state(self.target)
+        self.duty("power observation", lambda: setattr(self, "power", azure.power_state(self.target)))
         self.duty("authorization", self.decide)
         self.duty("host status", self.observe_host)
         return True
@@ -410,9 +410,17 @@ class Run:
             try:
                 self.deadline = job_deadline(self.target)
             except Exception:
-                self.failed = True
-                self.lines.append(name + ": deferred: job start metadata unavailable")
-                return None
+                try:
+                    # Run creation predates job start, so this bound is conservative
+                    # even after queueing; process-start time would extend the budget.
+                    run_id = context.stamp()[0]
+                    value = context.github(context.repo_path()+f"/actions/runs/{run_id}")
+                    self.deadline = timeguard.instant(value["created_at"]) + timedelta(minutes=270)
+                    self.lines.append(name + ": budget from run creation time")
+                except Exception:
+                    self.failed = True
+                    self.lines.append(name + ": deferred: job and run start metadata unavailable")
+                    return None
         if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=125):
             self.lines.append(name + ": deferred: per-run budget")
             return None
@@ -421,10 +429,15 @@ class Run:
         alerts.from_kit_stderr(self.target, result.stderr)
         return result
 
-    def finish(self):
+    def finish(self, *, park=False):
         self.lines.insert(0, f"mode: {self.mode}; state: {self.state}; power: {self.power}")
-        status.update(self.writer, self.target, "\n".join(self.lines))
-        if self.failed:
+        try:
+            status.update(self.writer, self.target, "\n".join(self.lines))
+        except Exception:
+            if not park:
+                raise
+            print("park dispatch pending: Status update unavailable")
+        if self.failed and not park:
             raise context.WorkflowError("ops-failed", "one or more duties failed; see Status")
 
 
@@ -509,24 +522,48 @@ def _waiting(run, tags, kit):
 
 def stop(run, reason="pre-stop"):
     """ARM stop survives backup/transport errors; maintenance has a bounded wait."""
+    if run.power == "deallocated":
+        run.lines.append("stop: already deallocated")
+        return
     end = run.now() + timedelta(minutes=20)
     tags, kit = run.vm["tags"], run.kit
     for _ in range(21):
         if not _waiting(run, tags, kit):
             break
         if run.now() >= end:
-            run.lines.append("stop: skipped: maintenance or op.lock after 20 minutes")
-            return
+            # sfctl status exposes journals, not the actual flock. A running
+            # journal can survive a reboot; recover acquires op.lock itself.
+            if _waiting(run, tags, None):
+                run.finding("stop-outstanding", "Stop skipped: maintenance after 20 minutes.")
+                run.failed = True
+                return
+            recovered = []
+            run.kit = kit
+            run.duty("recover before stop", lambda: recovered.append(recover(run)))
+            if recovered != [True]:
+                run.finding("stop-outstanding", "Stop skipped: op.lock unresolved after 20 minutes.")
+                run.failed = True
+                return
+            break
         run.sleep(min(60, max(0, (end - run.now()).total_seconds())))
-        tags = azure.vm_tags(run.target)
+        try:
+            tags = azure.vm_tags(run.target)
+        except Exception:
+            tags = {}  # Missing maintenance evidence must not suppress ARM stop.
+            run.failed = True
+            run.lines.append("stop: tag refresh unavailable")
         if host_initialized(run.state) and run.mode != "refuse" and not run.transport_failed:
             try:
                 kit = runcmd.kit_status(run.target)
             except runcmd.RunCommandTransportError:
                 run.transport()
                 kit = None
+            except Exception:
+                run.failed = True
+                run.lines.append("stop: kit refresh unavailable; retaining last journal")
     else:
-        run.lines.append("stop: skipped: bounded maintenance wait")
+        run.finding("stop-outstanding", "Stop skipped: bounded maintenance wait.")
+        run.failed = True
         return
     op, backups = operation(), []
     try:
@@ -538,7 +575,7 @@ def stop(run, reason="pre-stop"):
     for attempt in (1, 2):
         if not host_initialized(run.state) or run.transport_failed or not opscheck.allowed(run.mode, "backup-pre-stop"):
             break
-        if attempt == 2 and (not backups or run.now() - timeguard.instant(backups[-1]["completed_at"]) <= timedelta(minutes=window)):
+        if attempt == 2 and (not backups or run.now() - timeguard.instant(backups[-1]["completed_at"]) <= timedelta(minutes=max(0, window-5))):
             break
         try:
             result = run.long("sf-backup-pre-stop", ["backup.sh", "--reason", "pre-stop", "--stop-operation-id", op,
@@ -576,7 +613,7 @@ def stop(run, reason="pre-stop"):
                   initialized=host_initialized(run.state) and run.mode != "refuse" and not run.transport_failed, mode=run.mode)
     run.save_receipt("stop", op, record)
     run.lines.append("stop: deallocated: " + reason)
-    if not any(correlate(backup, record, window) for backup in backups):
+    if record["initialized"] and not any(correlate(backup, record, window) for backup in backups):
         run.finding("dead-man", "Stop has no correlated data backup.", "stop-" + op)
 
 
@@ -698,6 +735,8 @@ def recover(run):
         result = run.long("sf-recover", ["sfctl", "recover"])
         if result is None or result.exit_code:
             run.failed = True
+            return False
+        return True
     else:
         run.lines.append("recover: skipped: no eligible initialized interrupted operation")
 
@@ -740,17 +779,22 @@ def worm(run):
 
 def handoff(run):
     tags = run.vm["tags"]
-    # Contents API's base64 JSON representation; never issue state.
-    path = context.repo_path() + "/contents/.github/workflows/ph-ops.yml?" + urllib.parse.urlencode({"ref": context.trusted_config_sha()})
-    value = context.github(path)
-    text = base64.b64decode(value["content"], validate=False).decode("ascii")
-    jobs = callers.parse(text, "ph-ops.yml", source=selfref.verify()["workflow_repository"])
-    entry = next((job for job in jobs if job.target == run.target), None)
-    unresolved = bool(tags.get("sf-recovery-sha")) or entry is None or entry.uses.rsplit("@", 1)[1] != tags.get("sf-approved-sha")
+    # Contents is authoritative for handoff; issue state is never an input.
+    unresolved = bool(tags.get("sf-recovery-sha"))
+    for file in callers.CALLERS:
+        path = context.repo_path()+"/contents/.github/workflows/"+file+"?"+urllib.parse.urlencode({"ref":context.trusted_config_sha()})
+        value = context.github(path)
+        text = base64.b64decode(value["content"], validate=False).decode("ascii")
+        jobs = callers.parse(text, file, source=selfref.verify()["workflow_repository"])
+        entry = next((job for job in jobs if job.target == run.target), None)
+        unresolved |= entry is None or entry.uses.rsplit("@",1)[1] != tags.get("sf-approved-sha")
     kinds = ("handoff-pending", "handoff-expiring", "handoff-expired")
     if not unresolved:
         for kind in kinds:
             run.clear(kind)
+        return
+    if not tags.get("sf-recovery-until"):
+        run.finding("handoff-pending", "Per-target reviewed caller handoff is incomplete; Owner action required.")
         return
     until = timeguard.instant(tags.get("sf-recovery-until"))
     age = run.now() - (until - timedelta(hours=24))
@@ -769,9 +813,12 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     context.require_host(target)
     run = Run(target, "ph-ops.yml", clock or (lambda: datetime.now(timezone.utc)), sleep, deadline)
     try:
-        if run.begin():
+        run.begin()
+        if run.vm is not None:
             inside = duty_window(run)
-            due = stop_due(run)
+            due_values = []
+            run.duty("stop due", lambda: due_values.append(stop_due(run)))
+            due = due_values == [True]
             if run.proof == "restore" and run.mode == "recovery" and (due or not inside):
                 run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))
             if due:
@@ -798,8 +845,10 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             elif not due:
                 run.lines.append("recover: skipped: window or first-sight backup priority")
             run.lines.append("disk usage: not reported by the kit")
-            for name, callback in (("token expiry", token_expiry), ("expires", expires), ("WORM", worm), ("handoff", handoff)):
-                run.duty(name, lambda callback=callback: callback(run))
+        else:
+            run.duty("dead-man", lambda: dead_man(run))
+        for name, callback in (("token expiry", token_expiry), ("expires", expires), ("WORM", worm), ("handoff", handoff)):
+            run.duty(name, lambda callback=callback: callback(run))
     except Exception as exc:
         if isinstance(exc, runcmd.RunCommandTransportError):
             run.transport()
@@ -835,20 +884,33 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.failed = True
             run.lines.append("start: refused: command outside the authorized mode")
             run.finish()
-        azure.start(target)
-        end = run.now() + timedelta(minutes=10)
-        for _ in range(61):
-            if azure.power_state(target) == "running":
-                break
-            if run.now() >= end:
-                raise context.WorkflowError("start-failed", "VM did not become running")
-            run.sleep(10)
-        else:
-            raise context.WorkflowError("start-failed", "bounded start wait exhausted")
-        started = run.now()
-        write_receipt(target, "start", operation(), dict(target=target, vm_id=run.vm["id"], started_at=started.isoformat(),
-            stop_due_at=(started + timedelta(hours=configured(target, "daily_run_hours", 14))).isoformat()))
-        run.power = azure.power_state(target)
+        try:
+            hours = min(14, configured(target, "daily_run_hours", 14))
+        except Exception:
+            hours = 14
+            run.failed = True
+            run.lines.append("start: invalid daily_run_hours; using 14 h hard cap")
+        started = []
+        def start_and_wait():
+            azure.start(target)
+            started.append(run.now())
+            end = run.now() + timedelta(minutes=10)
+            for _ in range(61):
+                observed = []
+                run.duty("start power observation", lambda: observed.append(azure.power_state(target)))
+                if observed == ["running"]:
+                    run.power = "running"
+                    return
+                if run.now() >= end:
+                    break
+                run.sleep(10)
+            raise context.WorkflowError("start-failed", "VM did not become running")
+        run.duty("start", start_and_wait)
+        if started:
+            run.duty("start receipt", lambda: write_receipt(target, "start", operation(), dict(target=target,
+                vm_id=run.vm["id"], started_at=started[0].isoformat(),
+                stop_due_at=(started[0]+timedelta(hours=hours)).isoformat())))
+        run.duty("power observation", lambda: setattr(run, "power", azure.power_state(target)))
         run.duty("host status", run.observe_host)
         if host_initialized(run.state):
             delivered = []
@@ -862,7 +924,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             if not run.transport_failed:
                 run.duty("health", lambda: runcmd.health(target))
     else:
-        run.power = azure.power_state(target)
+        run.duty("power observation", lambda: setattr(run, "power", azure.power_state(target)))
         run.duty("authorization", run.decide)
         run.duty("host status", run.observe_host)
         run.duty("stop", lambda: stop(run))

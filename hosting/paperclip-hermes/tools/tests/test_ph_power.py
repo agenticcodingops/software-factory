@@ -92,3 +92,25 @@ class PowerTests(Fixture, unittest.TestCase):
         self.assertIsNone(self.power())
         self.assertNotIn(("start",),self.log)
         self.assertFalse(self.commands())
+
+
+    def test_r3_post_start_failures_keep_backup_and_status(self):
+        for case in ("setting", "receipt", "power"):
+            with self.subTest(case=case):
+                self.log.clear();self.writes.clear();self.records.clear();self.power_state="deallocated"
+                self.values["daily_run_hours"]="12" if case=="setting" else 12
+                with mock.patch.object(azure,"blob_write",side_effect=RuntimeError if case=="receipt" else self.write), mock.patch.object(azure,"power_state",side_effect=[RuntimeError(),"running","running"] if case=="power" else lambda t:self.power_state):
+                    self.power()
+                self.assertTrue(self.status_text())
+                self.assertTrue(any(v[1][0]=="backup.sh" for v in self.commands()))
+                if case=="setting":
+                    receipt=next(v for n,v in self.writes if "/start-" in n)
+                    self.assertEqual(ops.timeguard.instant(receipt["stop_due_at"])-ops.timeguard.instant(receipt["started_at"]),timedelta(hours=14))
+
+    def test_r3_already_deallocated_stop_has_no_receipt(self):
+        self.action("stop");self.power_state="deallocated"
+        self.power()
+        self.assertNotIn(("deallocate",),self.log)
+        self.assertFalse(self.writes)
+        self.assertNotIn("dead-man",self.alert_kinds())
+        self.assertIn("already deallocated",self.status_text())

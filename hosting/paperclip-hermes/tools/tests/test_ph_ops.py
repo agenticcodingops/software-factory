@@ -415,6 +415,11 @@ class Round3OpsTests(Fixture, unittest.TestCase):
     def setUp(self):
         self.setup_fixture()
 
+    def test_r3_transport_never_asserts_uninitialized(self):
+        with mock.patch.object(runcmd, "kit_status", side_effect=runcmd.RunCommandTransportError):
+            self.run_ops()
+        self.assertIn("agent-unavailable", self.alert_kinds())
+        self.assertNotIn("host-uninitialized", self.alert_kinds())
 
     def test_r3_bad_receipts_do_not_mask_runtime_or_stops(self):
         self.started = self.now - timedelta(hours=25)
@@ -445,9 +450,35 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         with mock.patch.object(azure,"start_time",side_effect=RuntimeError):ops.dead_man(run)
         self.assertTrue(any(v[0]=="alert" and v[1][2]=="stop-good" for v in self.log))
 
+    def test_r3_stale_running_recovers_before_stop(self):
+        self.started = self.now-timedelta(hours=15)
+        self.kit["last-op"] = {"operation":"backup", "phase":"running"}
+        self.kit["service-op"] = {"operation":"backup", "phase":"running"}
+        self.run_ops()
+        cmds = [v[1] for v in self.commands()]
+        self.assertIn(["sfctl", "recover"], cmds)
+        self.assertIn(("deallocate",), self.log)
+        self.assertLess(self.log.index(next(v for v in self.log if v[0]=="command" and v[1]==["sfctl","recover"])), self.log.index(("deallocate",)))
 
+    def test_r3_wait_read_failures_still_reach_stop(self):
+        self.started = self.now-timedelta(hours=15)
+        self.vm["tags"]["sf-maintenance-until"] = (self.now+timedelta(minutes=2)).isoformat()
+        with mock.patch.object(azure, "vm_tags", side_effect=RuntimeError), mock.patch.object(runcmd, "kit_status", side_effect=[self.kit, RuntimeError(), self.kit, self.kit]):
+            self.run_ops()
+        self.assertIn(("deallocate",), self.log)
+        self.assertIn("tag refresh", self.status_text())
 
+    def test_r3_unknown_power_keeps_independent_duties(self):
+        with mock.patch.object(azure, "power_state", side_effect=RuntimeError), mock.patch.object(ops, "dead_man") as dead, mock.patch.object(ops,"worm") as worm, mock.patch.object(ops,"handoff") as handoff:
+            self.run_ops()
+        dead.assert_called_once(); worm.assert_called_once(); handoff.assert_called_once()
+        self.assertTrue(self.status_text())
 
+    def test_r3_missing_vm_read_keeps_independent_alerts(self):
+        with mock.patch.object(azure, "vm_show", side_effect=RuntimeError), mock.patch.object(ops,"worm") as worm, mock.patch.object(ops,"dead_man") as dead:
+            self.run_ops()
+        worm.assert_called_once(); dead.assert_called_once()
+        self.assertTrue(self.status_text())
 
     def test_r3_sas_binding_and_delivery_bookkeeping(self):
         valid = dict(target="primary", vm_id=RESOURCE, vm_guid=self.vm["vmId"],
@@ -468,7 +499,17 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         self.assertNotIn("host-first-backup-failed", self.alert_kinds())
         self.assertIn("SAS receipt", self.status_text())
 
+    def test_r3_job_start_falls_back_to_run_created_at(self):
+        with mock.patch.object(ops,"job_deadline",side_effect=RuntimeError), mock.patch.object(context,"github",return_value={"created_at":(self.now-timedelta(minutes=5)).isoformat()}):
+            self.started=self.now-timedelta(hours=15)
+            self.run_ops()
+        self.assertTrue(any(v[1][:3]==["backup.sh","--reason","pre-stop"] for v in self.commands()))
+        self.assertIn("run creation", self.status_text())
 
+    def test_r3_deallocation_margin_takes_second_backup(self):
+        self.started=self.now-timedelta(hours=15); self.backup_age=timedelta(minutes=12)
+        self.run_ops()
+        self.assertEqual(sum(v[1][0]=="backup.sh" for v in self.commands()), 2)
 
     def test_r3_receipt_download_window_and_cache(self):
         items=[]
@@ -486,6 +527,19 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         self.assertLessEqual(len(downloads),48)
         self.assertGreater(len(downloads),0)
 
+    def test_r3_workflow_sha_alerts_and_handoff_are_independent(self):
+        self.sha="b"*40; self.run_ops()
+        mismatch=next(v for v in self.log if v[0]=="alert" and v[1][0]=="sha-mismatch")
+        self.assertEqual(mismatch[1][2],"ops-ph-ops")
+        self.sha="a"*40;self.log.clear()
+        def contents(path, *args, **kwargs):
+            file=path.split("/workflows/")[1].split("?")[0]
+            permissions={"contents":"read","id-token":"write","issues":"write","statuses":"read"}
+            if file=="ph-cost-guard.yml":permissions["actions"]="write"
+            text=callers.header(file)+stanza(file,sha="b"*40 if file=="ph-power.yml" else "a"*40,permissions=permissions)
+            return {"content":base64.b64encode(text.encode()).decode()}
+        with mock.patch.object(context,"github",side_effect=contents):self.run_ops()
+        self.assertIn("handoff-pending",self.alert_kinds())
 
 
 REAL_READ_RECEIPTS=ops.read_receipts
