@@ -623,7 +623,7 @@ def secret_set(name, stdin=False):
             r.fail('GitHub token has no real expiration header; use a fine-grained expiring token')
         try:
             expires = r.datetime.strptime(expiry, '%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=r.timezone.utc)
-            if expires <= r.datetime.now(r.timezone.utc):
+            if expires <= r._utcnow():
                 r.fail('GitHub token is expired')
         except ValueError:
             r.fail('Invalid GitHub token expiration header')
