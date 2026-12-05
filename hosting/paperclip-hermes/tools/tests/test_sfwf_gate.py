@@ -406,3 +406,32 @@ class GateTests(GateFixture):
         self.overrides.clear()
         self.commits[".github/CODEOWNERS"] = [dict(sha=COMMIT)] * 100
         with mock.patch.object(gate, "PAGE_CAP", 1): self.assertTrue(self.is_latched())
+
+    def test_history_rename_limits_and_pagination(self):
+        self.commits[".github/workflows"] = [dict(sha=COMMIT)]
+        self.commit_files = [dict(filename="docs/moved.yml", previous_filename=".github/workflows/ph-ops.yml")]
+        self.runs = [dict(id=n + 10, head_sha=HEAD, event="pull_request", conclusion="failure", referenced_workflows=[]) for n in range(100)] + self.runs
+        self.assertFalse(self.is_latched())
+        self.assertTrue(any("page=2" in path and "/actions/runs?" in path for _, path, _, _ in self.calls))
+        self.overrides[f"/repos/{INSTANCE}/compare/{ANCHOR}...{COMMIT}"] = (200, dict(status="diverged"))
+        self.assertTrue(self.is_latched())
+        self.overrides.clear()
+        self.commit_files *= 3000
+        self.assertTrue(self.is_latched())
+        self.commit_files = [dict(filename=".github/workflows/ph-ops.yml")]
+        self.commits = {".github/CODEOWNERS": [dict(sha=f"{number:040x}") for number in range(201)]}
+        self.assertTrue(self.is_latched())
+        self.assertTrue(any("page=3" in path and "/commits?" in path for _, path, _, _ in self.calls))
+
+    def test_missing_receipt_and_config_base_fail_closed(self):
+        self.receipt.pop("rulesets")
+        self.put(BASE, "config/receipts/rulesets.json", json.dumps(self.receipt))
+        self.assertTrue(gate.window_open(INSTANCE, gate.rest_get, ref=BASE))
+        self.files[BASE].pop("config/receipts/rulesets.json")
+        self.assertTrue(gate.window_open(INSTANCE, gate.rest_get, ref=BASE))
+        self.assertEqual(gate.refuses_login(INSTANCE, gate.rest_get, ref=BASE, clearance_text=self.clearance(), history=None), "merge-gate-missing")
+        self.assertEqual(gate.trusted_base_sha(), BASE)
+        self.assertEqual(context.trusted_config_sha(), BASE)
+        self.event["pull_request"]["base"]["sha"] = "short"
+        self.write_event()
+        with self.assertRaises(gate.GateError): gate.trusted_base_sha()

@@ -108,25 +108,28 @@ def read_receipt(instance, sha, get):
 
 
 def gate_rule(instance, branch, get):
-    rules = pages(f"/repos/{instance}/rules/branches/" + urllib.parse.quote(branch, safe=""), get)
-    matches = []
-    for rule in rules:
-        if rule.get("type") != "workflows":
-            continue
-        workflows = rule["parameters"]["workflows"]
-        if not isinstance(workflows, list) or any(not isinstance(w, dict) for w in workflows):
-            raise GateError("malformed workflows rule")
-        for workflow in workflows:
-            if workflow.get("path") != GATE_PATH:
+    try:
+        rules = pages(f"/repos/{instance}/rules/branches/" + urllib.parse.quote(branch, safe=""), get)
+        matches = []
+        for rule in rules:
+            if rule.get("type") != "workflows":
                 continue
-            if (rule.get("ruleset_source_type") != "Organization" or "ref" in workflow
-                    or not valid_sha(workflow.get("sha")) or not positive(workflow.get("repository_id"))
-                    or not positive(rule.get("ruleset_id"))):
-                raise GateError("untrusted gate rule")
-            matches.append({"ruleset_id": rule["ruleset_id"], "repository_id": workflow["repository_id"], "sha": workflow["sha"]})
-    if len(matches) > 1:
-        raise GateError("ambiguous gate rules")
-    return matches[0] if matches else None
+            workflows = rule["parameters"]["workflows"]
+            if not isinstance(workflows, list) or any(not isinstance(w, dict) for w in workflows):
+                raise GateError("malformed workflows rule")
+            for workflow in workflows:
+                if workflow.get("path") != GATE_PATH:
+                    continue
+                if (rule.get("ruleset_source_type") != "Organization" or "ref" in workflow
+                        or not valid_sha(workflow.get("sha")) or not positive(workflow.get("repository_id"))
+                        or not positive(rule.get("ruleset_id"))):
+                    raise GateError("untrusted gate rule")
+                matches.append({"ruleset_id": rule["ruleset_id"], "repository_id": workflow["repository_id"], "sha": workflow["sha"]})
+        if len(matches) > 1:
+            raise GateError("ambiguous gate rules")
+        return matches[0] if matches else None
+    except Exception:
+        raise GateError("gate rules unavailable or malformed") from None
 
 
 def self_sha(instance, branch, get):

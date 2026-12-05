@@ -397,3 +397,30 @@ class RefBumpTests(BumpFixture):
         self.put(BASE, ".github/CODEOWNERS", ".github/** @owner\n")
         self.pr_files[0].update(status="renamed", previous_filename="CODEOWNERS")
         self.reviews = []; self.assertEqual(self.verdict().kind, "blocked")
+
+    def test_only_known_regular_callers_qualify(self):
+        for caller, mode in (("ph-unknown.yml", "100644"), ("ph-plan.yaml", "100644"), ("ph-plan.yml", "100755"), ("ph-plan.yml", "120000")):
+            with self.subTest(caller=caller, mode=mode):
+                self.reset_files(); path, _, _ = self.add_file(caller)
+                self.modes[(HEAD, path)] = mode
+                self.needs_owner()
+
+    def test_actual_monitor_rollback_handoff_and_paginated_reviews(self):
+        # Two target handoffs can coexist; the old tag qualifies while target-b
+        # retains it, then stops qualifying when the last target leaves it.
+        self.reset_files()
+        self.release["tag_name"] = "v0.1.0"
+        self.tag_object = dict(object=dict(type="commit", sha=OLD))
+        for caller in callers.CALLERS:
+            one = canonical(caller, target="a", sha=NEW, tag="v0.2.0")
+            two = canonical(caller, target="b", sha=OLD).split("jobs:\n", 1)[1]
+            self.put(BASE, ".github/workflows/" + caller, one + two)
+        self.add_file("ph-host-monitor.yml", old=plain("ph-host-monitor.yml", NEW, "v0.2.0"), new=plain("ph-host-monitor.yml", OLD, "v0.1.0"))
+        self.assertEqual(self.verdict().kind, "bump-verified")
+        for caller in callers.CALLERS:
+            self.put(BASE, ".github/workflows/" + caller, canonical(caller, target="a", sha=NEW, tag="v0.2.0"))
+        self.assertEqual(self.verdict().kind, "blocked")
+        for number in range(100):
+            self.approve(login="user" + str(number), head=OLD)
+        self.approve()
+        self.assertEqual(self.verdict().kind, "codeowner-approved")
