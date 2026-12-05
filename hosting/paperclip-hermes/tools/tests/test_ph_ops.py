@@ -224,6 +224,37 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertIn(("deallocate",),self.log)
         self.assertIn("hard cap remains active",self.status_text())
 
+    def test_stop_due_deadline_and_boundaries(self):
+        def start(started,due,op="80-1"):
+            return ("start-"+op+".json",dict(target="primary",vm_id=RESOURCE,started_at=started.isoformat(),stop_due_at=due.isoformat()))
+        stopped=("stop-79-1.json",dict(target="primary",vm_id=RESOURCE,stop_operation_id="79-1",initialized=True,
+            stopped_at=(self.now-timedelta(hours=20)).isoformat()))
+        cases=(
+            # daily_run_hours is 12 in the fixture; each limit is due at equality.
+            ("daily-boundary",timedelta(hours=12),[],True),
+            ("cap-boundary",timedelta(hours=14),[],True),
+            ("under-limits",timedelta(hours=11,minutes=59),[],False),
+            # The start receipt recorded an 8 h deadline; configuration changed since.
+            ("recorded-deadline",timedelta(hours=8),[start(self.now-timedelta(hours=8),self.now)],True),
+            ("deadline-ahead",timedelta(hours=8),[start(self.now-timedelta(hours=8),self.now+timedelta(seconds=1))],False),
+            ("older-boot",timedelta(hours=2),[start(self.now-timedelta(hours=22),self.now-timedelta(hours=14),"70-1"),stopped],False),
+            ("not-this-boot",timedelta(hours=2),[start(self.now-timedelta(hours=5),self.now-timedelta(hours=1))],False),
+            ("missing-deadline",timedelta(hours=8),[("start-80-1.json",dict(target="primary",vm_id=RESOURCE,
+                started_at=(self.now-timedelta(hours=8)).isoformat()))],False),
+        )
+        for case,uptime,records,expected in cases:
+            with self.subTest(case=case):
+                self.started=self.now-uptime;self.records=records
+                self.values["daily_run_hours"]=20 if case=="cap-boundary" else 12
+                run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
+                self.assertEqual(ops.stop_due(run),expected)
+        with self.subTest(case="receipts-unavailable"):
+            self.started=self.now-timedelta(hours=12,minutes=1)
+            run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
+            with mock.patch.object(ops,"read_receipts",side_effect=context.WorkflowError("azure-error")):
+                self.assertTrue(ops.stop_due(run))
+            self.assertIn("recorded start deadline unavailable",run.lines[-1])
+
     def test_second_backup_deadline(self):
         self.started=self.now-timedelta(hours=15);self.backup_age=timedelta(minutes=16)
         original=self.command

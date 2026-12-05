@@ -765,19 +765,50 @@ def running_start(run, starts=None, stops=None):
         return None
 
 
+def recorded_deadline(run, started):
+    """Return stop_due_at from this boot's ph-power start receipt, or None.
+
+    Only a start receipt for the current VM that is newer than every stop
+    receipt and within the ten-minute start wait of the ARM start time belongs
+    to this boot, so an older boot's deadline never stops a new one. The ARM
+    start time to start-receipt gap is an assumption for live probes.
+    """
+    _, starts, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now())
+    latest_stop = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
+    current = [v for v in starts if (latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop)
+               and (started is None or abs(timeguard.instant(v["started_at"]) - started) <= timedelta(minutes=10))]
+    if not current:
+        return None
+    return timeguard.instant(max(current, key=lambda v: timeguard.instant(v["started_at"]))["stop_due_at"])
+
+
 def stop_due(run):
+    """Due at the recorded start deadline, the daily runtime or the 14 h cap.
+
+    Each limit is due at equality. This is a predicate, not a scheduler:
+    ph-host-monitor dispatches the scheduled ph-power stop and ph-ops is the
+    backstop. ph-ops runs at 07:00-23:00 UTC every two hours (callers.SCHEDULES),
+    so the backstop stops a VM up to two hours after its limit inside that span
+    and up to eight hours after it between 23:00 and 07:00 UTC, plus job start,
+    the bounded maintenance wait, the pre-stop backups and ARM deallocation.
+    """
     if run.power != "running":
         return False
     due = False
     started = running_start(run)
     if started is not None:
         uptime = run.now()-started
-        due = uptime > timedelta(hours=14)
+        due = uptime >= timedelta(hours=14)
         try:
-            due |= uptime > timedelta(hours=configured(run.target, "daily_run_hours", 14))
+            due |= uptime >= timedelta(hours=configured(run.target, "daily_run_hours", 14))
         except Exception:
             run.failed = True
             run.lines.append("stop due: invalid daily_run_hours; hard cap remains active")
+    try:
+        deadline = recorded_deadline(run, started)
+        due |= deadline is not None and deadline <= run.now()
+    except Exception:
+        run.lines.append("stop due: recorded start deadline unavailable; uptime limits remain active")
     try:
         due |= timeguard.instant(run.vm["tags"].get("expires")) <= run.now()
     except (ValueError, TypeError):
