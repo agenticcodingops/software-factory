@@ -46,12 +46,43 @@ After regenerating the npm lock file, run `python3 ci/normalize-npm-lock.py` to 
 registry deprecation messages that include upstream maintainers' personal e-mail addresses.
 Package versions, integrity hashes and dependency resolution are preserved.
 
-The `vulnerabilities` CI job audits `ci/requirements.txt` and the production npm lockfile
-dependencies. It uses Trivy 0.76.2 to scan each Compose digest and the built Hermes runtime
-for Linux AMD64. The job summary lists all findings and the job fails on critical findings
-with a fix. The `checks` status requires both this job and the repository checks to pass.
+The `vulnerabilities` CI job audits `ci/requirements.txt` with pip-audit and runs
+`npm audit --omit=dev`. Trivy 0.76.2 scans every image digest in the kit's Compose
+file and every Compose build target in `Dockerfile.hermes`, including `runtime`
+and `sandbox`. Only `linux/amd64` is scanned: the kit's Azure host and CI runner
+use that architecture, and other architectures can contain different packages.
+The job summary lists every finding. Critical findings with a fix fail the job;
+npm critical advisories also fail when its package-wide fix flag cannot establish
+that the individual advisory is unfixable.
+
+The required `checks` status includes the vulnerability result on main pushes,
+merge groups, manual dispatches, and pull requests changing a scanned input:
+Compose, `Dockerfile.hermes`, files it copies (including directories and globs),
+Docker ignore files, Python requirement files, root npm manifests/lockfiles, or
+scanner/policy code and their tests and ignores under `ci/`. The stdlib policy
+script uses the PR merge tree's diff against the event's base with a two-commit checkout;
+it includes deleted files and both sides of renames. Other PRs skip the scan so
+an overnight advisory cannot block unrelated work. A weekly Monday 06:17 UTC
+scan reports new findings independently of the required status. Repository
+checks and the policy job must always pass.
+
+Exceptions live in [ci/vulnerability-ignores.json](ci/vulnerability-ignores.json).
+Each entry requires `id`, `scope`, `reason`, `expires` (ISO date) and an HTTPS
+`upstream` link. The scope's `target` is the exact image reference, or
+`Dockerfile.hermes:<target>`, `ci/requirements.txt`, or `package-lock.json`.
+Its `package` is the exact summary package cell, including installed version
+and, for language packages, the report's package-file target. This prevents an
+exception from covering another image, version or embedded binary. Ignored
+findings remain visible as `Ignored until <date>: <reason>`. Expired, malformed,
+duplicate or unmatched entries fail the job. Expiry dates are inclusive in UTC;
+remove exceptions when upgrading images. The initial upstream exceptions expire
+by 2026-12-30 and explain why a fix requires an upstream image rebuild.
+
 To run the scan locally, install that Trivy version, start Docker, install
 `ci/requirements-audit.txt` with pip and run `bash ci/check.sh --vulnerabilities`.
+Builds scan their own immutable image IDs, so simultaneous local scans do not
+share a mutable tag. The default `bash ci/check.sh` also runs the offline scanner
+and policy unit tests; those tests use fixture dates and never inspect git history.
 
 WP4 adds the [Terraform modules and three stacks](hosting/paperclip-hermes/terraform/README.md), mock-provider
 invariants, policy-lint and plan-guard fixtures. WP7 adds the [Renovate presets and acceptance

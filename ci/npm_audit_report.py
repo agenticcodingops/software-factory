@@ -40,7 +40,12 @@ def findings(report: dict) -> list[tuple[str, str, str, str]]:
                 advisory_id = f"npm:{source}"
             else:
                 raise ValueError(f"npm audit report is missing an advisory ID for {package}")
-            result.append((advisory_id, package, severity, fix))
+            # fixAvailable describes the package across ALL advisories. False
+            # cannot establish that this individual critical advisory has no fix.
+            # Fail closed for critical advisories; an explicit ignore can cover
+            # an independently verified upstream-only / unfixable advisory.
+            advisory_fix = fix or ("Critical advisory: fix status requires review" if severity == "critical" else "")
+            result.append((advisory_id, package, severity, advisory_fix))
     return result
 
 
