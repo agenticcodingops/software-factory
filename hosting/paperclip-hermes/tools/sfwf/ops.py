@@ -48,19 +48,20 @@ BACKUP_FIELDS = ("target", "vm_id", "blob", "sha256", "size", "backup_id", "comp
 def gate_window_open():
     """PR3 owns the latch; absence and errors mean deallocate-only."""
     try:
-        return bool(context.gate_window_open())
+        value = context.gate_window_open()
+        return value if type(value) is bool else True
     except Exception:
         return True
 
 
-def setting(target, key):
+def setting(target, key, *, default=None):
     values = config.instance()
     if key in values:
         return values[key]
     try:
-        return config.load(f"config/host-{target}.tfvars.json").get(key)
+        return config.load(f"config/host-{target}.tfvars.json").get(key, default)
     except config.ConfigError:
-        return None
+        return default
 
 
 def number(value, *, positive=False):
@@ -115,6 +116,9 @@ def read_receipts(target):
     """
     prefix = f"receipts/{target}/"
     result = []
+    def unparseable(name):
+        if re.fullmatch(r"sas-[A-Za-z0-9_-]+\.json", name[len(prefix):]):
+            result.append((name[len(prefix):], {}))
     for item in azure.blob_list(target, account(), "backups", prefix, identity="ops"):
         name = item.get("name", "")
         if not isinstance(name, str) or not name.startswith(prefix) or "/" in name[len(prefix):]:
@@ -123,6 +127,7 @@ def read_receipts(target):
             receipts.resolve(name)
             size = item["properties"]["contentLength"]
             if type(size) is not int or not 0 <= size <= 65536:
+                unparseable(name)
                 continue
             with tempfile.TemporaryDirectory() as directory:
                 path = Path(directory) / "receipt.json"
@@ -130,11 +135,15 @@ def read_receipts(target):
                          "--container-name", "backups", "--name", name, "--file", str(path),
                          "--auth-mode", "login", target=target, identity="ops", side="vault")
                 if path.stat().st_size > 65536:
+                    unparseable(name)
                     continue
                 value = json.loads(path.read_bytes())
             if isinstance(value, dict):
                 result.append((name[len(prefix):], value))
+            else:
+                unparseable(name)
         except (ValueError, KeyError, TypeError, OSError):
+            unparseable(name)
             continue
     return result
 
@@ -167,7 +176,10 @@ def receipt_groups(records):
         if re.fullmatch(r"[0-9a-f]{32}\.json|backup-[A-Za-z0-9_-]+-[0-9a-f]{32}\.json", name):
             if value.get("success") is True and value.get("data_backup") is True:
                 timeguard.instant(value["completed_at"])
-                backups[value["backup_id"]] = normalized(value)
+                record = normalized(value)
+                if re.fullmatch(r"[0-9a-f]{32}\.json", name) and value.get("pre_stop") != "true":
+                    record.pop("pre_stop", None)
+                backups[value["backup_id"]] = record
         elif re.fullmatch(r"start-[A-Za-z0-9_-]+\.json", name):
             timeguard.instant(value["started_at"])
             starts.append(value)
@@ -326,13 +338,16 @@ def remint(run, *, force=False):
         run.finding("host-first-backup-failed", "needs a run at the approved SHA")
         return False
     newest = []
+    invalid_receipt = False
     for name, value in read_receipts(run.target):
         if re.fullmatch(r"sas-[A-Za-z0-9_-]+\.json", name):
             try:
                 newest.append((timeguard.instant(value["minted_at"]), value))
             except (KeyError, ValueError, TypeError):
-                pass
-    if newest and not force:
+                invalid_receipt = True
+    if invalid_receipt:
+        run.lines.append("SAS receipt unparseable: re-mint required")
+    if newest and not force and not invalid_receipt:
         try:
             value = max(newest, key=lambda pair: pair[0])[1]
             if value.get("vm_id") == run.vm["id"] and timeguard.instant(value["expires_at"]) - run.now() >= timedelta(hours=72):
@@ -531,7 +546,13 @@ def stop_due(run):
         return False
     due = False
     try:
-        due = run.now() - azure.start_time(run.target) > timedelta(hours=min(14, configured(run.target, "daily_run_hours", 14)))
+        uptime = run.now() - azure.start_time(run.target)
+        due = uptime > timedelta(hours=14)
+        try:
+            due |= uptime > timedelta(hours=configured(run.target, "daily_run_hours", 14))
+        except Exception:
+            run.failed = True
+            run.lines.append("stop due: invalid daily_run_hours; hard cap remains active")
     except Exception:
         run.failed = True
         run.lines.append("stop due: uptime unavailable")
@@ -638,7 +659,9 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                     if run.mode == "normal" and delivered == [True]:
                         run.duty("first-sight backup", lambda: nightly(run))
                     else:
-                        run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))
+                        run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed",
+                            "needs a run at the approved SHA" if run.mode == "recovery" else
+                            "Credential delivery failed; re-run approved ph-restore phase=restore or arrange operator action."))
             else:
                 run.lines.append("re-mint, first-sight backup: skipped: duty window, host state or mode")
             if due:
@@ -738,9 +761,7 @@ def cost_settings(target, now):
     credit = number(setting(target, "monthly_credit"), positive=True)
     cap = number(setting(target, "pilot_monthly_cap"), positive=True)
     headroom = number(setting(target, "headroom"))
-    override = setting(target, "override_cost")
-    if override is None:
-        override = False
+    override = setting(target, "override_cost", default=False)
     if type(override) is not bool:
         raise ValueError("override_cost")
     start = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)

@@ -18,7 +18,9 @@ RESOURCE = "/subscriptions/" + str(uuid.UUID(int=1)) + "/resourceGroups/rg-examp
 
 
 def stanza(file, target="primary", sha="a" * 40, permissions=None):
-    permissions = permissions or {"contents": "read", "id-token": "write"}
+    permissions = permissions or {"contents":"read", "id-token":"write", "issues":"write", "statuses":"read"}
+    if file != "ph-backup-verify.yml" and "actions" not in permissions:
+        permissions = dict(permissions, actions="read", **{"pull-requests":"read"})
     return (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n"
             + "".join(f"      {key}: {permissions[key]}\n" for key in sorted(permissions))
             + f"    uses: {callers.SOURCE}/.github/workflows/{file}@{sha} # v1.0.0\n    with:\n      target: {target}\n"

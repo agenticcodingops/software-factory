@@ -60,7 +60,8 @@ class PowerTests(Fixture, unittest.TestCase):
         self.assertIn("backup-failed",self.status_text())
 
     def test_uninitialized_start_and_stop(self):
-        self.vm["timeCreated"]=(self.now+timedelta(seconds=1)).isoformat()
+        self.vm["timeCreated"]=(self.now-timedelta(minutes=30)).isoformat()
+        self.kit["last-backup"]["completed_at"]=(self.now-timedelta(days=1)).isoformat()
         with mock.patch.object(ops,"host_initialized",wraps=ops.host_initialized) as initialized:
             self.power();self.assertTrue(initialized.called)
             self.action("stop");self.power()

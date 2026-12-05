@@ -59,10 +59,11 @@ class OpsTests(Fixture, unittest.TestCase):
         for kind in ("rebuilt", "restore-failed", "status-failed"):
             with self.subTest(kind=kind):
                 self.log.clear(); self.writes.clear(); self.records.clear(); self.power_state="running"
-                self.vm["timeCreated"] = (self.now-timedelta(minutes=30)).isoformat()
+                self.vm["timeCreated"] = (self.now-timedelta(hours=2)).isoformat()
+                self.vm["tags"]["expires"] = (self.now-timedelta(minutes=1)).isoformat()
                 self.kit = ({"last-backup":self.backup(completed_at=(self.now-timedelta(days=1)).isoformat())} if kind=="rebuilt" else
                             {"last-op":{"operation":"restore","phase":"failed"}} if kind=="restore-failed" else None)
-                self.started=self.now-timedelta(hours=15)
+                self.started=self.now-timedelta(hours=1)
                 self.run_ops()
                 self.assertFalse(self.commands())
                 self.assertIn("host-uninitialized", self.alert_kinds())
@@ -82,6 +83,15 @@ class OpsTests(Fixture, unittest.TestCase):
         self.fail_command="backup.sh";self.log.clear();self.writes.clear();self.records.clear()
         self.run_ops()
         self.assertIn("host-first-backup-failed",self.alert_kinds())
+
+    def test_restored_host_in_recovery_needs_approved_sha(self):
+        self.sha="b"*40
+        self.vm["tags"].update({"sf-recovery-sha":self.sha,"sf-recovery-until":(self.now+timedelta(hours=1)).isoformat()})
+        self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
+        self.run_ops()
+        self.assertFalse(self.commands())
+        self.assertIn("host-first-backup-failed",self.alert_kinds())
+        self.assertIn("needs a run at the approved SHA",self.status_text())
 
     def test_transport_error_gates_duties(self):
         self.started=self.now-timedelta(hours=15)
@@ -148,6 +158,12 @@ class OpsTests(Fixture, unittest.TestCase):
             self.run_ops()
         self.assertIn("SAS re-mint blocked: runtime lacks sp=cw (owner PR2)",self.status_text())
 
+    def test_unparseable_newer_sas_cannot_reuse_an_older_receipt(self):
+        self.records=[("sas-99-1.json",dict(minted_at=self.now.isoformat(),vm_id=RESOURCE,expires_at=(self.now+timedelta(days=5)).isoformat())),("sas-100-1.json",{})]
+        self.run_ops()
+        self.assertTrue(self.commands())
+        self.assertIn("re-mint required",self.status_text())
+
     def test_stop_path(self):
         for trigger in ("cap","daily","expires","malformed-maintenance"):
             with self.subTest(trigger=trigger):
@@ -188,6 +204,13 @@ class OpsTests(Fixture, unittest.TestCase):
         self.run_ops(deadline=self.now+timedelta(minutes=124))
         self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
         self.assertIn("per-run budget",self.status_text())
+
+    def test_invalid_daily_hours_cannot_disable_hard_cap(self):
+        self.values["daily_run_hours"]="invalid"
+        self.started=self.now-timedelta(hours=15)
+        self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+        self.assertIn("hard cap remains active",self.status_text())
 
     def test_second_backup_deadline(self):
         self.started=self.now-timedelta(hours=15);self.backup_age=timedelta(minutes=16)

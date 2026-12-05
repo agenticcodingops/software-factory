@@ -79,7 +79,7 @@ class CostTests(Fixture,unittest.TestCase):
                 value=self.values.pop(key);self.log.clear()
                 self.assertIsNone(self.guard());self.assertIn("cost-forecast",self.alert_kinds())
                 self.assertIn("configuration",self.status_text());self.values[key]=value
-        for key,value in (("billing_period_start_day",True),("billing_period_start_day",29),("monthly_credit",float("nan")),("headroom",float("inf")),("override_cost","true"),("pilot_monthly_cap",0)):
+        for key,value in (("billing_period_start_day",True),("billing_period_start_day",29),("monthly_credit",float("nan")),("headroom",float("inf")),("override_cost","true"),("override_cost",None),("pilot_monthly_cap",0)):
             with self.subTest(key=key,value=value):
                 saved=self.values.get(key);self.values[key]=value
                 self.assertIsNone(self.guard())
@@ -120,7 +120,8 @@ class CostTests(Fixture,unittest.TestCase):
         self.assertIn("drill: cost checks skipped",self.status_text())
 
     def test_uninitialized_no_backup(self):
-        self.vm["timeCreated"]=(self.now+timedelta(seconds=1)).isoformat();self.rg=100
+        self.vm["timeCreated"]=(self.now-timedelta(minutes=30)).isoformat()
+        self.kit["last-backup"]["completed_at"]=(self.now-timedelta(days=1)).isoformat();self.rg=100
         self.guard();self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
 
 

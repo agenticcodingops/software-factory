@@ -80,13 +80,25 @@ def verify(target=None, *, clock=None):
                 if not header(target, name):
                     run.finding("backup-verify-failed", "Invalid age ciphertext header.", key)
                 days.add(timeguard.instant(backup["completed_at"]).date())
-            run.duty("blob verification", blob_check)
+            def guarded_blob_check():
+                try:
+                    blob_check()
+                except Exception:
+                    run.failed = True
+                    run.finding("backup-verify-failed", "Blob metadata or header verification could not be completed.", "transport")
+            run.duty("blob verification", guarded_blob_check)
         for day in sorted(running_days(starts, stops, run.now()) - days):
             run.finding("backup-verify-failed", "No data backup for a day the VM ran: " + day.isoformat(), "day-" + day.isoformat())
         window = ops.configured(target, "pre_stop_backup_window_minutes", 15)
         for stopped in stops:
             if not any(ops.correlate(backup, stopped, window) for backup in backups):
                 run.finding("backup-verify-failed", "Stop receipt has no correlated data backup.", "stop-" + stopped["stop_operation_id"])
-    run.duty("backup verification", check)
+    def guarded_check():
+        try:
+            check()
+        except Exception:
+            run.failed = True
+            run.finding("backup-verify-failed", "Receipt verification could not be completed.", "receipts")
+    run.duty("backup verification", guarded_check)
     run.finish()
     return run

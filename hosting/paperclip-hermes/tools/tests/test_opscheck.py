@@ -71,3 +71,9 @@ class OpsCheckTests(unittest.TestCase):
         for value in (False, True):
             with self.subTest(value=value), mock.patch.object(context, "gate_window_open", create=True, return_value=value):
                 self.assertEqual(ops.gate_window_open(), value)
+
+    def test_gate_seam_rejects_malformed_results(self):
+        from sfwf import ops
+        for value in (None,0,"false",{}):
+            with self.subTest(value=value),mock.patch.object(context,"gate_window_open",create=True,return_value=value):
+                self.assertTrue(ops.gate_window_open())

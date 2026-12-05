@@ -96,3 +96,15 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         previous=self.backup(backup_id="b"*32,completed_at=(self.now-timedelta(days=1)).isoformat())
         self.records.append((previous["backup_id"]+".json",previous));self.records[0][1].update(pre_stop="true",stop_operation_id="99-1")
         self.assertIsNotNone(self.verify())
+
+    def test_transport_failure_is_a_verification_finding(self):
+        with mock.patch.object(azure,"az",side_effect=context.WorkflowError("azure-error")):
+            self.assertIsNone(self.verify())
+        self.assertIn("backup-verify-failed",self.status_text())
+        if "backup-verify-failed" in alerts.KINDS:
+            self.assertIn("backup-verify-failed",self.alert_kinds())
+
+    def test_no_age_or_other_binary_invoked(self):
+        with mock.patch("subprocess.run",side_effect=AssertionError("unexpected binary")) as run,mock.patch("subprocess.Popen",side_effect=AssertionError("unexpected binary")) as popen:
+            self.assertIsNotNone(self.verify())
+            run.assert_not_called();popen.assert_not_called()
