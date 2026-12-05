@@ -1203,7 +1203,10 @@ class Bootstrap:
         # Stage a reviewable local change. Never overwrite other targets' current
         # approved refs with stale local copies, and never push callers to main.
         variables = self.load("config/instance.tfvars.json", {})
-        self.validate_source_refs({**variables.get("workflow_refs", {}), "ops": refs})
+        try:
+            self.validate_source_refs({**variables.get("workflow_refs", {}), "ops": refs})
+        except Refusal as exc:
+            raise Refusal(f"Caller entry target-{target}: {exc}") from exc
         # Load the shared grammar by path, as for tool(); register dataclass metadata.
         spec = importlib.util.spec_from_file_location("sf_ops_callers", HERE.parent / "tools/sfwf/callers.py")
         callers = importlib.util.module_from_spec(spec)
@@ -1223,8 +1226,11 @@ class Bootstrap:
                 require(ref.startswith(source + "/.github/workflows/" + caller + "@"),
                         f"{caller} entry target-{target}: caller source must be {source}")
                 sha = ref.rsplit("@", 1)[1]
-                release = releases[(source, sha)] if prepared else self.release_for_sha(source, sha)
-                require(re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", release),
+                try:
+                    release = releases[(source, sha)] if prepared else self.release_for_sha(source, sha)
+                except Refusal as exc:
+                    raise Refusal(f"{caller} entry target-{target}: {exc}") from exc
+                require(isinstance(release, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", release),
                         f"{caller} entry target-{target}: release must be vX.Y.Z")
                 versions[caller] = release
         tree = self.gh(f"repos/{self.repo()}/git/trees/main?recursive=1")

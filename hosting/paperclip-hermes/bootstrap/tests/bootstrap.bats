@@ -1854,3 +1854,60 @@ PYCALLER
   refute_match 'PUT repos/sample/instance/contents/.github/workflows/ph-' "$CALLS"
   assert_clean
 }
+
+@test 'WP6 ops caller source and release refusals name the file and target before writes' {
+  wp6_config ops
+  python3 - <<'PYCALLER'
+import copy, importlib.util, os
+from pathlib import Path
+from unittest import mock
+root=Path(os.environ['WP6_CALLER_TOOLS']).resolve().parent
+spec=importlib.util.spec_from_file_location('caller_bootstrap',root/'bootstrap/bootstrap.py')
+b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
+app=b.Bootstrap(b.parser().parse_args(['init','--apply','--instance-dir',os.environ['SF_INSTANCE_DIR'],'--org','example-org','--instance-repo','example-instance']))
+refs={w:'example-org/example-instance/.github/workflows/'+w+'.yml@'+'a'*40 for w in ('ph-ops','ph-power','ph-cost-guard','ph-backup-verify')}
+for case in ('source','release','release-null','release-error'):
+ selected=copy.deepcopy(refs)
+ if case=='source':selected['ph-ops']=selected['ph-ops'].replace('example-org/example-instance','agenticcodingops/software-factory')
+ with mock.patch.object(app,'ops_caller_refs',return_value=selected),mock.patch.object(app,'release_for_sha',return_value=None if case=='release-null' else 'v1.0.0-rc.1',side_effect=b.Refusal('no published release') if case=='release-error' else None) as release,mock.patch.object(app,'gh') as gh,mock.patch.object(app,'save') as save:
+  try:app.ops_callers('primary',selected,False)
+  except b.Refusal as exc:
+   assert 'ph-ops.yml' in str(exc) and 'target-primary' in str(exc),str(exc)
+  else:raise AssertionError('invalid caller accepted: '+case)
+  if case=='source':release.assert_not_called()
+  gh.assert_not_called();save.assert_not_called()
+PYCALLER
+}
+
+@test 'WP6 ops caller removal deletes exactly the shared parser span' {
+  wp6_config ops
+  wp6_caller_fixture old-header
+  python3 - <<'PYCALLER'
+import base64, importlib.util, json, os, sys
+from pathlib import Path
+from unittest import mock
+root=Path(os.environ['WP6_CALLER_TOOLS']).resolve().parent
+sys.path.insert(0,str(root/'tools'))
+from sfwf import callers
+spec=importlib.util.spec_from_file_location('caller_bootstrap',root/'bootstrap/bootstrap.py')
+b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
+app=b.Bootstrap(b.parser().parse_args(['init','--apply','--instance-dir',os.environ['SF_INSTANCE_DIR'],'--org','example-org','--instance-repo','example-instance']))
+texts={}
+for file in callers.CALLERS:
+ other=(Path(os.environ['BATS_TEST_TMPDIR'])/(file+'.entry')).read_text()
+ primary=other.replace('target-other:','target-primary:').replace("inputs.target == 'other'","inputs.target == 'primary'").replace('target: other','target: primary')
+ texts['.github/workflows/'+file]=callers.header(file)+primary+other
+ def gh(path):
+  if '/git/trees/' in path:return {'tree':[{'path':p} for p in texts],'truncated':False}
+  key=path.split('/contents/',1)[1].split('?',1)[0]
+  return {'content':base64.b64encode(texts[key].encode()).decode()}
+with mock.patch.object(app,'gh',side_effect=gh),mock.patch.object(app,'release_for_sha') as release:
+ app.ops_callers('primary',{},True)
+ release.assert_not_called()
+for file in callers.CALLERS:
+ other=(Path(os.environ['BATS_TEST_TMPDIR'])/(file+'.entry')).read_text()
+ text=(Path(os.environ['SF_INSTANCE_DIR'])/'.github/workflows'/file).read_text()
+ assert text==callers.header(file)+other
+ assert [job.target for job in callers.parse(text,file,source='example-org/example-instance')]==['other']
+PYCALLER
+}
