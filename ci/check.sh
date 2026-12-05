@@ -14,13 +14,15 @@ python3 -m coverage run --branch --data-file="$coverage_file" \
   -m unittest discover -s hosting/paperclip-hermes/tools/tests -v
 
 # The kit tests exercise root-only ownership and symlink protections.
-kit_tests=("$(command -v python3)" -m coverage run --branch --data-file="$coverage_file"
+kit_python=$(command -v python3)
+kit_path="${kit_python%/*}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+kit_tests=("$kit_python" -m coverage run --branch --data-file="$coverage_file"
   -m pytest -q -p no:cacheprovider hosting/paperclip-hermes/kit/tests)
 if [[ $(id -u) == 0 ]]; then
   "${kit_tests[@]}"
 else
   # Shell wrappers in the tests must find the Python with coverage installed.
-  sudo -- env "PATH=$PATH" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" "${kit_tests[@]}"
+  sudo -- env "PATH=$kit_path" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" "${kit_tests[@]}"
   # Coverage data files are private to the UID that wrote them.
   sudo chown -- "$(id -u):$(id -g)" "$coverage_file".*
 fi
@@ -33,7 +35,7 @@ python3 -m coverage json --data-file="$coverage_file" --quiet -o - | jq -r '
   ["Lines", "Branches", "File"],
   (.files | to_entries[] | .key as $file | .value.summary | row($file)),
   (.totals | row("TOTAL")) | @tsv'
-python3 -m coverage html --data-file="$coverage_file" --directory="${COVERAGE_HTML_DIR:-coverage-html}"
+python3 -m coverage html --data-file="$coverage_file" --directory="${COVERAGE_HTML_DIR:-$coverage_data/html}"
 
 actionlint -color
 zizmor --offline --strict-collection .
