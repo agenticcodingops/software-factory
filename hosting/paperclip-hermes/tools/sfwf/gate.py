@@ -64,7 +64,8 @@ def trusted_base_sha():
         return context.trusted_config_sha()
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
     base = event["pull_request"]["base"]
-    if base["ref"] != event["repository"]["default_branch"] or not valid_sha(base["sha"]):
+    if (not isinstance(base["ref"], str) or not base["ref"]
+            or base["ref"] != event["repository"]["default_branch"] or not valid_sha(base["sha"])):
         raise GateError("untrusted base")
     return base["sha"]
 
@@ -109,6 +110,8 @@ def read_receipt(instance, sha, get):
 
 def gate_rule(instance, branch, get):
     try:
+        if not isinstance(branch, str) or not branch:
+            raise GateError("invalid branch")
         rules = pages(f"/repos/{instance}/rules/branches/" + urllib.parse.quote(branch, safe=""), get)
         matches = []
         for rule in rules:
