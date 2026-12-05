@@ -419,7 +419,7 @@ and [Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/r
 push-branch accepts `--branch sf/<name> --files <JSON path-to-text object>`;
 .github paths, traversal and existing branches without --refresh are refused.
 It writes a branch through [Git data APIs](https://docs.github.com/en/rest/git/refs),
-never opens a PR. No module calls a pulls API.
+never opens a PR. No sfwf module calls a PR endpoint; the gate evidence readers below are GET only.
 Refresh replaces the branch tree from the trusted configuration commit plus
 only the supplied files; omitted branch edits revert to trusted content (and
 branch-only files disappear). The existing branch tip remains the new commit's
@@ -632,3 +632,76 @@ are unavailable to this offline checker, and tests do not read git history.
 A future revision-aware source contract is needed. Until then, reviewers must
 compare permissions with the pinned workflow when its jobs differ from the tree;
 C6 can otherwise reject a valid caller or accept insufficient permissions.
+
+## Merge gate
+
+The required workflow runs `ref-bump-check.py` from the source SHA returned by the
+active organization rules rule. It never checks out or executes instance or PR
+content. Its classify hook uses job context plus complete rules readback; its gate
+hook pins source checkout from that readback. Hooks are resolved at check time
+against the checked root's self-checkout fragment, so an ordinary synchronized
+checkout pin bump needs no gate-module edit. Neither hook uses strict
+selfref.CHECK, whose suffix rule does not cover directly defined workflow jobs.
+
+`sfwf.gate` exposes `trusted_base_sha`, `read_blob`, `load_receipt`, `read_receipt`,
+`gate_rule`, `self_sha`, `rule_active(instance, receipt, get)`, `codeowners_mode`,
+`window_open`, `format_clearance`, `parse_clearance`, `latch_statuses`, `latched`,
+`latched_without_history`, `mark_latched`, `refuses_login` and `verify_self`.
+GitHub readers accept a GET callable; workflows use `rest_get`. Bounded pages must
+end with a short page. Receipts use payload stems, never display names.
+`gate.register_history(fn)` installs decision-11 evidence; the default None refuses
+carve-out logins. Both CLIs register `gate_history.gate_runs_cover` at startup.
+
+`gate_history.py` and `ref-bump-check.py` sit outside sfwf because rule h forbids
+PR endpoint tokens inside the runtime. Both are standard library and GET only;
+AST tests guard their transport. No gate decision reads an issue or comment.
+The ref checker emits one compact SF_GATE_VERDICT line and a job summary. Reviews
+must approve the event head; re-run after approval, or close and reopen the PR.
+Every PR file must qualify for a mechanical verdict, including nongated files.
+Canonical ops parsing uses the caller basename's exact with keys. Live checks
+require sf-approved-sha, never sf-recovery-sha, and credentials on every used ops
+identity. Monitor bumps require a matching base ops handoff and no other changes.
+
+On pull_request events gate, latch and history instance-file reads use validated
+base SHA through trees/blobs. `context.trusted_config_sha()` also returns that base
+for sf-merge-gate, including azure.login client-ID and tenant reads through the
+contents API. Other workflows retain PR2's semantics.
+
+`sf-workflow.py gate-latch` does no Azure login or issue operation. Its ordered
+SF_GATE_LATCH keys and GITHUB_OUTPUT keys are window_open, clearance_valid, latched,
+posted. The latched value excludes decision-11 history because latch jobs have only
+contents read and statuses write; it cannot authorize login. It posts only with an
+open window and canonical clearance, and exits 1 only if that post fails. Invalid
+clearance already latches, so it exits 0 without posting. No workflow operation
+clears a latch; the Owner's gate-clear is PR5's responsibility.
+
+### Cross-PR open items
+
+Every login job in PR6, PR7, PR8 and later needs `contents: read`, `statuses: read`,
+`actions: read` and `pull-requests: read` for the full latch predicate. Missing
+permissions refuse non-ops logins in carve-out mode. PR6 latch jobs must retain
+rule r's exact contents-read/statuses-write permissions and use gate-latch; the
+monitor must never interpret its latched=false as permission to log in.
+
+The canonical ops caller stanza in callers.parse grants no actions or PR reads;
+the bootstrap stanza also lacks statuses read. Ops gate_window_open therefore
+fails closed into permanent deallocate-only mode in carve-out mode until PR2 or
+PR7 grants actions, pull-requests and statuses read in callers. PR3 does not edit
+callers.py. Bootstrap's older if/permission stanza is noncanonical and takes the
+CODEOWNER path until PR5/PR7 reconcile it.
+
+ph-plan's pull_request logins still read config from the merge commit under PR2's
+design; its reviewers must assess that separately. Only sf-merge-gate gets the
+base-SHA config branch here. PR13 must remove the monitor from the Renovate
+production group; until then grouped monitor bumps require CODEOWNER approval.
+
+### Merge-gate live assumptions
+
+The [ruleset probe checklist](../rulesets/README.md#assumptions-for-live-probes)
+records P2, P7, P8, P12, P15, P16, P17 and P23, plus new P24 (squash-commit PR
+association) and P25 (plan VM/federation reads). None is established by offline
+fixtures. Rules readback determines the self SHA; source-naming context or claims
+with another SHA refuse. Unavailable vars, statuses, history or Azure reads fail
+closed. Required-workflow OIDC and job-context suffix shapes are not assumed.
+The supported API contracts are linked in that checklist; no documentation or live
+service was fetched during implementation.
