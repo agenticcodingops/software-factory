@@ -377,10 +377,12 @@ class GateTests(GateFixture):
         route = f"/repos/{INSTANCE}/actions/runs"
         self.overrides[route] = (403, {})
         self.overrides[f"/repos/{INSTANCE}/commits/{COMMIT}/pulls"] = (403, {})
+        self.commits[".github/workflows"] = [dict(sha=COMMIT)]
         for scenario, expected in (("post", (0, True, True, True)), ("failed", (1, True, True, False)),
                                    ("bad-clearance", (0, True, False, False)), ("closed", (0, False, True, False))):
             with self.subTest(scenario=scenario):
                 rules = copy.deepcopy(self.rules)
+                self.statuses.clear()
                 self.post_code = 500 if scenario == "failed" else 201
                 if scenario != "closed": self.rules = []
                 self.calls.clear()
@@ -391,6 +393,7 @@ class GateTests(GateFixture):
                 value = json.loads(result.stdout.split("SF_GATE_LATCH=", 1)[1])
                 self.assertEqual(list(value), ["window_open", "clearance_valid", "latched", "posted"])
                 self.assertEqual((value["window_open"], value["clearance_valid"], value["posted"]), expected[1:])
+                self.assertEqual(value["latched"], scenario != "closed")
                 self.assertEqual((self.directory / "output").read_text(), "".join(k + "=" + str(v).lower() + "\n" for k, v in value.items()))
                 self.assertFalse(any("/actions/" in path or path.endswith("/pulls") for _, path, _, _ in self.calls))
                 self.rules = rules
