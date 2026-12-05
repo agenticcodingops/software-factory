@@ -79,7 +79,6 @@ jobs:
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
               stream.write("kind=" + kind + "\n")
           PY
-
   gate:
     needs: classify
     if: needs.classify.outputs.kind == 'instance'
