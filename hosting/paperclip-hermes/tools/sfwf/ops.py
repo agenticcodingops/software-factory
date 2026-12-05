@@ -24,6 +24,7 @@ https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290
 """
 
 import base64
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 import json
@@ -107,6 +108,38 @@ def account():
     return config.instance()["prefix"] + "backups"
 
 
+@contextmanager
+def vault_session(target):
+    """Validate the (ops, vault) session once for one receipt or blob traversal.
+
+    PR2's azure._login_entry re-validates an environment-backed session on every
+    CLI call, and each validation loads trusted configuration (a GitHub compare
+    and a contents request). A 45-day history made over 1,000 such requests,
+    above the GITHUB_TOKEN limit. The validated entry is kept in azure.LOGINS
+    only inside this block and the previous value is restored afterwards, even
+    on error. A missing or unsafe session is not cached, so the first CLI call
+    still raises PR2's own error.
+    https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+    https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager
+    """
+    key = (target, "ops", "vault")
+    missing = object()
+    previous = azure.LOGINS.get(key, missing)
+    try:
+        entry = azure._login_entry(target, "ops", "vault")
+    except Exception:
+        entry = None
+    if entry is not None:
+        azure.LOGINS[key] = entry
+    try:
+        yield
+    finally:
+        if previous is missing:
+            azure.LOGINS.pop(key, None)
+        else:
+            azure.LOGINS[key] = previous
+
+
 def operation():
     return "-".join(context.stamp()[:2])
 
@@ -125,37 +158,40 @@ def read_receipts(target, *, now=None, days=47):
     now = timeguard.instant(now or _utcnow())
     prefix = f"receipts/{target}/"
     result = []
-    for item in azure.blob_list(target, account(), "backups", prefix, identity="ops"):
-        name = item.get("name", "")
-        if not isinstance(name, str) or not name.startswith(prefix):
-            continue
-        short = name[len(prefix):]
-        if not re.fullmatch(r"(?:[0-9a-f]{32}|(?:sas|start|stop|backup)-[A-Za-z0-9_-]+)\.json", short):
-            continue
-        try:
-            receipts.resolve(name)
-            props = item["properties"]
-            created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
-            if created < now - timedelta(days=7 if short.startswith("sas-") else days):
+    with vault_session(target):
+        # Trusted configuration is fixed for the run; load the account once.
+        storage_account = account()
+        for item in azure.blob_list(target, storage_account, "backups", prefix, identity="ops"):
+            name = item.get("name", "")
+            if not isinstance(name, str) or not name.startswith(prefix):
                 continue
-            size = props["contentLength"]
-            if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
-                raise ValueError("invalid listing")
-            with tempfile.TemporaryDirectory() as directory:
-                path = Path(directory) / "receipt.json"
-                azure.az("storage", "blob", "download", "--account-name", account(),
-                         "--container-name", "backups", "--name", name, "--file", str(path),
-                         "--auth-mode", "login", target=target, identity="ops", side="vault")
-                if path.stat().st_size > 65536:
-                    raise ValueError("oversized receipt")
-                value = json.loads(path.read_bytes())
-            if not isinstance(value, dict):
-                raise ValueError("invalid receipt")
-            result.append((short, value))
-        except Exception:
-            # Preserve unreadable start/stop/backup evidence as an invalid record;
-            # one corrupt WORM object must not disable the rest of the duty.
-            result.append((short, {}))
+            short = name[len(prefix):]
+            if not re.fullmatch(r"(?:[0-9a-f]{32}|(?:sas|start|stop|backup)-[A-Za-z0-9_-]+)\.json", short):
+                continue
+            try:
+                receipts.resolve(name)
+                props = item["properties"]
+                created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
+                if created < now - timedelta(days=7 if short.startswith("sas-") else days):
+                    continue
+                size = props["contentLength"]
+                if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
+                    raise ValueError("invalid listing")
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "receipt.json"
+                    azure.az("storage", "blob", "download", "--account-name", storage_account,
+                             "--container-name", "backups", "--name", name, "--file", str(path),
+                             "--auth-mode", "login", target=target, identity="ops", side="vault")
+                    if path.stat().st_size > 65536:
+                        raise ValueError("oversized receipt")
+                    value = json.loads(path.read_bytes())
+                if not isinstance(value, dict):
+                    raise ValueError("invalid receipt")
+                result.append((short, value))
+            except Exception:
+                # Preserve unreadable start/stop/backup evidence as an invalid record;
+                # one corrupt WORM object must not disable the rest of the duty.
+                result.append((short, {}))
     return result
 
 

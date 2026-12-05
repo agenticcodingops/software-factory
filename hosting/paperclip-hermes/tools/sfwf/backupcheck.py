@@ -25,10 +25,10 @@ def preflight():
         raise context.WorkflowError("invalid-request", "delegation probe not implemented")
 
 
-def header(target, name):
+def header(target, name, storage_account=None):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "header"
-        azure.az("storage", "blob", "download", "--account-name", ops.account(), "--container-name", "backups",
+        azure.az("storage", "blob", "download", "--account-name", storage_account or ops.account(), "--container-name", "backups",
                  "--name", name, "--start-range", "0", "--end-range", "63", "--file", str(path),
                  "--auth-mode", "login", target=target, identity="ops", side="vault")
         return path.stat().st_size <= 64 and path.read_bytes().startswith(b"age-encryption.org/v1\n")
@@ -51,6 +51,8 @@ def verify(target=None, *, clock=None):
     target = target or os.environ["SF_TARGET"]
     run = ops.Run(target, "ph-backup-verify.yml", clock or ops._utcnow)
     def check():
+        # Trusted configuration is fixed for the run; load the account once.
+        storage_account = ops.account()
         failed, passed = set(), {"retention", "transport", "receipts", "name", "ops"}
         def finding(text, key):
             failed.add(key)
@@ -61,7 +63,7 @@ def verify(target=None, *, clock=None):
         backups.sort(key=lambda value: timeguard.instant(value["completed_at"]))
         # Lifecycle applies to backups/, never to receipts/. Retention therefore
         # measures service timestamps of blobs that still exist, not old receipts.
-        listed = azure.blob_list(target, ops.account(), "backups", "backups/", identity="ops")
+        listed = azure.blob_list(target, storage_account, "backups", "backups/", identity="ops")
         names = set()
         for blob in listed:
             name = blob.get("name", "")
@@ -88,7 +90,7 @@ def verify(target=None, *, clock=None):
                 if not re.fullmatch(r"backups/paperclip-hermes-[A-Za-z0-9_-]+-[0-9a-f]+\.tar\.age", name):
                     finding("Invalid backup blob name.", "name")
                     return
-                props = azure.blob_properties(target, ops.account(), "backups", name, identity="ops")
+                props = azure.blob_properties(target, storage_account, "backups", name, identity="ops")
                 metadata = props.get("metadata") or {}
                 if any(k not in metadata or metadata[k] is None or metadata[k] == "" for k in METADATA):
                     finding("Required backup metadata missing.", key)
@@ -101,7 +103,7 @@ def verify(target=None, *, clock=None):
                     if previous is not None and abs(size-previous) > previous*.20:
                         finding("Backup size changed by more than 20 percent.", key)
                     previous = size
-                if not header(target, name):
+                if not header(target, name, storage_account):
                     finding("Invalid age ciphertext header.", key)
             try:
                 blob_check()
@@ -132,7 +134,9 @@ def verify(target=None, *, clock=None):
             run.clear("backup-verify-failed", key)
     def guarded_check():
         try:
-            check()
+            # One validated vault session for the whole metadata/header loop.
+            with ops.vault_session(target):
+                check()
         except Exception:
             run.failed = True
             run.finding("backup-verify-failed", "Receipt verification could not be completed.", "receipts")

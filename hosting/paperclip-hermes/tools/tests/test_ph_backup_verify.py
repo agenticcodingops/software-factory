@@ -141,3 +141,123 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         self.verify()
         self.assertEqual(len(self.downloads),1)
         self.assertIn("Invalid age ciphertext header",self.status_text())
+
+
+@unittest.skipUnless(hasattr(os, "geteuid"), "PR2 environment sessions require POSIX ownership checks")
+class RetainedHistoryTests(unittest.TestCase):
+    """Real config, session and receipt code; only GitHub and the az CLI are faked."""
+
+    def test_45_day_history_has_bounded_transport_requests(self):
+        import tempfile, uuid
+        from datetime import datetime, timezone
+        from sfwf import config, status
+        from test_sfwf_config import target_config, guid
+        now = datetime(2026, 11, 29, 7, tzinfo=timezone.utc)
+        sha = "c" * 40
+        blobs, receipts_, github = {}, {}, []
+        for day in range(1, 46):
+            base = (now - timedelta(days=day)).replace(hour=9)
+            op, backup_id = f"op{day}", uuid.UUID(int=day).hex
+            blob = f"backups/paperclip-hermes-{base:%Y%m%dT%H%M%SZ}-{backup_id[:8]}.tar.age"
+            done = base + timedelta(hours=7, minutes=55)
+            backup = dict(target="primary", vm_id=RESOURCE, success=True, data_backup=True, pre_stop="true",
+                          stop_operation_id=op, completed_at=done.isoformat(), backup_id=backup_id,
+                          blob=blob, sha256="a" * 64, size=100)
+            receipts_[backup_id + ".json"] = (done, backup)
+            receipts_[f"backup-{op}-{backup_id}.json"] = (done, dict(backup, pre_stop=True))
+            receipts_[f"start-{op}s.json"] = (base, dict(target="primary", vm_id=RESOURCE, started_at=base.isoformat()))
+            stopped = base + timedelta(hours=8)
+            receipts_[f"stop-{op}.json"] = (stopped, dict(target="primary", vm_id=RESOURCE, stop_operation_id=op,
+                stopped_at=stopped.isoformat(), initialized=True, mode="normal"))
+            metadata = {key: "fixture" for key in backupcheck.METADATA}
+            metadata.update(target="primary", vm_id=RESOURCE)
+            blobs[blob] = (done, metadata)
+        target = target_config()
+        target["client_ids"]["vault"]["ops"] = guid(21)
+        instance = dict(prefix="example", pre_stop_backup_window_minutes=15, backup_runtime_threshold_hours=24)
+
+        def fake_github(path, method="GET", body=None, *, raw=False):
+            github.append((method, path))
+            if "/compare/" in path:
+                return {"status": "identical", "merge_base_commit": {"sha": sha}}
+            if "/contents/config/instance.tfvars.json?" in path:
+                return copy.deepcopy(instance)
+            if "/contents/config/targets/primary.json?" in path:
+                return copy.deepcopy(target)
+            if method == "GET" and "/issues?" in path:
+                return []
+            raise AssertionError("unexpected GitHub request")
+
+        az_calls = []
+
+        def fake_run(command, env=None, **kwargs):
+            args = command[1:command.index("--output")]
+            az_calls.append((args[:3], env.get("AZURE_CONFIG_DIR")))
+            def flag(name):
+                return args[args.index(name) + 1]
+            value = None
+            if args[:3] == ["storage", "blob", "list"]:
+                if flag("--prefix") == "receipts/primary/":
+                    value = [{"name": "receipts/primary/" + name, "properties": {"creationTime": when.isoformat(),
+                              "contentLength": len(json.dumps(record))}} for name, (when, record) in receipts_.items()]
+                else:
+                    value = [{"name": name, "properties": {"creationTime": when.isoformat()}} for name, (when, _) in blobs.items()]
+            elif args[:3] == ["storage", "blob", "show"]:
+                value = {"properties": {"contentLength": 100}, "metadata": blobs[flag("--name")][1]}
+            elif args[:3] == ["storage", "blob", "download"]:
+                name = flag("--name")
+                if "--start-range" in args:
+                    Path(flag("--file")).write_bytes(b"age-encryption.org/v1\nfixture")
+                else:
+                    Path(flag("--file")).write_text(json.dumps(receipts_[name.split("/", 2)[2]][1]))
+            else:
+                raise AssertionError("unexpected CLI request")
+            return subprocess.CompletedProcess(command, 0, json.dumps(value) if value is not None else "", "")
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = Path(directory) / "vault"
+            session.mkdir(mode=0o700)
+            event = Path(directory) / "event.json"
+            event.write_text(json.dumps({"repository": {"default_branch": "main"}}))
+            env = dict(SF_TARGET="primary", SF_WORKFLOW="ph-backup-verify.yml", GITHUB_EVENT_NAME="schedule",
+                       GITHUB_EVENT_PATH=str(event), GITHUB_SHA=sha, GITHUB_REF="refs/heads/main",
+                       GITHUB_REPOSITORY="example-org/example-instance",
+                       SF_AZURE_PRIMARY_OPS_VAULT_DIR=str(session), SF_AZURE_PRIMARY_OPS_VAULT_CLIENT_ID=guid(21))
+            with mock.patch.dict(os.environ, env), mock.patch.dict(azure.LOGINS, {}, clear=True), \
+                    mock.patch.object(context, "github", side_effect=fake_github), \
+                    mock.patch.object(subprocess, "run", side_effect=fake_run), \
+                    mock.patch.object(status, "update") as update:
+                run = backupcheck.verify("primary", clock=lambda: now)
+                self.assertNotIn(("primary", "ops", "vault"), azure.LOGINS)
+        self.assertFalse(run.failed, update.call_args)
+        downloads = [call for call in az_calls if call[0] == ["storage", "blob", "download"]]
+        self.assertEqual(len(downloads), len(receipts_) + len(blobs))
+        self.assertTrue(all(directory == str(session) for _, directory in az_calls))
+        # One receipt traversal and one metadata/header loop: configuration and
+        # the environment session are read once each, not per CLI call.
+        self.assertLess(len(github), 50)
+
+
+class VaultSessionScopeTests(unittest.TestCase):
+    def test_session_cache_is_scoped_and_never_caches_a_refusal(self):
+        key = ("primary", "ops", "vault")
+        entry = {"directory": "/fixture", "client_id": "fixture"}
+        with mock.patch.dict(azure.LOGINS, {}, clear=True):
+            with mock.patch.object(azure, "_login_entry", return_value=entry) as login:
+                with ops.vault_session("primary"):
+                    self.assertIs(azure.LOGINS[key], entry)
+                login.assert_called_once_with("primary", "ops", "vault")
+                self.assertNotIn(key, azure.LOGINS)
+                previous = {"directory": "/previous", "client_id": "fixture"}
+                azure.LOGINS[key] = previous
+                with self.assertRaises(RuntimeError):
+                    with ops.vault_session("primary"):
+                        raise RuntimeError("duty failure")
+                self.assertIs(azure.LOGINS[key], previous)
+            azure.LOGINS.clear()
+            refusal = context.WorkflowError("invalid-state", "unsafe Azure session directory")
+            with mock.patch.object(azure, "_login_entry", side_effect=refusal):
+                with ops.vault_session("primary"):
+                    self.assertNotIn(key, azure.LOGINS)
+                    with self.assertRaises(context.WorkflowError):
+                        azure.az("storage", "blob", "list", target="primary", identity="ops", side="vault")
