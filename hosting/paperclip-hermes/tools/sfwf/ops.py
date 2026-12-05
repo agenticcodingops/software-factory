@@ -222,46 +222,51 @@ def receipt_groups(records, *, target, vm_id=None, now, invalid=None):
 
 
 class Notifications:
-    """One issue snapshot per run; notification state never decides a duty.
+    """Cache existing notifications; their state never decides a duty.
 
-    Reuse PR2's markers/ownership rules and reopen the canonical issue before
-    closing duplicates. Already closed or unchanged notifications need no PATCH.
+    All writes stay in PR2's alerts helpers. Existing notifications use a single
+    snapshot and skip closed/unchanged PATCHes. Creating a missing marker needs
+    PR2's canonical lookup; a marker is created at most once in this run.
     """
     def __init__(self):
-        self.snapshot = None
+        self._snapshot = None
+        self._created = set()
 
-    def matches(self, kind, target, key):
+    def _matches(self, kind, target, key):
         marker = alerts._marker(kind, target, key)
-        if self.snapshot is None:
-            self.snapshot = alerts._issues()
-        return marker, sorted((v for v in self.snapshot if alerts._owned_marker(v, marker)), key=lambda v:v["number"])
+        if self._snapshot is None:
+            self._snapshot = alerts._issues()
+        return marker, sorted((v for v in self._snapshot if alerts._owned_marker(v, marker)), key=lambda v:v["number"])
 
-    def patch(self, issue, payload):
+    def _patch(self, issue, payload):
         current = dict(issue)
         if isinstance(current.get("labels"), list):
             current["labels"] = [v.get("name") if isinstance(v, dict) else v for v in current["labels"]]
         if any(current.get(k) != v for k, v in payload.items()):
-            context.github(context.repo_path()+"/issues/"+str(issue["number"]), "PATCH", payload)
+            alerts._patch(issue["number"], payload)
             issue.update(payload)
 
     def open(self, kind, target, key, title, text, *, reason=None):
-        marker, matches = self.matches(kind, target, key)
+        marker, matches = self._matches(kind, target, key)
         body = marker+"\n"+("reason: "+alerts._safe_text(reason)+"\n" if reason is not None else "")+alerts._safe_text(text)
         payload = dict(title=title, body=body, labels=["ops-alert"], state="open")
         if matches:
-            self.patch(matches[0], payload)
-        else:
-            issue = context.github(context.repo_path()+"/issues", "POST", payload)
-            self.snapshot.append({**issue, **payload, "user":{"login":"github-actions[bot]"}})
+            self._patch(matches[0], payload)
+        elif marker not in self._created:
+            alerts.open_or_update(kind, target, key, title, text, reason=reason)
+            self._created.add(marker)
         for issue in matches[1:]:
             if issue.get("state") != "closed":
-                self.patch(issue, dict(state="closed", body=alerts.DUPLICATE))
+                self._patch(issue, dict(state="closed", body=alerts.DUPLICATE))
 
     def resolve(self, kind, target, key):
-        marker, matches = self.matches(kind, target, key)
+        marker, matches = self._matches(kind, target, key)
+        if marker in self._created:
+            alerts.resolve(kind, target, key)
+            self._created.remove(marker)
         for index, issue in enumerate(matches):
             if issue.get("state") != "closed":
-                self.patch(issue, dict(state="closed", title=kind+": "+target, labels=["ops-alert"],
+                self._patch(issue, dict(state="closed", title=kind+": "+target, labels=["ops-alert"],
                     body=marker+"\nResolved by the workflow's authoritative state check." if index == 0 else alerts.DUPLICATE))
 
 
