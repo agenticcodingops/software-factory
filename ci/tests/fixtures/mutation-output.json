@@ -1,0 +1,13 @@
+{
+  "stats": {
+    "total": 3,
+    "killed": 1,
+    "survived": 2,
+    "no_tests": 0
+  },
+  "results": "    hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_8: survived\n    hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_10: survived\n",
+  "accepted": {
+    "hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_8": "A missing key yields None instead of False.",
+    "hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_10": "A missing key yields None instead of False."
+  }
+}
