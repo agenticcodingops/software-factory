@@ -1,0 +1,447 @@
+"""Ops acceptance: real kit-shaped journal fixtures, isolated duties and policy."""
+
+import ast
+import base64
+import copy
+from datetime import timedelta
+import importlib.util
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+import uuid
+
+from test_sfwf_stdlib import TOOLS, ROOT
+sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
+from support import Fixture, NOW, RECIPIENT, RESOURCE, stanza
+from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd
+import workflow_policy as policy
+
+
+class OpsTests(Fixture, unittest.TestCase):
+    def setUp(self):
+        self.setup_fixture()
+
+    def test_refuses_run_command_on_sha_mismatch(self):
+        self.sha = "b" * 40
+        self.started = self.now - timedelta(hours=15)
+        self.run_ops()
+        self.assertEqual(self.commands(), [])
+        self.assertNotIn("kit_status", [v[0] for v in self.log])
+        self.assertIn("sha-mismatch", self.alert_kinds())
+        self.assertIn(("deallocate",), self.log)
+
+    def test_gate_window_status_only(self):
+        with mock.patch.object(ops, "gate_window_open", return_value=True):
+            self.run_ops()
+        self.assertEqual(self.commands(), [])
+        self.assertIn("merge gate window open: ops is deallocate-only", self.status_text())
+        self.assertFalse(any(v[0] in ("alert", "resolve") and v[1][0] == "merge-gate-missing" for v in self.log))
+
+    def test_host_state_classifier(self):
+        cases = [(None, self.health, "uninitialized"), ("bad", self.health, "uninitialized"),
+                 ({"last-op": {"operation": "restore", "phase": "failed"}}, self.health, "uninitialized"),
+                 (self.kit, {"healthy": False, "checks": {"compose": False}}, "unhealthy"),
+                 (self.kit, self.health, "healthy"), (self.kit, None, "unhealthy")]
+        for kit, health, state in cases:
+            with self.subTest(kit=kit, health=health):
+                self.assertEqual(ops.host_state(kit, health, RESOURCE, self.vm["timeCreated"])[0], state)
+        self.assertEqual(ops.host_state(self.kit, self.health, RESOURCE, None)[0], "uninitialized")
+        with mock.patch.object(runcmd, "host_initialized", side_effect=runcmd.RunCommandTransportError):
+            with self.assertRaises(runcmd.RunCommandTransportError):
+                ops.host_state(self.kit, self.health, RESOURCE, self.vm["timeCreated"])
+
+    def test_uninitialized_host_gets_no_credential(self):
+        for kind in ("rebuilt", "restore-failed", "status-failed"):
+            with self.subTest(kind=kind):
+                self.log.clear(); self.writes.clear(); self.records.clear(); self.power_state="running"
+                self.vm["timeCreated"] = (self.now-timedelta(minutes=30)).isoformat()
+                self.kit = ({"last-backup":self.backup(completed_at=(self.now-timedelta(days=1)).isoformat())} if kind=="rebuilt" else
+                            {"last-op":{"operation":"restore","phase":"failed"}} if kind=="restore-failed" else None)
+                self.started=self.now-timedelta(hours=15)
+                self.run_ops()
+                self.assertFalse(self.commands())
+                self.assertIn("host-uninitialized", self.alert_kinds())
+                self.assertIn(("deallocate",), self.log)
+
+    def test_restored_host_first_sight(self):
+        self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
+        self.run_ops()
+        commands=self.commands()
+        self.assertEqual(commands[0][1], ["sfctl","set-backup-credential"])
+        self.assertFalse(commands[0][2]["canary"])
+        self.assertEqual(commands[1][1], ["backup.sh","--reason","nightly","--target","primary","--vm-id",RESOURCE])
+        self.assertEqual(ops.host_state(self.kit,self.health,RESOURCE,self.vm["timeCreated"])[1], "backup")
+        self.log.clear(); self.run_ops()
+        self.assertFalse(self.commands())  # new SAS receipt is not due
+        self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
+        self.fail_command="backup.sh";self.log.clear();self.writes.clear();self.records.clear()
+        self.run_ops()
+        self.assertIn("host-first-backup-failed",self.alert_kinds())
+
+    def test_transport_error_gates_duties(self):
+        self.started=self.now-timedelta(hours=15)
+        with mock.patch.object(runcmd,"kit_status",side_effect=runcmd.RunCommandTransportError):
+            self.run_ops()
+        self.assertIn("agent-unavailable",self.alert_kinds())
+        self.assertFalse(self.commands())
+        self.assertIn(("deallocate",),self.log)
+        self.assertIn("read_receipts",[v[0] for v in self.log])
+
+    def test_duty_isolation(self):
+        with mock.patch.object(runcmd,"agent",side_effect=context.WorkflowError("agent-unavailable")):
+            self.assertIsNone(self.run_ops())
+        self.assertIn("agent-unavailable",self.alert_kinds())
+        self.assertFalse(self.commands())
+        self.assertIn("stop: not due",self.status_text())
+        self.assertIn("dead-man: checked",self.status_text())
+        self.assertIn("disk usage: not reported by the kit",self.status_text())
+        with mock.patch.object(ops,"token_expiry",side_effect=ValueError), mock.patch.object(ops,"worm") as worm:
+            self.assertIsNone(self.run_ops())
+            worm.assert_called_once()
+        # Even an alert service failure while observing the host cannot bypass stop.
+        self.started=self.now-timedelta(hours=15);self.kit=None
+        with mock.patch.object(alerts,"open_or_update",side_effect=RuntimeError):
+            self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+
+    def test_run_command_modes(self):
+        self.sha="b"*40
+        self.vm["tags"].update({"sf-recovery-sha":self.sha,"sf-recovery-until":(self.now+timedelta(hours=1)).isoformat()})
+        self.kit["last-op"]={"operation":"upgrade","phase":"installing"}
+        self.run_ops()
+        constructed=[v for v in self.log if v[0]=="construct"]
+        self.assertEqual(len(constructed),2)
+        self.assertTrue(all(v[2:]==("recovery","ops") for v in constructed))
+        self.assertTrue(self.commands()[0][2]["canary"])
+        self.assertEqual([v[0] for v in self.log if v[0] in ("kit_status","health","recipient")], ["kit_status","health","recipient"])
+        self.vm["tags"].pop("sf-recovery-sha");self.log.clear()
+        self.run_ops()
+        self.assertFalse(any(v[0]=="construct" for v in self.log))
+
+    def test_remint(self):
+        for expires, due in ((24,True),(None,True),("bad",True),(100,False)):
+            with self.subTest(expires=expires):
+                self.records=[];self.log.clear();self.writes.clear();self.plain.clear()
+                if expires is not None:
+                    self.records=[("sas-99-1.json",dict(minted_at=self.now.isoformat(), vm_id=RESOURCE,
+                        expires_at=(self.now+timedelta(hours=expires)).isoformat() if type(expires)==int else expires))]
+                with mock.patch.object(azure,"user_delegation_sas",return_value="fixture-sas") as mint:
+                    self.run_ops()
+                    self.assertEqual(mint.called,due)
+                    if due:
+                        kw=mint.call_args.kwargs
+                        self.assertEqual(kw["permissions"],"cw")
+                        self.assertLessEqual(kw["expires"]-kw["now"],timedelta(days=7))
+                        self.assertIsInstance(self.commands()[0][2]["protected"],envelope.Ciphertext)
+                        self.assertEqual(self.plain[0], ("BACKUP_AGE_RECIPIENT="+RECIPIENT+"\nBACKUP_CONTAINER_SAS_URL=https://examplebackups.blob.core.windows.net/backups?fixture-sas\n").encode())
+                        self.assertNotIn("fixture-sas",repr(self.log))
+        self.records=[];self.log.clear()
+        with mock.patch.object(envelope,"check_recipient",side_effect=envelope.RecipientMismatch):
+            self.run_ops()
+        self.assertFalse(self.commands());self.assertIn("recipient-mismatch",self.alert_kinds())
+        with mock.patch.object(azure,"user_delegation_sas",side_effect=ValueError):
+            self.run_ops()
+        self.assertIn("SAS re-mint blocked: runtime lacks sp=cw (owner PR2)",self.status_text())
+
+    def test_stop_path(self):
+        for trigger in ("cap","daily","expires","malformed-maintenance"):
+            with self.subTest(trigger=trigger):
+                self.log.clear();self.records=[];self.writes=[];self.power_state="running"
+                self.started=self.now-timedelta(hours=15 if trigger!="daily" else 13)
+                if trigger=="expires":
+                    self.started=self.now-timedelta(hours=1);self.vm["tags"]["expires"]=(self.now-timedelta(seconds=1)).isoformat()
+                if trigger=="malformed-maintenance":self.vm["tags"]["sf-maintenance-until"]="bad"
+                self.run_ops()
+                self.assertIn(("deallocate",),self.log)
+                backup=next(v for name,v in self.writes if "/backup-" in name)
+                stopped=next(v for name,v in self.writes if "/stop-" in name)
+                self.assertEqual(set(backup),set(ops.BACKUP_FIELDS)|{"pre_stop"})
+                self.assertIs(backup["pre_stop"],True);self.assertEqual(backup["vm_id"],RESOURCE)
+                self.assertTrue(ops.correlate(backup,stopped,15))
+                self.assertIn("deferred: stop due",self.status_text())
+        self.vm["tags"].pop("expires",None);self.vm["tags"].pop("sf-maintenance-until",None)
+        for locked in (False,True):
+            with self.subTest(locked=locked):
+                self.log.clear();self.power_state="running"
+                self.kit["last-op"]={"phase":"running"} if locked else None
+                if not locked:self.vm["tags"]["sf-maintenance-until"]=(self.now+timedelta(hours=1)).isoformat()
+                self.run_ops();self.assertNotIn(("deallocate",),self.log)
+                self.assertIn("after 20 minutes",self.status_text())
+                self.vm["tags"].pop("sf-maintenance-until",None)
+        self.kit["last-op"]=None;self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+        self.backup_age=timedelta(minutes=16)
+        self.run_ops()
+        names=[n for n,v in self.writes if "/backup-" in n]
+        self.assertEqual(len(names),2);self.assertEqual(len(set(names)),2)
+        self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+        self.fail_command="backup.sh";self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+        self.assertTrue(any(n.endswith("backup-failed-100-1-1.json") for n,v in self.writes))
+        if "backup-failed" in alerts.KINDS:self.assertIn("backup-failed",self.alert_kinds())
+        else:self.assertIn("backup-failed",self.status_text())
+        self.fail_command=None;self.power_state="running";self.log.clear();self.writes=[];self.records=[]
+        self.run_ops(deadline=self.now+timedelta(minutes=124))
+        self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
+        self.assertIn("per-run budget",self.status_text())
+
+    def test_second_backup_deadline(self):
+        self.started=self.now-timedelta(hours=15);self.backup_age=timedelta(minutes=16)
+        original=self.command
+        def command(*args,**kw):
+            obj=original(*args,**kw);run=obj.run
+            def delayed(*a,**k):
+                result=run(*a,**k);self.now+=timedelta(minutes=146);return result
+            obj.run=delayed;return obj
+        with mock.patch.object(runcmd,"RunCommand",side_effect=command):self.run_ops()
+        self.assertEqual(len(self.commands()),1)
+        self.assertIn(("deallocate",),self.log)
+        self.assertIn("per-run budget",self.status_text())
+
+    def test_dead_man(self):
+        stopped=dict(target="primary",vm_id=RESOURCE,stop_operation_id="90-1",stopped_at=self.now.isoformat())
+        backed=self.backup(pre_stop="true",stop_operation_id="90-1")
+        for case in ("unmatched","runtime","observed","matched","nightly","canary","history"):
+            with self.subTest(case=case):
+                self.log.clear();self.records=[];self.writes=[];self.started=self.now-timedelta(hours=25)
+                self.power_state="running"
+                if case in ("unmatched","matched","history"):self.records.append(("stop-90-1.json",stopped))
+                if case=="matched":self.records.append((backed["backup_id"]+".json",backed))
+                if case in ("nightly","canary"):
+                    self.records.append((backed["backup_id"]+".json",self.backup(data_backup=case=="nightly")))
+                if case=="observed":
+                    self.power_state="deallocated";self.records.append(("start-80-1.json",dict(started_at=(self.now-timedelta(hours=2)).isoformat())))
+                if case=="history":
+                    newer=dict(stopped,stop_operation_id="91-1",stopped_at=(self.now+timedelta(minutes=1)).isoformat())
+                    self.records.extend([("stop-91-1.json",newer),(backed["backup_id"]+".json",dict(backed,stop_operation_id="91-1"))])
+                for prefix in ("sas","render","pin","backup-failed"):
+                    self.records.append((prefix+"-100-1.json",self.backup()))
+                run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power=self.power_state
+                result=ops.dead_man(run)
+                self.assertEqual(result["runtime_exceeded"],case not in ("nightly","observed","matched","history"))
+                if case=="observed":self.assertTrue(any("observed-" in n for n,v in self.writes))
+                if case=="matched":self.assertFalse(result["unmatched_stops"])
+                if case=="history":
+                    self.assertTrue(any("history" in line for line in run.lines))
+                    self.assertFalse(any(v[0]=="alert" and v[1][2]=="stop-90-1" for v in self.log))
+
+    def test_receipt_body_bounds(self):
+        items=[{"name":"receipts/primary/"+n,"properties":{"contentLength":size}} for n,size in (("large.json",65537),("valid.json",100),("../bad.json",1))]
+        items.append({"name":"backups/archive.tar.age","properties":{"contentLength":10}})
+        downloaded=[]
+        def download(*args,**kw):
+            downloaded.append((args,kw));Path(args[args.index("--file")+1]).write_text('{"success":true}')
+        # Restore the actual function hidden by the fixture patch.
+        original=ops.read_receipts.side_effect
+        with mock.patch.object(azure,"blob_list",return_value=items),mock.patch.object(azure,"az",side_effect=download):
+            # fixture keeps its original callable on module load below
+            result=REAL_READ_RECEIPTS("primary")
+        self.assertEqual(len(result),1);self.assertEqual(len(downloaded),1)
+        self.assertEqual(downloaded[0][1]["side"],"vault")
+        self.assertFalse(Path(downloaded[0][0][downloaded[0][0].index("--file")+1]).exists())
+        self.assertIsNotNone(original)
+
+    def test_interrupted_op_recover(self):
+        tree=ast.parse((TOOLS.parent/"kit/kit-control.py").read_text())
+        phases={node.targets[0].id:ast.literal_eval(node.value) for node in tree.body if isinstance(node,ast.Assign) and isinstance(node.targets[0],ast.Name) and node.targets[0].id in ("RESOLVED_PHASES","RECOVERY_PHASES")}
+        self.assertEqual(set(phases["RESOLVED_PHASES"]),ops.RESOLVED_PHASES)
+        self.assertEqual(set(phases["RECOVERY_PHASES"]),ops.RECOVERY_PHASES)
+        for phase in phases["RECOVERY_PHASES"]:
+            with self.subTest(phase=phase):
+                self.log.clear();self.writes=[];self.records=[]
+                self.kit["last-op"]={"operation":"upgrade","phase":phase}
+                self.run_ops()
+                self.assertEqual(any(v[1]==["sfctl","recover"] for v in self.commands()),phase!="healthy-awaiting-handoff")
+
+    def test_token_expiry(self):
+        for expires,alert in ((None,True),("2026-12-07 12:00:00 UTC",True),("2026-12-08 12:00:00 UTC",False)):
+            with self.subTest(expires=expires):
+                self.log.clear();self.kit["github-token"]={"expires_at":expires}
+                self.run_ops();self.assertEqual("token-expiry" in self.alert_kinds(),alert)
+
+    def test_expires_tag(self):
+        for days,alert in ((2,True),(4,False),(-1,True)):
+            with self.subTest(days=days):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                self.vm["tags"]["expires"]=(self.now+timedelta(days=days)).isoformat()
+                self.run_ops();self.assertEqual("expires" in self.alert_kinds(),alert)
+                self.assertEqual(("deallocate",) in self.log,days<0)
+
+    def test_worm_unlocked(self):
+        self.values["pilot_end_date"]=(self.now-timedelta(days=1)).isoformat()
+        self.run_ops();self.assertIn("worm-unlocked",self.alert_kinds())
+        self.log.clear()
+        with mock.patch.object(config,"load",return_value={"inventory_verified":True,"temporary_roles_removed":True}):self.run_ops()
+        self.assertNotIn("worm-unlocked",self.alert_kinds())
+
+    def test_decommission_alert(self):
+        ops.ops_decommission("primary");self.assertNotIn("status",[v[0] for v in self.log])
+        with mock.patch.object(config,"target",return_value={"status":"decommissioning"}):ops.ops_decommission("primary")
+        self.assertIn("decommission-unreachable",self.alert_kinds())
+
+    def test_handoff_alerts(self):
+        for remaining,kind in ((23,"handoff-pending"),(2,"handoff-expiring"),(-1,"handoff-expired")):
+            with self.subTest(remaining=remaining):
+                self.log.clear();self.writes=[];self.records=[]
+                self.vm["tags"].update({"sf-recovery-sha":"b"*40,"sf-recovery-until":(self.now+timedelta(hours=remaining)).isoformat()})
+                self.run_ops();self.assertIn(kind,self.alert_kinds())
+                self.assertFalse(any("/issues" in str(v) for v in context.github.call_args_list))
+
+    def test_status_and_no_tag_writes(self):
+        self.run_ops()
+        self.assertEqual(len([v for v in self.log if v[0]=="status"]),1)
+        self.assertIn("disk usage: not reported by the kit",self.status_text())
+        azure.set_protocol_tags.assert_not_called();azure.set_maintenance.assert_not_called()
+
+    def test_setting_and_window(self):
+        self.values.pop("timezone")
+        self.run_ops();self.assertFalse(self.commands());self.assertIn("closed",self.status_text())
+        with mock.patch.object(config,"load",return_value={"timezone":"UTC","headroom":10}):
+            self.assertEqual(ops.setting("primary","timezone"),"UTC")
+            self.assertEqual(ops.setting("primary","headroom"),100)
+        self.values["timezone"]="bad/timezone";self.run_ops();self.assertIn("invalid timezone",self.status_text())
+
+    def test_targets_independent(self):
+        text=callers.header("ph-ops.yml")+stanza("ph-ops.yml","primary")+stanza("ph-ops.yml","other","b"*40)
+        jobs=callers.parse(text,"ph-ops.yml")
+        self.assertEqual(len(jobs),2);self.assertNotIn("needs:",text)
+        self.assertNotEqual(jobs[0].uses,jobs[1].uses)
+        self.assertEqual(opscheck.decide("a"*40,{"sf-approved-sha":"a"*40},self.now,gate_window_open=False)[0],"normal")
+        self.assertEqual(opscheck.decide("b"*40,{"sf-approved-sha":"a"*40},self.now,gate_window_open=False)[0],"refuse")
+
+    def test_workflow_shapes(self):
+        for file in callers.CALLERS:
+            with self.subTest(file=file):
+                path=ROOT/".github/workflows"/file
+                text=path.read_text();data,_=policy._load(text);jobs=data["jobs"]
+                self.assertEqual(policy.check(path),[])
+                self.assertEqual(set(data["on"]),{"workflow_call"});self.assertEqual(data["permissions"],{})
+                inputs=data["on"]["workflow_call"]["inputs"]
+                self.assertEqual(inputs["target"],{"type":"string","required":"false","default":""})
+                self.assertEqual(set(inputs),{"environment","nonce","probe_only","target"}|({"action"} if file=="ph-power.yml" else {"delegation_probe"} if file=="ph-backup-verify.yml" else set()))
+                expected_jobs={"probe","verify"} if file=="ph-backup-verify.yml" else {"probe","resolve","host"}|({"decommission"} if file=="ph-ops.yml" else set())
+                self.assertEqual(set(jobs),expected_jobs)
+                for name,job in jobs.items():
+                    kind="probe" if name=="probe" else "host" if name=="host" else "hostless"
+                    env=dict(SF_JOB_KIND=kind,SF_IDENTITIES="ops" if name in ("probe","host","verify") else "",SF_WORKFLOW=file,GITHUB_TOKEN="${{ github.token }}")
+                    env["SF_NONCE" if name=="probe" else "SF_TARGET"]=("${{ inputs.nonce }}" if name=="probe" else "${{ needs.resolve.outputs.target }}" if name=="host" else "${{ inputs.target }}")
+                    self.assertEqual(job["env"],env)
+                    self.assertEqual(job["runs-on"],"ubuntu-24.04")
+                    perms={"contents":"read"}
+                    if name in ("probe","host","verify"):perms.update({"id-token":"write","statuses":"read"})
+                    if name in ("host","verify","decommission"):perms["issues"]="write"
+                    if name=="host":perms.update({"actions":"read","pull-requests":"read"})
+                    self.assertEqual(job["permissions"],perms)
+                    self.assertEqual(job.get("environment"),"${{ inputs.environment }}" if name=="probe" else "ops" if name in ("host","verify") else None)
+                    self.assertEqual(int(job["timeout-minutes"]),285 if name=="host" else 30 if name=="verify" else 10)
+                if "host" in jobs:
+                    self.assertEqual(jobs["host"]["concurrency"],policy.HOST_GROUP)
+                    commands=[v["run"].split("sf-workflow.py ")[-1] for v in jobs["host"]["steps"][3:]]
+                    self.assertEqual(commands,["login ops --side target","login ops --side vault"]+(["install age"] if file!="ph-cost-guard.yml" else [])+[file[3:-4]])
+                else:
+                    self.assertNotIn("sf-host",text)
+                    self.assertEqual([v["run"].split("sf-workflow.py ")[-1] for v in jobs["verify"]["steps"][3:]], ["backup-verify-preflight","login ops --side vault","backup-verify"])
+
+    def test_host_job_ids(self):
+        for file in callers.CALLERS:
+            with self.subTest(file=file):
+                data,_=policy._load((ROOT/".github/workflows"/file).read_text())
+                if file!="ph-backup-verify.yml":self.assertNotIn("name",data["jobs"]["host"])
+                else:self.assertFalse(any(j["env"]["SF_JOB_KIND"]=="host" for j in data["jobs"].values()))
+
+    def test_caller_permission_table(self):
+        tree=ast.parse((TOOLS.parent/"bootstrap/bootstrap.py").read_text())
+        node=next(n for n in tree.body if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="OPS_CALLER_PERMISSIONS" for t in n.targets))
+        table=ast.literal_eval(node.value)
+        for file in callers.CALLERS:
+            with self.subTest(file=file):
+                data,_=policy._load((ROOT/".github/workflows"/file).read_text());union={}
+                for job in data["jobs"].values():
+                    for key,level in job["permissions"].items():
+                        if level=="write" or key not in union:union[key]=level
+                expected={"contents":"read","id-token":"write","issues":"write","statuses":"read"}
+                if file!="ph-backup-verify.yml":expected.update({"actions":"read","pull-requests":"read"})
+                self.assertEqual(union,expected);self.assertEqual(table[file],expected)
+
+
+REAL_READ_RECEIPTS=ops.read_receipts
+
+
+class SessionTests(unittest.TestCase):
+    def test_session_split(self):
+        from sfwf import cost, selfref
+        from test_sfwf_config import target_config, guid
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);binary=root/"az";binary.write_bytes((TOOLS/"tests/fixtures/ops/az.py").read_bytes());binary.chmod(0o755)
+            target=root/"target";vault=root/"vault";target.mkdir(mode=0o700);vault.mkdir(mode=0o700)
+            vm=dict(id=RESOURCE,vmId=guid(2),timeCreated=(NOW-timedelta(days=2)).isoformat(),tags={"sf-approved-sha":"a"*40,"sf-delivery-recipient":RECIPIENT+";vm="+guid(2)})
+            record=dict(target="primary",vm_id=RESOURCE,success=True,data_backup=True,completed_at=NOW.isoformat(),backup_id=uuid.UUID(int=10).hex,blob="backups/paperclip-hermes-20261130T120000Z-abcd.tar.age",sha256="a"*64,size=100)
+            db=root/"db.json";log=root/"calls.jsonl"
+            db.write_text(json.dumps(dict(vm=vm,power="running",started=(NOW-timedelta(hours=1)).isoformat(),kit={"last-backup":record,"last-op":None},recipient=RECIPIENT,commands={},blobs={})))
+            env=dict(SF_JOB_KIND="host",SF_TARGET="primary",GITHUB_RUN_ID="100",GITHUB_RUN_ATTEMPT="1",GITHUB_JOB="host",RUNNER_TEMP=directory,
+                     OPS_AZ_DB=str(db),OPS_AZ_LOG=str(log),PATH=directory+os.pathsep+os.environ["PATH"])
+            cfg=target_config();cfg.update(subscription_resource_id="/subscriptions/"+guid(1),resource_group_name="rg-example")
+            cfg["client_ids"]["target"]["ops"]=guid(20);cfg["client_ids"]["vault"]["ops"]=guid(21)
+            for side,path,client in (("TARGET",target,guid(20)),("VAULT",vault,guid(21))):
+                env["SF_AZURE_PRIMARY_OPS_"+side+"_DIR"]=str(path);env["SF_AZURE_PRIMARY_OPS_"+side+"_CLIENT_ID"]=client
+            with mock.patch.dict(os.environ,env),mock.patch.dict(azure.LOGINS,{},clear=True),mock.patch.object(config,"target",return_value=cfg),mock.patch.object(config,"instance",return_value={"prefix":"example","age_recipient":RECIPIENT}),mock.patch.object(config,"load",return_value={}),mock.patch.object(ops,"gate_window_open",return_value=False),mock.patch.object(selfref,"verify",return_value={"workflow_sha":"a"*40}),mock.patch.object(alerts,"open_or_update"),mock.patch.object(alerts,"resolve"),mock.patch.object(envelope,"encrypt",return_value=envelope.Ciphertext(b"age-encryption.org/v1\nfixture")):
+                run=ops.Run("primary","ph-ops.yml",lambda:NOW,deadline=NOW+timedelta(minutes=270))
+                self.assertTrue(run.begin())
+                def sas(t,a,c,**kw):
+                    self.assertEqual(kw["permissions"],"cw")
+                    return azure.az("storage","container","generate-sas",target=t,identity="ops",side="vault")
+                with mock.patch.object(azure,"user_delegation_sas",side_effect=sas):self.assertTrue(ops.remint(run))
+                ops.stop(run)
+                self.assertTrue(REAL_READ_RECEIPTS("primary"))
+                # Cost's base transport obtains the token from the target session.
+                with mock.patch.object(cost,"_request",return_value={"properties":{}}):
+                    cost.query("primary",{});cost.forecast("primary",{})
+            calls=[json.loads(line) for line in log.read_text().splitlines()]
+            for call in calls:
+                with self.subTest(args=call["args"][:3]):
+                    self.assertEqual(call["directory"],str(vault if call["args"][0]=="storage" else target))
+                    self.assertNotIn("tag",call["args"][:1])
+            creates=[c for c in calls if c["args"][:3]==["vm","run-command","create"]]
+            deletes=[c for c in calls if c["args"][:3]==["vm","run-command","delete"]]
+            self.assertGreater(len(creates),3);self.assertEqual(len(creates),len(deletes))
+            self.assertFalse(json.loads(db.read_text())["commands"])
+            self.assertNotIn("BACKUP_CONTAINER_SAS_URL",log.read_text())
+
+
+from test_sfwf_config import FakeAPITestCase
+
+
+class HandoffAPITests(FakeAPITestCase):
+    def test_handoff_ignores_deleted_or_closed_notifications(self):
+        for prior in ("deleted","closed"):
+            with self.subTest(prior=prior):
+                issues=[] if prior=="deleted" else [{"number":1,"user":{"login":"github-actions[bot]"},"state":"closed","body":"<!-- sf-alert kind=handoff-pending target=primary key=ops -->\nold"}]
+                def respond(method,path,body):
+                    if "/contents/" in path:
+                        return 200,{"content":base64.b64encode((callers.header("ph-ops.yml")+stanza("ph-ops.yml",sha="b"*40)).encode()).decode()}
+                    if method=="GET":return 200,copy.deepcopy(issues)
+                    if method=="POST":
+                        issue=dict(body,number=len(issues)+1,user={"login":"github-actions[bot]"});issues.append(issue);return 201,issue
+                    issue=next(v for v in issues if str(v["number"])==path.rsplit("/",1)[1]);issue.update(body);return 200,issue
+                self.respond=respond
+                run=ops.Run("primary","ph-ops.yml",lambda:NOW,deadline=NOW+timedelta(minutes=270))
+                run.vm={"tags":{"sf-approved-sha":"a"*40,"sf-recovery-sha":"b"*40,"sf-recovery-until":(NOW+timedelta(hours=22)).isoformat()}}
+                with mock.patch.object(context,"trusted_config_sha",return_value="c"*40):ops.handoff(run)
+                self.assertTrue(any(v["state"]=="open" and "kind=handoff-pending" in v["body"] for v in issues))
+                content_calls=[v for v in self.calls if "/contents/" in v[1]]
+                self.assertTrue(content_calls)
+                self.assertIn("ref="+"c"*40,content_calls[-1][1])
+
+    def test_job_deadline_from_attempt_metadata(self):
+        self.respond=lambda *args:(200,{"jobs":[{"name":"target-primary / host","started_at":NOW.isoformat()}]})
+        with mock.patch.dict(os.environ,GITHUB_RUN_ID="100",GITHUB_RUN_ATTEMPT="1",GITHUB_JOB="host"):
+            self.assertEqual(ops.job_deadline("primary"),NOW+timedelta(minutes=270))
+            self.assertIn("/attempts/1/jobs?",self.calls[-1][1])
+            for jobs in ([],[{"name":"target-primary / host","started_at":"bad"}], [{"name":"target-primary / host","started_at":NOW.isoformat()}]*2):
+                with self.subTest(jobs=jobs):
+                    self.respond=lambda *args:(200,{"jobs":jobs})
+                    with self.assertRaises((ValueError,TypeError)):ops.job_deadline("primary")
