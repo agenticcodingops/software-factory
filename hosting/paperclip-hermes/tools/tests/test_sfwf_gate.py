@@ -24,6 +24,120 @@ import gate_history
 INSTANCE = "example-org/example-instance"
 BASE, HEAD, ANCHOR, PIN, COMMIT = (char * 40 for char in "b9dce")
 
+HISTORY_ROOT = "/repos/" + INSTANCE
+
+
+class GateHistoryIntervalTests(unittest.TestCase):
+    def setUp(self):
+        self.interval = [dict(sha=f"{number:040x}") for number in range(1, 101)] + [dict(sha=BASE)]
+        self.old = [dict(sha=f"{number:040x}") for number in range(10000, 20101)]
+        self.old_shas = {entry["sha"] for entry in self.old}
+        self.calls = []
+        self.change = lambda page: page
+
+    def get(self, path):
+        self.calls.append(path)
+        parsed = urllib.parse.urlsplit(path)
+        query = urllib.parse.parse_qs(parsed.query)
+        page = int(query.get("page", ["1"])[0])
+        offset = (page - 1) * 100
+        if parsed.path == HISTORY_ROOT:
+            return dict(default_branch="main")
+        if parsed.path.startswith(HISTORY_ROOT + "/compare/"):
+            head = parsed.path.rsplit("...", 1)[1]
+            if head in self.old_shas:
+                return dict(status="behind")
+            return self.change(dict(status="ahead", ahead_by=len(self.interval), behind_by=0,
+                merge_base_commit=dict(sha=ANCHOR), commits=self.interval[offset:offset + 100]))
+        if parsed.path == HISTORY_ROOT + "/commits":
+            # The old path traversal has more than PAGE_CAP pages of cleared history.
+            return self.old[offset:offset + 100]
+        if parsed.path.startswith(HISTORY_ROOT + "/commits/"):
+            return dict(files=[dict(filename="docs/readme.md")])
+        raise AssertionError(path)
+
+    def cover(self, ref=BASE):
+        return gate_history.gate_runs_cover(INSTANCE, ANCHOR, ref, PIN, self.get)
+
+    def test_fresh_clearance_ignores_more_than_page_cap_old_history(self):
+        self.assertGreater(len(self.old), gate.PAGE_CAP * 100)
+        self.assertTrue(self.cover(ref=ANCHOR))
+        self.assertLessEqual(len(self.calls), 1)
+
+    def test_small_interval_ignores_long_pre_anchor_history(self):
+        self.interval = self.interval[-1:]
+        self.assertTrue(self.cover())
+        self.assertLessEqual(len(self.calls), 4)
+        self.assertFalse(any("/commits?" in path for path in self.calls))
+
+    def test_unreachable_anchor_refuses(self):
+        # Refusal is decided by the anchor comparison alone, never by walking prehistory.
+        for status in ("behind", "diverged", "identical"):
+            with self.subTest(status=status):
+                self.calls.clear()
+                self.change = lambda page: dict(page, status=status)
+                self.assertFalse(self.cover())
+                self.assertLessEqual(len(self.calls), 2)
+        self.calls.clear()
+        self.change = lambda page: dict(page, merge_base_commit=dict(sha=PIN))
+        self.assertFalse(self.cover())
+        self.assertLessEqual(len(self.calls), 2)
+        with mock.patch.object(self, "get", side_effect=ValueError("missing anchor")):
+            self.assertFalse(self.cover())
+
+    def test_post_anchor_interval_over_cap_refuses(self):
+        self.interval = [dict(sha=f"{number:040x}") for number in range(1, 202)]
+        with mock.patch.object(gate, "PAGE_CAP", 2):
+            self.assertFalse(self.cover())
+        self.assertLessEqual(len(self.calls), 3)
+
+    def test_complete_interval_at_cap_passes(self):
+        with mock.patch.object(gate, "PAGE_CAP", 2):
+            self.assertTrue(self.cover())
+        comparisons = [path for path in self.calls if "/compare/" in path]
+        self.assertEqual(len(comparisons), 2)
+        self.assertIn("page=2", comparisons[-1])
+
+    def test_full_last_page_at_cap_passes(self):
+        self.interval = [dict(sha=f"{number:040x}") for number in range(1, 200)] + [dict(sha=BASE)]
+        with mock.patch.object(gate, "PAGE_CAP", 2):
+            self.assertTrue(self.cover())
+        self.assertEqual(len([path for path in self.calls if "/compare/" in path]), 2)
+
+    def test_interval_missing_ref_refuses(self):
+        self.interval[-1] = dict(sha=PIN)
+        self.assertFalse(self.cover())
+
+    def test_invalid_comparison_body_refuses(self):
+        for body in (None, [], {}, dict(status="ahead")):
+            with self.subTest(body=body):
+                self.change = lambda page: body
+                self.assertFalse(self.cover())
+
+    def test_malformed_or_incomplete_interval_refuses(self):
+        for changes in (dict(commits=None), dict(commits={}), dict(commits=[{}]),
+                        dict(commits=[dict(sha="bad")]), dict(commits=[None]), dict(commits=[dict(sha=ANCHOR)]),
+                        dict(commits=self.interval[:1] * 100), dict(commits=[]),
+                        dict(commits=self.interval), dict(ahead_by=True), dict(ahead_by=-1),
+                        dict(ahead_by=0), dict(behind_by=1), dict(merge_base_commit={})):
+            with self.subTest(changes=changes):
+                self.change = lambda page: dict(page, **changes)
+                self.assertFalse(self.cover())
+
+    def test_later_page_must_match_interval_metadata(self):
+        def change(page):
+            if len(page["commits"]) < 100:
+                return dict(page, ahead_by=102)
+            return page
+        self.change = change
+        self.assertFalse(self.cover())
+
+    def test_invalid_shas_refuse_without_requests(self):
+        for anchor, ref, pin in (("bad", BASE, PIN), (ANCHOR, "bad", PIN), (ANCHOR, ANCHOR, "bad")):
+            with self.subTest(anchor=anchor, ref=ref, pin=pin):
+                self.assertFalse(gate_history.gate_runs_cover(INSTANCE, anchor, ref, pin, self.get))
+        self.assertEqual(self.calls, [])
+
 
 class GateFixture(FakeAPITestCase):
     def setUp(self):
@@ -40,6 +154,7 @@ class GateFixture(FakeAPITestCase):
             parameters={"workflows": [dict(path=gate.GATE_PATH, repository_id=23, sha=PIN)]})]
         self.files, self.blobs, self.modes = {}, {}, {}
         self.statuses, self.overrides, self.commits = {}, {}, {}
+        self.history_interval = None
         self.commit_files = [{"filename": ".github/workflows/ph-ops.yml", "status": "modified"}]
         self.associated = [dict(merged_at="2026-01-01T00:00:00Z", base={"ref": "main"}, merge_commit_sha=COMMIT, head={"sha": HEAD})]
         self.runs = [dict(id=9, head_sha=HEAD, event="pull_request", conclusion="success",
@@ -116,13 +231,33 @@ class GateFixture(FakeAPITestCase):
         if route == root + "/compare/main..." + BASE:
             return 200, dict(status="behind", merge_base_commit={"sha": BASE})
         if "/compare/" in route:
+            if query:
+                comparison_anchor, comparison_ref = route.rsplit("/", 1)[1].split("...")
+                interval = self.history_interval
+                if interval is None:
+                    interval = []
+                    for entries in self.commits.values():
+                        for entry in entries:
+                            sha = entry["sha"]
+                            status = self.overrides.get(root + f"/compare/{comparison_anchor}...{sha}",
+                                (200, dict(status="ahead")))[1]["status"]
+                            if status == "diverged":
+                                return 200, dict(status=status)
+                            if sha != comparison_anchor and status == "ahead":
+                                interval.append(entry)
+                    interval.append(dict(sha=comparison_ref))
+                return 200, dict(status="ahead", ahead_by=len(interval), behind_by=0,
+                    merge_base_commit=dict(sha=comparison_anchor), commits=page(interval))
             return 200, dict(status="ahead", merge_base_commit={"sha": ANCHOR})
         if route == root + "/commits":
             return 200, page(self.commits.get(query["path"][0], []))
         if route.endswith("/pulls"):
             return 200, page(self.associated)
-        if route == root + "/commits/" + COMMIT:
-            return 200, dict(files=page(self.commit_files))
+        if route.startswith(root + "/commits/"):
+            sha = route.rsplit("/", 1)[1]
+            files = self.commit_files if sha == COMMIT else [dict(filename=path)
+                for path, entries in self.commits.items() if any(entry["sha"] == sha for entry in entries)]
+            return 200, dict(files=page(files))
         if route == root + "/actions/runs":
             return 200, dict(workflow_runs=page(self.runs))
         if route.endswith("/jobs"):
@@ -327,6 +462,15 @@ class GateTests(GateFixture):
         for changes in (dict(gate_sha=HEAD), dict(ruleset_id=43)):
             with self.subTest(changes=changes): self.assertTrue(self.is_latched(self.clearance(**changes)))
 
+    def test_fresh_clearance_restores_login_with_long_history(self):
+        self.commits[".github/workflows"] = [dict(sha=ANCHOR)] * 201
+        self.overrides[f"/repos/{INSTANCE}/compare/{BASE}...{ANCHOR}"] = (200, dict(status="behind"))
+        with mock.patch.object(gate, "PAGE_CAP", 2):
+            self.assertIsNone(gate.refuses_login(INSTANCE, gate.rest_get, ref=BASE,
+                clearance_text=self.clearance(anchor=BASE), history=gate_history.gate_runs_cover))
+        self.assertLessEqual(len(self.calls), 20)
+        self.assertFalse(any("/commits?" in path for _, path, _, _ in self.calls))
+
     def test_anchor_unreachable_latched(self):
         route = f"/repos/{INSTANCE}/compare/{ANCHOR}...{BASE}"
         for response in ((200, dict(status="diverged")), (200, dict(status="behind")), (404, {})):
@@ -397,6 +541,9 @@ class GateTests(GateFixture):
 
     def test_history_scans_past_ancestors_on_later_pages(self):
         self.commits[".github/workflows"] = [dict(sha=ANCHOR)] * 100 + [dict(sha=COMMIT)]
+        # Path listings can place old commits before newer topology. The interval
+        # comparison must still cover an unreviewed touching commit on page two.
+        self.history_interval = [dict(sha=f"{number:040x}") for number in range(100)] + [dict(sha=COMMIT), dict(sha=BASE)]
         self.runs = []
         route = f"/repos/{INSTANCE}/compare/{ANCHOR}...{ANCHOR}"
         for status in ("identical", "behind"):
@@ -404,7 +551,9 @@ class GateTests(GateFixture):
                 self.overrides[route] = (200, dict(status=status))
                 self.calls.clear()
                 self.assertTrue(self.is_latched())
-                self.assertTrue(any("page=2" in path and "/commits?" in path for _, path, _, _ in self.calls))
+                self.assertTrue(any("page=2" in path and "/compare/" in path for _, path, _, _ in self.calls))
+                self.assertTrue(any(f"/commits/{COMMIT}/pulls?" in path for _, path, _, _ in self.calls))
+                self.assertTrue(any("/actions/runs?" in path for _, path, _, _ in self.calls))
 
     def test_gate_history_is_get_only(self):
         tree = ast.parse((TOOLS / "gate_history.py").read_text())
@@ -558,7 +707,7 @@ class GateTests(GateFixture):
         self.commit_files = [dict(filename=".github/workflows/ph-ops.yml")]
         self.commits = {".github/CODEOWNERS": [dict(sha=f"{number:040x}") for number in range(201)]}
         self.assertTrue(self.is_latched())
-        self.assertTrue(any("page=3" in path and "/commits?" in path for _, path, _, _ in self.calls))
+        self.assertTrue(any("page=3" in path and "/compare/" in path for _, path, _, _ in self.calls))
 
     def test_missing_receipt_and_config_base_fail_closed(self):
         self.receipt.pop("rulesets")

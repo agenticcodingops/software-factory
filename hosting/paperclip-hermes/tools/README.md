@@ -647,8 +647,11 @@ selfref.CHECK, whose suffix rule does not cover directly defined workflow jobs.
 `gate_rule`, `self_sha`, `rule_active(instance, receipt, get)`, `codeowners_mode`,
 `gate_missing`, `window_open`, `format_clearance`, `parse_clearance`, `latch_statuses`, `latched`,
 `latched_without_history`, `mark_latched`, `refuses_login` and `verify_self`.
-GitHub readers accept a GET callable; workflows use `rest_get`. Bounded pages must
-end with a short page. Receipts use payload stems, never display names.
+GitHub readers accept a GET callable; workflows use `rest_get`. Collection pages
+must end with a short page. History comparison pages instead require an exact
+match to the post-anchor count, with the clearance anchor as merge base. History
+never traverses commits before the anchor; a fresh clearance has an empty interval.
+Receipts use payload stems, never display names.
 `gate.register_history(fn)` installs decision-11 evidence; the default None refuses
 carve-out logins. Both CLIs register `gate_history.gate_runs_cover` at startup.
 

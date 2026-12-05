@@ -274,8 +274,16 @@ a successful PR run referencing the cleared gate SHA, with a successful job name
 `gate`. A direct push, missing evidence, skipped job, denied read or incomplete
 pagination refuses logins; more than 200 touching commits requires a fresh Owner
 anchor. Caller names include digits, uppercase, underscores and dots, including
-previous names on renames. Every bounded history page is scanned: commit dates
-never justify stopping at the first ancestor of the anchor.
+previous names on renames. History comes only from the anchor-to-ref comparison,
+whose merge base must equal the anchor. Every comparison page must agree on the
+post-anchor commit count and contain the expected number of unique commits;
+missing, duplicate or malformed entries refuse login. At most 100 pages of 100
+post-anchor commits are accepted. Every interval commit's complete file list is
+checked, so commit dates and path-list ordering cannot hide a touching commit.
+When ref equals the anchor, the interval is empty and no history requests are
+needed. Pre-anchor history never consumes this limit or prevents a fresh
+clearance from restoring logins. Each post-anchor commit costs at least one
+file-list request per login, so a long interval is another reason for gate-clear.
 In operator-only mode this history check is deliberately omitted: no org gate is
 required and CODEOWNER review already covers every caller/CODEOWNERS change.
 
@@ -325,3 +333,8 @@ No live probe was performed in local tests.
   [VMs and tags](https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/list)
   and [ops federated credentials](https://learn.microsoft.com/en-us/rest/api/managedidentity/federated-identity-credentials/list)
   in the vault and target twin. Otherwise every ops bump needs a CODEOWNER.
+- P26 (PR3 review fix): [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits)
+  with per_page=100 and page returns the complete post-anchor commits collection;
+  ahead_by and behind_by describe the full interval on every page, and
+  merge_base_commit.sha identifies the anchor. Missing or inconsistent metadata,
+  an unexpected page length, duplicate SHA or an omitted ref refuses login.

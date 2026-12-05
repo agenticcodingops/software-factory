@@ -1,7 +1,6 @@
 """Read-only evidence for touching squash commits since the Owner's anchor."""
 
 import re
-import urllib.parse
 
 from sfwf import callers, gate
 
@@ -10,43 +9,58 @@ from sfwf import callers, gate
 # https://docs.github.com/en/rest/actions/workflow-runs
 # https://docs.github.com/en/rest/actions/workflow-jobs
 
+def _interval(root, anchor, ref, get):
+    """Require a complete, bounded comparison rooted at the clearance anchor."""
+    commits = []
+    seen = set()
+    count = None
+    for page in range(1, gate.PAGE_CAP + 1):
+        comparison = get(root + f"/compare/{anchor}...{ref}?per_page=100&page={page}")
+        ahead = comparison["ahead_by"]
+        if (comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != anchor
+                or type(ahead) is not int or not 0 < ahead <= gate.PAGE_CAP * 100
+                or type(comparison["behind_by"]) is not int or comparison["behind_by"] != 0):
+            raise gate.GateError("unreachable anchor or oversized interval")
+        if count is None:
+            count = ahead
+        if ahead != count:
+            raise gate.GateError("inconsistent interval")
+        batch = comparison["commits"]
+        if not isinstance(batch, list) or len(batch) != min(100, count - len(commits)):
+            raise gate.GateError("incomplete interval page")
+        for commit in batch:
+            sha = commit["sha"]
+            if not gate.valid_sha(sha) or sha == anchor or sha in seen:
+                raise gate.GateError("malformed interval commit")
+            seen.add(sha)
+            commits.append(sha)
+        if len(commits) == count:
+            # The comparison contains only anchor..ref, never the anchor's history.
+            if ref not in seen:
+                raise gate.GateError("interval omits ref")
+            return commits
+    raise gate.GateError("incomplete interval pagination")
+
+
 def gate_runs_cover(instance, anchor, ref, gate_sha, get):
     try:
         if not all(gate.valid_sha(sha) for sha in (anchor, ref, gate_sha)):
             return False
+        if ref == anchor:
+            return True
         root = f"/repos/{instance}"
         default = get(root)["default_branch"]
         touching = set()
-        for path in (".github/workflows", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
-            complete = False
-            for page in range(1, gate.PAGE_CAP + 1):
-                batch = get(root + "/commits?" + urllib.parse.urlencode(dict(sha=ref, path=path, per_page=100, page=page)))
-                if not isinstance(batch, list) or len(batch) > 100:
-                    return False
-                for commit in batch:
-                    sha = commit["sha"]
-                    if not gate.valid_sha(sha):
-                        return False
-                    status = get(root + f"/compare/{anchor}...{sha}")["status"]
-                    if status in ("identical", "behind"):
-                        continue
-                    if status != "ahead":
-                        return False
-                    if path == ".github/workflows":
-                        files = gate.pages(root + f"/commits/{sha}", get, key="files")
-                        if len(files) >= 3000:
-                            return False
-                        if not any(re.fullmatch(r"\.github/workflows/ph-[^/]*\.ya?ml", name)
-                                   for file in files for name in (file["filename"], file.get("previous_filename", ""))):
-                            continue
-                    touching.add(sha)
-                    if len(touching) > 200:
-                        return False
-                if len(batch) < 100:
-                    complete = True
-                    break
-            if not complete:
+        for sha in _interval(root, anchor, ref, get):
+            files = gate.pages(root + f"/commits/{sha}", get, key="files")
+            if len(files) >= 3000:
                 return False
+            if any(name in (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+                   or re.fullmatch(r"\.github/workflows/ph-[^/]*\.ya?ml", name)
+                   for file in files for name in (file["filename"], file.get("previous_filename", ""))):
+                touching.add(sha)
+                if len(touching) > 200:
+                    return False
         for sha in touching:
             associated = gate.pages(root + f"/commits/{sha}/pulls", get)
             if len(associated) != 1:
