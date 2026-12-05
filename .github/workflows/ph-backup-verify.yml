@@ -1,0 +1,141 @@
+name: ph-backup-verify
+'on':
+  workflow_call:
+    inputs:
+      environment:
+        type: string
+        required: false
+      nonce:
+        type: string
+        required: false
+      probe_only:
+        type: boolean
+        required: false
+        default: false
+      target:
+        type: string
+        required: false
+        default: ''
+      delegation_probe:
+        type: boolean
+        required: false
+        default: false
+permissions: {}
+jobs:
+  probe:
+    if: inputs.probe_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      statuses: read
+    env:
+      SF_JOB_KIND: probe
+      SF_IDENTITIES: ops
+      SF_WORKFLOW: ph-backup-verify.yml
+      GITHUB_TOKEN: ${{ github.token }}
+      SF_NONCE: ${{ inputs.nonce }}
+    environment: ${{ inputs.environment }}
+    steps:
+      - id: self
+        env:
+          SF_JOB_CONTEXT: ${{ toJSON(job) }}
+          SF_GATE_CLEARANCE: ${{ vars.SF_MERGE_GATE_CLEARANCE }}
+        run: |
+          python3 -I <<'PY'
+          import json
+          import os
+          import re
+          import uuid
+          context = json.loads(os.environ["SF_JOB_CONTEXT"])
+          repo = context.get("workflow_repository", "")
+          sha = context.get("workflow_sha", "")
+          path = context.get("workflow_file_path", "")
+          ref = context.get("workflow_ref", "")
+          workflow = os.environ["SF_WORKFLOW"]
+          if not (isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+                  and path == ".github/workflows/" + workflow
+                  and ref == repo + "/" + path + "@" + sha):
+              raise SystemExit("unverified job workflow context")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+              output.write("repo=" + repo + "\nsha=" + sha + "\n")
+          # Persist only validated fields; step env does not carry into later steps.
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              fields = ("workflow_repository", "workflow_sha", "workflow_file_path", "workflow_ref")
+              output.write("SF_JOB_CONTEXT=" + json.dumps({key: context[key] for key in fields}, separators=(",", ":")) + "\n")
+              clearance = os.environ["SF_GATE_CLEARANCE"]
+              delimiter = uuid.uuid4().hex
+              while delimiter in clearance.splitlines():
+                  delimiter = uuid.uuid4().hex
+              output.write("SF_GATE_CLEARANCE<<" + delimiter + "\n" + clearance + "\n" + delimiter + "\n")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.self.outputs.repo }}
+          ref: ${{ steps.self.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py self-verify
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py print-claims
+  verify:
+    if: ${{ !inputs.probe_only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      statuses: read
+    env:
+      SF_JOB_KIND: hostless
+      SF_IDENTITIES: ops
+      SF_WORKFLOW: ph-backup-verify.yml
+      GITHUB_TOKEN: ${{ github.token }}
+      SF_TARGET: ${{ inputs.target }}
+    environment: ops
+    steps:
+      - id: self
+        env:
+          SF_JOB_CONTEXT: ${{ toJSON(job) }}
+          SF_GATE_CLEARANCE: ${{ vars.SF_MERGE_GATE_CLEARANCE }}
+        run: |
+          python3 -I <<'PY'
+          import json
+          import os
+          import re
+          import uuid
+          context = json.loads(os.environ["SF_JOB_CONTEXT"])
+          repo = context.get("workflow_repository", "")
+          sha = context.get("workflow_sha", "")
+          path = context.get("workflow_file_path", "")
+          ref = context.get("workflow_ref", "")
+          workflow = os.environ["SF_WORKFLOW"]
+          if not (isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}", sha)
+                  and path == ".github/workflows/" + workflow
+                  and ref == repo + "/" + path + "@" + sha):
+              raise SystemExit("unverified job workflow context")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+              output.write("repo=" + repo + "\nsha=" + sha + "\n")
+          # Persist only validated fields; step env does not carry into later steps.
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as output:
+              fields = ("workflow_repository", "workflow_sha", "workflow_file_path", "workflow_ref")
+              output.write("SF_JOB_CONTEXT=" + json.dumps({key: context[key] for key in fields}, separators=(",", ":")) + "\n")
+              clearance = os.environ["SF_GATE_CLEARANCE"]
+              delimiter = uuid.uuid4().hex
+              while delimiter in clearance.splitlines():
+                  delimiter = uuid.uuid4().hex
+              output.write("SF_GATE_CLEARANCE<<" + delimiter + "\n" + clearance + "\n" + delimiter + "\n")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.self.outputs.repo }}
+          ref: ${{ steps.self.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py self-verify
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py backup-verify-preflight
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py login ops --side vault
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py backup-verify

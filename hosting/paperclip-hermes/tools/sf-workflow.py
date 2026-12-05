@@ -27,9 +27,18 @@ def main(argv=None):
     push.add_argument("--branch", required=True)
     push.add_argument("--files", required=True)
     push.add_argument("--refresh", action="store_true")
+    for name in ("ops", "ops-decommission", "power", "cost-guard", "cost-dispatch",
+                 "backup-verify-preflight", "backup-verify"):
+        commands.add_parser(name)
     args = parser.parse_args(argv)
     try:
-        if args.command == "self-verify":
+        if args.command in ("ops", "ops-decommission", "power", "cost-guard", "cost-dispatch"):
+            from sfwf import ops
+            getattr(ops, args.command.replace("-", "_"))()
+        elif args.command in ("backup-verify-preflight", "backup-verify"):
+            from sfwf import backupcheck
+            (backupcheck.preflight if args.command.endswith("preflight") else backupcheck.verify)()
+        elif args.command == "self-verify":
             from sfwf.selfref import verify
             verify()
         elif args.command == "print-context":
