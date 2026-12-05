@@ -101,3 +101,14 @@ class MergeGateWorkflowTests(BumpFixture, unittest.TestCase):
     def test_gate_prints_claims_and_context(self):
         runs = [step.get("run", "") for step in self.gate_job["steps"]]
         self.assertEqual(runs[2:], [policy.CLI + "print-context\n", policy.CLI + "print-claims\n", gate.REF_BUMP_RUN])
+
+    def test_pre_latch_green_requires_fresh_approval_check(self):
+        instructions = (TOOLS.parent / "rulesets/README.md").read_text()
+        self.assertIn("A green gate from before a latch must not be relied on", instructions)
+        self.assertIn("PR5's sf-approve must re-evaluate refuses_login immediately before approving", instructions)
+        self.assertEqual(self.verdict().kind, "bump-verified")
+        from test_sfwf_gate import ANCHOR
+        self.statuses[ANCHOR] = [dict(context=gate.LATCH_CONTEXT, state="failure")]
+        self.assertEqual(self.verdict().kind, "blocked")
+        self.approve()
+        self.assertEqual(self.verdict().kind, "codeowner-approved")

@@ -645,7 +645,7 @@ selfref.CHECK, whose suffix rule does not cover directly defined workflow jobs.
 
 `sfwf.gate` exposes `trusted_base_sha`, `read_blob`, `load_receipt`, `read_receipt`,
 `gate_rule`, `self_sha`, `rule_active(instance, receipt, get)`, `codeowners_mode`,
-`window_open`, `format_clearance`, `parse_clearance`, `latch_statuses`, `latched`,
+`gate_missing`, `window_open`, `format_clearance`, `parse_clearance`, `latch_statuses`, `latched`,
 `latched_without_history`, `mark_latched`, `refuses_login` and `verify_self`.
 GitHub readers accept a GET callable; workflows use `rest_get`. Bounded pages must
 end with a short page. Receipts use payload stems, never display names.
@@ -658,6 +658,10 @@ AST tests guard their transport. No gate decision reads an issue or comment.
 The ref checker emits one compact SF_GATE_VERDICT line and a job summary. Reviews
 must approve the event head; re-run after approval, or close and reopen the PR.
 Every PR file must qualify for a mechanical verdict, including nongated files.
+Caller diffs use the PR merge base; config, reviews and ops handoffs use the event
+base. Source main is resolved to a branch SHA before checking release ancestry.
+CODEOWNERS is UTF-8 and approving owners need current write, maintain or admin
+permission; unavailable permission reads do not count as approval.
 Canonical ops parsing uses the caller basename's exact with keys. Live checks
 require sf-approved-sha, never sf-recovery-sha, and credentials on every used ops
 identity. Monitor bumps require a matching base ops handoff and no other changes.
@@ -671,8 +675,12 @@ azure.login client-ID and tenant reads through the contents API.
 SF_GATE_LATCH keys and GITHUB_OUTPUT keys are window_open, clearance_valid, latched,
 posted. The latched value excludes decision-11 history because latch jobs have only
 contents read and statuses write; it cannot authorize login. It posts only with an
-open window and canonical clearance, and exits 1 only if that post fails. Invalid
-clearance already latches, so it exits 0 without posting. No workflow operation
+open window, canonical clearance and positive missing-gate evidence from
+`gate_missing`. Read errors keep login checks closed without appending a latch.
+Existing latch statuses are reused without a POST; posted=true means a latch
+status is present. Exit 1 means the POST failed; exit 2 means evaluation or output
+failed, with the SF_GATE_LATCH line still printed. Invalid clearance already
+latches, so it exits 0 without posting. No workflow operation
 clears a latch; the Owner's gate-clear is PR5's responsibility.
 
 ### Cross-PR open items
@@ -681,7 +689,10 @@ Every login job in PR6, PR7, PR8 and later needs `contents: read`, `statuses: re
 `actions: read` and `pull-requests: read` for the full latch predicate. Missing
 permissions refuse non-ops logins in carve-out mode. PR6 latch jobs must retain
 rule r's exact contents-read/statuses-write permissions and use gate-latch; the
-monitor must never interpret its latched=false as permission to log in.
+monitor must never interpret its latched=false as permission to log in. PR6 must
+report exit 2 as an evidence/runner error, reserving latch-write-failed for exit 1.
+PR5 must recheck refuses_login immediately before machine approval and refresh
+ops evidence before merging; a green gate from before a latch is stale.
 
 The canonical ops caller stanza in callers.parse grants no actions or PR reads;
 the bootstrap stanza also lacks statuses read. Ops gate_window_open therefore

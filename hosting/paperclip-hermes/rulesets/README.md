@@ -202,9 +202,20 @@ CODEOWNERS is read at the event base, never the PR merge commit. The last matchi
 line with owners decides; teams, e-mail owners and unsupported patterns fail
 closed. After approving, re-run the job, or close and reopen the PR. The machine
 user's approval mechanism belongs to PR5; one approval remains required.
+Approving owners must still have write, maintain or admin permission; failed
+permission reads do not count as approval. CODEOWNERS is decoded as UTF-8.
+
+A green gate from before a latch must not be relied on. Re-run the gate after
+latch, clearance, ruleset or ops evidence changes before merging.
+PR5's sf-approve must re-evaluate refuses_login immediately before approving
+and refresh the ops checks before merging a mechanical bump. Required-workflow
+verdicts are point-in-time evidence; PR3 does not dispatch open-PR reruns.
 
 Ordinary caller bumps require published, non-draft, non-prerelease version tags
-that peel to the new SHA and are reachable from source main. Ops bumps additionally
+that peel to the new SHA and are reachable from source main, resolved through
+`git/ref/heads/main` to an immutable comparison SHA. Caller edits are compared
+against the PR merge base; config, CODEOWNERS and handoff evidence use the event
+base SHA. Ops bumps additionally
 require every changed target's live `sf-approved-sha` and exact ops federation on
 every identity used, including the vault identity and a cross-tenant twin. Recovery
 tags do not qualify. An approved ops rollback can use an older version.
@@ -238,7 +249,10 @@ clearance refuses logins. Only the Owner writes a new clearance through PR5's
 `sf-bootstrap.sh gate-clear` at a reachable, clean anchor.
 
 A credential-free latch job appends a failure status with context
-`sf/merge-gate-latch` on that anchor when the gate window opens. Any status with
+`sf/merge-gate-latch` on that anchor only after successful reads positively show
+carve-out mode and a missing or receipt-mismatched gate. Read errors refuse this
+run without appending a permanent status. An existing latch status is reused
+without another POST. Any status with
 that context latches, regardless of creator or state. The
 [statuses API](https://docs.github.com/en/rest/commits/statuses) offers create and
 read operations, with no update or delete. Restoring the rule or closing or
@@ -258,17 +272,23 @@ Decision 11 also requires evidence for every post-anchor squash commit changing 
 ph caller or any CODEOWNERS location. Each must have one merged associated PR and
 a successful PR run referencing the cleared gate SHA, with a successful job named
 `gate`. A direct push, missing evidence, skipped job, denied read or incomplete
-pagination latches; more than 200 touching commits requires a fresh Owner anchor.
+pagination refuses logins; more than 200 touching commits requires a fresh Owner
+anchor. Caller names include digits, uppercase, underscores and dots, including
+previous names on renames. Every bounded history page is scanned: commit dates
+never justify stopping at the first ancestor of the anchor.
 In operator-only mode this history check is deliberately omitted: no org gate is
 required and CODEOWNER review already covers every caller/CODEOWNERS change.
 
-Refinement for the orchestrator to confirm: while latched, mechanical approval is
+Accepted orchestrator refinement: while latched, mechanical approval is
 disabled but current-head CODEOWNER approval can still pass. Blocking human-approved
 recovery PRs as well would deadlock the Owner because the instance ruleset has no
 bypass actor. Logins stay refused independently until the Owner clears the latch.
 The `gate-latch` CLI reports latch state without decision-11 history because its
 job has only contents read and statuses write; that output never means login is
-allowed. Alerts are display only.
+allowed. Exit 1 means a status POST failed; exit 2 means evaluation or output
+failed and must not be reported as latch-write-failed. Exit 0 includes an already
+latched anchor (`posted=true` means the permanent status is present). PR6 must
+handle exit 2 as an evidence/runner error. Alerts are display only.
 
 ### Assumptions for live probes
 
