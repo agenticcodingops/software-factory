@@ -227,8 +227,19 @@ def _phase(job):
     return match[1] if match else None
 
 
-def _hooks(workflow, job):
-    return [hook for (job_id, _), hook in HOOKS.items() if workflow == "sf-merge-gate.yml" and job_id == job]
+def _gate_hooks(root, job):
+    from sfwf import gate
+    if job == "classify":
+        return [Hook(gate.classify_opening(), (gate.CLASSIFY_RUN,))]
+    if job == "gate":
+        return [Hook(gate.gate_opening(_fragment(root)), (gate.GATE_SELF_RUN, gate.REF_BUMP_RUN))]
+    return []
+
+
+def _hooks(root, workflow, job):
+    if workflow != "sf-merge-gate.yml":
+        return []
+    return _gate_hooks(root, job) + [hook for (job_id, _), hook in HOOKS.items() if job_id == job]
 
 
 def _fragment(root):
@@ -505,7 +516,7 @@ def check(path, *, root=None, text=None):
             fail("r", "login jobs require statuses read")
         if id_token and permissions.get("statuses") == "write":
             fail("r", "OIDC and status write cannot coexist")
-        hooks = _hooks(workflow, job_id)
+        hooks = _hooks(root, workflow, job_id)
         if kind in ("host", "hostless", "probe"):
             job_node = _field(job_nodes, job_id)
             node_steps = _field(job_node, "steps")

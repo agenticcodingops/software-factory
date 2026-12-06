@@ -16,7 +16,7 @@ sys.path.insert(0, str(TOOLS))
 class StdlibTests(unittest.TestCase):
     def test_stdlib_imports(self):
         from sfwf.selfref import CHECK
-        sources = list((TOOLS / "sfwf").glob("*.py")) + [TOOLS / "sf-workflow.py"]
+        sources = list((TOOLS / "sfwf").glob("*.py")) + [TOOLS / name for name in ("sf-workflow.py", "gate_history.py", "ref-bump-check.py")]
         texts = [(str(path), path.read_text()) for path in sources]
         texts.append(("self step", CHECK.split("\n", 1)[1].rsplit("\nPY", 1)[0]))
         for path, text in texts:
@@ -25,7 +25,7 @@ class StdlibTests(unittest.TestCase):
                     names = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module]
                     for name in names:
                         with self.subTest(path=path, module=name):
-                            self.assertIn(name.split(".")[0], sys.stdlib_module_names | {"sfwf"})
+                            self.assertIn(name.split(".")[0], sys.stdlib_module_names | {"sfwf"} | ({"gate_history"} if Path(path).name in ("sf-workflow.py", "gate_history.py", "ref-bump-check.py") else set()))
 
     def test_isolated_help(self):
         with tempfile.TemporaryDirectory() as directory:

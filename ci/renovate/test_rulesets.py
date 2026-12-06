@@ -35,6 +35,35 @@ class RulesetTests(unittest.TestCase):
         self.assertEqual(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), pin["blob_sha"],
                          "gate workflow changed: review it and update org-release-notes-gate.pin.json")
 
+    def test_same_named_job_is_not_mergeable(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "hosting/paperclip-hermes/tools"))
+        from sfwf import gate
+        payload = json.loads((RULESETS / "org-merge-gate.json").read_text())
+        self.assertEqual(payload["bypass_actors"], [])
+        self.assertEqual(payload["enforcement"], "disabled")
+        rule, = payload["rules"]
+        self.assertEqual(rule["type"], "workflows")
+        self.assertIs(rule["parameters"]["do_not_enforce_on_create"], False)
+        workflow, = rule["parameters"]["workflows"]
+        self.assertEqual(set(workflow), {"path", "repository_id", "sha"})
+        self.assertEqual(workflow["path"], gate.GATE_PATH)
+        self.assertEqual(workflow["repository_id"], 0)
+        self.assertEqual(workflow["sha"], "0" * 40)
+        for path in RULESETS.glob("*.json"):
+            if path.name.endswith(".pin.json"):
+                continue
+            for rule in json.loads(path.read_text())["rules"]:
+                if rule["type"] == "required_status_checks":
+                    for check in rule["parameters"]["required_status_checks"]:
+                        self.assertNotIn("sf-merge-gate", check["context"])
+
+    def test_receipt_stems_match_payload_files(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "hosting/paperclip-hermes/tools"))
+        from sfwf import gate
+        self.assertEqual(gate.RULESET_STEMS, {p.stem for p in RULESETS.glob("*.json") if not p.name.endswith(".pin.json")})
+
     def test_ruleset_tests_need_no_git_history(self):
         source = Path(__file__).read_text()
         self.assertNotIn("import " + "sub" + "process", source)

@@ -1,6 +1,7 @@
 """Security review regressions: exercise real orchestration with isolated transports."""
 import base64
 import contextlib
+from datetime import datetime, timezone
 import importlib.util
 import io
 import json
@@ -21,6 +22,7 @@ REF = 'sample/source/.github/workflows/sf-oidc-probe.yml@' + 'a' * 40
 
 class BootstrapSecurityTests(unittest.TestCase):
     def setUp(self):
+        self.enterContext(patch.object(b, '_utcnow', return_value=datetime(2026, 11, 30, 12, tzinfo=timezone.utc)))
         b.OUTPUT_FAILED = False
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)

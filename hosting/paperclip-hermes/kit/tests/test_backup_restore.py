@@ -27,6 +27,11 @@ import urllib.parse
 spec = importlib.util.spec_from_file_location('recovery', Path(__file__).parents[1] / 'backup-restore.py')
 recovery = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(recovery)
+NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+
+
+def setUpModule():
+    unittest.enterModuleContext(patch.object(recovery, '_utcnow', return_value=NOW))
 
 
 def public_key():
@@ -36,9 +41,9 @@ def public_key():
 def signed_url(**changes):
     query = {'sv': '2023-11-03', 'sr': 'c', 'sp': 'cw', 'spr': 'https',
              'skoid': str(__import__('uuid').uuid4()), 'sktid': str(__import__('uuid').uuid4()),
-             'skt': (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat(),
-             'ske': (datetime.now(timezone.utc) + timedelta(days=6)).isoformat(),
-             'se': (datetime.now(timezone.utc) + timedelta(days=5)).isoformat(),
+             'skt': (NOW - timedelta(minutes=1)).isoformat(),
+             'ske': (NOW + timedelta(days=6)).isoformat(),
+             'se': (NOW + timedelta(days=5)).isoformat(),
              'sks': 'b', 'skv': '2023-11-03',
              'sig': __import__('base64').b64encode(secrets.token_bytes(32)).decode()}
     query.update(changes)

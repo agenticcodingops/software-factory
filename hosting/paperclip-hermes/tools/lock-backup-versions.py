@@ -48,8 +48,12 @@ def inventory(request):
         seen.add(marker)
 
 
+def _utcnow():
+    return datetime.now(timezone.utc)
+
+
 def lock_versions(request, pilot_end, apply=False, now=None):
-    clock = (lambda: now) if now is not None else (lambda: datetime.now(timezone.utc))
+    clock = (lambda: now) if now is not None else _utcnow
     if clock() < timestamp(pilot_end):
         raise ValueError("pilot has not ended")
     pending = 0
@@ -85,7 +89,7 @@ def main():
                 "az", "account", "get-access-token", "--resource", "https://storage.azure.com/", "--output", "json",
             ], check=True, capture_output=True, text=True).stdout)["accessToken"]
             request_headers = {"Authorization": "Bearer " + token, "x-ms-version": "2023-11-03",
-                               "x-ms-date": format_datetime(datetime.now(timezone.utc), usegmt=True), **headers}
+                               "x-ms-date": format_datetime(_utcnow(), usegmt=True), **headers}
             req = Request(f"https://{args.account}.blob.core.windows.net" + path, headers=request_headers, method=method)
             with urlopen(req, timeout=60) as response:
                 return {key.lower(): value for key, value in response.headers.items()}, response.read()

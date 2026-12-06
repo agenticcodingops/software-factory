@@ -2,8 +2,11 @@
 FROM nousresearch/hermes-agent:v0.23.4@sha256:ef0650d523ee1b5ab32c779acabc446d9936869a9932591553688a62bcf0c42f AS runtime
 USER root
 # The upstream image has git and SSH client; shell gh needs the CLI as well.
+# Runtime commands do not compile kernel interfaces. Remove inherited kernel
+# headers (and dependent development packages) instead of shipping vulnerable headers.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gh=2.46.0-3 \
+    && apt-get purge -y linux-libc-dev \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS sandbox

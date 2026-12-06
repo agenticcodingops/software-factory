@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -119,6 +120,7 @@ class ReviewTests(unittest.TestCase):
             self.assertTrue(plan.guard({"resource_changes": [resource]}, True))
 
     def test_renderer_rejects_parent_and_file_symlinks_without_writing_source(self):
+        self.enterContext(patch.object(renderer, "_utcnow", return_value=contract.RENDER_NOW))
         for render in (renderer.render, lambda source, destination, *_: trust_renderer.render(source, destination, targets())):
             for parent in (True, False):
                 with tempfile.TemporaryDirectory() as tmp:
