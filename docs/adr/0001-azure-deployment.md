@@ -1,13 +1,14 @@
 # ADR 0001: Deploying Paperclip and Hermes to Azure (revision 3)
 
 - **Status:** Proposed, 2026-11-26. Revision 3 addresses the deployment, recovery and authorization review findings on revision 2.
-- **Applies to:** the proposed `hosting/paperclip-hermes/` in `software-factory`; that directory and its implementation are absent at this revision.
+- **Applies to:** `hosting/paperclip-hermes/` in `software-factory`. That directory was absent when revision 3 was written.
+- **Implementation note (2026-12-06):** the kit was imported in commit `ba1b42f`, and the directory now also holds the Terraform modules and stacks, the bootstrap, the tools and the ruleset payloads. CI (`ci.yml`, `kit-e2e.yml`) runs their tests, and the Terraform and bootstrap tests run offline only. No deployment workflow (`ph-deploy`, `ph-restore`, `ph-move`, `ph-teardown`) exists, and nothing has been deployed from this repository, so this ADR stays Proposed. The [README status table](../../README.md#status) tracks what exists.
 - **Supersedes:** the portal steps of the original pilot runbook, and revisions 1–2 of this ADR.
 - **Notation:** "[V]" marks a fact verified on 2026-11-26 against a primary source. "Open" marks something that still has to be tested; each Open item has a self-test or acceptance test, and either a documented fallback or, where stated, it blocks release.
 
 ## Context
 
-Paperclip is an agent control plane and Hermes is an agent gateway. This ADR proposes running them together as a hardened Docker Compose kit on one Linux VM. Work package WP2 imports the kit into `hosting/paperclip-hermes/kit/` as one commit whose message records the private source repository and commit. That import and this repository's control-test CI are not present at this revision. All six are **Open, not implemented or verified in this repository**:
+Paperclip is an agent control plane and Hermes is an agent gateway. This ADR proposes running them together as a hardened Docker Compose kit on one Linux VM. Work package WP2 imports the kit into `hosting/paperclip-hermes/kit/` as one commit whose message records the private source repository and commit. That import is now present (commit `ba1b42f`), and this repository's CI runs the kit's unit tests and `kit-e2e`. This ADR does not yet link passing evidence for each control below, so all six stay **Open** here until that evidence is linked:
 
 | Proposed control | Acceptance test before a deployment release |
 |---|---|

@@ -14,9 +14,9 @@ on:
 
 jobs:
   claude:
-    # Run only on issues and PRs the operator or the orchestrator opened. The repository is
-    # private, but visibility is a setting, and this is the same gate the public repositories
-    # use. The action adds the issue or PR body to the run's context without checking its
+    # Run only on issues and PRs the operator or the orchestrator opened. This repository is
+    # public, so anyone can open an issue or PR; this gate keeps their text out of a run. The
+    # action adds the issue or PR body to the run's context without checking its
     # author, so the comment filter below cannot keep another author's body out; this
     # condition does. It names the account rather than trusting an author association:
     # MEMBER or COLLABORATOR does not imply write access. The event's actor must be that

@@ -1,5 +1,7 @@
 # Setup
 
+> **Snapshot, not current status.** This page records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Some statements are now out of date. For example, release [v0.1.0](https://github.com/agenticcodingops/software-factory/releases/tag/v0.1.0) was published on 2026-12-06, and quotes attributed to the README come from its earlier text. For current status, see the [README status table](../../README.md#status).
+
 There are three setups: the repository checks, the kit's container suite, and the operator bootstrap. Deployment itself is not available: "this scaffold is not deployable" ([README](../../README.md)).
 
 Marks used below:
