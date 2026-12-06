@@ -1,0 +1,27 @@
+# Changelog
+
+## 0.1.0 (2026-12-06)
+
+
+### Features
+
+* **bootstrap:** manage the notes-gate and release-tag rulesets, rulesets receipt, gate-run claim ingestion, zizmor exception E2 ([#63](https://github.com/agenticcodingops/software-factory/issues/63)) ([87843b8](https://github.com/agenticcodingops/software-factory/commit/87843b8d1a46d3eda3654328706e19248f9136ef))
+* **bootstrap:** operator bootstrap, OIDC probe and recovery helpers (WP5) ([#19](https://github.com/agenticcodingops/software-factory/issues/19)) ([dc7b201](https://github.com/agenticcodingops/software-factory/commit/dc7b2011ee7f3b1adb0469eafc5747c679c0a43f))
+* **ci:** repository scaffold, CI, deny-list, release automation and ruleset payloads (WP1) ([#16](https://github.com/agenticcodingops/software-factory/issues/16)) ([7f52ef0](https://github.com/agenticcodingops/software-factory/commit/7f52ef07d96bfc46ac6a49dbf531da35e4801474))
+* **gate:** instance merge gate (WP6 PR3) ([#53](https://github.com/agenticcodingops/software-factory/issues/53)) ([f51f2ca](https://github.com/agenticcodingops/software-factory/commit/f51f2cabd51fd80c19172488fc8ab0ca0e86afff))
+* **host:** sf-host-agent and fail-closed cloud-init bootstrap ([#25](https://github.com/agenticcodingops/software-factory/issues/25)) ([0ff2be8](https://github.com/agenticcodingops/software-factory/commit/0ff2be8ee8f131ba7c5165623ff4ad2eb79cffef))
+* **kit:** host upgrade, recovery and hardening (WP3) ([#17](https://github.com/agenticcodingops/software-factory/issues/17)) ([b224db8](https://github.com/agenticcodingops/software-factory/commit/b224db8038c47616b4067226d451d4bf00f3f357))
+* **kit:** import the Paperclip and Hermes Compose kit ([#13](https://github.com/agenticcodingops/software-factory/issues/13)) ([ba1b42f](https://github.com/agenticcodingops/software-factory/commit/ba1b42fc4d583369f09d8b01829dd67ef816c8f1))
+* **kit:** opt-in Claude subscription runs with credential refusal and an unbacked auth volume ([#60](https://github.com/agenticcodingops/software-factory/issues/60)) ([e0e9e6c](https://github.com/agenticcodingops/software-factory/commit/e0e9e6c00c97fefdfddfbbd2f73e6c9da9dd60c7))
+* **ops:** ops plane workflows (WP6 PR7) ([#54](https://github.com/agenticcodingops/software-factory/issues/54)) ([ee7322f](https://github.com/agenticcodingops/software-factory/commit/ee7322f2a55db761b7db265ccfc9d992ffaa6d73))
+* **renovate:** upgrade presets and release-notes gate (WP7) ([#20](https://github.com/agenticcodingops/software-factory/issues/20)) ([27def4e](https://github.com/agenticcodingops/software-factory/commit/27def4e21220b718e18c0b5cd407a9d43c684ed0))
+* **terraform:** Azure modules, stacks and deployment guards (WP4) ([#18](https://github.com/agenticcodingops/software-factory/issues/18)) ([574d9d3](https://github.com/agenticcodingops/software-factory/commit/574d9d31d7111d76948b95955c63035b5a169976))
+* **trust:** id-sf-mint, per-file federation and Tailscale allowlist, gate-aware probe and environment-aware federation ([#24](https://github.com/agenticcodingops/software-factory/issues/24)) ([2acf438](https://github.com/agenticcodingops/software-factory/commit/2acf4389924f9a4179f5e8e43cca0c92de25209b))
+* **trust:** run-command rights for ops and restore on the drill resource group ([#30](https://github.com/agenticcodingops/software-factory/issues/30)) ([dcb7555](https://github.com/agenticcodingops/software-factory/commit/dcb75555169cb6bdd31428b27678b09c596dc9e6))
+* **workflows:** ph-plan, ph-tailnet-import and ph-host-monitor with serialised, SHA-gated monitoring and head-content squat detection ([#64](https://github.com/agenticcodingops/software-factory/issues/64)) ([5425edf](https://github.com/agenticcodingops/software-factory/commit/5425edf787d0c508f2575563f03f285d7357c792))
+* **workflows:** stdlib runtime, job-context self-checkout, per-workflow login table, recipient pinning, split workflow policy and lint exception E1 ([#31](https://github.com/agenticcodingops/software-factory/issues/31)) ([e7e4cc1](https://github.com/agenticcodingops/software-factory/commit/e7e4cc131f8daaa66c72e115a04b65c440298424))
+
+
+### Bug Fixes
+
+* **ci:** tighten Python coverage reporting ([#51](https://github.com/agenticcodingops/software-factory/issues/51)) ([0136a4d](https://github.com/agenticcodingops/software-factory/commit/0136a4d0d6d8acf99b7919dedfc1a7359647ea96))
