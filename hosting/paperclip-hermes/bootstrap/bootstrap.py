@@ -1722,7 +1722,17 @@ class Bootstrap:
         for name, value in (("AGE_RECIPIENT", recipient), ("AGE_FINGERPRINT", fingerprint)):
             self.setting(f"repos/{self.repo()}/actions/variables/{name}", {"name": name, "value": value})
         if rotate:
-            self.gh(f"repos/{self.repo()}/actions/workflows/ph-rotate-age.yml/dispatches", "POST", {"ref": "main"})
+            # One dispatch per active target (the trust-validation loop's rule: status active or absent).
+            targets = self.load("config/instance.tfvars.json", {}).get("targets", {})
+            active = sorted(key for key in targets
+                            if self.load(f"config/targets/{key}.json", {}).get("status", "active") == "active")
+            for target in active:
+                self.gh(f"repos/{self.repo()}/actions/workflows/ph-rotate-age.yml/dispatches", "POST",
+                        {"ref": "main", "inputs": {"target": target, "fingerprint": fingerprint}})
+            if active:
+                progress("NOTICE ph-rotate-age refuses until the instance configuration carrying this recipient is on main; dispatch it again after merging")
+            else:
+                progress("NOTICE no active targets: no ph-rotate-age dispatch")
         if self.a.apply:
             (self.home / "config/age-pending.json").unlink(missing_ok=True)
         progress("Public recipient: " + recipient + "; fingerprint: " + fingerprint)

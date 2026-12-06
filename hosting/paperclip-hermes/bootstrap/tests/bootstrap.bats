@@ -261,6 +261,53 @@ PYCODE
   assert_clean
 }
 
+rotate_dispatches() {
+  python3 - <<'PYDISPATCH'
+import json, os
+bodies = [json.loads(line[8:]) for line in open(os.environ['CALLS']) if line.startswith('GH_BODY ')]
+print(json.dumps([body for body in bodies if body.get('ref') == 'main'], sort_keys=True, separators=(',', ':')))
+PYDISPATCH
+}
+
+@test 'age-key rotate dispatches ph-rotate-age once per active target' {
+  wp6_second_target active
+  python3 - <<'PYTARGETS'
+import json, os
+from pathlib import Path
+home = Path(os.environ['SF_INSTANCE_DIR'])
+p = home / 'config/instance.tfvars.json'; v = json.loads(p.read_text())
+v['targets']['gamma'] = dict(v['targets']['primary'], resource_group_name='rg-removed')
+p.write_text(json.dumps(v))
+(home / 'config/targets/gamma.json').write_text(json.dumps({'status': 'removed'}))
+PYTARGETS
+  run boot age-key --custody vault --escrow-cmd escrow --rotate --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'NOTICE ph-rotate-age refuses until the instance configuration carrying this recipient is on main; dispatch it again after merging'* ]]
+  run rotate_dispatches
+  python3 - "$output" <<'PYCHECK'
+import json, os, re, sys
+from pathlib import Path
+dispatches = json.loads(sys.argv[1])
+fingerprint = json.loads((Path(os.environ['SF_INSTANCE_DIR']) / 'config/instance.tfvars.json').read_text())['age_fingerprint']
+assert re.fullmatch('[0-9a-f]{64}', fingerprint)
+assert dispatches == [{'ref': 'main', 'inputs': {'target': t, 'fingerprint': fingerprint}} for t in ('beta', 'primary')], dispatches
+PYCHECK
+  grep -c 'ph-rotate-age.yml/dispatches' "$CALLS" | grep -qx 2
+  python3 - <<'PYNONE'
+import json, os
+from pathlib import Path
+home = Path(os.environ['SF_INSTANCE_DIR'])
+for name in ('primary', 'beta'):
+    (home / 'config/targets' / (name + '.json')).write_text(json.dumps({'status': 'parked'}))
+PYNONE
+  : > "$CALLS"
+  run boot age-key --custody vault --escrow-cmd escrow --rotate --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'NOTICE no active targets: no ph-rotate-age dispatch'* ]]
+  refute_match 'ph-rotate-age.yml/dispatches' "$CALLS"
+  assert_clean
+}
+
 @test 'age-key refuses missing escrow, failed escrow, write and secret readback failures' {
   run boot age-key --apply
   [ "$status" -eq 1 ]
