@@ -2300,7 +2300,7 @@ def main():
 def cli():
     try:
         main()
-    except (Refusal, KeyError, ValueError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+    except (Refusal, KeyError, ValueError, TypeError, AttributeError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         # Never interpolate SDK responses or arbitrary exception text.
         progress("REFUSED: " + (str(error) if isinstance(error, Refusal) else "Invalid configuration or tool response; no secret diagnostics emitted"), file=sys.stderr)
         sys.exit(1)
