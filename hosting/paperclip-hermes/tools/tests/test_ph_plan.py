@@ -11,6 +11,7 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tempfile
 from contextlib import redirect_stderr, redirect_stdout
@@ -53,6 +54,8 @@ if args[0] == 'plan':
     record['files']={str(p.relative_to(tree)):hashlib.sha256(p.read_bytes()).hexdigest() for p in tree.rglob('*') if p.is_file() and '.terraform' not in p.parts}
     action=json.loads(os.environ.get('PLAN_ACTIONS','{}')).get(stack,['no-op'])
     live=json.loads(os.environ['LIVE'])
+    if stack == 'tailnet' and values['policy'] == live['policy'] and 'PASS2_ACTIONS' in os.environ:
+        action=json.loads(os.environ['PASS2_ACTIONS'])
     if stack == 'tailnet':
         changes=[]
         for typ, field, before, after in [('tailscale_acl','acl',live['policy'],values['policy']),
@@ -414,7 +417,9 @@ class PlanTests(ReadonlyFixture):
         self.put(BASE, "stacks/host/main.tf", 'resource "malicious" "data" {}')
         self.put(BASE, "config/evil.tf", 'resource "malicious" "data" {}')
         self.assertEqual(self.run_cli(), 0, self.error)
-        for record in [r for r in self.records("terraform") if "files" in r]:
+        plans = [r for r in self.records("terraform") if "files" in r]
+        self.assertEqual(len(plans), 3)
+        for record in plans:
             with self.subTest(stack=Path(record["directory"]).name):
                 self.assertFalse(any("config/" in p for p in record["files"]))
                 self.assertEqual(record["files"]["stacks/host/main.tf"], hashlib.sha256((plan.SOURCE_TREE / "stacks/host/main.tf").read_bytes()).hexdigest())
@@ -539,6 +544,7 @@ class PlanTests(ReadonlyFixture):
 
     def test_applies_nothing(self):
         self.assertEqual(self.run_cli(), 0, self.error)
+        self.assertEqual(sum(r["argv"][0] == "plan" for r in self.records("terraform")), 3)
         for record in self.records("terraform"):
             self.assertFalse(set(record["argv"]) & {"apply", "import", "state"})
         for method, path, _, _ in self.calls:
@@ -569,6 +575,71 @@ class PlanTests(ReadonlyFixture):
                     if missing == "receipt":self.assertEqual(self.records("az"), [])
                 self.files = saved_files
 
+    def test_protected_nested_containers(self):
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename="config/host-a.tfvars.json", status="modified")]
+        original = self.value("config/host-a.tfvars.json")
+        for before, after in (({"nested": {"tenant_id": guid(2)}}, {"nested": None}),
+                              ({"nested": [{"client_ids": {"plan": guid(3)}}]}, {"nested": []}),
+                              ({"nested": {}}, {"nested": [{"subscription_id": guid(4)}]})):
+            with self.subTest(before=before, after=after):
+                self.reset()
+                self.put(BASE, "config/host-a.tfvars.json", dict(original, **before))
+                self.put(HEAD, "config/host-a.tfvars.json", dict(original, **after))
+                self.assertEqual(self.run_cli(), 1)
+                self.assertEqual(self.records("terraform"), [])
+                self.assertIn("credential configuration changed", self.output)
+
+    def test_missing_stack_input_does_not_skip_other_stacks(self):
+        original = copy.deepcopy(self.files)
+        for missing, remaining in (("host", {"tailnet", "trust"}),
+                                   ("operator_login", {"host", "trust"}),
+                                   ("mode", {"host", "trust"})):
+            with self.subTest(missing=missing):
+                self.files = copy.deepcopy(original)
+                self.reset()
+                if missing == "host":
+                    self.files[BASE].pop("config/host-a.tfvars.json")
+                elif missing == "operator_login":
+                    value = self.value("bootstrap.json")
+                    value.pop(missing)
+                    self.put(BASE, "bootstrap.json", value)
+                else:
+                    value = self.value("config/instance.tfvars.json")
+                    value.pop(missing)
+                    self.put(BASE, "config/instance.tfvars.json", value)
+                self.assertEqual(self.run_cli(), 1)
+                self.assertIn("instance-setting-missing", self.output)
+                self.assertEqual({Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"}, remaining)
+
+    def test_target_file_set_is_protected(self):
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename="config/targets/b.json", status="added")]
+        for path in ("config/targets/b.json", "config/host-b.tfvars.json"):
+            with self.subTest(path=path):
+                self.reset()
+                self.put(HEAD, path, {})
+                self.assertEqual(self.run_cli(), 1)
+                self.assertEqual(self.records("terraform"), [])
+                self.assertIn("target file set changed", self.output)
+                self.files[HEAD].pop(path)
+
+    def test_existing_vm_preserves_state_and_protocol_tags(self):
+        tags = {key: "fixture-" + str(index) for index, key in enumerate(azure.PROTOCOL)}
+        vm = dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a",
+                  vmId=guid(9), timeCreated="2026-12-01T00:00:00Z", tags=dict(tags, unrelated="omit"))
+        with mock.patch.dict(os.environ, VMS=json.dumps([vm])):
+            self.assertEqual(self.run_cli(), 0, self.error)
+        host = next(r for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "host")
+        self.assertEqual(host["variables"]["bootstrap_custom_data"], "private-existing-custom-data")
+        self.assertFalse(host["variables"]["bootstrap_render_for_new_vm"])
+        self.assertEqual(host["variables"]["protocol_tags"], tags)
+        for bad in ([vm, vm], [dict(vm, tags={"bad": 1})], [dict(vm, id="wrong-resource")]):
+            with self.subTest(vms=bad), mock.patch.dict(os.environ, VMS=json.dumps(bad)):
+                self.reset()
+                self.assertEqual(self.run_cli(), 1)
+                self.assertEqual([Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"], ["tailnet", "trust"])
+
     def test_trust_variables_match_bootstrap(self):
         spec = importlib.util.spec_from_file_location("ph_bootstrap_projection", TOOLS.parent / "bootstrap/bootstrap.py")
         module = importlib.util.module_from_spec(spec)
@@ -578,6 +649,15 @@ class PlanTests(ReadonlyFixture):
         fixture = dict(self.instance, extra="not-a-trust-variable", custody="operator", container_retention_fallback=False, target_client_id=None)
         self.assertEqual(plan.trust_variables(fixture), cls.trust_vars(None, fixture))
         self.assertEqual(plan.TRUST_KEYS, module.TRUST_VARIABLES)
+        # Also use the bootstrap suite's own init fixture, without importing its
+        # fake CLI dispatcher or executing a cloud command.
+        directory = self.root / "bootstrap-fixture"
+        result = subprocess.run([sys.executable, str(TOOLS.parent / "bootstrap/tests/fixture.py"), "init"],
+                                env=dict(os.environ, SF_INSTANCE_DIR=str(directory), FAKE_DB=str(self.root / "bootstrap-db"), CALLS=str(self.root / "bootstrap-calls")),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        fixture = json.loads((directory / "config/instance.tfvars.json").read_text())
+        self.assertEqual(plan.trust_variables(fixture), cls.trust_vars(None, fixture))
 
 
 def squat_cases():

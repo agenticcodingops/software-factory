@@ -268,17 +268,38 @@ def classify(base):
         return head, [], False, True
 
 
-def _protected_changes(base, head, prefix=""):
-    if not isinstance(base, dict) or not isinstance(head, dict):
-        return base != head
+def _protected_changes(base, head):
+    """Include protected descendants when a container is added or removed."""
+    if isinstance(base, (dict, list)) and isinstance(head, (dict, list)) and type(base) is not type(head):
+        return _protected_changes(base, None) or _protected_changes(None, head)
     missing = object()
-    for key in base.keys() | head.keys():
-        old, new = base.get(key, missing), head.get(key, missing)
-        if key in PROTECTED and old != new:
-            return True
-        if isinstance(old, dict) and isinstance(new, dict) and _protected_changes(old, new, prefix + key):
-            return True
+    if isinstance(base, dict) or isinstance(head, dict):
+        old_map = base if isinstance(base, dict) else {}
+        new_map = head if isinstance(head, dict) else {}
+        for key in old_map.keys() | new_map.keys():
+            old, new = old_map.get(key, missing), new_map.get(key, missing)
+            if key in PROTECTED and old != new or _protected_changes(old, new):
+                return True
+    elif isinstance(base, list) or isinstance(head, list):
+        old_items = base if isinstance(base, list) else []
+        new_items = head if isinstance(head, list) else []
+        for index in range(max(len(old_items), len(new_items))):
+            old = old_items[index] if index < len(old_items) else missing
+            new = new_items[index] if index < len(new_items) else missing
+            if _protected_changes(old, new):
+                return True
     return False
+
+
+def _trusted_values(base, head):
+    """Equal protected fields still enter variables from the trusted base."""
+    if isinstance(base, dict) and isinstance(head, dict):
+        return {key: base[key] if key in PROTECTED else _trusted_values(base.get(key), value)
+                for key, value in head.items()}
+    if isinstance(base, list) and isinstance(head, list):
+        return [_trusted_values(base[index] if index < len(base) else None, value)
+                for index, value in enumerate(head)]
+    return head
 
 
 def head_inputs(base, head, targets):
@@ -303,9 +324,16 @@ def head_inputs(base, head, targets):
             if path == "bootstrap.json":
                 # P-C absence affects only stacks needing bootstrap settings.
                 old = {}
+            elif not head and path.startswith("config/host-"):
+                # P-C: a missing host variables file affects that stack alone.
+                result[path] = None
+                continue
             else:
                 raise context.WorkflowError("instance-setting-missing", path) from None
         if not isinstance(old, dict):
+            if not head and path.startswith("config/host-"):
+                result[path] = None
+                continue
             raise context.WorkflowError("instance-setting-missing", path)
         try:
             new = json.loads(read_file(head, path)) if head else old
@@ -316,7 +344,7 @@ def head_inputs(base, head, targets):
                 raise context.WorkflowError("instance-setting-missing", path) from None
         if not isinstance(new, dict) or _protected_changes(old, new):
             raise context.WorkflowError("untrusted-context", "credential configuration changed: " + path)
-        result[path] = new
+        result[path] = _trusted_values(old, new)
     return result
 
 
@@ -539,11 +567,19 @@ def main():
             policy_path.write_text(policy, encoding="ascii")
             if not baseline:
                 try:
-                    lines.append(terraform.policy_lint("enforcing", policy=policy_path, operator=instance_setting("operator_login")))
-                except Exception as exc:
-                    failure("policy-lint", exc)
-                    summary("ph-plan.yml", lines)
-                    raise context.WorkflowError("plan-refused", "policy-lint") from None
+                    operator = instance_setting("operator_login")
+                except context.WorkflowError as exc:
+                    # P-C outranks stack ordering: without this input, tailnet
+                    # cannot lint or plan, but independent stacks still run.
+                    failure("tailnet inputs", exc)
+                    policy = None
+                else:
+                    try:
+                        lines.append(terraform.policy_lint("enforcing", policy=policy_path, operator=operator))
+                    except Exception as exc:
+                        failure("policy-lint", exc)
+                        summary("ph-plan.yml", lines)
+                        raise context.WorkflowError("plan-refused", "policy-lint") from None
         if policy is not None:
             try:
                 from . import tailnet
@@ -576,6 +612,8 @@ def main():
                     raise context.WorkflowError("instance-setting-missing", "host plan unavailable: cross-tenant state read (owner: trust module)")
                 if (target, "target") not in sessions:
                     raise context.WorkflowError("login-failed", "host")
+                if not isinstance(inputs[f"config/host-{target}.tfvars.json"], dict):
+                    raise context.WorkflowError("instance-setting-missing", f"config/host-{target}.tfvars.json")
                 tags = vm_listing(target)
                 with stack_copy("host") as directory:
                     init(directory, "host-" + target, target, "target")

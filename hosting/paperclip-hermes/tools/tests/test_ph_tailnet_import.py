@@ -93,6 +93,24 @@ class TailnetImportTests(ReadonlyFixture):
         with mock.patch.dict(os.environ, LIVE=json.dumps(live)):
             self.assertEqual(self.run_cli("tailnet-import"), 1)
 
+    def test_second_pass_must_be_no_diff(self):
+        for action in (["update"], ["create"], ["delete"], ["delete", "create"], ["no-op"]):
+            with self.subTest(action=action), mock.patch.dict(os.environ, PASS2_ACTIONS=json.dumps(action)):
+                self.reset()
+                self.assertEqual(self.run_cli("tailnet-import"), 0 if action == ["no-op"] else 1, self.error)
+                plans = [r for r in self.records("terraform") if r["argv"][0] == "plan"]
+                self.assertEqual(len(plans), 2)
+                self.assertEqual(plans[0]["variables"]["policy"], "{}\n")
+                self.assertEqual(plans[1]["variables"]["policy"], self.live["policy"])
+                if action != ["no-op"]:
+                    self.assertNotIn("Create branch", self.output)
+
+    def test_receipt_required_in_operator_only_mode(self):
+        self.files[BASE].pop("config/receipts/rulesets.json")
+        self.assertEqual(self.run_cli("tailnet-import"), 1)
+        self.assertEqual(self.records(), [])
+        self.assertNotIn("Create branch", self.output)
+
     def test_push_files(self):
         files = {"config/tailnet/policy.hujson": LIVE["policy"], "config/tailnet/import.json": "{}\n"}
         root = "/repos/example-org/example-instance"
