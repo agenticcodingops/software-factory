@@ -112,6 +112,15 @@ class InputTests(unittest.TestCase):
                          [Path('.secrets/compose.env'), '.secrets/github-token'])
         read.assert_called_once_with(Path('.secrets/compose.env'))
 
+    def test_claude_auth_names_are_unknown_settings_without_value_disclosure(self):
+        for name in ('ANTHROPIC_API_KEY', 'ACPX_AUTH_X', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR'):
+            values = self.valid_values()
+            values[name] = 'fixture-not-a-key-1'
+            with self.subTest(name=name), self.assertRaises(SystemExit) as error:
+                self.validate(values)
+            self.assertIn('Unknown setting ' + name, str(error.exception))
+            self.assertNotIn('fixture-not-a-key-1', str(error.exception))
+
     def test_accepts_literal_independent_inputs(self):
         self.validate(self.valid_values())
 

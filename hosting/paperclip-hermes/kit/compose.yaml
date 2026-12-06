@@ -61,10 +61,14 @@ services:
     tmpfs: [/run/kit:mode=0755]
     volumes:
       - paperclip:/paperclip
+      # Only the wrapper selects this config dir; .credentials.json stays on
+      # a volume no backup captures (https://code.claude.com/docs/en/authentication).
+      - claude_auth:/claude-auth
       - public_ca:/caddy-ca:ro
       - ./container:/kit:ro
       - ./container/gitconfig:/etc/gitconfig:ro
       - ./container/gh.sh:/usr/local/bin/gh:ro
+      - ./container/claude-subscription.sh:/usr/local/bin/claude-subscription:ro
     networks: [database, tls, paperclip_egress]
     depends_on:
       postgres: {condition: service_healthy}
@@ -223,6 +227,7 @@ networks:
 volumes:
   postgres: {}
   paperclip: {}
+  claude_auth: {}
   hermes: {}
   sandbox: {}
   sandbox_hostkeys: {}

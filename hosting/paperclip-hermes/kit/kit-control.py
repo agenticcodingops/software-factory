@@ -26,6 +26,9 @@ STATE = r.STATE_DIR
 ROLLBACK_ROOT = Path('/data/rollback')
 UNITS = Path('/etc/systemd/system')
 DOCKER_DAEMON = Path('/etc/docker/daemon.json')
+# Issue 55: Claude subscription credentials must never enter any backup.
+# Capture excludes this volume; rollback leaves it as it is.
+UNCAPTURED_VOLUMES = frozenset({'claude_auth'})
 RESOLVED_PHASES = ('complete', 'rolled-back', 'prepare-failed')
 NO_REPLAY_PHASES = (*RESOLVED_PHASES, 'restored-services-started', 'preparation-restarting')
 RECOVERY_PHASES = ('installing', 'healthy-awaiting-handoff', 'rollback-failed', 'creating-rollback-point', 'restored-services-started', 'preparation-restarting')
@@ -70,7 +73,7 @@ def volume_map(compose, recorded=None):
         model = json.loads(compose('config', '--format', 'json'))['volumes']
         available = r.run(['docker', 'volume', 'ls', '--quiet', '--filter',
                            'label=com.docker.compose.project=' + compose.name]).split()
-        names = {logical: item['name'] for logical, item in model.items() if item['name'] in available}
+        names = {logical: item['name'] for logical, item in model.items() if logical not in UNCAPTURED_VOLUMES and item['name'] in available}
     else:
         names = {logical: item['name'] for logical, item in recorded.items()}
     result = {}

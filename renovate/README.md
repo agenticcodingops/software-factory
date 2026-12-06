@@ -52,6 +52,14 @@ filter. Hermes accepts only `v0.N.N`, excluding `v2026.9.24`, canaries, release 
 and architecture tags. Both require three days of release age (plus Renovate's default age buffer),
 with missing timestamps held.
 
+Paperclip's image also bundles unmodified Claude Code, pinned by
+`CLAUDE_CODE_VERSION` in
+`hosting/paperclip-hermes/kit/container/claude-subscription.sh`. Its Paperclip
+PR note requires reviewing Claude Code changes and updating that constant and
+the kit README pin text together if the bundled version changes. The wrapper
+refuses a mismatch, and kit-e2e tests the real image's binary with no network;
+digest-only agent merges therefore cannot silently change the subscription CLI.
+
 Renovate's [Docker datasource](https://docs.renovatebot.com/modules/datasource/docker/) supplies
 timestamps for Docker Hub, but **not GHCR**. Paperclip therefore uses `custom.paperclip-ghcr`:
 a [generated release index](https://raw.githubusercontent.com/agenticcodingops/software-factory/renovate-data/paperclip-releases.json)

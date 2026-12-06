@@ -7,6 +7,7 @@ use the source commit's identity, without changing any Git configuration.
 import importlib.util
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -421,3 +422,22 @@ def test_recovery_starts_previous_build_after_candidate_retags_its_image():
             assert old('exec', '-T', 'hermes', 'cat', '/generation').strip() == 'previous'
         finally:
             old('down', '--volumes', '--remove-orphans')
+
+
+def test_claude_bundled_version_and_wrapper_refusal():
+    script = SOURCE / 'container/claude-subscription.sh'
+    version = re.search(r'^CLAUDE_CODE_VERSION=(\d+\.\d+\.\d+)$', script.read_text(), re.M).group(1)
+    binary = re.search(r'^CLAUDE_BIN=(/[^\n]+)$', script.read_text(), re.M).group(1)
+    image = yaml.safe_load((SOURCE / 'compose.yaml').read_text())['services']['paperclip']['image']
+    base = ['docker', 'run', '--rm', '--network', 'none', '--user', '1000:1000',
+            '-e', 'DISABLE_AUTOUPDATER=1', '-e', 'DISABLE_UPDATES=1']
+    assert run(*base, '--entrypoint', binary, image, '--version') == version + ' (Claude Code)'
+    result = subprocess.run([*base, '-v', str(script) + ':/usr/local/bin/claude-subscription:ro',
+                             '-e', 'ANTHROPIC_API_KEY=fixture-not-a-key-1',
+                             '--entrypoint', '/usr/local/bin/claude-subscription', image, '--version'],
+                            text=True, capture_output=True, check=False)
+    assert result.returncode == 2
+    assert result.stderr == ('claude-subscription: refused: ANTHROPIC_API_KEY is set; '
+                             'the subscription agent runs only without API or ACP credentials '
+                             '(see the kit README, "Billing path per agent")\n')
+    assert 'fixture-not-a-key-1' not in result.stdout + result.stderr

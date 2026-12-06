@@ -85,6 +85,83 @@ update; do not remove the version constraint. Docker's key fingerprint was
 verified against its [published signing key](https://download.docker.com/linux/ubuntu/gpg).
 All container bases and runtime images retain immutable digest pins.
 
+Claude Code **2.1.325** is the upstream unmodified npm install bundled in the
+Paperclip image pinned above; no derived image or CLI replacement is built.
+The dispatch operator read `/usr/local/bin/claude` and its exact output
+`2.1.325 (Claude Code)` on 2026-12-06, using the pinned image with no network:
+
+```sh
+docker run --rm --network none --entrypoint sh ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1 -c 'command -v claude; readlink -f "$(command -v claude)"; claude --version'
+```
+
+The wrapper checks `--version` before every run, with update paths disabled;
+kit-e2e independently checks the actual binary in the pinned image as uid 1000
+with no network. A Paperclip digest bump can change this bundled version.
+Renovate's PR note requires reviewing Claude Code changes and updating
+`CLAUDE_CODE_VERSION` and this paragraph together; never bypass the guard.
+
+## Billing path per agent
+
+| Agent | Runs where | Billed to | Why |
+|---|---|---|---|
+| Codex coding worker | Paperclip Runner | ChatGPT subscription through Paperclip's OpenAI connector (operator step 2) | Coding work using the operator's connected subscription |
+| Hermes | Hermes container; tools in SSH sandbox | OpenAI API key with a hard spend limit | Unattended gateway work with a bounded API budget |
+| Claude subscription agent (opt-in) | Local Paperclip container, classic CLI runner | Operator's own Claude Pro, Max or Ultra plan, signed in through the unmodified CLI | Interactive, occasional work started and watched by the operator; no timer heartbeat, automatic wakes, routines or Paperclip AI connection |
+| Scheduled or unattended Claude work | Claude Code cloud sessions/scheduled tasks, or a separate local API-key agent | Subscription usage on Anthropic infrastructure, or a dedicated Claude Console workspace with a monthly spend limit | Cloud for self-contained repository work; API for work needing the kit |
+
+Enable the subscription agent **only if the instance has exactly one human user,
+the operator** (O-3). No confirmation from Anthropic was obtained (O-4); this
+path is reserved for operator-started use. Runs share the plan limits with the
+operator's other Claude use, without an API spend cap.
+
+The supplied [Claude Code legal guidance](https://code.claude.com/docs/en/legal-and-compliance)
+allows an end user to sign in "to the unmodified Claude Code binary with their
+own Claude subscription, including where a platform hosts Claude Code". It also
+says developers "may not collect, store, or intermediate Claude.ai credentials
+or session tokens" and "Advertised usage limits for Pro, Max, and Ultra plans
+assume ordinary, individual usage of Claude Code and the Agent SDK". The
+[Consumer Terms](https://www.anthropic.com/legal/consumer-terms) prohibit,
+"Except when you are accessing our Services via an Anthropic API Key or where
+we otherwise explicitly permit it", accessing the Services "through automated
+or non-human means, whether through a bot, script, or otherwise". A
+[Paperclip discussion reply](https://github.com/paperclipai/paperclip/discussions/1163)
+(maintainer role not established) reports no written confirmation for unattended
+consumer-plan heartbeat use and recommends API keys for production fleets.
+These are supplied current-doc facts, checked 2026-12-06; the operator's live
+checks below remain required.
+
+The wrapper is an opt-in gate for this one agent; `/usr/local/bin/claude` stays
+the unmodified binary with every authentication method available to any other use.
+Its banner proves the preflight checks, not which authentication source Claude used.
+
+For unattended work, never use this subscription agent. [Cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web)
+and [scheduled tasks](https://code.claude.com/docs/en/routines) use subscription
+usage and shared plan limits on Anthropic infrastructure, need nothing from the
+host and support GitHub repositories only. Scheduled tasks are a research
+preview for Pro/Max/Ultra/Team/Enterprise, at most hourly, with a limit of 100
+runs per hour per account, running as the user's Claude and GitHub accounts.
+Alternatively, create a separate `claude_local` API-key agent using a
+**dedicated, non-default** [Claude Console workspace](https://platform.claude.com/docs/en/build-with-claude/workspaces)
+with a monthly [spend limit](https://platform.claude.com/docs/en/api/rate-limits).
+The default workspace's limit may not stop all usage; over-limit requests fail
+(HTTP 400, or 429 for Claude Code workspace limits).
+Store its key as a Paperclip secret ref in **that agent's env**, never the
+server environment: the kit entrypoint refuses a server-level
+`ANTHROPIC_API_KEY` or any `ACPX_AUTH_*`, including empty values. The API-key
+agent uses plain `claude`, not `claude-subscription`, which refuses its key.
+Like other Paperclip secrets, that key is in the database dump and backups.
+No service sets `CLAUDE_CONFIG_DIR`, so a plain `claude` in that agent looks in
+`/paperclip/.claude`, where the subscription wrapper's stray-credential check
+requires no credential. A missing API key therefore has no subscription login
+there; keep that path empty and never sign in outside the wrapper.
+
+When to use which:
+
+- Cloud sessions for repository-tracked, self-contained work that CI can check.
+- An API key with a hard limit for Paperclip approvals, host state, heartbeats
+  or work that needs kit volumes.
+- The subscription agent only when the operator starts and watches the run.
+
 ## Host configuration
 
 The bootstrap agent fetches the approved commit into a root-owned checkout
@@ -308,16 +385,109 @@ The operator completes these steps:
    security settings. Paperclip Runner uses session-specific provider homes;
    signing in from `docker exec` does not sign in the actual Runner session.
    Check login status from a real Runner session. No model login ships here.
-3. Sign in to the Hermes dashboard as `operator` with its separate password.
+3. Optionally configure the Claude subscription agent, only on the
+   single-operator instance described in [Billing path per agent](#billing-path-per-agent).
+   Create adapter `claude_local` with adapter config `engine: "cli"`,
+   `command: "/usr/local/bin/claude-subscription"` and no `env` entries. Select
+   the classic runner (`runner: "legacy"` at hire time in the current
+   [adapter reference](https://docs.paperclip.ing/reference/adapters/claude-code/));
+   [Paperclip Runner](https://docs.paperclip.ing/reference/adapters/paperclip-runner/)
+   ignores custom `command`. Confirm the fields at this pinned tag with L1/L2.
+   Use the **local** execution target, with no Paperclip environment or sandbox
+   and no `filesystemScope`. Filesystem scopes relocate `HOME` and
+   `CLAUDE_CONFIG_DIR`; remote targets seed credentials from `$HOME/.claude`
+   into remote config. These modes are outside this agent's supported path;
+   the wrapper refuses a changed `CLAUDE_CONFIG_DIR`, failing closed.
+
+   Set `runtimeConfig.heartbeat.enabled: false` and turn off every automatic
+   wake switch available (assignment, mention and on-demand wakes by other
+   agents). Current [routine docs](https://docs.paperclip.ing/guides/projects-workflow/routines/)
+   describe `enabled: false`, `wakeOnDemand: true` as defaults; confirm with L8.
+   Attach no routine, give it no issues that other agents work on, and give no
+   other agent permission to invoke it. The wrapper permits only unset
+   `PAPERCLIP_WAKE_REASON`, `issue_commented`, `task_retry` and `retry_failed_run`;
+   all other reasons, including empty, refuse. **It cannot see who started a
+   run**: an agent can invoke with any reason or none, and can comment on an
+   assigned issue. Allowed or unset reasons cannot prove operator initiation.
+   L9 must confirm whether Paperclip can prevent other agents invoking or
+   waking it, and the reason used by a board user's Run now. If those controls
+   cannot be established, leave the Paperclip agent disabled and use only
+   interactive CLI sessions through the wrapper.
+
+   **Attach no Paperclip AI connection**, and never connect a Claude or
+   Anthropic subscription through Paperclip AI connections. The pinned
+   [managed connection runtime](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/services/ai-connection-runtime.ts)
+   stores the credential as a company secret, in the database dump and every
+   backup, contrary to the vendor's credential-intermediation limit. The wrapper
+   refuses its empty `ANTHROPIC_API_KEY` and relocated `CLAUDE_CONFIG_DIR`, but
+   by then Paperclip has already stored the credential.
+
+   Sign in once with the unmodified CLI, running as the container user:
+
+   ```sh
+   docker compose exec -it -u 1000:1000 paperclip claude-subscription
+   ```
+
+   Use the CLI's own `/login` command and complete Anthropic's flow in the
+   operator's browser, then exit. This is the recommended Claude login path;
+   the kit never sees the code or token. Per the supplied
+   [authentication docs](https://code.claude.com/docs/en/authentication), Linux
+   credentials are mode 0600 in `CLAUDE_CONFIG_DIR/.credentials.json`, here
+   `/claude-auth/.claude/.credentials.json`. The entrypoint creates only the
+   directory, owner 1000:1000 and mode 0700. L4 must locate the account file
+   `.claude.json`; if written under `/paperclip`, account details would be
+   backed up, although the subscription token must remain on `claude_auth`.
+
+   Verify a real Paperclip run: its log must contain exactly the preflight
+   banner (with the configured version and directory):
+
+   ```text
+   claude-subscription: preflight passed (Claude Code 2.1.325; refused variables absent; config dir /claude-auth/.claude)
+   ```
+
+   A run without this banner bypassed the preflight: stop and fix the agent
+   config (L3). L5 confirms that the interactive login is the one the agent
+   uses; L6 confirms runtime uid/gid 1000:1000 and upstream ownership repair.
+   Paperclip's "subscription" billing label is not proof: the pinned
+   [adapter](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/execute.ts)
+   derives it from API-key and Bedrock settings, so `ANTHROPIC_AUTH_TOKEN`,
+   `apiKeyHelper` and Vertex/Foundry auth can also be labelled subscription.
+
+   Residual risk (O-2): the wrapper refuses only `ANTHROPIC_API_KEY` and
+   `ACPX_AUTH_*`. It does not refuse `apiKeyHelper` (which a repository's
+   `.claude/settings.json` can supply), `ANTHROPIC_AUTH_TOKEN`,
+   `ANTHROPIC_PROFILE`, `ANTHROPIC_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`,
+   `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY`. These other auth
+   sources can bill elsewhere while the banner and label stay the same;
+   `ANTHROPIC_BASE_URL` can relay the subscription credential to a non-Anthropic
+   endpoint. Use only repositories the operator trusts and do not set those
+   variables for this agent.
+
+   `claude setup-token` is a supported alternative accepted by O-1; use
+   interactive `/login` through the wrapper by default. The vendor flow prints
+   a one-year token and saves it nowhere. If the operator chooses that flow,
+   they paste it into Paperclip's agent env or a Paperclip secret as
+   `CLAUDE_CODE_OAUTH_TOKEN`. Both are in the Postgres dump, every age-encrypted
+   backup and local rollback point for the token's one-year life. This is an
+   **operator-accepted exception to D4**. Revoke it from the Claude account;
+   restoring an old backup brings the token back into Paperclip (revocation
+   still applies). The kit never generates, stores or relays it and provides
+   no command or file for it. The wrapper does not refuse that variable.
+
+   If refused for a stray credential, delete the named
+   `/paperclip/.claude/.credentials.json` or `/paperclip/.claude/credentials.json`
+   without reading or copying it, then sign in again through the wrapper.
+   Never move a credential from the backed-up home to the new volume.
+4. Sign in to the Hermes dashboard as `operator` with its separate password.
    Hermes is explicitly configured for the OpenAI **API key** provider. Do not
    use subscription OAuth or device-code sign-in in Hermes. Keep the key's hard
    spend limit enforced.
-4. Configure a Paperclip `hermes_gateway` agent with base URL `https://caddy`
+5. Configure a Paperclip `hermes_gateway` agent with base URL `https://caddy`
    and the separate `HERMES_GATEWAY_KEY` as its bearer secret, stored through
    Paperclip's encrypted secret store. Plain non-loopback HTTP is rejected by
    the adapter. A reverse callback into Paperclip would require a separately
    scoped credential; none is configured here.
-5. Add the fixture token to Paperclip's GitHub connection and select that
+6. Add the fixture token to Paperclip's GitHub connection and select that
    connection for the coding worker, as in pilot step 10. In these runs,
    **Paperclip's broker supplies git and gh credentials**. It disables system
    Git configuration (`GIT_CONFIG_SYSTEM=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`),
@@ -341,8 +511,12 @@ the configured backend; do not add local-shell tools, local MCP servers or
 plugins that bypass that boundary.
 
 Known pilot limitation: Paperclip coding workers share the Paperclip container
-and can read its master key and signing secrets. Keep the pilot confined to one
-fixture repository. The SSH sandbox is a container boundary on this same host,
+and can read its master key and signing secrets. Every Paperclip worker in
+that container can also read the Claude credential while it exists. Any process
+that sets `CLAUDE_CONFIG_DIR=/claude-auth/.claude` itself can use it: enable the
+subscription agent only on a single-operator instance. Other processes do not
+use it by default because no service sets `CLAUDE_CONFIG_DIR`. Keep the pilot
+confined to one fixture repository. The SSH sandbox is a container boundary on this same host,
 not a separate VM. Hermes's authoritative configuration and its home `.env` are
 reapplied at container startup; persist operator choices in the kit configuration
 and host non-secret `.secrets/compose.env` settings; deliver secrets with
@@ -366,7 +540,8 @@ state and original secret values, not just Docker's live directories. The host-o
 | Kit `.secrets/sandbox_ed25519{,.pub}` | Hermes `/run/secrets/sandbox_ssh_key`, sandbox `/run/secrets/sandbox_ssh_public_key` | Sandbox-only identity; private copy `/run/kit/sandbox_ed25519` in Hermes |
 | Kit `.secrets/bootstrap-mount` | Host only | Original mount guard |
 | `paperclip-hermes_postgres` | `/var/lib/postgresql/data` | PostgreSQL 17 data; use `pg_dump -U paperclip -d paperclip` |
-| `paperclip-hermes_paperclip` | `/paperclip` | Entire home, including `instances/default/config.json`, `storage/`, logs, company/agent instructions, checkouts, worktrees and Runner/provider homes; instruction files are not all in storage |
+| `paperclip-hermes_paperclip` | `/paperclip` | Entire home, including `instances/default/config.json`, `storage/`, logs, company/agent instructions, checkouts, worktrees and Runner/provider homes; instruction files are not all in storage; no Claude credential belongs here (the wrapper refuses stray credentials) |
+| `paperclip-hermes_claude_auth` | `/claude-auth` | Claude subscription credential and account file; **never backed up**, off-site or in local rollback points; created empty |
 | `paperclip-hermes_hermes` | `/opt/data` | Entire Hermes home: config, `.env`, `auth.json` if created, profiles, memory, sessions, skills, logs and uploads; use the pinned `hermes backup` command as well |
 | `paperclip-hermes_sandbox` | `/workspace` | Hermes tool checkouts, worktrees and unpushed changes; not covered merely by backing up the gateway home |
 | `paperclip-hermes_sandbox_hostkeys` | `/etc/ssh/hostkeys` | Sandbox server identity; retain with Hermes `known_hosts` to avoid key mismatches after restore |
@@ -496,7 +671,7 @@ test ! -r /opt/data/.env
 test ! -r /opt/data/auth.json
 test ! -r /etc/paperclip-hermes/backup.env
 test ! -S /var/run/docker.sock
-env | cut -d= -f1 | grep -E '^(OPENAI_API_KEY|API_SERVER_KEY|HERMES_DASHBOARD_BASIC_AUTH_PASSWORD)$'
+env | cut -d= -f1 | grep -E '^(OPENAI_API_KEY|API_SERVER_KEY|HERMES_DASHBOARD_BASIC_AUTH_PASSWORD|ANTHROPIC_API_KEY|ACPX_AUTH_.*)$'
 # grep MUST find no variable; its exit 1 is expected here.
 git ls-remote https://github.com/OWNER/FIXTURE.git HEAD
 gh api repos/OWNER/FIXTURE --jq .full_name
@@ -985,6 +1160,15 @@ recovery archive.
 
 ### What is not recovered
 
+- After every supported restore, sign the Claude subscription agent in again
+  through the wrapper (L7). Restore requires a fresh Compose project with no
+  existing containers, volumes or networks; it refuses reuse of an existing
+  `claude_auth` on the same host/project. A fresh host, or a fresh project on
+  the same host, creates it empty. The restore volume override retains its
+  mount but imports no Claude credential. After an upgrade rollback the
+  volume is left as it is, never captured or restored. The O-1 setup-token
+  exception in [Billing path per agent](#billing-path-per-agent) is database
+  state and can return from backups; revoke it in the Claude account.
 - OAuth logins must be redone, including actual Paperclip Runner/provider sessions.
   Saved credentials in the filesystem are not evidence of a valid external login.
 - Unpushed worktrees in the SSH sandbox, external workspaces and changes made
@@ -1151,3 +1335,29 @@ fenced fresh-host restore contract above.
 - Caddy [internal TLS](https://caddyserver.com/docs/caddyfile/directives/tls#internal),
   Tailscale [Serve](https://tailscale.com/kb/1242/tailscale-serve) and
   [policy syntax](https://tailscale.com/kb/1337/policy-syntax).
+
+- Claude integration sources, pinned Paperclip v2026.1117.0:
+  [image and HOME](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/Dockerfile),
+  [CLI config schema](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/config-schema.ts),
+  [adapter docs](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/adapters/claude-local.md),
+  [adapter overview](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/adapters/overview.md),
+  [CLI execution](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/execute.ts),
+  [config resolution and remote seeding](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/claude-config.ts),
+  [ACP implementation](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/acp.ts),
+  [managed AI connections](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/services/ai-connection-runtime.ts)
+  and [wake scheduling](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/services/heartbeat/scheduling.ts).
+- Claude/Paperclip current docs, checked 2026-12-06 (supplied facts; live probes
+  L1-L9 above remain operator work):
+  [classic adapter](https://docs.paperclip.ing/reference/adapters/claude-code/),
+  [Runner](https://docs.paperclip.ing/reference/adapters/paperclip-runner/),
+  [heartbeats/routines](https://docs.paperclip.ing/guides/projects-workflow/routines/),
+  [discussion caution](https://github.com/paperclipai/paperclip/discussions/1163),
+  [authentication](https://code.claude.com/docs/en/authentication),
+  [setup](https://code.claude.com/docs/en/setup),
+  [update environment](https://code.claude.com/docs/en/env-vars),
+  [legal guidance](https://code.claude.com/docs/en/legal-and-compliance),
+  [Consumer Terms](https://www.anthropic.com/legal/consumer-terms),
+  [cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web),
+  [scheduled tasks](https://code.claude.com/docs/en/routines),
+  [spend limits](https://platform.claude.com/docs/en/api/rate-limits)
+  and [workspaces](https://platform.claude.com/docs/en/build-with-claude/workspaces).
