@@ -4,3 +4,12 @@ rules:
       # Existing mention workflow must remain unchanged for WP1. It uploads no
       # checkout artifacts. Remove this exception when persist-credentials is fixed.
       - claude.yml:41
+  dangerous-triggers:
+    ignore:
+      # https://docs.zizmor.sh/configuration/#rules-id-ignore
+      # https://docs.zizmor.sh/audits/#dangerous-triggers
+      # E2: release-notes-gate.yml runs on pull_request_target only for main, checks out
+      # github.sha (trusted default-branch code) with persist-credentials false, and reads
+      # PR content only as API data. Remove this entry if the trigger changes, the job
+      # checks out PR code, or zizmor accepts this pattern without an exception.
+      - release-notes-gate.yml:3
