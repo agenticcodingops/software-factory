@@ -7,12 +7,12 @@ import os
 from pathlib import Path
 from unittest import mock
 
-from test_ph_plan import BASE, HEAD, LIVE, ReadonlyFixture, check_shape
+from test_ph_plan import BASE, HEAD, LIVE, ReadonlyTestCase, check_shape
 from test_sfwf_stdlib import TOOLS
 from sfwf import context, plan, tailnet
 
 
-class TailnetImportTests(ReadonlyFixture):
+class TailnetImportTests(ReadonlyTestCase):
     def setUp(self):
         super().setUp()
         self.job_context("ph-tailnet-import.yml")

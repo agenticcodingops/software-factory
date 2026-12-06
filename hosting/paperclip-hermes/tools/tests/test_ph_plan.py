@@ -146,7 +146,7 @@ def check_shape(case, workflow, main_job, timeout):
     case.assertEqual(workflow_policy.check(path, root=ROOT), [])
 
 
-class ReadonlyFixture(FakeAPITestCase):
+class ReadonlyTestCase(FakeAPITestCase):
     def setUp(self):
         super().setUp()
         temporary = tempfile.TemporaryDirectory()
@@ -330,7 +330,7 @@ class ReadonlyFixture(FakeAPITestCase):
         azure.LOGINS.clear()
 
 
-class PlanTests(ReadonlyFixture):
+class PlanTests(ReadonlyTestCase):
     def test_workflow_shapes(self):
         check_shape(self, "ph-plan.yml", "plan", 120)
 

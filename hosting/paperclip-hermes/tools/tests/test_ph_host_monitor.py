@@ -8,12 +8,12 @@ import os
 from pathlib import Path
 from unittest import mock
 
-from test_ph_plan import BASE, HEAD, PIN, NEW, CLOCK, ReadonlyFixture, canonical, plain, check_shape, squat_cases
+from test_ph_plan import BASE, HEAD, PIN, NEW, CLOCK, ReadonlyTestCase, canonical, plain, check_shape, squat_cases
 from test_sfwf_stdlib import TOOLS
 from sfwf import callers, gate, monitor, status
 
 
-class HostMonitorTests(ReadonlyFixture):
+class HostMonitorTests(ReadonlyTestCase):
     def setUp(self):
         super().setUp()
         self.job_context("ph-host-monitor.yml")
