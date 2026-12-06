@@ -1,0 +1,1185 @@
+"""ph-deploy's production job and ph-rotate-age (WF-ph-deploy, WF-ph-rotate-age, UPG-handoff).
+
+One target per run (Decision 15). Guards run before anything touches the VM, a
+credential or a tag; every exit path after the prepare step clears maintenance
+(a 60-second lapse write, P-M) and restores the power state. Protocol tags are
+written only through azure.set_protocol_tags, maintenance only through
+azure.set_maintenance and the recipient tag only inside azure.pin_recipient.
+
+The tailnet apply of an upgrade and the selftest plans use the private saved-plan
+helpers plan.py already uses (terraform._saved_plan, terraform._guard,
+terraform.tf): tailnet_plan always applies and demands a join key, and host_plan
+needs a host job.
+
+Interfaces and live assumptions:
+https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
+https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-list-ip-addresses
+https://learn.microsoft.com/en-us/cli/azure/disk#az-disk-list
+https://nmap.org/book/man-port-specification.html (--top-ports picks among -p ports, so two scans)
+https://nmap.org/book/man-host-discovery.html (-Pn)
+https://nmap.org/book/output-formats-xml-output.html
+https://docs.github.com/en/rest/git/refs#get-a-reference
+https://docs.github.com/en/rest/git/tags#get-a-tag
+https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands (job summary)
+https://docs.python.org/3/library/signal.html
+"""
+
+import base64
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import ipaddress
+import json
+import math
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import tempfile
+import time
+import urllib.parse
+import xml.etree.ElementTree as ET
+
+from . import alerts, azure, callers, config, context, cost, envelope, handoff, ops, plan
+from . import receipts, runcmd, selfref, status, terraform, timeguard
+
+NAME = r"[a-z0-9][a-z0-9-]{0,30}"
+SHA = r"[0-9a-f]{40}"
+TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
+BOOLEANS = ("allow_stale_backup", "override_replace", "override_cost", "finalize_handoff")
+STACKS = ("tailnet", "host")
+PHASES = ("pinned", "fetched", "delivered", "joined", "initialized", "backed-up")
+NMAP = "/usr/bin/nmap"  # ci/install-host-tools.sh --only nmap (apt, pinned and cited there)
+SCANS = ((("-Pn", "-sT", "--top-ports", "1000", "-oX", "-"), 1000),
+         (("-Pn", "-sT", "-p", "22,443,9443", "-oX", "-"), 3))
+LAPSE = timedelta(seconds=60)
+FIRST_BACKUP_REASON = "nightly"  # kit/backup.sh: the scheduled full backup; pre-upgrade needs a previous release
+PIN_POLLS = 5
+ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-failed", "public-ip-unavailable": "deploy-failed",
+          "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
+          "port-scan-open": "port-scan-open", "rollback-failed": "rollback-failed", "recipient-mismatch": "recipient-mismatch",
+          "recipient-unproven": "recipient-unproven", "agent-unavailable": "agent-unavailable",
+          "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed"}
+NOTICE_PE = "NOTICE journal completion needs a kit command (follow-up); later upgrades of {target} refuse until it lands"
+NOTICE_PL = "NOTICE recovery tag removal needs an azure.py helper (follow-up); {target} stays handoff-unresolved until it lands"
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def sleep(seconds):
+    time.sleep(seconds)
+
+
+def refused(reason, guidance=""):
+    return context.WorkflowError("refused", reason, guidance)
+
+
+def reason_of(exc):
+    """The named reason of a refusal: the reason for refused/invalid-*, else the outcome."""
+    if exc.outcome in ("refused", "invalid-state", "invalid-request") and exc.reason:
+        return exc.reason
+    return exc.outcome
+
+
+def _sigterm(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+def install_signal_handler():
+    # SIGINT already raises KeyboardInterrupt; SIGTERM must reach the finally too.
+    signal.signal(signal.SIGTERM, _sigterm)
+
+
+# ---------------------------------------------------------------- inputs
+
+def read_inputs():
+    values = {}
+    for key in BOOLEANS:
+        value = ops.event_input(key)
+        if value is None or value is False or value == "false":
+            values[key] = False
+        elif value is True or value == "true":
+            values[key] = True
+        else:
+            raise refused("invalid-input", key)
+    stacks = ops.event_input("stacks")
+    stacks = "tailnet,host" if stacks is None else stacks
+    parts = stacks.split(",") if isinstance(stacks, str) else [None]
+    if not parts or any(part not in STACKS for part in parts) or len(set(parts)) != len(parts):
+        raise refused("invalid-input", "stacks")
+    values["stacks"] = tuple(stack for stack in STACKS if stack in parts)
+    return values
+
+
+# ---------------------------------------------------------------- job state
+
+class Job:
+    def __init__(self, target, workflow):
+        if not isinstance(target, str) or not re.fullmatch(NAME, target):
+            raise context.WorkflowError("invalid-request", "target")
+        self.target, self.workflow = target, workflow
+        self.lines, self.maintenance, self.cancelled = [], False, False
+        self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
+        self.sha = None
+        self.alert_key = "deploy"
+
+    def line(self, text):
+        self.lines.append(text)
+        print(text)
+
+    def stamp(self):
+        run, attempt, _ = context.stamp()
+        return run, attempt
+
+    def alert(self, kind, text, *, key=None, reason=None):
+        try:
+            alerts.open_or_update(kind, self.target, key or self.alert_key, kind + ": " + self.target, text, reason=reason)
+        except Exception:
+            self.line("alert " + kind + ": notification write failed")
+
+    def fail(self, exc):
+        name = reason_of(exc)
+        kind = ALERTS.get(name)
+        if kind == "recipient-unproven":
+            self.alert(kind, "Recipient pinning could not prove the host; nothing was delivered.", reason=exc.reason or name)
+        elif kind:
+            self.alert(kind, self.workflow + " stopped with " + name + "; see the run's job summary.")
+        self.line("refused: " + str(exc))
+
+    def finish(self):
+        text = "\n".join(self.lines) or "no output"
+        try:
+            summary = os.environ.get("GITHUB_STEP_SUMMARY")
+            if summary:
+                with open(summary, "a", encoding="utf-8") as stream:
+                    stream.write(plan.redact(text) + "\n")
+        except OSError:
+            pass
+        try:
+            status.update(self.workflow, self.target, plan.redact(text))
+        except Exception:
+            print("Status section write failed")
+
+
+def run_job(job, body):
+    """Run body with the bounded clean-up of 6.5 steps 12-13 on every exit path."""
+    try:
+        body(job)
+    except (KeyboardInterrupt, SystemExit):
+        job.cancelled = True
+        raise
+    except runcmd.RunCommandTransportError:
+        job.transport_failed = True
+        error = refused("run-command-transport", "managed run command failed; re-run the approved workflow")
+        job.fail(error)
+        raise error from None
+    except context.WorkflowError as exc:
+        job.fail(exc)
+        raise
+    finally:
+        cleanup(job)
+        job.finish()
+
+
+def cleanup(job):
+    t = job.target
+    if job.maintenance:
+        try:
+            azure.set_maintenance(t, now() + LAPSE, now=now())
+            job.line("maintenance cleared (60-second lapse)")
+        except Exception:
+            job.line("maintenance clear failed: the deadline lapses within its 2 h cap")
+    if job.cancelled:
+        run, attempt = job.stamp()
+        try:
+            alerts.open_or_update("host-run-cancelled", t, run + "-" + attempt, "host-run-cancelled: " + t,
+                                  job.workflow + " was cancelled; maintenance was cleared. The stop and its pre-stop "
+                                  "backup are left to ph-ops (a cancelled step has seconds, not minutes).")
+        except Exception:
+            job.line("host-run-cancelled notification failed")
+        return
+    if job.power in ("deallocated", "stopped") and job.vm is not None:
+        try:
+            restore_power(job)
+        except Exception:
+            job.line("power restore failed; ph-ops stops the VM on its next run")
+            try:
+                alerts.open_or_update("stop-outstanding", t, job.alert_key, "stop-outstanding: " + t,
+                                      job.workflow + " could not restore the deallocated state.")
+            except Exception:
+                pass
+
+
+def restore_power(job):
+    """Stop-correlated pre-stop backup (the ops.stop pattern, deploy run commands), then deallocate."""
+    t, vm = job.target, job.vm
+    run, attempt = job.stamp()
+    op = run + "-" + attempt
+    backed = None
+    if job.proof is not None and not job.transport_failed:
+        try:
+            result = runcmd.RunCommand(t, "sf-backup-pre-stop").run(
+                ["backup.sh", "--reason", "pre-stop", "--stop-operation-id", op, "--target", t, "--vm-id", vm["id"]])
+            record = (runcmd.kit_status(t) or {}).get("last-backup", {}) if result.exit_code == 0 else {}
+            if (record.get("stop_operation_id") == op and record.get("success") is True and record.get("data_backup") is True
+                    and record.get("vm_id") == vm["id"] and re.fullmatch(r"[0-9a-f]{32}", str(record.get("backup_id")))):
+                backed = {key: record[key] for key in ops.BACKUP_FIELDS}
+                backed["pre_stop"] = True
+                write_record(t, "backup", op + "-" + backed["backup_id"], backed, create_only=True)
+            else:
+                job.line("pre-stop backup failed; deallocating anyway")
+        except runcmd.RunCommandTransportError:
+            job.line("pre-stop backup transport failed; deallocating anyway")
+    azure.deallocate(t)
+    if azure.power_state(t) != "deallocated":
+        raise context.WorkflowError("stop-failed", "deallocation not confirmed")
+    write_record(t, "stop", op, dict(target=t, vm_id=vm["id"], stop_operation_id=op, stopped_at=now().isoformat(),
+                                    initialized=job.proof is not None and not job.transport_failed, mode="normal"), create_only=True)
+    job.line("power restored: deallocated" + (" after a correlated pre-stop backup" if backed else ""))
+
+
+def prepare(job, vm):
+    """6.5 step 1 / 6.7: remember power, set maintenance, start if deallocated."""
+    t = job.target
+    job.vm = vm
+    job.power = azure.power_state(t)
+    azure.set_maintenance(t, now() + timeguard.MAINTENANCE_CAP, now=now())
+    job.maintenance = True
+    if job.power in ("deallocated", "stopped"):
+        azure.start(t)
+
+
+def host_guard(job, vm, *, allow_restore=True):
+    """6.7: sfctl status and health, then ops.host_state; uninitialized refuses."""
+    t = job.target
+    status_value = runcmd.kit_status(t)
+    health = runcmd.health(t)
+    state, proof = ops.host_state(status_value, health, vm["id"], vm["timeCreated"])
+    job.proof = proof
+    if state == "uninitialized":
+        job.line("host uninitialized: run the approved ph-restore phase=restore")
+        raise refused("host-uninitialized", "ph-restore phase=restore")
+    if proof == "restore" and not allow_restore:
+        raise refused("host-uninitialized", "awaiting first ph-ops backup")
+    return status_value or {}, health, state, proof
+
+
+# ---------------------------------------------------------------- records (6.6)
+
+def _prefix(target):
+    return "receipts/" + target + "/"
+
+
+def record_names(target):
+    try:
+        items = azure.blob_list(target, ops.account(), "backups", _prefix(target), identity="mint")
+        if not isinstance(items, list):
+            raise ValueError()
+        names = []
+        for item in items:
+            name = item.get("name") if isinstance(item, dict) else None
+            if not isinstance(name, str) or not name.startswith(_prefix(target)):
+                raise ValueError()
+            names.append(name[len(_prefix(target)):])
+        return names
+    except Exception:
+        raise context.WorkflowError("invalid-state", "install-state-unreadable") from None
+
+
+def download(target, name):
+    """Download one receipt with mint (the ops.read_receipts pattern); data, never authority."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "receipt.json"
+        azure.az("storage", "blob", "download", "--account-name", ops.account(), "--container-name", "backups",
+                 "--name", receipts.resolve(name), "--file", str(path), "--auth-mode", "login",
+                 target=target, identity="mint", side="vault")
+        if path.stat().st_size > 1048576:
+            raise ValueError("oversized receipt")
+        return json.loads(path.read_bytes())
+
+
+def read_record(target, short):
+    try:
+        value = download(target, _prefix(target) + short)
+        if not isinstance(value, dict):
+            raise ValueError()
+        return value
+    except Exception:
+        raise context.WorkflowError("invalid-state", "install-state-unreadable") from None
+
+
+def write_record(target, kind, key, record, *, create_only=False, compare=None):
+    """Check-then-write: an equal record is done; a different one disagrees."""
+    name = receipts.naming(target, kind, key)
+    short = name[len(_prefix(target)):]
+    if not create_only and short in record_names(target):
+        existing = read_record(target, short)
+        fields = compare or tuple(record)
+        if all(existing.get(field) == record.get(field) for field in fields):
+            return False
+        raise refused("install-records-disagree", "disagreement between records stops for recovery")
+    azure.blob_write(target, ops.account(), "backups", name, record, identity="mint")
+    return True
+
+
+def completed_installation(target):
+    """host_apply callback: True when any install-complete record exists; never a default."""
+    return any(name.startswith("install-complete-") for name in record_names(target))
+
+
+def render_records(target):
+    def read():
+        return [read_record(target, name) for name in record_names(target) if re.fullmatch(r"render-[A-Za-z0-9_-]+\.json", name)]
+    return read
+
+
+def step3_receipt(target, vm_guid, names=None):
+    names = record_names(target) if names is None else names
+    short = "install-" + vm_guid + ".json"
+    if short not in names:
+        return None
+    value = read_record(target, short)
+    if not isinstance(value.get("custom_data"), str) or value.get("vm_id") != vm_guid:
+        raise refused("install-records-disagree", "step-3 receipt malformed")
+    return value
+
+
+def phases_done(target, vm_guid, sha, names):
+    done = set()
+    for phase in PHASES:
+        short = "install-phase-" + vm_guid + "-" + phase + ".json"
+        if short in names:
+            value = read_record(target, short)
+            if value.get("sha") != sha:
+                raise refused("install-sha-changed", "re-run the approved deployment at the recorded SHA")
+            done.add(phase)
+    return done
+
+
+def write_phase(job, vm_guid, phase):
+    run, attempt = job.stamp()
+    write_record(job.target, "install-phase", vm_guid + "-" + phase, dict(run_id=run, attempt=attempt, sha=job.sha), compare=("sha",))
+
+
+# ---------------------------------------------------------------- reads at the trusted SHA
+
+def _contents(path):
+    url = context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": context.trusted_config_sha()})
+    value = context.github(url)
+    return base64.b64decode(value["content"], validate=False).decode("ascii")
+
+
+def caller_entries(target, source):
+    """SHA of the target's entry in each ops caller at main; None when absent."""
+    result = {}
+    try:
+        for caller in callers.CALLERS:
+            jobs = [job for job in callers.parse(_contents(".github/workflows/" + caller), caller, source=source) if job.target == target]
+            result[caller] = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
+    except Exception:
+        raise refused("callers-unreadable", "ops caller files at main") from None
+    return result
+
+
+def unresolved(tags, entries):
+    """6.8 predicate from tags and main only; issues are never read."""
+    approved = tags.get("sf-approved-sha")
+    if tags.get("sf-recovery-sha"):
+        return True
+    return bool(approved) and any(value != approved for value in entries.values())
+
+
+def release_tag(sha, source):
+    """The tag on the instance's ph-deploy caller line at main, proven against the source repository."""
+    try:
+        text = _contents(".github/workflows/ph-deploy.yml")
+        pattern = (r"^\s*uses: " + re.escape(source) + r"/\.github/workflows/ph-deploy\.yml@(" + SHA + r") # (" + TAG + r")$")
+        tags = {match[2] for match in re.finditer(pattern, text, re.M) if match[1] == sha}
+        if len(tags) != 1:
+            raise ValueError()
+        tag = tags.pop()
+        ref = context.github("/repos/" + source + "/git/ref/tags/" + tag)["object"]
+        if ref["type"] == "tag":
+            ref = context.github("/repos/" + source + "/git/tags/" + ref["sha"])["object"]
+        if ref["type"] != "commit" or ref["sha"] != sha:
+            raise ValueError()
+        return tag
+    except Exception:
+        raise refused("release-tag-unavailable", "the instance's ph-deploy caller must pin this SHA with its release tag") from None
+
+
+# ---------------------------------------------------------------- Terraform sessions
+
+def _init(directory, backend_name, target, side):
+    """plan.init with the deploy identity (plan.init hard-codes plan)."""
+    try:
+        backend = plan.instance_setting("backends")[backend_name]
+        required = {"storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"}
+        if (not isinstance(backend, dict) or set(backend) - required - {"container_name"}
+                or any(not isinstance(backend.get(k), str) or not backend[k] for k in required)
+                or backend.get("container_name", "tfstate") != "tfstate"):
+            raise ValueError()
+        if side == "vault":
+            vault = config.vault_for(target)
+            subscription, tenant = vault["vault_subscription_id"], vault["vault_tenant_id"]
+        else:
+            subscription, tenant = config.host(target)["subscription_id"], config.target(target)["tenant"]
+        if config.guid(backend["subscription_id"]) != config.guid(subscription) or config.guid(backend["tenant_id"]) != config.guid(tenant):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError, context.WorkflowError):
+        raise context.WorkflowError("instance-setting-missing", "backends." + backend_name) from None
+    # https://developer.hashicorp.com/terraform/language/backend/azurerm
+    terraform.tf(directory, "init", "-input=false",
+                 "-backend-config=storage_account_name=" + backend["storage_account_name"],
+                 "-backend-config=resource_group_name=" + backend["resource_group_name"],
+                 "-backend-config=container_name=tfstate", "-backend-config=key=" + backend["key"],
+                 target=target, identity="deploy", side=side)
+
+
+@contextmanager
+def host_stack(target):
+    plan.terraform_path()
+    with plan.stack_copy("host") as directory:
+        _init(directory, "host-" + target, target, "target")
+        yield directory
+
+
+@contextmanager
+def tailnet_environment():
+    """Production federation matcher (plan.tailnet_environment matches the plan environment only)."""
+    verified = selfref.verify()["workflow_ref"]
+    try:
+        values = config.load("config/tailnet/federation.json")
+        matches = [v for v in values.values() if isinstance(v, dict) and v.get("environment") == "production" and v.get("job_workflow_ref") == verified]
+        if len(matches) != 1 or any(not isinstance(matches[0].get(k), str) or not matches[0][k] for k in ("client_id", "audience")):
+            raise ValueError()
+    except (config.ConfigError, ValueError, AttributeError):
+        raise context.WorkflowError("instance-setting-missing", "tailnet.federation") from None
+    # https://registry.terraform.io/providers/tailscale/tailscale/0.30.0/docs
+    with plan.environment(TAILSCALE_OAUTH_CLIENT_ID=matches[0]["client_id"], TAILSCALE_AUDIENCE=matches[0]["audience"]):
+        yield
+
+
+def tailnet_variables(*, issue_join_key):
+    from . import tailnet
+    sha = context.trusted_config_sha()
+    manifest = json.loads(plan.read_file(sha, "config/tailnet/import.json"))
+    variables = plan.tailnet_variables()
+    variables.update(issue_join_key=issue_join_key, policy=plan.read_file(sha, "config/tailnet/policy.hujson").decode("ascii"),
+                     settings=manifest["settings"], magic_dns=manifest["magic_dns"])
+    return variables, tailnet.render_imports(manifest)
+
+
+@contextmanager
+def tailnet_stack(target, imports):
+    plan.terraform_path()
+    with plan.stack_copy("tailnet") as directory:
+        (directory / "imports.tf").write_text(imports, encoding="ascii")
+        _init(directory, "tailnet", target, "vault")
+        yield directory
+
+
+def apply_tailnet(job, *, first_install=False):
+    """6.5 step 5: plan, guard and apply with issue_join_key false (private helpers, recorded deviation)."""
+    t = job.target
+    variables, imports = tailnet_variables(issue_join_key=False)
+    if first_install and (variables.get("mode") != "hardening" or variables.get("hardening_applied") is not True):
+        raise refused("tailnet-not-hardened", "apply tailnet hardening before the first install")
+    try:
+        with tailnet_environment(), tailnet_stack(t, imports) as directory:
+            saved = terraform._saved_plan(directory, variables, target=t, identity="deploy", side="vault")
+            try:
+                terraform._guard(saved)
+                terraform.tf(directory, "apply", "-input=false", str(saved.path), target=t, identity="deploy", side="vault")
+            finally:
+                saved.close()
+    except context.WorkflowError as exc:
+        raise refused("deploy-failed", "tailnet apply: " + reason_of(exc)) from None
+    job.line("tailnet applied")
+
+
+def join_key(job, recipient):
+    """First install: the one tailnet_plan call, which applies and encrypts the join key."""
+    t = job.target
+    variables, imports = tailnet_variables(issue_join_key=True)
+    try:
+        with tailnet_environment(), tailnet_stack(t, imports) as directory:
+            return terraform.tailnet_plan(target=t, identity="deploy", side="vault", working_dir=directory,
+                                          variables=variables, recipient=recipient, age_binary=age_binary())
+    except context.WorkflowError as exc:
+        raise refused("deploy-failed", "join key: " + reason_of(exc)) from None
+    except Exception:
+        # A retry re-runs tailnet_plan, which reads the committed key from state and encrypts again.
+        raise refused("join-key-encrypt-failed", "re-run the approved deployment; the key is read from state again") from None
+
+
+# ---------------------------------------------------------------- guards (6.4)
+
+def _positive(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ValueError("positive setting required")
+    return value
+
+
+def costs(target):
+    """(headroom, lines) as ph-plan computes and formats them; headroom None when unavailable."""
+    try:
+        day = ops.setting(target, "billing_period_start_day")
+        if type(day) is not int or not 1 <= day <= 28:
+            raise ValueError()
+        credit = _positive(ops.setting(target, "monthly_credit"))
+        current = now()
+        start = current.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+        if start > current:
+            start = (start.replace(day=1) - timedelta(days=1)).replace(day=day)
+        body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": start.isoformat(), "to": current.isoformat()},
+                "dataset": {"granularity": "None", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}}
+
+        def amount(value):
+            props = value["properties"]
+            index = next(i for i, c in enumerate(props["columns"]) if c["name"] in ("Cost", "PreTaxCost"))
+            amounts = [row[index] for row in props["rows"]]
+            if not amounts or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in amounts):
+                raise ValueError()
+            return sum(amounts)
+        # https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
+        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+        spent = amount(cost.query(target, body))
+        forecast_body = dict(body, type="Usage", includeActualCost=True, includeFreshPartialCost=False)
+        forecast_body["timePeriod"] = {"from": start.isoformat(), "to": ((start.replace(day=28) + timedelta(days=4)).replace(day=day)).isoformat()}
+        projected = amount(cost.forecast(target, forecast_body))
+        value = cost.headroom(credit, projected)
+        rate = spent / max(1, (current - start).total_seconds() / 86400)
+        date = (start + timedelta(days=credit / rate)).date().isoformat() if rate > 0 else "unavailable: daily run rate"
+        return value, [f"{target}: headroom {value:.2f}", target + ": projected spending-limit date " + date]
+    except cost.CostAuthz:
+        return None, [target + ": headroom/projected spending-limit date unavailable: cost-authz"]
+    except Exception:
+        return None, [target + ": headroom/projected spending-limit date unavailable: cost read"]
+
+
+def policy_lint():
+    try:
+        policy = plan.read_file(context.trusted_config_sha(), "config/tailnet/policy.hujson").decode("ascii")
+        operator = plan.instance_setting("operator_login")
+        with tempfile.TemporaryDirectory(prefix="sf-policy-") as directory:
+            path = Path(directory) / "policy.hujson"
+            path.write_text(policy, encoding="ascii")
+            return terraform.policy_lint("enforcing", policy=path, operator=operator)
+    except Exception:
+        raise refused("policy-lint-failed", "fix config/tailnet/policy.hujson on main") from None
+
+
+def guards(job, opts):
+    """Guards 1-4 of 6.4; returns the cost lines guard 6 prints."""
+    t = job.target
+    policy_lint()
+    job.line("policy-lint: enforcing passed")
+    instance = config.instance()
+    if "not_before" in instance:
+        try:
+            timeguard.not_before(instance["not_before"], now=now())
+        except (ValueError, TypeError):
+            raise refused("not-before", "wait until the instance not_before time") from None
+    value, lines = costs(t)
+    if not opts["override_cost"]:
+        try:
+            threshold = _positive(ops.setting(t, "headroom"))
+        except (ValueError, TypeError):
+            raise refused("cost-authz", "headroom setting required") from None
+        if value is None:
+            raise refused("cost-authz", "cost read failed closed; override_cost skips only this guard")
+        if value < threshold:
+            raise refused("headroom", "forecast headroom below the configured threshold")
+    try:
+        timeguard.instance_window(ops.setting(t, "shutdown_time"), ops.setting(t, "timezone"), now=now())
+    except (ValueError, TypeError, KeyError):
+        raise refused("shutdown-window", "within 150 minutes of the instance shutdown") from None
+    return lines
+
+
+def guard_plan(job, opts, vm, names, directory, variables, path):
+    """Guard 5: a non-applying host plan through prerequisites and plan-guard."""
+    t = job.target
+    if vm is None:
+        custom, render = None, True
+    else:
+        receipt = step3_receipt(t, vm["vmId"], names)
+        custom, render = (receipt or {}).get("custom_data"), False
+        if custom is None:
+            try:
+                custom = plan.custom_data(json.loads(terraform.tf(directory, "show", "-json", target=t, identity="deploy", side="target")))
+            except (context.WorkflowError, ValueError, KeyError, TypeError):
+                custom = None
+        if custom is None:
+            if path == "resume":
+                job.line("guard 5: no recorded custom_data; host_apply's candidate plans, each through plan-guard, take its place")
+                return
+            raise context.WorkflowError("invalid-state", "host state custom_data unavailable")
+    try:
+        saved = terraform.host_plan(t, env="production", apply=False, override_replace=opts["override_replace"],
+                                    working_dir=directory, variables=variables, custom_data=custom, render_for_new_vm=render)
+    except context.WorkflowError as exc:
+        if exc.outcome in ("prerequisites-failed", "plan-refused"):
+            raise refused(exc.outcome) from None
+        raise
+    saved.close()
+    job.line("host plan: plan-guard passed")
+
+
+# ---------------------------------------------------------------- shared host steps
+
+def age_binary():
+    return str(Path(os.environ["RUNNER_TEMP"]) / "sf-bin/age")
+
+
+def deliver(job, vm, *, canary):
+    """Mint (id-sf-mint), check the live pin against the agent, encrypt, deliver. Returns delivery facts."""
+    t = job.target
+    minted = now()
+    expires = minted + timedelta(days=7)
+    sas = azure.user_delegation_sas(t, ops.account(), "backups", expires=expires, now=minted, permissions="cw", identity="mint")
+    recipient = runcmd.agent(t, "recipient")
+    live = azure.vm_show(t) or {}
+    try:
+        envelope.check_recipient(live.get("tags", {}).get("sf-delivery-recipient"), vm["vmId"], recipient)
+    except envelope.RecipientMismatch:
+        raise refused("recipient-mismatch", "approved rebuild required") from None
+    plain = ("BACKUP_AGE_RECIPIENT=" + config.instance()["age_recipient"] + "\n"
+             "BACKUP_CONTAINER_SAS_URL=https://" + ops.account() + ".blob.core.windows.net/backups?" + sas + "\n").encode()
+    ciphertext = envelope.encrypt(plain, recipient, binary=age_binary())
+    result = runcmd.RunCommand(t, "sf-set-backup-credential").run(["sfctl", "set-backup-credential"], protected=ciphertext, canary=canary)
+    if result.exit_code:
+        raise refused("credential-delivery-failed", "re-run the approved workflow")
+    return dict(recipient=recipient, expires=expires, minted=minted)
+
+
+def sas_receipt(job, vm, facts):
+    run, attempt = job.stamp()
+    write_record(job.target, "sas", run + "-" + attempt, dict(
+        target=job.target, expires_at=facts["expires"].isoformat(), minted_at=facts["minted"].isoformat(),
+        vm_id=vm["id"], vm_guid=vm["vmId"], recipient_fp=envelope.fingerprint(facts["recipient"]), run=run, attempt=attempt),
+        create_only=True)
+
+
+def _run(target, name, argv, **kwargs):
+    return runcmd.RunCommand(target, name).run(argv, **kwargs)
+
+
+def public_ip(target, vm):
+    try:
+        value = azure.az("vm", "list-ip-addresses", "--ids", vm["id"], target=target)
+        addresses = [entry["ipAddress"] for item in value for entry in item["virtualMachine"]["network"]["publicIpAddresses"]]
+        if len(addresses) != 1:
+            raise ValueError()
+        return str(ipaddress.ip_address(addresses[0]))
+    except context.WorkflowError:
+        raise
+    except Exception:
+        raise refused("public-ip-unavailable", "the NIC must have exactly one public IP") from None
+
+
+def _nmap(argv):
+    return subprocess.run(argv, capture_output=True, text=True, timeout=3600)
+
+
+def port_scan(ip):
+    """Two connect scans; any open port fails, any shortfall is incomplete (6.5 step 8, selftest test 9)."""
+    found_open = []
+    for args, expected in SCANS:
+        try:
+            result = _nmap([NMAP, *args, ip])
+            if result.returncode:
+                raise ValueError()
+            root = ET.fromstring(result.stdout)
+            info = root.findall("scaninfo")
+            hosts = root.findall("host")
+            if len(info) != 1 or info[0].get("numservices") != str(expected) or len(hosts) != 1:
+                raise ValueError()
+            host = hosts[0]
+            addresses = [a.get("addr") for a in host.findall("address")]
+            state = host.find("status")
+            ports = host.find("ports")
+            if addresses.count(ip) != 1 or state is None or state.get("state") != "up" or ports is None:
+                raise ValueError()
+            entries = ports.findall("port")
+            extras = sum(int(item.get("count", "x")) for item in ports.findall("extraports"))
+            if len(entries) + extras != expected:
+                raise ValueError()
+            for entry in entries:
+                port_state = entry.find("state")
+                if port_state is None:
+                    raise ValueError()
+                if port_state.get("state") == "open":
+                    found_open.append(int(entry.get("portid")))
+        except (ValueError, TypeError, ET.ParseError, OSError, subprocess.SubprocessError):
+            raise refused("port-scan-incomplete", "re-run; the scan must cover every requested port") from None
+    if found_open:
+        raise refused("port-scan-open", "open public ports: " + ",".join(str(port) for port in sorted(set(found_open))))
+    return "port scan: no open port"
+
+
+def tag_readback(target, expected):
+    tags = azure.vm_tags(target)
+    if any(tags.get(key) != value for key, value in expected.items()):
+        raise refused("deploy-failed", "tag readback mismatch")
+    return tags
+
+
+def emit_manifest(job, sha, tag, source, deadline):
+    manifest = handoff.manifest(job.target, sha, tag, source)
+    text = manifest.decode("ascii").rstrip("\n")
+    print("SF_HANDOFF_MANIFEST=" + text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="ascii") as stream:
+            stream.write("Handoff manifest:\n\n```json\n" + text + "\n```\n")
+    run, _ = job.stamp()
+    body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run)
+    alerts.open_or_update("owner-trust-step", job.target, sha, "owner-trust-step: " + job.target, body)
+    job.line("handoff manifest emitted; owner-trust-step raised")
+    return manifest
+
+
+def live_recovery_until(tags, *, rs):
+    try:
+        until = timeguard.instant(tags.get("sf-recovery-until"))
+    except (ValueError, TypeError):
+        raise refused("recovery-expired", "no valid recovery deadline") from None
+    if tags.get("sf-recovery-sha") != rs or until <= now():
+        raise refused("recovery-expired", "no indefinite recovery authorization")
+    return until
+
+
+# ---------------------------------------------------------------- upgrade, resume, rollback, finalize
+
+def decide(job, opts, tags, entries, last):
+    """Return the mode for an existing approved target (6.5 resume rule, 6.8)."""
+    sha = job.sha
+    approved, rs = tags.get("sf-approved-sha"), tags.get("sf-recovery-sha")
+    if opts["finalize_handoff"]:
+        if sha != approved:
+            raise refused("handoff-unresolved", "finalize_handoff runs at the current sf-approved-sha")
+        return "finalize"
+    if rs and sha == rs:
+        return "rollback"
+    if (last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
+            and last.get("candidate_sha") == sha):
+        previous = last.get("previous_sha")
+        if approved == previous and not rs and not tags.get("sf-recovery-until"):
+            return "resume"
+        if rs == previous and approved == previous:
+            live_recovery_until(tags, rs=previous)
+            return "resume"
+        if approved == sha and rs == previous:
+            return "resume"
+    if unresolved(tags, entries):
+        raise refused("handoff-unresolved", "finish the previous release's handoff first (finalize_handoff, resume or rollback)")
+    if last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
+        raise refused("previous-upgrade-unresolved", "Resolve the previous upgrade/handoff before another upgrade")
+    return "reapply" if approved == sha else "upgrade"
+
+
+def existing(job, opts, vm, names, directory, variables, source, tag):
+    t, sha = job.target, job.sha
+    tags = vm["tags"]
+    approved, rs = tags.get("sf-approved-sha"), tags.get("sf-recovery-sha")
+    entries = caller_entries(t, source)
+    if not opts["finalize_handoff"] and rs and sha == rs:
+        live_recovery_until(tags, rs=rs)  # before any run command
+    prepare(job, vm)
+    status_value, health, state, proof = host_guard(job, vm)
+    if proof == "restore" and opts["allow_stale_backup"]:
+        raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
+    last = status_value.get("last-op") or {}
+    mode = decide(job, opts, tags, entries, last)
+    job.line("mode: " + mode)
+    if mode == "finalize":
+        return finalize(job, entries, approved)
+    if mode == "rollback":
+        return rollback(job, opts, vm, entries, source, tag)
+    if mode in ("upgrade", "reapply"):
+        facts = deliver(job, vm, canary=proof != "restore")
+        sas_receipt(job, vm, facts)
+        job.line("backup credential delivered")
+        pre_upgrade_backup(job, opts, vm, proof)
+        if "tailnet" in opts["stacks"]:
+            apply_tailnet(job)
+        if "host" in opts["stacks"]:
+            receipt = step3_receipt(t, vm["vmId"])
+            try:
+                terraform.host_apply(t, receipt_custom_data=(receipt or {}).get("custom_data"), render_records=render_records(t),
+                                     holds_mint=True, override_replace=opts["override_replace"], working_dir=directory,
+                                     variables=variables, completed_installation=completed_installation)
+            except context.WorkflowError as exc:
+                raise refused("deploy-failed", "host apply: " + reason_of(exc)) from None
+            job.line("host applied")
+    if mode == "upgrade":
+        refresh_maintenance(job)
+        run, attempt = job.stamp()
+        result = _run(t, "sf-upgrade", ["sfctl", "upgrade", sha, "--run-id", run + "-" + attempt])
+        alerts.from_kit_stderr(t, result.stderr, key=sha)
+        check_health(job, failed=bool(result.exit_code))
+    elif mode == "reapply":
+        check_health(job)
+    job.line(port_scan(public_ip(t, vm)))
+    if mode == "reapply":
+        job.line("re-apply at the approved SHA: no upgrade and no tag write")
+        return
+    journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    if journal.get("operation") != "upgrade" or journal.get("phase") != "healthy-awaiting-handoff" or journal.get("candidate_sha") != sha:
+        raise refused("deploy-failed", "journal is not healthy-awaiting-handoff for this SHA")
+    previous = journal.get("previous_sha")
+    if not isinstance(previous, str) or not re.fullmatch(SHA, previous):
+        raise refused("deploy-failed", "journal previous SHA")
+    until = publish_tags(job, previous, source)
+    emit_manifest(job, sha, tag, source, until.isoformat())
+
+
+def refresh_maintenance(job):
+    # Issue 58: a deadline checked once per run is not enough; renew within the 2 h cap.
+    azure.set_maintenance(job.target, now() + timeguard.MAINTENANCE_CAP, now=now())
+
+
+def check_health(job, *, failed=False):
+    health = runcmd.health(job.target)
+    if not failed and isinstance(health, dict) and health.get("healthy") is True:
+        job.line("health: healthy")
+        return
+    last = (runcmd.kit_status(job.target) or {}).get("last-op") or {}
+    if last.get("phase") == "rollback-failed":
+        raise refused("rollback-failed", "the kit's rollback failed; operator recovery required")
+    raise refused("deploy-failed", "upgrade failed; the kit rolled back" if failed else "health failed; the kit rolled back")
+
+
+def pre_upgrade_backup(job, opts, vm, proof):
+    t = job.target
+    refresh_maintenance(job)
+    result = _run(t, "sf-backup-pre-upgrade", ["backup.sh", "--reason", "pre-upgrade", "--target", t, "--vm-id", vm["id"]])
+    if result.exit_code == 0:
+        if proof == "restore":
+            again = runcmd.kit_status(t)
+            if runcmd.host_initialized(again, vm["id"], vm["timeCreated"]) != "backup":
+                raise refused("deploy-failed", "restored host is not backed up")
+            job.proof = "backup"
+        job.line("pre-upgrade backup: ok")
+        return
+    if not opts["allow_stale_backup"] or proof == "restore" or not recent_backup(t, vm):
+        raise refused("deploy-failed", "pre-upgrade backup failed")
+    job.line("pre-upgrade backup failed; allow_stale_backup with an off-site backup younger than 24 h")
+
+
+def recent_backup(target, vm):
+    for name in record_names(target):
+        if re.fullmatch(r"[0-9a-f]{32}\.json", name):
+            value = read_record(target, name)
+            try:
+                if (value.get("target") == target and value.get("vm_id") == vm["id"] and value.get("success") is True
+                        and value.get("data_backup") is True and timedelta(0) <= now() - timeguard.instant(value["completed_at"]) <= timedelta(hours=24)):
+                    return True
+            except (KeyError, ValueError, TypeError):
+                continue
+    return False
+
+
+def publish_tags(job, previous, source):
+    """6.5 step 10: recovery tags first, then the approved tag; each re-checked and read back."""
+    t, sha = job.target, job.sha
+    entries = caller_entries(t, source)
+    tags = azure.vm_tags(t)
+    if any(value != previous for value in entries.values()):
+        raise refused("tags-changed", "the ops callers moved before the tag write")
+    if tags.get("sf-approved-sha") == sha and tags.get("sf-recovery-sha") == previous:
+        job.line("tags already published")
+        return live_recovery_until(tags, rs=previous)
+    if tags.get("sf-approved-sha") != previous:
+        raise refused("tags-changed", "sf-approved-sha changed before the tag write")
+    if tags.get("sf-recovery-sha") is None and tags.get("sf-recovery-until") is None:
+        until = now() + timeguard.RECOVERY_CAP
+        azure.set_protocol_tags(t, {"sf-recovery-sha": previous, "sf-recovery-until": until.isoformat()})
+        tags = tag_readback(t, {"sf-recovery-sha": previous, "sf-recovery-until": until.isoformat()})
+    elif tags.get("sf-recovery-sha") != previous:
+        raise refused("tags-changed", "a different recovery SHA is present")
+    until = live_recovery_until(tags, rs=previous)  # keep an existing deadline; never extend it
+    entries = caller_entries(t, source)
+    tags = azure.vm_tags(t)
+    if (any(value != previous for value in entries.values()) or tags.get("sf-approved-sha") != previous
+            or tags.get("sf-recovery-sha") != previous):
+        raise refused("tags-changed", "state changed before the approved-tag write")
+    live_recovery_until(tags, rs=previous)
+    azure.set_protocol_tags(t, {"sf-approved-sha": sha})
+    tag_readback(t, {"sf-approved-sha": sha, "sf-recovery-sha": previous})
+    job.line("tags: sf-recovery-sha, sf-recovery-until and sf-approved-sha published")
+    return until
+
+
+def stop_at_recovery_removal(job, sha):
+    job.line(NOTICE_PL.format(target=job.target))
+    alerts.open_or_update("deploy-failed", job.target, "recovery-tags-" + sha, "deploy-failed: " + job.target,
+                          "Recovery tag removal needs a writer-checked azure.py helper (follow-up). The target stays "
+                          "handoff-unresolved until it lands; no tag was written.")
+    raise refused("recovery-tag-removal-unavailable", "follow-up: azure.py removal helper (P-L)")
+
+
+def finalize(job, entries, approved):
+    t = job.target
+    if any(value != approved for value in entries.values()):
+        raise refused("handoff-unresolved", "the four ops caller entries are not all at sf-approved-sha on main")
+    health = runcmd.health(t)
+    last = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    if not (isinstance(health, dict) and health.get("healthy") is True) or last.get("candidate_sha") != approved:
+        raise refused("finalize-unverified", "the host must be healthy at the approved SHA")
+    alerts.resolve("owner-trust-step", t, approved)
+    for kind in ("handoff-pending", "handoff-expiring", "handoff-expired"):
+        alerts.resolve(kind, t, "ops")
+    job.line("finalize_handoff: callers and host verified")
+    job.line(NOTICE_PE.format(target=t))
+    if azure.vm_tags(t).get("sf-recovery-sha"):
+        stop_at_recovery_removal(job, approved)
+
+
+def rollback(job, opts, vm, entries, source, tag):
+    t, sha = job.target, job.sha
+    tags = azure.vm_tags(t)
+    live_recovery_until(tags, rs=sha)
+    if tags.get("sf-approved-sha") != sha:
+        result = _run(t, "sf-rollback", ["sfctl", "rollback"])
+        alerts.from_kit_stderr(t, result.stderr, key=sha)
+        health = runcmd.health(t)
+        if result.exit_code or not (isinstance(health, dict) and health.get("healthy") is True):
+            raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
+        tags = azure.vm_tags(t)
+        if tags.get("sf-recovery-sha") != sha or caller_entries(t, source) != entries:
+            raise refused("tags-changed", "state changed before the approved-tag restore")
+        live_recovery_until(tags, rs=sha)
+        azure.set_protocol_tags(t, {"sf-approved-sha": sha})
+        tag_readback(t, {"sf-approved-sha": sha})
+        job.line("rollback: sf-approved-sha restored to the recovery SHA")
+    else:
+        job.line("rollback: sf-approved-sha already restored; continuing at the manifest step")
+    if any(value != sha for value in entries.values()):
+        until = live_recovery_until(azure.vm_tags(t), rs=sha)
+        emit_manifest(job, sha, tag, source, until.isoformat())
+    stop_at_recovery_removal(job, sha)
+
+
+# ---------------------------------------------------------------- first install (6.6)
+
+def select_path(job, vm, directory):
+    """6.6 path selection; reads only."""
+    t = job.target
+    if vm is not None and "sf-approved-sha" in vm["tags"]:
+        return "upgrade", record_names(t)
+    guidance = "approved ph-restore or recovery; first install never runs over retained data"
+    try:
+        active = config.target(t).get("status") == "active"
+    except config.ConfigError:
+        active = False
+    names = record_names(t)
+    complete = any(name.startswith("install-complete-") for name in names)
+    backups = any(name.startswith("backup-") for name in names)
+    if not active or complete:
+        raise refused("restore-required", guidance)
+    if vm is None:
+        if backups or any(name.startswith(("stop-", "install-")) for name in names):
+            raise refused("restore-required", guidance)
+        addresses = terraform.tf(directory, "state", "list", target=t, identity="deploy", side="target").splitlines()
+        if any("azurerm_managed_disk.data" in address for address in addresses):
+            raise refused("restore-required", guidance)
+        disks = azure.az("disk", "list", "--resource-group", config.host(t)["resource_group_name"], target=t, identity="deploy")
+        if not isinstance(disks, list):
+            raise context.WorkflowError("invalid-state", "disk list")
+        if disks:
+            raise refused("restore-required", guidance)
+        return "fresh", names
+    guid = vm["vmId"]
+    if backups and "install-phase-" + guid + "-backed-up.json" not in names:
+        raise refused("restore-required", guidance)
+    if "install-" + guid + ".json" in names or any(re.fullmatch(r"render-[A-Za-z0-9_-]+\.json", name) for name in names):
+        return "resume", names
+    raise refused("restore-required", guidance)
+
+
+def pin(job, result):
+    t = job.target
+    for attempt in range(PIN_POLLS):
+        try:
+            return azure.pin_recipient(t, result, now=now())
+        except context.WorkflowError as exc:
+            if exc.outcome != "retry-later":
+                raise
+            if attempt == PIN_POLLS - 1:
+                raise refused("retry-later", "re-run the approved deployment; the install is resumable") from None
+            sleep(60)
+
+
+def join_receipt(target):
+    """P-F: no allowlisted run command places or reads the join-tailnet policy receipt on the host."""
+    return None
+
+
+def first_install(job, opts, vm, names, directory, variables, source, tag, path):
+    t, sha = job.target, job.sha
+    if opts["stacks"] != STACKS:
+        raise refused("invalid-input", "first install requires stacks=tailnet,host")
+    if vm is not None:
+        prepare(job, vm)
+    pre = vm
+    job.line("first install: " + path + "; VM " + ("absent" if pre is None else "present"))
+    apply_tailnet(job, first_install=True)
+    receipt = step3_receipt(t, pre["vmId"]) if pre else None
+    try:
+        result = terraform.host_apply(t, receipt_custom_data=(receipt or {}).get("custom_data"), render_records=render_records(t),
+                                      holds_mint=True, override_replace=opts["override_replace"], working_dir=directory,
+                                      variables=variables, completed_installation=completed_installation)
+    except context.WorkflowError as exc:
+        if reason_of(exc) == "orphan-vm":
+            raise
+        raise refused("deploy-failed", "host apply: " + reason_of(exc)) from None
+    vm = azure.vm_show(t)
+    if vm is None or vm["vmId"] != result.apply_vm_id:
+        raise context.WorkflowError("invalid-state", "post-apply VM identity mismatch")
+    if not job.maintenance:
+        job.vm, job.power = vm, "running"  # a fresh VM's previous power counts as running
+        azure.set_maintenance(t, now() + timeguard.MAINTENANCE_CAP, now=now())
+        job.maintenance = True
+    job.vm = vm
+    guid = vm["vmId"]
+    digest = result.rendered_agent_sha256 if result.custom_data_source == "fresh-render" else result.derived_agent_sha256
+    run, attempt = job.stamp()
+    write_record(t, "install", guid, dict(vm_id=guid, custom_data=result.custom_data, agent_sha256=digest,
+                                         source=result.custom_data_source, run_id=run, attempt=attempt),
+                 compare=("vm_id", "custom_data", "agent_sha256"))
+    job.line("step-3 receipt recorded")
+    runcmd.require_agent(t, digest)
+    outcome = pin(job, result)
+    job.line("recipient pin: " + outcome["outcome"])
+    names = record_names(t)
+    done = phases_done(t, guid, sha, names)
+    if "pinned" not in done:
+        write_phase(job, guid, "pinned")
+    if "fetched" in done:
+        agent_status, _ = runcmd.agent(t, "status")
+        if agent_status.get("current") != sha:
+            raise refused("install-records-disagree", "fetched phase recorded but the host is not at this SHA")
+    else:
+        fetched = runcmd.agent(t, "fetch", sha, "--prepare-only")
+        if fetched.get("prepared") is not True:
+            raise refused("deploy-failed", "fetch --prepare-only did not prepare")
+        write_phase(job, guid, "fetched")
+    if "delivered" not in done:
+        facts = deliver(job, vm, canary=False)
+        sas_receipt(job, vm, facts)
+        write_phase(job, guid, "delivered")
+    recipient = runcmd.agent(t, "recipient")
+    live = azure.vm_show(t) or {}
+    try:
+        envelope.check_recipient(live.get("tags", {}).get("sf-delivery-recipient"), guid, recipient)
+    except envelope.RecipientMismatch:
+        raise refused("recipient-mismatch", "approved rebuild required") from None
+    if "joined" not in done:
+        key = join_key(job, recipient)
+        receipt_path = join_receipt(t)
+        if receipt_path is None:
+            raise refused("tailnet-join-receipt-unavailable",
+                          "follow-up: a host writer for the join-tailnet policy receipt (P-F); the install is resumable")
+        result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
+        if result_join.exit_code:
+            raise refused("deploy-failed", "join-tailnet failed")
+        write_phase(job, guid, "joined")
+    if "initialized" not in done:
+        result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
+        if result_init.exit_code:
+            raise refused("deploy-failed", "kit bootstrap failed")
+        write_phase(job, guid, "initialized")
+    check_health(job)
+    job.line(port_scan(public_ip(t, vm)))
+    if "backed-up" not in done:
+        result_backup = _run(t, "sf-backup-first", ["backup.sh", "--reason", FIRST_BACKUP_REASON, "--target", t, "--vm-id", vm["id"]])
+        if result_backup.exit_code:
+            raise refused("deploy-failed", "first backup failed")
+        job.proof = "backup"
+        write_phase(job, guid, "backed-up")
+    tags = azure.vm_tags(t)
+    if "sf-approved-sha" in tags or any(key in tags for key in ("sf-recovery-sha", "sf-recovery-until")):
+        raise refused("tags-changed", "protocol tags appeared during the first install")
+    azure.set_protocol_tags(t, {"sf-approved-sha": sha})
+    tag_readback(t, {"sf-approved-sha": sha})
+    write_record(t, "install-complete", guid, dict(sha=sha, run_id=run, attempt=attempt), compare=("sha",))
+    job.line("installation complete")
+    emit_manifest(job, sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
+
+
+# ---------------------------------------------------------------- entry points
+
+def check_receipt_account():
+    if os.environ.get("SF_RECEIPT_ACCOUNT") != ops.account():
+        raise context.WorkflowError("invalid-state", "receipt-account-mismatch", "set SF_RECEIPT_ACCOUNT to the instance backups account")
+
+
+def main():
+    install_signal_handler()
+    job = Job(os.environ.get("SF_TARGET", ""), "ph-deploy.yml")
+
+    def body(job):
+        context.require_host(job.target)
+        opts = read_inputs()
+        verified = selfref.verify()
+        job.sha, source = verified["workflow_sha"], verified["workflow_repository"]
+        job.alert_key = job.sha
+        lines = guards(job, opts)
+        check_receipt_account()
+        variables = config.load("config/host-" + job.target + ".tfvars.json")
+        with host_stack(job.target) as directory:
+            vm = azure.vm_show(job.target)
+            path, names = select_path(job, vm, directory)
+            if path != "upgrade" and opts["stacks"] != STACKS:
+                raise refused("invalid-input", "first install requires stacks=tailnet,host")
+            guard_plan(job, opts, vm, names, directory, variables, path)
+            for line in lines:
+                job.line(line)
+            tag = None if opts["finalize_handoff"] else release_tag(job.sha, source)
+            if path == "upgrade":
+                existing(job, opts, vm, names, directory, variables, source, tag)
+            else:
+                first_install(job, opts, vm, names, directory, variables, source, tag, path)
+    run_job(job, body)
+
+
+def rotate_age():
+    install_signal_handler()
+    job = Job(os.environ.get("SF_TARGET", ""), "ph-rotate-age.yml")
+
+    def body(job):
+        t = job.target
+        context.require_host(t)
+        fingerprint = ops.event_input("fingerprint")
+        if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            raise refused("invalid-input", "fingerprint")
+        instance = config.instance()
+        recipient, configured = instance.get("age_recipient"), instance.get("age_fingerprint")
+        if not recipient or not configured:
+            raise refused("fingerprint-missing", "age_recipient and age_fingerprint are required")
+        try:
+            merged = configured == fingerprint and envelope.fingerprint(recipient) == fingerprint
+        except ValueError:
+            merged = False
+        if not merged:
+            raise refused("rotation-config-not-merged", "merge the instance configuration carrying the new recipient to main, then dispatch ph-rotate-age again")
+        check_receipt_account()
+        vm = azure.vm_show(t)
+        if vm is None:
+            raise context.WorkflowError("invalid-state", "vm-absent")
+        job.alert_key = "rotate-" + fingerprint[:16]
+        prepare(job, vm)
+        host_guard(job, vm, allow_restore=False)
+        facts = deliver(job, vm, canary=True)
+        run, attempt = job.stamp()
+        write_record(t, "age-rotation", fingerprint + "-" + run + "-" + attempt, dict(
+            target=t, fingerprint=fingerprint, vm_id=vm["id"], vm_guid=vm["vmId"],
+            recipient_fp=envelope.fingerprint(facts["recipient"]), run=run, attempt=attempt,
+            completed_at=now().isoformat()), create_only=True)
+        job.line("age recipient rotated; canary passed; receipt written")
+    run_job(job, body)

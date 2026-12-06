@@ -1,0 +1,317 @@
+"""ph-selftest: ADR self-tests 1-9 for one target (WF-ph-selftest).
+
+Tests 1, 8 and 9 run in the host job, 2, 3, 4 and 7 in the hostless production
+job, 5 and 6 in the hostless plan job. Each test is a function over an injected
+transport and returns (result, reason) with result pass, fail or unavailable and
+a fixed reason; any exception is fail. Tests 4-7 use the private saved-plan
+helpers plan.py uses (terraform._saved_plan(..., speculative=True) and
+terraform._guard): host_plan needs a host job and tailnet_plan applies. Test 4
+proves a speculative plan of the tag:pcpilot key, not a live mint (a recorded
+weakening).
+
+https://learn.microsoft.com/en-us/rest/api/storageservices/put-block
+https://learn.microsoft.com/en-us/rest/api/storageservices/put-block-list
+https://learn.microsoft.com/en-us/cli/azure/storage/account#az-storage-account-show
+https://learn.microsoft.com/en-us/cli/azure/storage/container-rm#az-storage-container-rm-show
+"""
+
+import base64
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import urllib.parse
+import urllib.request
+
+from . import alerts, azure, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, status, terraform, timeguard
+
+# {test_number: (instance.tfvars.json key, value)}. No fallback key is documented anywhere (P-H).
+FALLBACKS = {}
+HOST_TESTS, PRODUCTION_TESTS, PLAN_TESTS = (1, 8, 9), (2, 3, 4, 7), (5, 6)
+WORKFLOW = "ph-selftest.yml"
+KEY_ADDRESS = "module.tailnet.tailscale_tailnet_key.join[0]"
+X_MS_VERSION = "2023-11-03"
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+class Transport:
+    """Live operations; tests inject a fake with the same methods."""
+
+    def __init__(self, target):
+        self.target = target
+
+    def sas(self, permissions, expires):
+        return azure.user_delegation_sas(self.target, ops.account(), "backups", expires=expires, now=now(),
+                                         permissions=permissions, identity="mint")
+
+    def put(self, url, data, headers):
+        request = urllib.request.Request(url, data=data, headers=headers, method="PUT")
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return response.status
+
+    def az(self, *args, identity, side):
+        return azure.az(*args, target=self.target, identity=identity, side=side)
+
+    def tailnet_plan(self, *, issue_join_key, environment):
+        variables, imports = deploy.tailnet_variables(issue_join_key=issue_join_key)
+        identity = "plan" if environment == "plan" else "deploy"
+        matcher = planmod.tailnet_environment if environment == "plan" else deploy.tailnet_environment
+        with matcher(), planmod.stack_copy("tailnet") as directory:
+            planmod.terraform_path()
+            (directory / "imports.tf").write_text(imports, encoding="ascii")
+            if identity == "plan":
+                planmod.init(directory, "tailnet", self.target, "vault")
+            else:
+                deploy._init(directory, "tailnet", self.target, "vault")
+            return _speculative(directory, variables, self.target, identity, "vault")
+
+    def host_plan(self):
+        with deploy.host_stack(self.target) as directory:
+            state = json.loads(terraform.tf(directory, "show", "-json", target=self.target, identity="deploy", side="target"))
+            vm = [r for r in _resources(state.get("values", {}).get("root_module", {})) if r.get("address") == terraform.VM_ADDRESS]
+            variables = dict(config.load("config/host-" + self.target + ".tfvars.json"), billing_month_verified=True, allow_disk_destroy=False)
+            if vm:
+                tags = vm[0].get("values", {}).get("tags") or {}
+                variables.update(bootstrap_custom_data=planmod.custom_data(state), bootstrap_render_for_new_vm=False,
+                                 protocol_tags={k: v for k, v in tags.items() if k in azure.PROTOCOL})
+            else:
+                variables.update(bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={})
+            return _speculative(directory, variables, self.target, "deploy", "target")
+
+    def vm(self):
+        return azure.vm_show(self.target)
+
+    def receipts(self):
+        names = deploy.record_names(self.target)
+        return [(name, deploy.read_record(self.target, name)) for name in names if re.fullmatch(r"sas-[A-Za-z0-9_-]+\.json", name)]
+
+    def scan(self, vm):
+        return deploy.port_scan(deploy.public_ip(self.target, vm))
+
+
+def _resources(module):
+    yield from module.get("resources", [])
+    for child in module.get("child_modules", []):
+        yield from _resources(child)
+
+
+def _speculative(directory, variables, target, identity, side):
+    saved = terraform._saved_plan(directory, variables, target=target, identity=identity, side=side, speculative=True)
+    try:
+        terraform._guard(saved)
+        return saved.data
+    finally:
+        saved.close()
+
+
+def _changes(data, kind):
+    return [r for r in data.get("resource_changes", []) if r.get("type") == kind]
+
+
+# ---------------------------------------------------------------- tests
+
+def test1(transport):
+    return "unavailable", "needs a harmless protected-parameter run command (runcmd/kit follow-up)"
+
+
+def test2(transport):
+    run, attempt, _ = context.stamp()
+    sas = transport.sas("cw", now() + timedelta(minutes=15))
+    url = "https://" + ops.account() + ".blob.core.windows.net/backups/selftest/" + transport.target + "-" + run + "-" + attempt + ".bin"
+    block = base64.b64encode(b"sf-selftest-block-0001").decode("ascii")
+    headers = {"x-ms-version": X_MS_VERSION}
+    first = transport.put(url + "?comp=block&blockid=" + urllib.parse.quote(block, safe="") + "&" + sas, b"sf-selftest", headers)
+    body = ("<?xml version=\"1.0\" encoding=\"utf-8\"?><BlockList><Latest>" + block + "</Latest></BlockList>").encode()
+    second = transport.put(url + "?comp=blocklist&" + sas, body, dict(headers, **{"Content-Type": "application/xml"}))
+    return ("pass", "put block and put block list returned 201") if (first, second) == (201, 201) else ("fail", "upload not created")
+
+
+def test3(transport):
+    account = transport.az("storage", "account", "show", "--name", ops.account(), identity="deploy", side="vault")
+    container = transport.az("storage", "container-rm", "show", "--storage-account", ops.account(), "--name", "backups",
+                             identity="deploy", side="vault")
+    days = account["immutableStorageWithVersioning"]["immutabilityPolicy"]["immutabilityPeriodSinceCreationInDays"]
+    enabled = container["immutableStorageWithVersioning"]["enabled"]
+    if days == 30 and enabled is True:
+        return "pass", "container inherits 30-day version-level immutability"
+    return "fail", "retention inheritance not shown"
+
+
+def test4(transport):
+    data = transport.tailnet_plan(issue_join_key=True, environment="production")
+    keys = [r for r in _changes(data, "tailscale_tailnet_key") if r.get("address") == KEY_ADDRESS]
+    if len(keys) == 1 and (keys[0]["change"].get("after") or {}).get("tags") == ["tag:pcpilot"]:
+        return "pass", "speculative plan of the tag:pcpilot key (not a live mint)"
+    return "fail", "key for tag:pcpilot not planned"
+
+
+def _plan_identity(transport, kind):
+    data = transport.tailnet_plan(issue_join_key=False, environment="plan")
+    return ("pass", kind + " planned under the plan identity") if len(_changes(data, kind)) == 1 else ("fail", kind + " not planned")
+
+
+def test5(transport):
+    return _plan_identity(transport, "tailscale_acl")
+
+
+def test6(transport):
+    return _plan_identity(transport, "tailscale_tailnet_settings")
+
+
+def test7(transport):
+    data = transport.host_plan()
+    budgets = _changes(data, "azurerm_consumption_budget_subscription")
+    if len(budgets) == 1 and (budgets[0]["change"].get("after") or {}).get("time_grain") == "BillingMonth":
+        return "pass", "subscription budget accepts BillingMonth"
+    return "fail", "BillingMonth not accepted"
+
+
+def test8(transport):
+    # The read SAS proves mint works; it is never printed, logged or kept.
+    token = transport.sas("r", now() + timedelta(minutes=5))
+    if not isinstance(token, str) or not token:
+        return "fail", "mint unavailable"
+    del token
+    vm = transport.vm()
+    expected = envelope.fingerprint(vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
+    newest = None
+    for _, value in transport.receipts():
+        minted = timeguard.instant(value["minted_at"])
+        if newest is None or minted > newest[0]:
+            newest = (minted, value)
+    if newest is None:
+        return "fail", "no ph-ops SAS receipt"
+    minted, value = newest
+    if (value.get("target") != transport.target or value.get("vm_id") != vm["id"] or value.get("vm_guid") != vm["vmId"]
+            or value.get("recipient_fp") != expected or not timedelta(0) <= now() - minted <= timedelta(days=7)):
+        return "fail", "latest SAS receipt not bound to this VM and recipient within 7 days"
+    return "pass", "mint works; latest ph-ops SAS receipt is current"
+
+
+def test9(transport):
+    try:
+        return "pass", transport.scan(transport.vm())
+    except context.WorkflowError as exc:
+        return "fail", deploy.reason_of(exc)
+
+
+TESTS = {1: test1, 2: test2, 3: test3, 4: test4, 5: test5, 6: test6, 7: test7, 8: test8, 9: test9}
+
+
+def evaluate(numbers, transport):
+    results = {}
+    for number in numbers:
+        try:
+            result = TESTS[number](transport)
+            if not isinstance(result, tuple) or len(result) != 2 or result[0] not in ("pass", "fail", "unavailable"):
+                raise ValueError()
+        except Exception:
+            result = ("fail", "error or malformed response")
+        results[number] = result
+    return results
+
+
+def report(target, results, *, lines=None):
+    """Alerts per failed test; writes summary and Status unless lines is the host job's list."""
+    write = lines is None
+    lines = [] if lines is None else lines
+    for number, (result, reason) in sorted(results.items()):
+        lines.append("test " + str(number) + ": " + result + ": " + reason)
+        if result == "fail":
+            kind = "port-scan-open" if number == 9 and reason == "port-scan-open" else "selftest-failed"
+            try:
+                alerts.open_or_update(kind, target, str(number), kind + ": " + target,
+                                      "ph-selftest test " + str(number) + " failed: " + reason)
+            except Exception:
+                lines.append("alert for test " + str(number) + " failed")
+    if not write:
+        return [number for number, (result, _) in results.items() if result == "fail"]
+    text = "\n".join(lines)
+    print(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as stream:
+            stream.write(planmod.redact(text) + "\n")
+    try:
+        status.update(WORKFLOW, target, planmod.redact(text))
+    except Exception:
+        print("Status section write failed")
+    return [number for number, (result, _) in results.items() if result == "fail"]
+
+
+def _hostless(numbers, transport=None):
+    target = os.environ.get("SF_TARGET", "")
+    config.target(target)
+    results = evaluate(numbers, transport or Transport(target))
+    failed = report(target, results)
+    flips = [number for number in failed if number in FALLBACKS]
+    mandatory = any(number not in FALLBACKS for number in failed)
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+        stream.write("flips=" + " ".join(str(n) for n in flips) + "\nmandatory=" + str(mandatory).lower() + "\n")
+    return results
+
+
+def production(transport=None):
+    return _hostless(PRODUCTION_TESTS, transport)
+
+
+def plan(transport=None):
+    return _hostless(PLAN_TESTS, transport)
+
+
+def host(transport=None):
+    deploy.install_signal_handler()
+    job = deploy.Job(os.environ.get("SF_TARGET", ""), WORKFLOW)
+    outcome = {}
+
+    def body(job):
+        t = job.target
+        context.require_host(t)
+        vm = azure.vm_show(t)
+        if vm is None:
+            raise context.WorkflowError("invalid-state", "vm-absent")
+        deploy.prepare(job, vm)
+        deploy.host_guard(job, vm, allow_restore=False)
+        outcome.update(evaluate(HOST_TESTS, transport or Transport(t)))
+        failed = report(t, outcome, lines=job.lines)
+        if failed:
+            raise context.WorkflowError("selftest-failed", "host tests " + " ".join(str(n) for n in failed))
+    deploy.run_job(job, body)
+    return outcome
+
+
+def flip(number):
+    if number not in FALLBACKS:
+        raise context.WorkflowError("refused", "no documented fallback")
+    with open(Path(os.environ["RUNNER_TEMP"]) / "sf-selftest-flips", "a", encoding="ascii") as stream:
+        stream.write(str(number) + "\n")
+
+
+def push():
+    path = Path(os.environ["RUNNER_TEMP"]) / "sf-selftest-flips"
+    if not path.exists():
+        print("no fallback flips")
+        return None
+    numbers = sorted({int(line) for line in path.read_text(encoding="ascii").split()})
+    if any(number not in FALLBACKS for number in numbers):
+        raise context.WorkflowError("refused", "no documented fallback")
+    values = config.load("config/instance.tfvars.json")
+    for number in numbers:
+        key, value = FALLBACKS[number]
+        values[key] = value
+    run = context.stamp()[0]
+    text = json.dumps(values, indent=2) + "\n"
+    pushmod.push_branch("sf/selftest-" + run, {"config/instance.tfvars.json": text})
+    print("fallback flips pushed for tests " + " ".join(str(n) for n in numbers))
+    return text
+
+
+def fail():
+    print("mandatory self-test failed")
+    raise SystemExit(1)
+

@@ -8,7 +8,8 @@ KINDS = frozenset("""trust-drift rollback-failed cost-forecast cost-authz decomm
 recipient-mismatch recipient-unproven agent-unavailable sha-mismatch host-uninitialized host-first-backup-failed
 handoff-pending handoff-expiring handoff-expired owner-trust-step disk token-expiry expires worm-unlocked
 host-run-cancelled approval-hold-cancelled queue-overflow stop-outstanding merge-gate-missing latch-write-failed
-barrier-leak group-squat-suspect monitor-report-only dead-man backup-failed backup-verify-failed""".split())
+barrier-leak group-squat-suspect monitor-report-only dead-man backup-failed backup-verify-failed
+push-target-ambiguous deploy-failed port-scan-open selftest-failed""".split())
 DUPLICATE = "Duplicate notification; the lowest-numbered matching issue is canonical."
 
 
