@@ -1,0 +1,245 @@
+"""ph-selftest: job placement, fail-closed tests, fallback flips and the host tests (brief 7.E).
+
+Tests take an injected transport; the host job runs against the offline world
+(fixtures/deploy/world.py). selftest.now is patched; nothing leaves the process.
+"""
+
+from datetime import timedelta
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import unittest
+from unittest import mock
+
+import yaml
+
+TOOLS = Path(__file__).resolve().parents[1]
+ROOT = TOOLS.parents[2]
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(TOOLS / "tests" / "fixtures" / "deploy"))
+
+from sfwf import config, context, envelope  # noqa: E402
+import workflow_policy as policy  # noqa: E402
+
+# The base has no deploy module. Guarded so each named test reports its own failure there;
+# after this PR the imports always succeed.
+try:
+    from sfwf import deploy, selftest  # noqa: E402
+    import world as w  # noqa: E402
+    World = w.DeployWorld
+except ImportError:
+    deploy = selftest = w = None
+
+    class World:
+        def setup_world(self):
+            raise ImportError("sfwf.deploy is not on this tree")
+
+WORKFLOW = ROOT / ".github" / "workflows" / "ph-selftest.yml"
+READ_SAS = "sv=2023-11-03&sp=r&sig=selftest-read-secret"
+
+
+class Transport:
+    """Fake transport. Host-test methods default to a passing state; scan uses the world's ARM and nmap."""
+
+    def __init__(self, world):
+        self.world, self.calls, self.target = world, [], w.TARGET
+        self.receipt_values = [("sas-150-1.json", self.receipt(world.now - timedelta(days=1)))]
+
+    def receipt(self, minted):
+        return {"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "recipient_fp": envelope.fingerprint(w.RECIPIENT),
+                "minted_at": minted.isoformat(), "expires_at": (minted + timedelta(days=7)).isoformat()}
+
+    def sas(self, permissions, expires):
+        self.calls.append(("sas", permissions))
+        return READ_SAS
+
+    def vm(self):
+        self.calls.append(("vm",))
+        return self.world.current_vm()
+
+    def receipts(self):
+        self.calls.append(("receipts",))
+        return list(self.receipt_values)
+
+    def scan(self, vm):
+        self.calls.append(("scan",))
+        return deploy.port_scan(deploy.public_ip(w.TARGET, vm))
+
+
+class Broken:
+    """Every transport method raises (transport error) or returns a malformed value."""
+
+    def __init__(self, mode):
+        self.mode = mode
+
+    def __getattr__(self, name):
+        def method(*args, **kwargs):
+            if self.mode == "error":
+                raise RuntimeError("transport")
+            return {"sas": "", "put": 500, "az": {}, "tailnet_plan": {}, "host_plan": {}, "vm": {},
+                    "receipts": [("sas-1-1.json", {})], "scan": None}[name]
+        return method
+
+
+class SelftestTestCase(World, unittest.TestCase):
+    workflow = "ph-selftest.yml"
+    job_id = "host"
+
+    def setUp(self):
+        self.setup_world()
+        self.patch(mock.patch.object(selftest, "now", lambda: self.now))
+        self.transport = Transport(self)
+
+    def host(self):
+        return self.run_deploy(lambda: selftest.host(self.transport))
+
+    def summary(self):
+        return Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+
+    def outputs(self):
+        path = Path(os.environ["GITHUB_OUTPUT"])
+        return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.exists() else {}
+
+    def test_job_placement(self):
+        self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 3, 4, 7), (5, 6)))
+        self.assertEqual(sorted(selftest.HOST_TESTS + selftest.PRODUCTION_TESTS + selftest.PLAN_TESTS), list(range(1, 10)))
+        self.assertEqual(policy.check(WORKFLOW), [])
+        data = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(data["on"]["workflow_call"]["inputs"]["target"], {"type": "string", "required": "true"})
+        jobs = data["jobs"]
+        self.assertEqual(list(jobs), ["probe", "resolve", "host", "production", "plan", "push"])
+
+        def commands(job):
+            return [step["run"].split("sf-workflow.py ")[-1] for step in jobs[job]["steps"][2:]]
+        self.assertEqual(commands("host"), ["self-verify", "login deploy --side target", "login mint --side vault", "install nmap", "selftest-host"])
+        self.assertEqual(jobs["host"]["env"]["SF_JOB_KIND"], "host")
+        self.assertEqual(jobs["host"]["concurrency"], policy.HOST_GROUP)
+        for job, identities, last in (("production", "deploy mint", "selftest-production"), ("plan", "plan", "selftest-plan")):
+            self.assertEqual(jobs[job]["env"]["SF_JOB_KIND"], "hostless")
+            self.assertEqual(jobs[job]["env"]["SF_IDENTITIES"], identities)
+            self.assertNotIn("concurrency", jobs[job])
+            self.assertEqual(jobs[job]["steps"][-1], {"id": "tests", "run": policy.CLI + last})
+            self.assertEqual(jobs[job]["outputs"], {"flips": "${{ steps.tests.outputs.flips }}", "mandatory": "${{ steps.tests.outputs.mandatory }}"})
+        self.assertEqual((jobs["production"]["environment"], jobs["plan"]["environment"]), ("production", "plan"))
+        push = jobs["push"]
+        self.assertEqual(push["needs"], ["production", "plan"])
+        self.assertEqual(push["permissions"], {"contents": "write"})
+        runs = [step["run"].split("sf-workflow.py ")[-1] for step in push["steps"][2:]]
+        self.assertEqual(runs, ["selftest-flip --test " + str(n) for n in (2, 3, 4, 5, 6, 7)] + ["selftest-push", "selftest-fail"])
+        for step, number in zip(push["steps"][2:8], (2, 3, 4, 5, 6, 7)):
+            source = "plan" if number in selftest.PLAN_TESTS else "production"
+            self.assertEqual(step["if"], "${{ contains(format(' {0} ', needs." + source + ".outputs.flips), ' " + str(number) + " ') }}")
+        self.assertEqual(push["steps"][-1]["if"], "${{ needs.production.outputs.mandatory == 'true' || needs.plan.outputs.mandatory == 'true' }}")
+        text = WORKFLOW.read_text()
+        for word in ("sf-handoff", "sf-approve", "gh pr", "/pulls"):
+            self.assertNotIn(word, text)
+
+    def test_uninitialized_host_refused(self):
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        error = self.host()
+        self.assertIsInstance(error, context.WorkflowError)
+        self.assertEqual(deploy.reason_of(error), "host-uninitialized")
+        self.assertEqual(self.transport.calls, [])
+        self.assertNotIn("nmap", self.names())
+        self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
+
+    def test_each_test_fails_closed(self):
+        for number in range(2, 10):
+            for mode in ("error", "malformed"):
+                with self.subTest(test=number, mode=mode):
+                    transport = Broken(mode)
+                    with mock.patch.object(deploy, "_nmap", lambda argv: subprocess.CompletedProcess(argv, 0, "<not-xml", "")):
+                        if number == 9 and mode == "malformed":
+                            transport = Transport(self)
+                        result, reason = selftest.evaluate([number], transport)[number]
+                    self.assertEqual(result, "fail", reason)
+        with self.subTest(test=1):
+            self.assertEqual(selftest.evaluate([1], Broken("error"))[1][0], "unavailable")
+        with self.subTest("a malformed result tuple"):
+            with mock.patch.dict(selftest.TESTS, {2: lambda transport: ("pass", None)}):
+                self.assertEqual(selftest.evaluate([2], Broken("error"))[2][0], "fail")
+
+    def test_fallback_flips_go_through_push(self):
+        instance = {"prefix": "example", "default_target": w.TARGET}
+        pushed = []
+        with mock.patch.dict(selftest.FALLBACKS, {4: ("selftest_fallback_example", True)}), \
+                mock.patch.object(selftest.pushmod, "push_branch", lambda branch, files, **kw: pushed.append((branch, files))), \
+                mock.patch.object(config, "load", lambda path: dict(instance) if path == "config/instance.tfvars.json" else {}):
+            results = selftest.production(Broken("error"))
+            self.assertEqual(results[4][0], "fail")
+            self.assertEqual(self.outputs(), {"flips": "4", "mandatory": "true"})  # tests 2, 3 and 7 have no fallback
+            selftest.flip(4)
+            text = selftest.push()
+        self.assertEqual(len(pushed), 1)
+        branch, files = pushed[0]
+        self.assertEqual(branch, "sf/selftest-" + w.RUN)
+        self.assertEqual(list(files), ["config/instance.tfvars.json"])
+        self.assertEqual(files["config/instance.tfvars.json"], text)
+        changed = json.loads(text)
+        self.assertEqual({k: v for k, v in changed.items() if instance.get(k) != v}, {"selftest_fallback_example": True})
+        self.assertEqual({k: changed[k] for k in instance}, instance)
+
+    def test_no_fallback_is_mandatory_failure(self):
+        self.assertEqual(selftest.FALLBACKS, {})
+        selftest.plan(Broken("error"))
+        self.assertEqual(self.outputs(), {"flips": "", "mandatory": "true"})
+        with self.assertRaises(context.WorkflowError):
+            selftest.flip(5)
+        with mock.patch.object(selftest.pushmod, "push_branch") as push:
+            self.assertIsNone(selftest.push())
+        push.assert_not_called()
+        with self.assertRaises(SystemExit) as caught:
+            selftest.fail()
+        self.assertEqual(caught.exception.code, 1)
+        self.assertEqual(sorted(self.alert_kinds()), ["selftest-failed", "selftest-failed"])
+
+    def test_test8_mint_and_ops_canary_receipt(self):
+        self.assertIsNone(self.host(), self.log)
+        self.assertIn(("sas", "r"), self.transport.calls)
+        self.assertNotIn(("sas", "cw"), self.transport.calls)
+        self.assertIn("test 8: pass", self.summary())
+        summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        for text in (self.stdout, summary, repr(self.log)):
+            self.assertNotIn(READ_SAS, text)
+            self.assertNotIn("selftest-read-secret", text)
+        with self.subTest("a receipt older than 7 days fails"):
+            self.transport.receipt_values = [("sas-150-1.json", self.transport.receipt(self.now - timedelta(days=8)))]
+            self.assertEqual(selftest.test8(self.transport)[0], "fail")
+        with self.subTest("a receipt for another recipient fails"):
+            value = self.transport.receipt(self.now - timedelta(days=1))
+            value["recipient_fp"] = envelope.fingerprint(w.OTHER_RECIPIENT)
+            self.transport.receipt_values = [("sas-150-1.json", value)]
+            self.assertEqual(selftest.test8(self.transport)[0], "fail")
+
+    def test_test9_open_port_fails(self):
+        self.open_ports = [22]
+        error = self.host()
+        self.assertEqual(deploy.reason_of(error), "selftest-failed")
+        self.assertIn("test 9: fail: port-scan-open", self.summary())
+        self.assertIn("port-scan-open", self.alert_kinds())
+        for mode in ("zero-hosts", "short-count", "exit"):
+            with self.subTest(scan=mode):
+                self.scan_mode, self.open_ports = mode, []
+                self.assertEqual(selftest.test9(self.transport), ("fail", "port-scan-incomplete"))
+
+    def test_test1_unavailable_is_non_blocking(self):
+        outcome = {}
+        self.assertIsNone(self.run_deploy(lambda: outcome.update(selftest.host(self.transport))), self.log)
+        self.assertEqual(outcome[1][0], "unavailable")
+        self.assertEqual((outcome[8][0], outcome[9][0]), ("pass", "pass"))
+        self.assertEqual(self.alert_kinds(), [])
+
+    def test_failed_test_raises_selftest_failed(self):
+        self.transport.receipt_values = []
+        error = self.host()
+        self.assertIsInstance(error, context.WorkflowError)
+        self.assertEqual(error.outcome, "selftest-failed")
+        self.assertEqual([entry for entry in self.log if entry[0] == "alert"], [("alert", "selftest-failed", "8")])
+        self.assertIn("test 8: fail", self.summary())
+        self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
