@@ -1,0 +1,607 @@
+"""Offline reusable planning acceptance: real CLI, local HTTP and POSIX stubs."""
+
+import ast
+import base64
+import copy
+from datetime import datetime, timezone
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tempfile
+from contextlib import redirect_stderr, redirect_stdout
+import unittest
+from unittest import mock
+import urllib.parse
+import urllib.request
+
+import yaml
+
+from test_sfwf_config import FakeAPITestCase, guid, target_config
+from test_sfwf_stdlib import ROOT, TOOLS
+from sfwf import alerts, azure, callers, claims, config, context, gate, install, plan, selfref, squat, status, terraform
+import workflow_policy
+
+BASE, HEAD, PIN, NEW = (c * 40 for c in "bcad")
+CLOCK = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+LIVE = json.loads((TOOLS / "tests/fixtures/tailnet-import/live.json").read_text())
+
+# A real subprocess binary writes its initialized backend cache, so _saved_plan's
+# second init tests the merged location-cache behavior rather than mocking it.
+TF_STUB = r'''
+import hashlib, json, os, pathlib, sys
+args = sys.argv[1:]
+if args[0] == 'version':
+    print(json.dumps({'terraform_version':os.environ['TF_VERSION']})); sys.exit()
+directory = pathlib.Path(args.pop(0).split('=',1)[1])
+stack = directory.name
+record = {'kind':'terraform', 'argv':args, 'directory':str(directory), 'binary':sys.argv[0],
+ 'env':{k:v for k,v in os.environ.items() if k.startswith(('ARM_', 'TAILSCALE_'))}}
+if args[0] == 'init':
+    backend = dict(a[len('-backend-config='):].split('=',1) for a in args if a.startswith('-backend-config='))
+    cache = directory/'.terraform/terraform.tfstate'; cache.parent.mkdir(exist_ok=True)
+    cache.write_text(json.dumps({'backend':{'type':'azurerm','config':backend}}))
+    record['backend']=backend
+if args[0] == 'plan':
+    values=json.loads(pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-var-file='))).read_text())
+    record['variables']=values
+    tree=directory.parents[1]
+    record['files']={str(p.relative_to(tree)):hashlib.sha256(p.read_bytes()).hexdigest() for p in tree.rglob('*') if p.is_file() and '.terraform' not in p.parts}
+    action=json.loads(os.environ.get('PLAN_ACTIONS','{}')).get(stack,['no-op'])
+    live=json.loads(os.environ['LIVE'])
+    if stack == 'tailnet':
+        changes=[]
+        for typ, field, before, after in [('tailscale_acl','acl',live['policy'],values['policy']),
+            ('tailscale_tailnet_settings',None,live['settings'],values['settings']),
+            ('tailscale_dns_preferences','magic_dns',live['magic_dns'],values['magic_dns'])]:
+            changes.append({'address':'module.tailnet.'+typ+'.this','type':typ,'change':{'actions':action,
+                'before':{field:before} if field else before, 'after':{field:after} if field else after}})
+    elif stack == 'host':
+        body={'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'custom_data':values['bootstrap_custom_data'], 'tags':values['protocol_tags']}
+        changes=[{'address':os.environ['VM_ADDRESS'],'type':'azapi_resource','change':{'actions':action,'before':body,'after':body}}]
+    else:
+        typ='azurerm_storage_container_immutability_policy' if os.environ.get('BAD_TRUST') else 'terraform_data'
+        changes=[{'address':'module.trust.fixture','type':typ,'change':{'actions':action, 'before':{}, 'after':{'fixture':True} if typ!='terraform_data' else {}}}]
+    if os.environ.get('SENSITIVE_PLAN'):
+        changes[0]['change']['before']['private']='sensitive-attribute-value'
+        changes[0]['address'] += '/subscriptions/'+os.environ['GUID']+'/private'
+    data={'resource_changes':changes}
+    pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-out='))).write_text(json.dumps(data))
+if args[:2] == ['show','-json']:
+    if len(args)>2:print(pathlib.Path(args[-1]).read_text())
+    else: print(os.environ['STATE'])
+with open(os.environ['STUB_LOG'],'a') as f:f.write(json.dumps(record)+'\n')
+'''
+AZ_STUB = r'''
+import json, os, sys
+args=sys.argv[1:]
+with open(os.environ['STUB_LOG'],'a') as f:f.write(json.dumps({'kind':'az','argv':args})+'\n')
+if args[:2]==['vm','list']:print(os.environ.get('VMS','[]'))
+elif args[:2]==['account','get-access-token']:print(json.dumps({'accessToken':'fixture'}))
+elif args[:2]!=['login','--service-principal']:sys.exit(9)
+'''
+
+
+def cli():
+    spec = importlib.util.spec_from_file_location("ph_readonly_cli", TOOLS / "sf-workflow.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def canonical(caller, target="a", sha=PIN):
+    return (callers.header(caller) + f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n      contents: read\n"
+            + f"    uses: {callers.SOURCE}/.github/workflows/{caller}@{sha} # v0.1.0\n    with:\n      target: {target}\n"
+            + "".join(f"      {k}: {v}\n" for k, v in callers.WITH[caller]))
+
+
+def plain(caller="ph-plan.yml", sha=PIN):
+    return f"name: fixture\non: workflow_dispatch\npermissions: {{}}\njobs:\n  run:\n    uses: {callers.SOURCE}/.github/workflows/{caller}@{sha} # v0.1.0\n"
+
+
+def check_shape(case, workflow, main_job, timeout):
+    path = ROOT / ".github/workflows" / workflow
+    text = path.read_text()
+    data = yaml.load(text, Loader=yaml.BaseLoader)
+    case.assertEqual(data["permissions"], {})
+    case.assertEqual(set(data["on"]), {"workflow_call"})
+    inputs = data["on"]["workflow_call"]["inputs"]
+    case.assertEqual(set(inputs), {"environment", "nonce", "probe_only"})
+    case.assertEqual({k: v["type"] for k, v in inputs.items()}, dict(environment="string", nonce="string", probe_only="boolean"))
+    case.assertEqual(inputs["probe_only"]["default"], "false")
+    latch = workflow != "ph-tailnet-import.yml"
+    case.assertEqual(set(data["jobs"]), {"probe", main_job} | ({"latch"} if latch else set()))
+    fragment = yaml.load((TOOLS.parent / "workflows/self-checkout.yml").read_text(), Loader=yaml.BaseLoader)
+    for name, job in data["jobs"].items():
+        with case.subTest(job=name):
+            oidc = name == "probe" or workflow != "ph-host-monitor.yml" and name == main_job
+            env = dict(SF_JOB_KIND="probe" if name == "probe" else "hostless", SF_IDENTITIES="plan" if oidc and workflow != "ph-host-monitor.yml" else "",
+                       SF_WORKFLOW=workflow, GITHUB_TOKEN="${{ github.token }}")
+            if name == "probe":env["SF_NONCE"] = "${{ inputs.nonce }}"
+            case.assertEqual(job["env"], env)
+            permissions = {"contents": "read", "statuses": "read" if name != "latch" else "write"}
+            if oidc:permissions["id-token"] = "write"
+            if name == main_job:
+                permissions.update(actions="write" if workflow == "ph-host-monitor.yml" else "read", issues="write")
+                if workflow != "ph-host-monitor.yml":permissions["pull-requests"] = "read"
+            case.assertEqual(job["permissions"], permissions)
+            case.assertEqual(job.get("environment"), ("${{ inputs.environment }}" if name == "probe" else "plan") if oidc else None)
+            case.assertEqual(job["if"], "${{ inputs.probe_only }}" if name == "probe" else "${{ !inputs.probe_only }}")
+            case.assertNotIn("needs", job)
+            case.assertEqual(job["runs-on"], "ubuntu-24.04")
+            case.assertEqual(job["timeout-minutes"], str(5 if name in ("probe", "latch") else timeout))
+            opening = fragment if oidc else fragment[:2]
+            command = "print-claims" if name == "probe" else "gate-latch" if name == "latch" else {"plan": "plan", "import": "tailnet-import", "monitor": "monitor"}[main_job]
+            commands = (["install terraform"] if name == main_job and oidc else []) + [command]
+            case.assertEqual(job["steps"], opening + [{"run": workflow_policy.CLI + c} for c in commands])
+            case.assertEqual(job.get("concurrency"), workflow_policy.MONITOR_GROUP if name == "monitor" else None)
+    case.assertNotIn("concurrency", data)
+    case.assertEqual(workflow_policy.check(path, root=ROOT), [])
+
+
+class ReadonlyFixture(FakeAPITestCase):
+    def setUp(self):
+        super().setUp()
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.log = self.root / "calls.jsonl"
+        self.log.touch()
+        self.summary_path = self.root / "summary"
+        self.summary_path.touch()
+        self.bin = self.root / "sf-bin"
+        self.bin.mkdir()
+        self.decoy = self.root / "decoy"
+        self.decoy.mkdir()
+        for path, script in ((self.bin / "terraform", TF_STUB), (self.decoy / "az", AZ_STUB), (self.decoy / "terraform", "raise SystemExit(99)\n")):
+            path.write_text("#!" + sys.executable + "\n" + script)
+            path.chmod(0o755)
+        self.files = {BASE: {}, HEAD: {}}
+        self.overrides, self.issues, self.runs, self.run_jobs = {}, [], [], {}
+        self.compare_status, self.pr_files = "ahead", []
+        self.live = copy.deepcopy(LIVE)
+        target = target_config()
+        target["status"] = "active"
+        target["resource_group_name"] = "rg-a"
+        self.instance = dict(prefix="fixture", location="westeurope", vault_subscription_id=guid(1), vault_tenant_id=guid(2), target_tenant_id=guid(2),
+            targets={"a": {k: target[k] for k in ("subscription_resource_id", "resource_group_name", "location")}}, role_home_target="a",
+            operator_object_id=guid(8), state_account_name="sfstate", sub_claim_prefix="fixture", workflow_refs={}, pilot_end_date="2027-01-01T00:00:00Z",
+            mode="hardening", hardening_applied=False, non_operator_login=None, isolation_destinations=["example-instance:443"], daily_run_hours=2,
+            monthly_credit=100, pilot_monthly_cap=30, headroom=50, billing_period_start_day=1)
+        host = dict(name="a", vm_size="Standard_B2s", location="westeurope", apps={"fixture": "v1"}, resource_group_name="rg-a", subscription_resource_id="/subscriptions/" + guid(1), tenant_id=guid(2))
+        backend = dict(storage_account_name="sfstate", resource_group_name="rg-vault", subscription_id=guid(1), tenant_id=guid(2))
+        bootstrap = dict(operator_login="operator@example.com", backends={key: dict(backend, key=key + ".tfstate") for key in ("tailnet", "host-a", "trust")})
+        initial = {"config/instance.tfvars.json": self.instance, "config/targets/a.json": target, "config/host-a.tfvars.json": host, "bootstrap.json": bootstrap,
+                   "config/tailnet/import.json": dict(version=1, imports={"module.tailnet." + t + ".this": identity for t, identity in (("tailscale_acl", "acl"), ("tailscale_tailnet_settings", "tailnet_settings"), ("tailscale_dns_preferences", "dns_preferences"))}, settings=self.live["settings"], magic_dns=True),
+                   "config/receipts/rulesets.json": {"gate_sha": PIN, "source_repository_id": 1}}
+        for path, value in initial.items():self.put(BASE, path, value)
+        self.put(BASE, "config/tailnet/policy.hujson", self.live["policy"])
+        self.put(BASE, ".github/CODEOWNERS", "* owner\n")
+        for caller in callers.CALLERS:self.put(BASE, ".github/workflows/" + caller, canonical(caller))
+        for caller in ("ph-plan.yml", "ph-deploy.yml", "ph-host-monitor.yml", "ph-restore.yml", "ph-move.yml"):
+            self.put(BASE, ".github/workflows/" + caller, plain(caller, NEW))
+        self.files[HEAD] = copy.deepcopy(self.files[BASE])
+        self.event = dict(repository=dict(default_branch="main"), number=7, pull_request=dict(base=dict(ref="main", sha=BASE), head=dict(sha=HEAD, ref="feature", repo=dict(full_name="example-org/example-instance"))))
+        self.event_path = self.root / "event.json"
+        self.event_path.write_text(json.dumps(self.event))
+        self.workflow = "ph-plan.yml"
+        self.clock_patch = mock.patch.object(plan, "now", return_value=CLOCK)
+        self.clock_patch.start()
+        self.addCleanup(self.clock_patch.stop)
+        self.previous_history = gate.HISTORY
+        self.addCleanup(gate.register_history, self.previous_history)
+        gate.register_history(lambda *a: True)
+        azure.LOGINS.clear()
+        self.addCleanup(azure.LOGINS.clear)
+        clearance = gate.format_clearance(mode="operator-only", anchor=BASE, ruleset_id=None, gate_sha=None, cleared_at="2026-12-01T00:00:00Z")
+        values = dict(PATH=str(self.decoy) + os.pathsep + os.environ["PATH"], RUNNER_TEMP=str(self.root), STUB_LOG=str(self.log),
+                      TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), LIVE=json.dumps(self.live), VM_ADDRESS=terraform.VM_ADDRESS,
+                      GUID=guid(8), STATE=json.dumps({"values": {"root_module": {"resources": [{"address": terraform.VM_ADDRESS, "values": {"custom_data": "private-existing-custom-data"}}]}}}),
+                      GITHUB_EVENT_PATH=str(self.event_path), GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_SHA=BASE, GITHUB_REF="refs/heads/main",
+                      GITHUB_RUN_ID="999", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="plan", GITHUB_ENV=str(self.root / "env"), GITHUB_OUTPUT=str(self.root / "output"),
+                      GITHUB_STEP_SUMMARY=str(self.summary_path), GITHUB_SERVER_URL="https://github.com", SF_GATE_CLEARANCE=clearance,
+                      SF_WORKFLOW=self.workflow, SF_JOB_KIND="hostless", SF_IDENTITIES="plan", ACTIONS_ID_TOKEN_REQUEST_URL=self.base + "/oidc", ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture")
+        patch = mock.patch.dict(os.environ, values)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.job_context()
+        self.respond = self.serve
+        patch = mock.patch.object(install, "install", return_value=self.bin / "terraform")
+        patch.start()
+        self.addCleanup(patch.stop)
+        patch = mock.patch.object(plan, "PRICES_ENDPOINT", self.base + "/prices")
+        patch.start()
+        self.addCleanup(patch.stop)
+        original = urllib.request.OpenerDirector.open
+        outer = self
+        def local_only(opener, request, *args, **kwargs):
+            url = request.full_url if isinstance(request, urllib.request.Request) else request
+            outer.assertEqual(urllib.parse.urlsplit(url).hostname, "127.0.0.1", url)
+            return original(opener, request, *args, **kwargs)
+        patch = mock.patch.object(urllib.request.OpenerDirector, "open", local_only)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.cost_patches = []
+        for name, value in (("query", 10), ("forecast", 20)):
+            patch = mock.patch.object(plan.cost, name, return_value={"properties": {"columns": [{"name": "PreTaxCost"}], "rows": [[value]]}})
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def put(self, sha, path, value):
+        self.files[sha][path] = value if isinstance(value, bytes) else (value if isinstance(value, str) else json.dumps(value)).encode("ascii")
+
+    def value(self, path, sha=BASE):
+        return json.loads(self.files[sha][path])
+
+    def job_context(self, workflow=None, sha=PIN, repository=callers.SOURCE):
+        self.workflow = workflow or self.workflow
+        value = dict(workflow_repository=repository, workflow_sha=sha, workflow_file_path=".github/workflows/" + self.workflow,
+                     workflow_ref=f"{repository}/.github/workflows/{self.workflow}@{sha}")
+        os.environ["SF_JOB_CONTEXT"] = json.dumps(value)
+        os.environ["SF_WORKFLOW"] = self.workflow
+        self.put(BASE, "config/tailnet/federation.json", {"sf-plan-fixture": dict(environment="plan", job_workflow_ref=value["workflow_ref"], client_id="fixture-client", audience="fixture-audience")})
+        self.files[HEAD]["config/tailnet/federation.json"] = self.files[BASE]["config/tailnet/federation.json"]
+
+    def event_name(self, name):
+        os.environ["GITHUB_EVENT_NAME"] = name
+        self.event_path.write_text(json.dumps(self.event))
+
+    def serve(self, method, path, body):
+        parsed = urllib.parse.urlsplit(path)
+        route, query = parsed.path, urllib.parse.parse_qs(parsed.query)
+        if path in self.overrides:return self.overrides[path]
+        if route in self.overrides:return self.overrides[route]
+        root = "/repos/example-org/example-instance"
+        def page(values):
+            start = (int(query.get("page", ["1"])[0]) - 1) * 100
+            return values[start:start + 100]
+        if route == "/oidc":
+            job = json.loads(os.environ["SF_JOB_CONTEXT"])
+            value = dict(aud=claims.AUDIENCE, job_workflow_ref=job["workflow_ref"], job_workflow_sha=job["workflow_sha"], environment="plan")
+            token = "e30." + base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=") + ".fixture"
+            return 200, {"value": token}
+        if route == "/prices":return 200, {"Items": [dict(retailPrice=.1, currencyCode="USD", unitOfMeasure="1 Hour")]}
+        if route in (root, "/repos/" + callers.SOURCE):return 200, dict(default_branch="main")
+        if route == root + "/git/ref/heads/main":return 200, dict(object=dict(sha=BASE))
+        if route.startswith("/repos/" + callers.SOURCE + "/compare/"):return 200, dict(status=self.compare_status)
+        if route.startswith(root + "/contents/"):
+            name = route[len(root + "/contents/"):]
+            value = self.files.get(query.get("ref", [BASE])[0], {}).get(name)
+            return (200, value) if value is not None else (404, {})
+        if route.startswith(root + "/git/trees/"):
+            sha = route.rsplit("/", 1)[1]
+            if sha not in self.files:return 404, {}
+            return 200, dict(truncated=False, tree=[dict(path=p, type="blob", sha=hashlib.sha1(v).hexdigest()) for p, v in self.files[sha].items()])
+        if route.startswith(root + "/git/blobs/"):
+            sha = route.rsplit("/", 1)[1]
+            matches = [v for files in self.files.values() for v in files.values() if hashlib.sha1(v).hexdigest() == sha]
+            return (200, dict(encoding="base64", content=base64.b64encode(matches[0]).decode())) if matches else (404, {})
+        if route == root + "/compare/" + BASE + "..." + HEAD:return 200, dict(files=self.pr_files, status="ahead")
+        if route.startswith(root + "/compare/"):return 200, dict(status="identical", merge_base_commit=dict(sha=BASE))
+        if route.endswith("/statuses"):return 200, []
+        if route == root + "/commits":return 200, [dict(sha=BASE)]
+        if route == root + "/actions/runs":
+            runs = self.runs
+            if "status" in query:runs = [r for r in runs if r["status"] == query["status"][0]]
+            return 200, dict(workflow_runs=page(runs))
+        if route.endswith("/jobs"):
+            run_id = int(route.split("/")[-2])
+            return 200, dict(jobs=page(self.run_jobs.get(run_id, [])))
+        if route.endswith("/dispatches") and method == "POST":return 204, b""
+        if route.endswith("/cancel") and method == "POST":return 202, {}
+        if route == "/graphql":return 200, {"data": {"pinIssue": {"issue": {"id": "fixture"}}}}
+        if route == root + "/issues":
+            if method == "GET":return 200, copy.deepcopy(self.issues)
+            issue = dict(body, number=len(self.issues) + 1, user={"login": "github-actions[bot]"}, node_id="fixture")
+            self.issues.append(issue)
+            return 201, issue
+        if route.startswith(root + "/issues/"):
+            number = int(route.rsplit("/", 1)[1])
+            self.issues[number - 1].update(body)
+            return 200, self.issues[number - 1]
+        return 404, {}
+
+    def run_cli(self, command="plan"):
+        with redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()):
+            result = cli().main([command])
+        self.error = err.getvalue()
+        self.output = self.summary_path.read_text()
+        return result
+
+    def records(self, kind=None):
+        records = [json.loads(s) for s in self.log.read_text().splitlines()]
+        return [r for r in records if kind is None or r["kind"] == kind]
+
+    def alerts_of(self, kind):
+        return [i for i in self.issues if i.get("body", "").startswith("<!-- sf-alert kind=" + kind + " ")]
+
+    def reset(self):
+        self.log.write_text("")
+        self.calls.clear()
+        self.issues.clear()
+        self.summary_path.write_text("")
+        azure.LOGINS.clear()
+
+
+class PlanTests(ReadonlyFixture):
+    def test_workflow_shapes(self):
+        check_shape(self, "ph-plan.yml", "plan", 120)
+
+    def test_refused_before_login(self):
+        for event in ("schedule", "workflow_dispatch", "pull_request"):
+            with self.subTest(event=event):
+                self.reset()
+                os.environ["GITHUB_REF"] = "refs/heads/feature"
+                self.event["pull_request"]["base"]["ref"] = "feature"
+                self.event_name(event)
+                self.assertEqual(self.run_cli(), 1)
+                self.assertEqual(self.records(), [])
+                self.assertEqual(self.issues, [])
+                self.assertFalse(any("oidc" in p for _, p, _, _ in self.calls))
+
+    def test_credentials_from_trusted_base(self):
+        self.assertEqual(self.run_cli(), 0, self.error)
+        logins = [r for r in self.records("az") if r["argv"][0] == "login"]
+        self.assertEqual(len(logins), 2)
+        for login in logins:
+            self.assertEqual(login["argv"][login["argv"].index("--username") + 1], guid(3))
+            self.assertEqual(login["argv"][login["argv"].index("--tenant") + 1], guid(2))
+        for record in self.records("terraform"):
+            self.assertEqual(record["env"]["ARM_SUBSCRIPTION_ID"], guid(1))
+        vm = next(r["argv"] for r in self.records("az") if r["argv"][:2] == ["vm", "list"])
+        self.assertEqual(vm[vm.index("--subscription") + 1], guid(1))
+        self.assertEqual(vm[vm.index("--resource-group") + 1], "rg-a")
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename="config/host-a.tfvars.json", status="modified")]
+        original = self.files[HEAD]["config/host-a.tfvars.json"]
+        for key in sorted(plan.PROTECTED):
+            for remove in (False, True):
+                with self.subTest(key=key, remove=remove):
+                    self.reset()
+                    old = json.loads(original)
+                    old[key] = "trusted-fixture"
+                    self.put(BASE, "config/host-a.tfvars.json", old)
+                    new = dict(old)
+                    if remove:new.pop(key)
+                    else:new[key] = "changed-fixture"
+                    self.put(HEAD, "config/host-a.tfvars.json", new)
+                    self.assertEqual(self.run_cli(), 1)
+                    self.assertEqual(self.records("terraform"), [])
+                    self.assertIn("credential configuration changed", self.output)
+        self.files[BASE]["config/host-a.tfvars.json"] = original
+
+    def test_regular_run_plans_all(self):
+        self.assertEqual(self.run_cli(), 0, self.error)
+        records = [r for r in self.records("terraform") if r["argv"][0] == "plan"]
+        self.assertEqual([Path(r["directory"]).name for r in records], ["tailnet", "host", "trust"])
+        self.assertEqual(len({r["directory"] for r in records}), 3)
+        source = {str(p.relative_to(plan.SOURCE_TREE)): hashlib.sha256(p.read_bytes()).hexdigest() for p in plan.SOURCE_TREE.rglob("*") if p.is_file() and ".terraform" not in p.parts and not p.name.endswith(".tfstate")}
+        for record in records:
+            with self.subTest(stack=Path(record["directory"]).name):
+                self.assertIn("-lock=false", record["argv"])
+                self.assertEqual(record["binary"], str(self.bin / "terraform"))
+                files = dict(record["files"])
+                if Path(record["directory"]).name == "tailnet":
+                    self.assertIn("stacks/tailnet/imports.tf", files)
+                    del files["stacks/tailnet/imports.tf"]
+                    self.assertFalse(record["variables"]["issue_join_key"])
+                    self.assertEqual(record["env"]["TAILSCALE_AUDIENCE"], "fixture-audience")
+                    self.assertEqual(record["env"]["TAILSCALE_OAUTH_CLIENT_ID"], "fixture-client")
+                    self.assertFalse(any("TOKEN" in key for key in record["env"]))
+                self.assertEqual(files, source)
+        for record in self.records("az"):
+            self.assertIn(record["argv"][:2], (["login", "--service-principal"], ["vm", "list"], ["account", "get-access-token"]))
+            self.assertFalse(set(record["argv"]) & {"create", "update", "delete", "start", "deallocate", "tag", "set"})
+        for stack, action, bad in (("tailnet", ["delete"], False), ("trust", ["update"], True)):
+            with self.subTest(guard=stack), mock.patch.dict(os.environ, PLAN_ACTIONS=json.dumps({stack: action}), BAD_TRUST="1" if bad else ""):
+                self.reset()
+                self.assertEqual(self.run_cli(), 1)
+                self.assertEqual(len([r for r in self.records("terraform") if r["argv"][0] == "plan"]), 3)
+                self.assertIn("plan-guard", self.output)
+        self.reset()
+        target = self.value("config/targets/a.json")
+        target["tenant"] = guid(22)
+        self.put(BASE, "config/targets/a.json", target)
+        self.assertEqual(self.run_cli(), 1)
+        self.assertIn("cross-tenant state read", self.output)
+        self.assertNotIn("host", [Path(r["directory"]).name for r in self.records("terraform")])
+
+    def test_no_instance_hcl(self):
+        self.put(BASE, "stacks/host/main.tf", 'resource "malicious" "data" {}')
+        self.put(BASE, "config/evil.tf", 'resource "malicious" "data" {}')
+        self.assertEqual(self.run_cli(), 0, self.error)
+        for record in [r for r in self.records("terraform") if "files" in r]:
+            with self.subTest(stack=Path(record["directory"]).name):
+                self.assertFalse(any("config/" in p for p in record["files"]))
+                self.assertEqual(record["files"]["stacks/host/main.tf"], hashlib.sha256((plan.SOURCE_TREE / "stacks/host/main.tf").read_bytes()).hexdigest())
+
+    def test_baseline_import_report_only(self):
+        self.event["pull_request"]["head"]["ref"] = "sf/tailnet-import"
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename="config/tailnet/" + f, status="modified") for f in ("policy.hujson", "import.json")]
+        broad = '{"acls":[{"action":"accept","src":["*"],"dst":["*:*"]}]}\n'
+        self.put(HEAD, "config/tailnet/policy.hujson", broad)
+        manifest = self.value("config/tailnet/import.json", HEAD)
+        manifest["magic_dns"] = False
+        manifest["settings"]["https_enabled"] = False
+        self.put(HEAD, "config/tailnet/import.json", manifest)
+        self.live.update(policy=broad, settings=manifest["settings"], magic_dns=False)
+        with mock.patch.dict(os.environ, LIVE=json.dumps(self.live)):
+            self.assertEqual(self.run_cli(), 0, self.error)
+            self.assertIn("report-only", self.output)
+            plans = [r for r in self.records("terraform") if "variables" in r and Path(r["directory"]).name == "tailnet"]
+            self.assertEqual(len(plans), 3)
+            for record in plans:
+                self.assertFalse(record["variables"]["issue_join_key"])
+                self.assertEqual(record["variables"]["mode"], "baseline")
+            self.assertEqual(plans[0]["variables"]["magic_dns"], False)
+            self.assertEqual(plans[0]["variables"]["settings"], manifest["settings"])
+            self.reset()
+            with mock.patch.dict(os.environ, PLAN_ACTIONS=json.dumps({"tailnet": ["update"]})):
+                self.assertEqual(self.run_cli(), 1)
+                self.assertIn("baseline has a diff", self.output)
+        self.pr_files.append(dict(filename="docs/data.md", status="added"))
+        self.reset()
+        self.assertEqual(self.run_cli(), 1)
+        self.assertIn("policy-lint", self.output)
+        self.assertEqual(self.records("terraform"), [])
+
+    def test_summary_redacted(self):
+        path = ".github/workflows/ph-plan.yml"
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename=path, status="modified")]
+        self.put(HEAD, path, plain().replace(PIN, NEW).replace("v0.1.0", "v0.2.0"))
+        with mock.patch.dict(os.environ, SENSITIVE_PLAN="1"):
+            self.assertEqual(self.run_cli(), 0, self.error)
+        for value in (guid(8), "/subscriptions/", "sensitive-attribute-value", "private-existing-custom-data"):
+            self.assertNotIn(value, self.output)
+        self.assertIn("/releases/tag/v0.2.0", self.output)
+        self.assertIn("Retail Prices estimate USD 6.00", self.output)
+        self.assertIn("headroom 80.00", self.output)
+        self.assertIn("projected spending-limit date 2026-12-11", self.output)
+        self.reset()
+        instance = self.value("config/instance.tfvars.json")
+        instance.pop("billing_period_start_day")
+        self.put(BASE, "config/instance.tfvars.json", instance)
+        self.put(HEAD, "config/instance.tfvars.json", instance)
+        self.assertEqual(self.run_cli(), 0, self.error)
+        self.assertIn("unavailable: billing_period_start_day", self.output)
+
+    def test_trust_drift(self):
+        for event, actions in (("schedule", ["update"]), ("schedule", ["no-op"]), ("pull_request", ["update"])):
+            with self.subTest(event=event, actions=actions), mock.patch.dict(os.environ, PLAN_ACTIONS=json.dumps({"trust": actions})):
+                self.reset()
+                self.pr_files = [dict(filename="docs/data.md", status="modified")]
+                self.event_name(event)
+                self.assertEqual(self.run_cli(), 0, self.error)
+                self.assertEqual(bool(self.alerts_of("trust-drift")), event == "schedule" and actions != ["no-op"])
+        self.event_name("schedule")
+        with mock.patch.dict(os.environ, PLAN_ACTIONS=json.dumps({"trust": ["update"]})):
+            self.assertEqual(self.run_cli(), 0)
+        self.assertEqual(self.run_cli(), 0)
+        self.assertEqual(self.alerts_of("trust-drift")[0]["state"], "closed")
+
+    def test_merge_gate_missing_on_github_pr(self):
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename=".github/workflows/ph-plan.yml", status="modified")]
+        self.put(BASE, ".github/CODEOWNERS", gate.CARVE_OUT_LINE + "\n")
+        for receipt in ({"gate_sha": PIN, "source_repository_id": 1, "rulesets": {"org-merge-gate": 1}}, {"gate_sha": PIN, "source_repository_id": 1}):
+            with self.subTest(receipt=receipt):
+                self.reset()
+                self.put(BASE, "config/receipts/rulesets.json", receipt)
+                self.overrides["/repos/example-org/example-instance/rules/branches/main"] = (200, [])
+                # The last CODEOWNERS commit precedes the displayed touching commit.
+                anchor = "e" * 40
+                self.overrides["/repos/example-org/example-instance/commits"] = (200, [dict(sha=anchor)])
+                self.overrides[f"/repos/example-org/example-instance/compare/{anchor}...{BASE}"] = (200, dict(status="ahead", total_commits=1, merge_base_commit=dict(sha=anchor), commits=[dict(sha=BASE)]))
+                self.overrides[f"/repos/example-org/example-instance/commits/{BASE}"] = (200, dict(files=[dict(filename=".github/workflows/ph-plan.yml")]))
+                self.assertEqual(self.run_cli(), 1)
+                alert = self.alerts_of("merge-gate-missing")[0]
+                self.assertEqual(alert["state"], "open")
+                self.assertIn(BASE, alert["body"])
+                self.assertIn(plan.ADVISORY, self.output)
+                self.assertEqual(self.records("az"), [])
+                first_alert = next(i for i, c in enumerate(self.calls) if c[0] == "POST" and c[1].endswith("/issues"))
+                self.assertFalse(any("oidc" in c[1] for c in self.calls[:first_alert]))
+
+    def test_squat_regex_matches_ref_bump_check(self):
+        spec = importlib.util.spec_from_file_location("ph_ref_bump", TOOLS / "ref-bump-check.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        self.assertEqual(squat.USES.pattern, module.BUMP.pattern)
+
+    def test_squat_on_pr(self):
+        self.event_name("pull_request")
+        for label, head, default, accepted, compare in squat_cases():
+            with self.subTest(case=label):
+                self.reset()
+                self.compare_status = compare
+                path = ".github/workflows/" + ("ph-ops.yml" if label.startswith("ops") else "claude.yml" if label == "identical" else "ph-plan.yml")
+                self.pr_files = [dict(filename=path, status="modified")]
+                if default is None:self.files[BASE].pop(path, None)
+                else:self.put(BASE, path, default)
+                self.put(HEAD, path, head)
+                code = self.run_cli()
+                self.assertEqual(code, 0 if accepted else 1, self.error)
+                self.assertEqual(bool(self.alerts_of("group-squat-suspect")), not accepted)
+        self.reset()
+        self.compare_status = "ahead"
+        self.put(BASE, path, plain())
+        self.put(HEAD, path, plain(sha=NEW))
+        self.overrides["/repos/" + callers.SOURCE + "/compare/" + NEW + "...main"] = (500, {})
+        self.assertEqual(self.run_cli(), 1)
+        self.assertTrue(self.alerts_of("group-squat-suspect"))
+
+    def test_applies_nothing(self):
+        self.assertEqual(self.run_cli(), 0, self.error)
+        for record in self.records("terraform"):
+            self.assertFalse(set(record["argv"]) & {"apply", "import", "state"})
+        for method, path, _, _ in self.calls:
+            self.assertFalse(path.endswith(("/dispatches", "/cancel")))
+            self.assertFalse(method == "POST" and "/statuses/" in path)
+            self.assertFalse("/git/refs" in path)
+        for module in (plan,):
+            self.assertNotIn("push_branch", module.__dict__)
+
+    def test_missing_inputs_and_state_refuse_closed(self):
+        for missing in ("backends", "operator_login", "trust", "state", "receipt"):
+            with self.subTest(missing=missing):
+                saved_files = copy.deepcopy(self.files)
+                self.reset()
+                if missing in ("backends", "operator_login"):
+                    bootstrap = self.value("bootstrap.json")
+                    bootstrap.pop(missing)
+                    self.put(BASE, "bootstrap.json", bootstrap)
+                if missing == "trust":
+                    value = self.value("config/instance.tfvars.json")
+                    value.pop("operator_object_id")
+                    self.put(BASE, "config/instance.tfvars.json", value)
+                if missing == "receipt":self.files[BASE].pop("config/receipts/rulesets.json")
+                patches = {"VMS": json.dumps([dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a", vmId=guid(9), timeCreated="2026-12-01T00:00:00Z", tags={})]), "STATE": '{"values":{"root_module":{"resources":[]}}}'} if missing == "state" else {}
+                with mock.patch.dict(os.environ, patches):
+                    self.assertEqual(self.run_cli(), 1)
+                    if missing == "state":self.assertIn("host state custom_data unavailable", self.output)
+                    if missing == "receipt":self.assertEqual(self.records("az"), [])
+                self.files = saved_files
+
+    def test_trust_variables_match_bootstrap(self):
+        spec = importlib.util.spec_from_file_location("ph_bootstrap_projection", TOOLS.parent / "bootstrap/bootstrap.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        cls = next(value for value in module.__dict__.values() if isinstance(value, type) and "trust_vars" in value.__dict__)
+        fixture = dict(self.instance, extra="not-a-trust-variable", custody="operator", container_retention_fallback=False, target_client_id=None)
+        self.assertEqual(plan.trust_variables(fixture), cls.trust_vars(None, fixture))
+        self.assertEqual(plan.TRUST_KEYS, module.TRUST_VARIABLES)
+
+
+def squat_cases():
+    old, new = plain(), plain(sha=NEW).replace("v0.1.0", "v0.2.0")
+    cases = [("identical", b"name: unchanged\njobs: {}\n", b"name: unchanged\njobs: {}\n", True, "ahead"),
+             ("bump", new.encode(), old.encode(), True, "ahead"),
+             ("ops-valid", canonical("ph-ops.yml").encode(), None, True, "ahead")]
+    edits = {
+        "escaped-key": '\\u0063oncurrency: {group: sf-host-a}',
+        "quoted-key": '"concurrency": {group: "sf-host-a", cancel-in-progress: true}',
+        "escaped-group": 'concurrency: {group: "sf-\\x68ost-a"}',
+        "anchor": 'fixture: &job {concurrency: sf-host-a}',
+        "alias": 'fixture: *job', "merge": 'fixture: {<<: *job}',
+        "cancel": 'concurrency: {group: sf-host-a, cancel-in-progress: true}',
+        "queue": 'concurrency: {group: sf-host-a}',
+    }
+    for label, line in edits.items():cases.append((label, (old + line + "\n").encode(), old.encode(), False, "ahead"))
+    cases += [("tab", new.replace("    uses", "\tuses").encode(), old.encode(), False, "ahead"),
+              ("crlf", new.replace("\n", "\r\n").encode(), old.encode(), False, "ahead"),
+              ("new-path", b"name: new\n", None, False, "ahead"),
+              ("unreadable-base", new.encode(), None, False, "ahead"),
+              ("repository", new.replace(callers.SOURCE, "example-org/example-instance").encode(), old.encode(), False, "ahead"),
+              ("basename", new.replace("ph-plan.yml", "ph-power.yml").encode(), old.encode(), False, "ahead"),
+              ("diverged", new.encode(), old.encode(), False, "diverged"),
+              ("behind", new.encode(), old.encode(), False, "behind"),
+              ("ops-repository", canonical("ph-ops.yml").replace(callers.SOURCE, "example-org/example-instance").encode(), None, False, "ahead")]
+    return cases
