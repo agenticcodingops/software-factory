@@ -713,7 +713,19 @@ class Bootstrap:
                     progress("NOTICE org-merge-gate re-pinned: the clearance was not refreshed; run sf-bootstrap.sh gate-clear")
                 else:
                     self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": text})
-                    progress("CLEARANCE refreshed " + text)
+                    # A latch job holding the old clearance may post between the check and the write.
+                    try:
+                        clean = (not gate.latch_statuses(self.repo(), previous["anchor"], get)
+                                 and not gate.latch_statuses(self.repo(), head, get))
+                    except Exception:
+                        clean = False
+                    if clean:
+                        progress("CLEARANCE refreshed " + text)
+                    else:
+                        posted = gate.mark_latched(self.repo(), text, None,
+                                                   lambda path, body: self.gh(path.lstrip("/"), "POST", body))
+                        progress("NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear")
+                        require(posted, "latch status could not be posted at the new anchor; run sf-bootstrap.sh gate-clear")
         try:
             published = gate.load_receipt(json.loads(self.head_file(self.head_sha(), "config/receipts/rulesets.json")))
         except Exception:

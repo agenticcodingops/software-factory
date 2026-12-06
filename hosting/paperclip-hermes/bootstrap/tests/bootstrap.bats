@@ -2819,3 +2819,45 @@ PY
     fi
   done
 }
+
+@test 'rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh' {
+  clear_start
+  for scenario in posted post-fails; do
+    carveout_reset
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); s=sys.argv[1]; old='b'*40; head='a'*40; pin='d'*40
+clear=dict(v=1,mode='carve-out',anchor=old,ruleset_id=1,gate_sha=head,cleared_at='2026-11-30T12:00:00Z')
+d['variables']['SF_MERGE_GATE_CLEARANCE']={'name':'SF_MERGE_GATE_CLEARANCE','value':json.dumps(clear,separators=(',',':'))}
+d['status_sequence']={old:[[],[{'context':'sf/merge-gate-latch','state':'failure'}]]}
+d['accept_status_posts']=s=='posted'
+d['release_shas']=[head,pin]
+d['instance_compare']={old+'...'+head:{'status':'ahead','ahead_by':1,'behind_by':0,'merge_base_commit':{'sha':old},'commits':[{'sha':head}]}}
+d['commit_files']={head:[{'filename':'.github/workflows/ph-plan.yml','status':'modified'}]}
+d['commit_pulls']={head:[{'merged_at':'2026-11-30T12:00:00Z','base':{'ref':'main'},'merge_commit_sha':head,'head':{'sha':'e'*40}}]}
+run={'id':9,'head_sha':'e'*40,'event':'pull_request','conclusion':'success','referenced_workflows':[{'path':'agenticcodingops/software-factory/.github/workflows/sf-merge-gate.yml@'+head}]}
+d['pr_runs']={'e'*40:{'total_count':1,'workflow_runs':[run]}}
+d['run_jobs']={'9':[{'name':'gate','conclusion':'success'}]}
+p.write_text(json.dumps(d))
+PY
+    : > "$CALLS"
+    run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --apply
+    [[ "$output" != *'CLEARANCE refreshed '* ]]
+    [[ "$output" == *'NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear'* ]]
+    grep -F -- "statuses/$(printf 'a%.0s' {1..40})" "$CALLS"
+    if [ "$scenario" = posted ]; then
+      [ "$status" -eq 0 ]
+      python3 - <<'PY'
+import json,os
+from pathlib import Path
+d=json.loads(Path(os.environ['FAKE_DB']).read_text())
+assert [s['context'] for s in d['statuses']['a'*40]]==['sf/merge-gate-latch']
+assert 'gate-clear' in d['statuses']['a'*40][0]['description']
+PY
+    else
+      [ "$status" -ne 0 ]
+      [[ "$output" == *'latch status could not be posted at the new anchor; run sf-bootstrap.sh gate-clear'* ]]
+    fi
+  done
+}

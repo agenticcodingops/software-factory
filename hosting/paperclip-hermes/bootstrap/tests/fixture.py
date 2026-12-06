@@ -181,7 +181,12 @@ if exe == 'gh':
         out({'permission': 'write' if role == 'maintain' else role, 'role_name': role})
     if re.fullmatch(r'repos/sample/instance/commits/[^/]+/statuses.*', path):
         sha = path.split('/commits/')[1].split('/')[0]
+        if state.get('status_sequence', {}).get(sha):
+            state.setdefault('statuses', {})[sha] = state['status_sequence'][sha].pop(0)
         out(state.get('statuses', {}).get(sha, []))
+    if method == 'POST' and re.fullmatch(r'repos/sample/instance/statuses/[0-9a-f]{40}', path) and state.get('accept_status_posts'):
+        state.setdefault('statuses', {}).setdefault(path.rsplit('/', 1)[1], []).append(value)
+        out({})
     if path.startswith('repos/sample/instance/commits?sha=main&path='):
         name = path.split('&path=')[1].split('&')[0]
         entries = state.get('history', {}).get(name, [])
