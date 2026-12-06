@@ -130,7 +130,14 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    fingerprint is saved; after an uncertain escrow response, use `--key-cmd` to
    retrieve that exact key and resume (the adapter can use the pending fingerprint).
    `--rotate` retains every old
-   map entry enabled and dispatches `ph-rotate-age`; no key retirement is offered.
+   map entry enabled and dispatches `ph-rotate-age` once per active target (sorted
+   by name; active means a `targets` key whose private `config/targets/<key>.json`
+   status is `active` or absent) with inputs `target` and `fingerprint`; with no
+   active target it prints `NOTICE no active targets: no ph-rotate-age dispatch`.
+   Merge the instance configuration carrying the new recipient and fingerprint to
+   main first: until then each run refuses `rotation-config-not-merged`, so
+   dispatch `ph-rotate-age` again for each active target after merging. Each run
+   needs its own production approval. No key retirement is offered.
    Retirement still needs the ADR's 45-day inventory/retention checks.
 5. `tailscale --token-stdin --apply` consumes a short-lived API token through stdin,
    verifies HTTPS/MagicDNS and creates exact plan/production federations from probe
@@ -223,6 +230,63 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
     the current head to confirm. Apply requires that exact head without latch
     statuses; it POSTs/PATCHes the canonical value and verifies the readback, then
     records clearance_initialized. Deleted variables are restored only here.
+
+## Deploy handoff
+
+`ph-deploy` (per target; `target` required on dispatch, resolved from the changed
+files on a push) upgrades one host and publishes `sf-approved-sha` plus the 24 h
+recovery tags. It never edits callers: it **emits** a canonical four-ref manifest as
+its `SF_HANDOFF_MANIFEST=` log line and job summary, and opens an `owner-trust-step`
+alert. The handoff is then, per release and per target, in this order:
+
+1. Within the 24 h recovery window, the Owner authorizes the four ops refs at the
+   new SHA: add them to `workflow_refs.ops`, run `sf-bootstrap.sh oidc-probe`, then
+   `sf-bootstrap.sh trust --apply`.
+2. Outside Actions, with your own `gh` login (the machine user's or the Owner's),
+   push the caller change and open its PR. The tool is dry-run by default and
+   refuses any branch it cannot reproduce:
+   `python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo OWNER/NAME --run-id ID --apply`
+   (or `--manifest FILE` with the saved manifest in place of `--run-id ID`).
+3. Pairing: under last-push approval the pushing account cannot approve. Either the
+   machine user pushes with `sf-handoff.py` and the Owner approves, or the Owner
+   pushes and the machine user approves through `sf-approve.py`. Merge. Then start
+   a fresh pull_request event on other open PRs (close and reopen, or push): a gate
+   re-run keeps the original event's base SHA.
+4. Move ph-host-monitor to the release the same way:
+   `python3 hosting/paperclip-hermes/tools/sf-handoff.py monitor --repo OWNER/NAME --target T --apply`.
+5. Dispatch `ph-deploy` with `target=T finalize_handoff=true` and approve it. It
+   verifies that the four ops entries of the target are at the approved SHA and the
+   host is healthy, then resolves `owner-trust-step` and the `handoff-*` alerts. It
+   writes no tag.
+
+Known limits (follow-ups, both fail closed):
+
+- P-E: no allowlisted kit command completes the upgrade journal yet, so the
+  journal stays at `healthy-awaiting-handoff`. `finalize_handoff` prints a `NOTICE`
+  and a later upgrade of that target refuses `previous-upgrade-unresolved` until the
+  kit follow-up lands.
+- P-L: no writer-checked helper removes the recovery tags yet. `finalize_handoff`
+  and rollback stop before removal with a `NOTICE` and a `deploy-failed` alert
+  (key `recovery-tags-<sha>`); later upgrades of the target refuse
+  `handoff-unresolved`, and ph-ops raises `handoff-expired` for it.
+
+Rollback is an approved `ph-deploy` run at the previous release (the recovery SHA)
+before `sf-recovery-until` passes: `sfctl rollback`, health, `sf-approved-sha`
+restored and read back; if the forward handoff already merged, it emits a manifest
+for the recovery SHA, handed off with the same steps.
+
+Operator actions this release depends on (never run by agents):
+
+- Set the repository variable `SF_RECEIPT_ACCOUNT` to the instance's backups storage
+  account (ph-deploy, ph-rotate-age and ph-selftest read it); `sf-bootstrap.sh trust
+  --apply` for the production-plane refs (mint and deploy for the three workflows,
+  plan for ph-selftest); add the production entries to `config/tailnet/federation.json`
+  for ph-deploy and ph-selftest. Caller templates for the three workflows belong to
+  a later package.
+- Approve each production run promptly: the reaper cancels a run that waits past
+  `approval_hold_minutes`. ph-selftest needs two production approvals per run.
+- After `age-key --rotate`, merge the configuration first, then dispatch
+  `ph-rotate-age` per active target and approve each run.
 
 ## Instance approvals and gate-window recovery
 

@@ -475,7 +475,8 @@ Follow-ups outside WP6: orphan import needs a plan-guard change; agent status
 needs to distinguish absent last.json from unreadable; bootstrap README step 1
 must distinguish fresh from speculative resume rendering, and step 3's receipt
 digest is superseded for pinning by digest extraction from accepted bytes.
-ADR lines 98, 445-447 and 672 remain for PR8 in the fixed edit order.
+PR8 made those ADR edits: decision 9's recipient line (98), First deployment steps 2-4
+(about 463-466) and the sfctl list (about 690), in the fixed edit order.
 
 Installer pin audit: age archive SHA-256 is
 `7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50`;
@@ -688,7 +689,7 @@ clears a latch; the Owner uses `sf-bootstrap.sh gate-clear` (see the bootstrap R
 
 ### Cross-PR open items
 
-Every login job in PR6, PR7, PR8 and later needs `contents: read`, `statuses: read`,
+Every login job in PR6, PR7, PR8 (ph-deploy, ph-rotate-age and ph-selftest) and later needs `contents: read`, `statuses: read`,
 `actions: read` and `pull-requests: read` for the full latch predicate. Missing
 permissions refuse non-ops logins in carve-out mode. PR6 latch jobs must retain
 rule r's exact contents-read/statuses-write permissions and use gate-latch; the

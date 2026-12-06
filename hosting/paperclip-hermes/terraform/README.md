@@ -2,9 +2,11 @@
 
 These reusable modules and three root stacks implement the infrastructure in
 [ADR 0001](../../../docs/adr/0001-azure-deployment.md). They are checked with mock providers;
-they do not enable deployment from this repository. Bootstrap, approved deployment workflows,
-cloud-init preparation, live self-tests and the trusted ops controller belong to later packages.
-The original bootstrap data must be supplied from the private deployment receipt on every host plan.
+they do not enable deployment from this repository. The cloud-init template and the bootstrap
+agent live under `modules/host/bootstrap`, and the approved deployment and self-test workflows
+(`ph-deploy`, `ph-selftest`) exist; the trusted ops controller belongs to a later work package.
+Bootstrap custom data comes from the step-3 deployment receipt's bytes for an existing VM; a new
+VM plans with null custom data and `bootstrap_render_for_new_vm` true.
 It must create the interactive `admin` account; Azure reserves that provisioning username,
 so the VM's provisioning account is `sfadmin`.
 
@@ -200,7 +202,10 @@ VM replacements do not. Keys are single-use and expire after 3,600 seconds, and 
 ## Upgrade and disk contracts
 
 Pass the four current protocol tags **and the live `sf-maintenance-until` deadline** from ARM in
-`protocol_tags`, plus the original bootstrap `custom_data` from the receipt. Read ARM after setting
+`protocol_tags`, plus the bootstrap `custom_data` as in
+[`modules/host/bootstrap`](modules/host/bootstrap/README.md#runtime-ordering-and-receipt-preservation):
+the step-3 deployment receipt's bytes (`receipts/<t>/install-<vmGuid>.json`) for an existing VM, and
+null custom data with `bootstrap_render_for_new_vm` true for a new VM. Read ARM after setting
 maintenance and before planning; preserve the exact existing deadline, without generating a new one
 in Terraform. For example, select these five keys from `az vm show --ids "$vm_id" --query tags` into
 the private `protocol_tags` map, omitting absent keys. Hold the target's workflow lock through read,
