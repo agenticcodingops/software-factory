@@ -208,7 +208,8 @@ def evaluate(numbers, transport):
     for number in numbers:
         try:
             result = TESTS[number](transport)
-            if not isinstance(result, tuple) or len(result) != 2 or result[0] not in ("pass", "fail", "unavailable"):
+            if (not isinstance(result, tuple) or len(result) != 2 or result[0] not in ("pass", "fail", "unavailable")
+                    or not isinstance(result[1], str)):
                 raise ValueError()
         except Exception:
             result = ("fail", "error or malformed response")

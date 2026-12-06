@@ -738,6 +738,9 @@ def emit_manifest(job, sha, tag, source, deadline):
             stream.write("Handoff manifest:\n\n```json\n" + text + "\n```\n")
     run, _ = job.stamp()
     body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run)
+    if summary:
+        with open(summary, "a", encoding="ascii") as stream:
+            stream.write("\n" + body)
     alerts.open_or_update("owner-trust-step", job.target, sha, "owner-trust-step: " + job.target, body)
     job.line("handoff manifest emitted; owner-trust-step raised")
     return manifest
