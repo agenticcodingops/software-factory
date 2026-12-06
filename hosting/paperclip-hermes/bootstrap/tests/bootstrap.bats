@@ -2443,7 +2443,7 @@ carveout_main() {
 
 @test 'init carve-out requires every readback and otherwise stages operator-only CODEOWNERS' {
   carveout_start
-  for scenario in good missing name-keyed no-tags evaluate path repository sha no-branch other-id bypass tag-disabled tag-rules tag-bypass instance-review no-machine maintain admin no-collaborator; do
+  for scenario in good missing invalid-json name-keyed no-org no-tags source-id evaluate path repository sha no-branch other-id bypass tag-disabled tag-rules tag-bypass instance-review no-machine maintain admin no-collaborator; do
     carveout_reset
     python3 - "$scenario" <<'PY'
 import copy,json,os,sys
@@ -2456,7 +2456,10 @@ instance=copy.deepcopy(d['rulesets']['repos/sample/instance/rulesets']['1'])
 if s=='missing': rp.unlink()
 if s=='name-keyed': receipt['rulesets']={'software-factory-instance-merge-gate':1}
 if s=='no-tags': receipt['rulesets'].pop('public-release-tags')
-if s in ('name-keyed','no-tags'): rp.write_text(json.dumps(receipt))
+if s=='no-org': receipt['rulesets'].pop('org-merge-gate')
+if s=='source-id': receipt['source_repository_id']=90
+if s in ('name-keyed','no-org','no-tags','source-id'): rp.write_text(json.dumps(receipt))
+if s=='invalid-json': rp.write_text('not JSON')
 if s=='evaluate': org['enforcement']='evaluate'
 if s in ('path','repository','sha'):
  w=org['rules'][0]['parameters']['workflows'][0]
@@ -2487,7 +2490,9 @@ PY
     else
       case "$scenario" in
         missing) reason='no rulesets receipt' ;;
-        name-keyed) reason='rulesets receipt invalid' ;;
+        name-keyed|invalid-json) reason='rulesets receipt invalid' ;;
+        no-org) reason='receipt lacks org-merge-gate' ;;
+        source-id) reason='source repository ID differs' ;;
         no-tags) reason='receipt lacks public-release-tags' ;;
         evaluate|path|repository|sha|bypass) reason='org merge-gate ruleset readback mismatch' ;;
         no-branch|other-id) reason="branch rules do not list the receipt's gate rule" ;;

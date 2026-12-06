@@ -464,7 +464,7 @@ class Bootstrap:
         machine = self.cfg("machine_user") if required else self.a.machine_user or self.config.get("machine_user")
         if machine is not None:
             require(isinstance(machine, str) and LOGIN.fullmatch(machine), "Invalid machine user login")
-            owners = [self.cfg("operator_login"), *self.cfg("reviewer").split(",")]
+            owners = [self.cfg("operator_login"), *(self.a.reviewer or self.config.get("reviewer", "")).split(",")]
             require(machine.casefold() not in {u.casefold() for u in owners},
                     "Machine user must not be the operator or a reviewer")
         return machine
@@ -501,11 +501,10 @@ class Bootstrap:
     def merge_mode(self, machine):
         reason = "no rulesets receipt"
         try:
-            raw = self.load("config/receipts/rulesets.json")
-            if raw is None:
+            if not (self.home / "config/receipts/rulesets.json").exists():
                 return "operator-only", reason
             reason = "rulesets receipt invalid"
-            receipt = gate.load_receipt(raw)
+            receipt = gate.load_receipt(self.load("config/receipts/rulesets.json"))
             rules = receipt.get("rulesets", {})
             for stem in ("org-merge-gate", "public-release-tags"):
                 reason = "receipt lacks " + stem
@@ -670,7 +669,8 @@ class Bootstrap:
             progress("REVIEW commit " + sha)
         if previous:
             for status in gate.latch_statuses(repo, previous["anchor"], get):
-                fields = [(status.get("creator", {}).get("login"), LOGIN.pattern),
+                creator = status.get("creator")
+                fields = [(creator.get("login") if isinstance(creator, dict) else None, LOGIN.pattern),
                     (status.get("created_at"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"),
                     (status.get("state"), r"error|failure|pending|success"),
                     (status.get("target_url"), r"https://github\.com/" + re.escape(repo) + r"/actions/runs/[0-9]+"),
@@ -700,6 +700,7 @@ class Bootstrap:
             elif previous["mode"] == "carve-out" and (previous["ruleset_id"], previous["gate_sha"]) != (receipt["rulesets"]["org-merge-gate"], receipt["gate_sha"]):
                 try:
                     import gate_history
+                    require(self.gh(f"repos/{self.repo()}").get("default_branch") == "main", "unsafe clearance refresh")
                     head = self.head_sha()
                     get = lambda path: self.gh(path.lstrip("/"))
                     require(gate.codeowners_mode(self.head_file(head, ".github/CODEOWNERS")) == "carve-out"

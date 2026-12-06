@@ -196,7 +196,7 @@ def no_shadow(root, get):
 def approve(repo, number, *, client, environ, apply=False, out=None):
     out = sys.stdout if out is None else out
     require(isinstance(repo, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
-            and gate.positive(number), "invalid repository or pull request")
+            and all(component.strip(".") for component in repo.split("/")) and gate.positive(number), "invalid repository or pull request")
     root = f"/repos/{repo}"
     get = lambda path: client.request("GET", path)
     def ok(name):
