@@ -1,0 +1,64 @@
+{
+ "complete": true,
+ "format_version": "1.2",
+ "resource_changes": [
+  {
+   "address": "module.host.module.vm[0].azapi_resource.this[0]",
+   "change": {
+    "actions": [
+     "update"
+    ],
+    "after": {
+     "body": {
+      "properties": {
+       "storageProfile": {
+        "dataDisks": [
+         {
+          "deleteOption": "Detach",
+          "lun": 0
+         }
+        ]
+       }
+      }
+     },
+     "name": "example",
+     "parent_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-example",
+     "replace_triggers_external_values": [
+      "2222222222222222222222222222222222222222222222222222222222222222",
+      "example"
+     ],
+     "tags": {
+      "sf-approved-sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "type": "Microsoft.Compute/virtualMachines@2024-07-01"
+    },
+    "after_unknown": {},
+    "before": {
+     "body": {
+      "properties": {
+       "storageProfile": {
+        "dataDisks": [
+         {
+          "deleteOption": "Detach",
+          "lun": 0
+         }
+        ]
+       }
+      }
+     },
+     "name": "example",
+     "parent_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-example",
+     "replace_triggers_external_values": [
+      "1111111111111111111111111111111111111111111111111111111111111111",
+      "example"
+     ],
+     "tags": {
+      "sf-approved-sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+     },
+     "type": "Microsoft.Compute/virtualMachines@2024-07-01"
+    }
+   },
+   "type": "azapi_resource"
+  }
+ ]
+}
