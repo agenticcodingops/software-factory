@@ -144,6 +144,7 @@ class SelftestTestCase(World, unittest.TestCase):
         self.assertEqual(self.transport.calls, [])
         self.assertNotIn("nmap", self.names())
         self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
+        self.assert_lapse()
 
     def test_each_test_fails_closed(self):
         for number in range(2, 10):
@@ -239,6 +240,7 @@ class SelftestTestCase(World, unittest.TestCase):
         self.assertEqual([entry for entry in self.log if entry[0] == "alert"], [("alert", "selftest-failed", "8")])
         self.assertIn("test 8: fail", self.summary())
         self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
+        self.assert_lapse()
 
 
 if __name__ == "__main__":

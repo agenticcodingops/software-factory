@@ -296,7 +296,7 @@ class DeployWorld:
     def write_tags(self, target, values):
         self.pending_tags = dict(values)
         self.hook("tags")
-        self.log.append(("tags", dict(values)))
+        self.log.append(("tags", dict(values), self.now.isoformat()))
         self.tags.update(values)
 
     def pin(self, target, result, *, now):
@@ -604,6 +604,13 @@ class DeployWorld:
 
     def writes(self):
         return [entry[1] for entry in self.log if entry[0] == "write"]
+
+    def assert_lapse(self):
+        """P-M: the last maintenance write is exactly now() + 60 s (the clearing lapse)."""
+        writes = [entry for entry in self.log if entry[0] == "tags" and "sf-maintenance-until" in entry[1]]
+        self.assertTrue(writes, self.log)
+        until, at = writes[-1][1]["sf-maintenance-until"], writes[-1][2]
+        self.assertEqual(datetime.fromisoformat(until), datetime.fromisoformat(at) + timedelta(seconds=60))
 
     def assert_untouched(self):
         """No start, maintenance, mint, run command or tag write."""

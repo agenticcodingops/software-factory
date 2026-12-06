@@ -99,6 +99,7 @@ class RotateAgeTestCase(World, unittest.TestCase):
         self.assertEqual(self.protocol_writes(), [])
         self.assertEqual(self.power, "deallocated")
         self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
+        self.assert_lapse()
         with mock.patch.dict(os.environ, GITHUB_RUN_ID="201"):
             self.now += timedelta(minutes=5)
             self.assertIsNone(self.rotate(), self.log)

@@ -7,7 +7,7 @@ merged plan-guard.py on every saved plan. Nothing leaves the process.
 
 import ast
 import contextlib
-from datetime import timedelta
+from datetime import datetime, timedelta
 import importlib.util
 import io
 import json
@@ -115,6 +115,7 @@ class DeployTestCase(World, unittest.TestCase):
     def maintenance_cleared(self):
         self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
         self.assertIn("sf-maintenance-until", self.tag_writes()[-1])
+        self.assert_lapse()
 
     def new_run(self, run="201"):
         os.environ["GITHUB_RUN_ID"] = run
@@ -592,7 +593,9 @@ class UpgradeTests(DeployTestCase):
         log = result["log"]
         upgrade = next(i for i, e in enumerate(log) if e[0] == "command" and e[1][:2] == ["sfctl", "upgrade"])
         after = log[upgrade:]
-        self.assertTrue(any(e[0] == "tags" and set(e[1]) == {"sf-maintenance-until"} for e in after), after)
+        lapses = [e for e in after if e[0] == "tags" and set(e[1]) == {"sf-maintenance-until"}
+                  and datetime.fromisoformat(e[1]["sf-maintenance-until"]) == datetime.fromisoformat(e[2]) + timedelta(seconds=60)]
+        self.assertEqual(len(lapses), 1, after)
         self.assertIn(["alert", "host-run-cancelled", "200-1"], after)
         self.assertNotIn(["deallocate"], log)
         self.assertFalse([e for e in log if e[0] == "tags" and "sf-approved-sha" in e[1]])
