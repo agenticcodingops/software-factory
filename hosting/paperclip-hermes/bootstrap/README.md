@@ -76,7 +76,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    are logged by `.github/workflows/sf-oidc-probe.yml`; tokens are never logged.
    For each actual workflow ref in `workflow_refs`, run `oidc-probe --apply` and
    collect that run after approval with `oidc-probe --probe-run RUN --apply`.
-   The [single allowlist](../terraform/modules/trust/federation-allowlist.json) expands each ref into its allowed environments; the probe calls each distinct environment/ref once. `sf-oidc-probe.yml` is never federated. `sf-merge-gate.yml` is a PR required workflow, not reusable: it is excluded from the probe caller and its metadata/claim counts. Collect its real public claims with `oidc-probe --gate-run RUN --apply` after the gate producer is available. Probe collection retains existing plan gate claims only for still-requested refs and the same immutable prefix; missing evidence refuses federation and names `--gate-run`. See [reusable workflow requirements](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) and [OIDC claims](https://docs.github.com/en/actions/reference/security/oidc).
+   The [single allowlist](../terraform/modules/trust/federation-allowlist.json) expands each ref into its allowed environments; the probe calls each distinct environment/ref once. `sf-oidc-probe.yml` is never federated. `sf-merge-gate.yml` is a PR required workflow, not reusable: it is excluded from the probe caller and its metadata/claim counts. Collect its real public claims with `oidc-probe --gate-run RUN --apply`, pinned to gate_sha and source_repository_id in the private rulesets receipt, before adding the gate ref to workflow_refs.plan. A prior reusable-probe oidc.json is required. The collector verifies PR run metadata, exactly one claim and the immutable subject; it records distinct verbatim SF_JOB_CONTEXT JSON payloads as evidence only, ignoring echoed script markers. Probe collection retains existing plan gate claims and gate_run_id/gate_job_context only for still-requested refs and the same immutable prefix; missing evidence refuses federation and names `--gate-run`. See [reusable workflow requirements](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows) and [OIDC claims](https://docs.github.com/en/actions/reference/security/oidc).
    Without `--apply`, `oidc-probe` describes the PR and dispatch steps without
    creating a branch, writing a nonce or reading a planned branch that does not exist.
    Workflows must implement the probe-only interface (`environment`, `nonce`,
@@ -136,20 +136,33 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    tag ownership, finish the separate hardening PR and retry. `tailscale
    --print-subject` (or top-level `--print-subject`) prints claims, scopes and tags
    for the console path without reading an API token.
-6. `rulesets --source-repo SOURCE --release-sha SHA --apply` resolves the committed
-   public, instance and org payloads at their distinct endpoints. It requires a
-   tagged release containing the gate file, fills the numeric source ID, full SHA
-   and instance selector, unions existing org repository includes with this instance
-   while retaining exclusions and excluding the source repo, then creates/updates
-   by name and compares full
-   readbacks, including rule parameters and all arrays. It never treats a list
-   summary as proof. API errors fail closed; unsupported org rulesets retain the
-   operator-only merge path. It does not apply `org-release-notes-gate.json` or
-   `public-release-tags.json`, prints them as NOT APPLIED, and the operator applies
-   them per [the rulesets README](../rulesets/README.md). NOT APPLIED is printed only
-   after the release-SHA preconditions pass. Before the merge gate ships, apply
-   `public-repo.json` by hand per that README; the command otherwise aborts before
-   applying anything.
+6. `rulesets --source-repo SOURCE --release-sha SHA --release-team SLUG --apply`
+   manages public-repo, org-merge-gate, instance-repo, org-release-notes-gate and
+   public-release-tags at their repository/organization endpoints. It requires a
+   tagged release containing the merge gate and a numeric source ID. The notes
+   gate resolves the newest main commit touching its workflow, verifies the
+   reviewed blob pin and checks that commit is contained in the release. Its
+   source selector replaces the template include and unions existing includes,
+   retaining exclusions; excluding the source refuses. The merge gate unions
+   instance includes and excludes the source. Notes gate and team use the source
+   owner's organization. A configured release team slug must resolve to a
+   positive integer ID; invalid or unknown teams refuse before any write.
+   Without a slug, `SKIPPED public-release-tags` explains how to supply it once
+   the dedicated team exists; the other four payloads still apply.
+   All bodies, listings and full existing objects are rendered and checked before
+   any write. Same-named hand-applied rulesets are adopted; full readbacks must
+   match including IDs, rule parameters and arrays. Only after all pass is the
+   stem-keyed config/receipts/rulesets.json saved with gate_sha,
+   source_repository_id and rulesets IDs. The release_team slug is then stored in
+   bootstrap.json so subsequent runs need no flag. Dry-run writes nothing.
+   `NOTICE org-merge-gate re-pinned` asks the operator to refresh clearance through
+   PR5; this command accesses no clearance, statuses or variables.
+   `rulesets --check` reuses resolution and reads only: each target reports match,
+   disabled, drift, unreadable, or tags skipped without a team. It exits 0 only
+   for five matches and otherwise 1 after every status. It changes neither
+   receipt nor configuration and rejects --check with --apply before requests.
+   Before the first gate release use the three documented by-hand fallback
+   blocks and follow the operator [rollout](../rulesets/README.md#rollout).
 7. `sf restore-assist --backup-account ACCOUNT --staging-account STAGING --blob backups/NAME --version VERSION --staging-blob restore/UNIQUE --ephemeral-recipient RECIPIENT --key-cmd EXECUTABLE --apply`
    reads the recorded fingerprint before retrieving a key. The adapter returns
    the password-manager key on stdout into an anonymous pipe. Bootstrap verifies
@@ -272,8 +285,11 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 
 | Requirement | Bats test name (in `tests/bootstrap.bats`) |
 | --- | --- |
-| Payloads outside the rulesets command are announced, never silently skipped | `rulesets name every committed payload they do not apply` |
-| Dry-run and idempotence | `dry-run is default...`, `trust applies WP4 variables...`, `rulesets resolve pinned gate...` |
+| All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |
+| Plan before writes, notes pin and readback safeguards | `rulesets notes gate refuses a blob mismatch and a non-ancestor commit`, `rulesets notes gate renders the resolved commit, source ID and selector union`, `rulesets port the by-hand apply safeguards` |
+| Read-only rulesets health | `rulesets check is read-only and reports match, drift, disabled and unreadable` |
+| Receipt-pinned gate evidence and retention | `WP6 gate-run accepts only the receipt-pinned gate claim`, `WP6 gate-run then probe then trust keeps the gate claim without Tailscale` |
+| Dry-run and idempotence | `dry-run is default...`, `trust applies WP4 variables...`, `rulesets apply all five payloads in order and write the stem-keyed receipt`, `rulesets dry-run renders all five payloads and writes nothing` |
 | Actual immutable subjects and exact workflow refs | `environment-scoped probe collects real sub...`, `probe refuses wrong sub...`, `trust refuses changed subject template...`, `tailscale federates exact probe claims...` |
 | Role scopes and WP4 names | `trust applies WP4 variables...`, `subscription scope sets host RG ownership`, all three `vault ...` phase tests |
 | RG grants, account delegation, ops cost reader/twins, ABAC write/delete constraint | WP4 `trust.tftest.hcl` mock assertions and `test_terraform_contract.py`, also run by `check.sh`; bootstrap passes these exact stacks and preserves all targets |

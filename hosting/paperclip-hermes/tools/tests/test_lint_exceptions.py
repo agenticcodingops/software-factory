@@ -1,4 +1,4 @@
-"""The only lint exceptions are the existing artipacked entry and scoped E1."""
+"""The only lint exceptions are the existing artipacked entry and scoped E1/E2."""
 
 from pathlib import Path
 import subprocess
@@ -15,8 +15,28 @@ class LintExceptionTests(unittest.TestCase):
     def test_exact_exceptions(self):
         data = yaml.safe_load((ROOT / ".github/actionlint.yaml").read_text())
         self.assertEqual(data, {"paths": {".github/workflows/ph-*.yml": {"ignore": ['unexpected key "queue" for "concurrency"']}}})
-        self.assertEqual(yaml.safe_load((ROOT / "zizmor.yml").read_text()), {"rules": {"artipacked": {"ignore": ["claude.yml:41"]}}})
-        for path in list((ROOT / ".github/workflows").glob("ph-*.yml")) + list((ROOT / ".github/workflows").glob("sf-merge-gate.yml")) + list((ROOT / "templates").glob("**/.github/workflows/*.yml")):
+        self.assertEqual(yaml.safe_load((ROOT / "zizmor.yml").read_text()), {"rules": {"artipacked": {"ignore": ["claude.yml:41"]}, "dangerous-triggers": {"ignore": ["release-notes-gate.yml:3"]}}})
+    def test_e2_targets_the_pull_request_target_key(self):
+        path = ROOT / ".github/workflows/release-notes-gate.yml"
+        lines = path.read_text().splitlines()
+        self.assertEqual(lines[4].strip(), "pull_request_target:")
+        self.assertIn(lines[2].strip(), ("on:", "pull_request_target:"))
+        # YAML 1.1 treats on as a bool; BaseLoader preserves workflow keys as text.
+        workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(workflow["on"], {"pull_request_target": {
+            "branches": ["main"], "types": ["opened", "synchronize", "reopened", "ready_for_review", "edited"]}})
+        config = (ROOT / "zizmor.yml").read_text().splitlines()
+        index = config.index("      - release-notes-gate.yml:3")
+        comments = []
+        for line in reversed(config[:index]):
+            if not line.strip().startswith("#"):
+                break
+            comments.append(line.strip())
+        self.assertTrue(any(line.startswith("# E2:") for line in comments))
+
+    def test_no_inline_lint_ignores_in_any_workflow(self):
+        paths = list((ROOT / ".github/workflows").glob("*.yml")) + list((ROOT / "templates").glob("**/.github/workflows/*.yml"))
+        for path in paths:
             with self.subTest(path=path):
                 self.assertNotRegex(path.read_text(), r"(?:actionlint|zizmor):\s*ignore")
 

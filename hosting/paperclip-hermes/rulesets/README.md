@@ -22,21 +22,38 @@ reopen or new commit for re-evaluation. See the [required-workflow event rules](
 
 Before enabling `org-merge-gate.json`, replace `repository_id: 0` with the public source repository's numeric ID, the all-zero SHA with a **tagged release commit containing the implemented instance gate**, and the `sf-instance-*` selector with the intended instance names. Keep the source repo outside that selector. The `workflows` rule binds workflow path, source repository and SHA; a same-named check in a PR cannot satisfy it. Never substitute a mutable ref or a status named `sf-merge-gate`.
 
-`sf-bootstrap.sh rulesets [--apply]` defaults to dry-run and applies and reads back only
-`public-repo.json`, `org-merge-gate.json` and `instance-repo.json`. It prints the payloads
-it does not apply, but only after the release-SHA preconditions pass. Until a tagged
-release containing `sf-merge-gate.yml` exists, the command aborts at its release-SHA
-precondition, before printing NOT APPLIED and before applying anything, `public-repo.json`
-included. The implemented gate now lives in `.github/workflows/sf-merge-gate.yml`;
-a tagged release containing it satisfies this precondition. The `.pin.json` file is reviewed content metadata, not an API payload.
+`sf-bootstrap.sh rulesets [--apply]` defaults to dry-run and manages all five
+payloads below. It resolves and renders every body, listing and full existing
+object before the first write, then applies and reads back each full object.
+Repository listings use `includes_parents=false`; bootstrap refuses a full
+100-entry listing instead of guessing at later pages. See the list/get endpoints
+in the [repository rules API](https://docs.github.com/en/rest/repos/rules) and
+[organization rules API](https://docs.github.com/en/rest/orgs/rules).
+Without a configured release team, it prints `SKIPPED public-release-tags` and
+applies the other four; leave tag protection uninstalled until the team exists,
+and do not consume `github-tags` updates meanwhile.
+Until a tagged release containing `sf-merge-gate.yml` exists, bootstrap aborts at
+its release-SHA precondition before applying anything, `public-repo.json` included.
+The `.pin.json` file is reviewed content metadata, not an API payload.
+Bootstrap performs the same notes-gate pin and team resolution as the by-hand
+blocks and finds rulesets by name, adopting hand-applied rulesets in place.
+All three blocks remain the documented fallback when bootstrap cannot run,
+including before the first gate release.
+
+`sf-bootstrap.sh rulesets --check` performs the same resolution and only GETs.
+It writes no receipt or configuration and needs no operator-login verification
+for writes. In payload order it reports `match`, `disabled`, `drift` (absent or
+active but different), `unreadable` (listing/full GET failed) or, for tags with no
+team, `skipped`. It exits 0 only for five matches; all other results exit 1 after
+every status is printed. `--check --apply` refuses before any request.
 
 | Payload | Endpoint | Applied by |
 | --- | --- | --- |
 | `public-repo.json` | `repos/agenticcodingops/software-factory/rulesets` | bootstrap `rulesets` after a gate release; operator, by hand until then |
 | `instance-repo.json` | the instance's `repos/OWNER/REPO/rulesets` | bootstrap `rulesets` |
 | `org-merge-gate.json` | `orgs/agenticcodingops/rulesets` | bootstrap `rulesets` |
-| `org-release-notes-gate.json` | `orgs/agenticcodingops/rulesets` | operator, by hand |
-| `public-release-tags.json` | `repos/agenticcodingops/software-factory/rulesets` | operator, by hand |
+| `org-release-notes-gate.json` | `orgs/agenticcodingops/rulesets` | bootstrap `rulesets`; operator, by hand until the first gate release |
+| `public-release-tags.json` | `repos/agenticcodingops/software-factory/rulesets` | bootstrap `rulesets`; operator, by hand until the first gate release |
 
 Do not POST organization payloads to a repository endpoint. An authenticated operator applies these settings; local CI does not apply or verify live enforcement.
 
@@ -224,7 +241,7 @@ The monitor changes alone, on one uses line, to a SHA and tag already present in
 an ops entry at base. It performs no Azure login. Until PR13 excludes the monitor
 from Renovate's production group, a grouped bump containing the monitor needs a
 CODEOWNER. The handoff tool in PR8 will offer `sf-handoff.py monitor --target <T>`;
-re-run the gate after the target's ops handoff merges.
+start a fresh pull_request event (close and reopen the PR, or push) after the target's ops handoff merges, because a re-run keeps the original event's base SHA.
 
 Source PRs run classify with contents read only, no environment and no OIDC. With
 complete job fields and a successful rules readback showing no gate rule, the gate
@@ -303,25 +320,34 @@ handle exit 2 as an evidence/runner error. Alerts are display only.
 These are unverified assumptions; malformed or unavailable evidence fails closed.
 No live probe was performed in local tests.
 
-- P2: ruleset-run OIDC sub, job_workflow_ref and job_workflow_sha. Self SHA comes
-  from rules readback; a source claim with another SHA blocks. Federation binds
-  the exact workflow ref. Failed plan login sends ops bumps to a CODEOWNER.
+- P2: [ruleset-run OIDC](https://docs.github.com/en/actions/reference/security/oidc)
+  supplies the exact immutable sub and job_workflow_ref with environment plan.
+  Public print-claims emits neither job_workflow_sha nor event_name: inspect
+  referenced_workflows[].sha and the run metadata's event, or token claims, by
+  hand. Self SHA comes from rules readback; federation binds the receipt-pinned
+  ref. Failed plan login sends ops bumps to a CODEOWNER.
 - P7: re-running after current-head approval satisfies the ruleset. Fallback:
   close and reopen the PR.
 - P8: [branch rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
   include the organization workflows rule's source type, ID, path, repository ID
   and SHA with GITHUB_TOKEN contents read. Read errors refuse trust.
 - P12: [job context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context)
-  includes all four workflow fields on source and ruleset runs. Inspect the
-  SF_JOB_CONTEXT and SF_GATE_SELF lines, including workflow_ref, repository and
-  SHA; confirm instance rules readback lists the gate. No suffix is assumed.
+  includes all four workflow fields on source and ruleset runs. Record distinct
+  verbatim SF_JOB_CONTEXT JSON-object payloads as evidence only; echoed scripts
+  containing non-JSON marker payloads are ignored. SF_GATE_SELF appears only when
+  ref-bump-check reaches a plan login for an ops bump. An ordinary instance PR or
+  a latched gate shows SF_JOB_CONTEXT, SF_OIDC_CLAIMS and SF_GATE_VERDICT but no
+  SF_GATE_SELF. Confirm instance rules readback lists the gate. No suffix is assumed.
 - P15: [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) expose
-  path, head_sha, conclusion and referenced_workflows with the source workflow
-  path followed by the pinned SHA; the
+  path, head_sha, conclusion and referenced_workflows. The collector accepts the
+  exact source workflow path followed by the receipt's gate SHA in path, or in
+  exactly one referenced_workflows entry (whose sha, if present, must match).
+  Every other shape refuses naming P15; the
   [jobs API](https://docs.github.com/en/rest/actions/workflow-jobs) names the
   successful job `gate`. Decision 11 refuses until this evidence matches.
 - P16: [vars](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
-  supplies SF_MERGE_GATE_CLEARANCE to a ruleset run. An empty value latches.
+  supplies SF_MERGE_GATE_CLEARANCE to a ruleset run. An empty value refuses
+  logins and appends no latch status.
 - P17: statuses write can append to an older default-branch anchor, and listing
   returns every status, across pages, for the latch context.
 - P23: the machine-user token receives 403 for repository-variable PATCH and
@@ -338,3 +364,73 @@ No live probe was performed in local tests.
   ahead_by and behind_by describe the full interval on every page, and
   merge_base_commit.sha identifies the anchor. Missing or inconsistent metadata,
   an unexpected page length, duplicate SHA or an omitted ref refuses login.
+
+- P27 (PR3 carry-forward): the gate job's GITHUB_TOKEN can read
+  `GET /repos/{instance}/collaborators/{login}/permission` through the
+  [collaborator permission API](https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user).
+  Confirm this in a scratch instance PR before making the gate required. If it
+  cannot, every CODEOWNER approval is ignored: failed permission reads do not
+  count as approval.
+- PR4 team resolution: [teams by slug](https://docs.github.com/en/rest/teams/teams#get-a-team-by-name)
+  returns a positive integer id; absent, zero or boolean IDs refuse. Verify
+  membership separately. OrganizationAdmin may read back with actor_id null;
+  only that actor ignores the field, while a Team null/different ID refuses.
+- PR4 E2: zizmor 1.16.3 reports dangerous-triggers on the on: key (line 3), even
+  though pull_request_target stays on line 5. The scoped file:line entry must
+  silence that finding under the full strict offline collection.
+
+## Rollout
+
+Every step is an operator action. CI and agents never run these live settings,
+release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
+
+1. Create the dedicated release team in the source owner's organization. Verify
+   its sole member is the machine user owning RELEASE_PLEASE_TOKEN. Until it
+   exists, the tag ruleset is skipped and instances must not consume github-tags.
+2. Review E2 in this PR and merge PR3 and PR4 through the OrganizationAdmin
+   pull-request bypass. The notes gate flags changes to its workflow and rulesets
+   and adds its own needs-operator label; use the admin bypass for this PR.
+   E2 moves the inline ignore to scoped configuration and changes the workflow
+   blob and reviewed pin. The hand-applied org ruleset keeps its older commit
+   working until the operator re-applies. The exception is documented by
+   [zizmor ignore configuration](https://docs.zizmor.sh/configuration/#rules-id-ignore)
+   and [dangerous-triggers](https://docs.zizmor.sh/audits/#dangerous-triggers).
+3. Cut and merge the first release containing sf-merge-gate.yml and the E2 pin
+   change, only when every included change is intended for that version.
+   Releases are immutable from v0.1.0, using draft then publish.
+4. Confirm Enterprise required-workflow enforcement. Before making the gate
+   required, confirm P27's collaborator-permission read with the gate job's
+   GITHUB_TOKEN in a scratch instance PR; otherwise CODEOWNER approvals are ignored.
+5. Run `sf-bootstrap.sh rulesets --source-repo SOURCE --release-sha SHA --release-team SLUG`,
+   review the dry-run, then repeat with `--apply`. The source owner's organization
+   supplies both the notes-gate endpoint and the release team. Bootstrap resolves
+   the newest main commit touching the notes workflow, verifies the reviewed blob
+   and checks that the release contains it. It adopts same-named hand-applied
+   rulesets; delete differently named hand-applied rulesets separately.
+   Verify config/receipts/rulesets.json has gate_sha, source_repository_id and all
+   five payload stems. The team slug is saved for subsequent runs.
+   Run `sf-bootstrap.sh rulesets --check` and expect five match statuses.
+   A `NOTICE org-merge-gate re-pinned` means refresh the merge-gate clearance with
+   PR5 tooling (decision 10); this command only prints the notice.
+6. Perform the endpoint-table acceptance checks: verify team membership; deny
+   agent create/replace/delete of v* tags while the release actor can create a tag
+   at a reviewed main commit; test forged release-notes-gate success after a real
+   failure; retarget away from main during the run and back, requiring a reopen
+   or push to re-evaluate.
+7. Probe P2, P12 and P15 in a scratch instance PR. Record SF_OIDC_CLAIMS,
+   SF_JOB_CONTEXT and SF_GATE_VERDICT plus path and referenced_workflows. Use an
+   ops-bump test PR if SF_GATE_SELF is needed; it is absent on ordinary or latched
+   runs. Read job_workflow_sha and event_name by hand from the run/token as P2
+   describes. PR3's fallback takes the self SHA from rules readback.
+   Run `sf-bootstrap.sh oidc-probe --gate-run RUN`, review, then repeat with
+   `--apply` before adding the gate ref to workflow_refs.plan. The collector
+   requires the private rulesets receipt and prior reusable-probe oidc.json,
+   accepts exactly one matching claim and records job context as evidence only.
+   Add the gate ref, run oidc-probe, approve, and collect with
+   `oidc-probe --probe-run RUN --apply`. If a shape differs, stop; ops bumps need
+   a CODEOWNER under the P2 fallback. Then run `trust --apply`.
+8. Re-run `init --apply` once the receipt exists. PR5 owns publishing the private
+   rulesets receipt into the instance repository and enabling carve-out mode.
+   Until a valid config/receipts/rulesets.json reaches that repository tree,
+   instance Azure logins refuse with merge-gate-missing even in operator-only
+   mode (issue #57). This command does not publish it.

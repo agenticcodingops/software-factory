@@ -2,7 +2,7 @@ name: Release notes gate
 
 on:
   # Trusted default-branch checkout only; PR source is read as data, never checked out or executed.
-  pull_request_target: # zizmor: ignore[dangerous-triggers]
+  pull_request_target:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, edited]
 

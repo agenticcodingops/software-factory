@@ -64,6 +64,23 @@ class RulesetTests(unittest.TestCase):
         from sfwf import gate
         self.assertEqual(gate.RULESET_STEMS, {p.stem for p in RULESETS.glob("*.json") if not p.name.endswith(".pin.json")})
 
+    def test_bootstrap_manages_every_payload(self):
+        import sys
+        sys.path.insert(0, str(ROOT / "hosting/paperclip-hermes/tools"))
+        from sfwf import gate
+        source = (ROOT / "hosting/paperclip-hermes/bootstrap/bootstrap.py").read_text()
+        managed = re.findall(r'\("([a-z-]+)", f"(?:repos|orgs)/[^"]*/rulesets"\)', source)
+        self.assertEqual(managed, ["public-repo", "org-merge-gate", "instance-repo",
+                                   "org-release-notes-gate", "public-release-tags"])
+        self.assertEqual(set(managed), gate.RULESET_STEMS)
+
+    def test_rulesets_readme_documents_rollout(self):
+        readme = (RULESETS / "README.md").read_text()
+        rollout = readme.split("## Rollout\n", 1)[1].split("\n## ", 1)[0]
+        markers = ["rulesets", "--release-team", "oidc-probe --gate-run", "trust --apply", "init --apply"]
+        positions = [rollout.index(marker) for marker in markers]
+        self.assertEqual(positions, sorted(positions))
+
     def test_ruleset_tests_need_no_git_history(self):
         source = Path(__file__).read_text()
         self.assertNotIn("import " + "sub" + "process", source)
