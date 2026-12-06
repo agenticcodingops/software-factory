@@ -584,7 +584,10 @@ The static check reads the committed non-secret example directly; bootstrap
 refuses to deploy it. Live commands use the root-only `.secrets/compose.env`
 explicitly, including `sudo docker compose --env-file .secrets/compose.env config -q`.
 Do not keep a second host `.env` in the checkout.
-CI is the authority. A Windows Docker CLI can parse Compose without an engine;
+CI is the authority. On every push and pull request, `ci.yml` runs `bash ci/check.sh`,
+including all kit unit tests. `kit-e2e.yml` runs the Docker end-to-end tests in
+`e2e/` on an Ubuntu 24.04 runner: on pull requests that change the kit, on pushes
+to `main` and weekly. A Windows Docker CLI can parse Compose without an engine;
 the build, second-run/reboot behavior and the following checks require Linux.
 The credential/firewall integration tests require a POSIX shell and Python 3.
 The Hermes startup regression requires `ruamel.yaml==0.18.16`, matching the

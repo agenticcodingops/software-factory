@@ -1,5 +1,7 @@
 # Overview
 
+> **Snapshot, not current status.** This page records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Some statements are now out of date. For example, release [v0.1.0](https://github.com/agenticcodingops/software-factory/releases/tag/v0.1.0) was published on 2026-12-06, and quotes attributed to the README come from its earlier text. For current status, see the [README status table](../../README.md#status).
+
 ## The problem
 
 Paperclip is an agent control plane. Hermes is an agent gateway ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). Running them on Azure by hand means portal steps, stored cloud secrets and manual upgrades. Upstream releases arrive every week or two for Paperclip and once or twice a week for Hermes. One Paperclip release is a "rollback floor": after its migrations, an older image cannot run against the database ([ADR 0001, Context: Constraints](../adr/0001-azure-deployment.md#context)). So an upgrade needs a data rollback, not only an image swap.
