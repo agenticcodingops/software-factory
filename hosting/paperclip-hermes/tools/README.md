@@ -148,6 +148,7 @@ fragment with identical new versions and digests; gate streams stay separate.
 
 | Files | Host jobs |
 |---|---|
+| ph-deploy | `deploy` |
 | ph-ops, ph-power, ph-cost-guard, and every other single-host-job file | `host` |
 | ph-restore | `rebuild`, `restore` |
 | ph-vault-move | `fence`, `verify` (barrier-check and switch are hostless) |
@@ -155,9 +156,8 @@ fragment with identical new versions and digests; gate streams stay separate.
 | ph-backup-verify, ph-plan, ph-tailnet-import, ph-host-monitor | none (hostless) |
 
 A phase-conditioned host job's ID is the phase; every other host job is `host`
-and has no name key. Section 6's higher-priority pinning contract names
-ph-deploy's pinning job `deploy`. Its later workflow owner must reconcile that
-with the single-host-job table; PR2 adds no ph-deploy workflow.
+and has no name key. ph-deploy's single host job is `deploy`, matching
+`azure.PIN_JOBS`; workflow-policy rule c enforces it.
 
 ## Host command and initialization contract
 

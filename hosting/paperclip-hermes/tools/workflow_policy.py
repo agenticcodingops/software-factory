@@ -460,7 +460,9 @@ def check(path, *, root=None, text=None):
         if kind == "host":
             if _needs(job) != ["resolve"] or job.get("concurrency") != HOST_GROUP:
                 fail("c", "host resolve dependency/group")
-            if job_id != (_phase(job) or "host") or "name" in job:
+            # ph-deploy's single host job is `deploy`, matching azure.PIN_JOBS (orchestrator decision P-B).
+            expected_id = "deploy" if workflow == "ph-deploy.yml" and len(host_jobs) == 1 else (_phase(job) or "host")
+            if job_id != expected_id or "name" in job:
                 fail("c", "host ID must match phase or host; no display name")
             if env.get("SF_TARGET") != "${{ needs.resolve.outputs.target }}":
                 fail("p", "resolved target env required")
