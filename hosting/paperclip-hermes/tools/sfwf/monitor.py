@@ -1,0 +1,428 @@
+"""Hostless Actions metadata reconciler, serialized by the monitor workflow.
+
+The SHA check limits this release's own writes; it cannot constrain arbitrary
+code already holding actions:write. Ref handoff review and the merge gate remain
+separate controls. Renovate's monitor exclusion is pending PR13; until then a
+grouped monitor bump needs CODEOWNER approval (tools/README.md:707-708).
+
+Runs/jobs metadata only, never executable observed content:
+https://docs.github.com/en/rest/actions/workflow-runs
+https://docs.github.com/en/rest/actions/workflow-jobs
+"""
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import time
+import urllib.parse
+
+from . import alerts, callers, config, context, gate, plan, squat, status
+
+# tools/README.md, "Expected host jobs". azure.PIN_JOBS also names deploy;
+# PR8 must settle that file's {host, deploy} compatibility set.
+EXPECTED = {"ph-" + name + ".yml": frozenset({"host"}) for name in
+            ("ops", "power", "cost-guard", "teardown", "rotate-age", "selftest")}
+EXPECTED.update({"ph-deploy.yml": frozenset({"host", "deploy"}),
+                 "ph-restore.yml": frozenset({"rebuild", "restore"}),
+                 "ph-vault-move.yml": frozenset({"fence", "verify"}),
+                 "ph-move.yml": frozenset({"prepare", "fence", "restore", "authorize", "release-source", "cutover", "decommission"}),
+                 **{name: frozenset() for name in ("ph-backup-verify.yml", "ph-plan.yml", "ph-tailnet-import.yml", "ph-host-monitor.yml")}})
+OPS = frozenset({"ph-ops.yml", "ph-power.yml", "ph-cost-guard.yml"})
+PRODUCTION = frozenset({"ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml"})
+ACTIVE = frozenset({"queued", "pending", "waiting", "in_progress"})
+PENDING = frozenset({"queued", "pending", "waiting"})
+JOB = re.compile(r"^(target-[a-z0-9-]+|run) / ([a-z-]+)$")
+NAME = re.compile(r"^(ph-[a-z-]+) ([a-z0-9-]+) (start|stop|run)$")
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def instant(value):
+    result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if result.tzinfo is None:
+        raise ValueError("timezone required")
+    return result.astimezone(timezone.utc)
+
+
+def setting(target, key, default=None):
+    # Local mirror of ops.setting/configured (:65-83); no ops module dependency.
+    values = config.instance()
+    if key in values:
+        return values[key]
+    try:
+        return config.load(f"config/host-{target}.tfvars.json").get(key, default)
+    except config.ConfigError:
+        return default
+
+
+def run_name(run):
+    match = NAME.fullmatch(run.get("display_title", ""))
+    return match.groups() if match else None
+
+
+def filename(run):
+    path = run.get("path", "")
+    return path[len(".github/workflows/"):] if isinstance(path, str) and path.startswith(".github/workflows/") else ""
+
+
+def dynamic(run):
+    return run.get("event") == "dynamic" and str(run.get("path", "")).startswith("dynamic/")
+
+
+def mapped(run, job, targets):
+    match = JOB.fullmatch(job.get("name", ""))
+    name = run_name(run)
+    if not match or not name:
+        return set(targets)
+    if match[1].startswith("target-"):
+        target = match[1][7:]
+    else:
+        target = name[1]
+    return {target} if target in targets else set(targets)
+
+
+def expected_jobs(run, jobs):
+    ids = EXPECTED.get(filename(run), frozenset())
+    return [j for j in jobs if (JOB.fullmatch(j.get("name", "")) and JOB.fullmatch(j["name"])[2] in ids)]
+
+
+class Monitor:
+    def __init__(self, *, sleep):
+        self.sleep = sleep
+        self.instance = os.environ["GITHUB_REPOSITORY"]
+        self.targets = config.active_targets()
+        self.lines, self.failures = [], []
+        self.runs, self.jobs, self.accepted, self.entries = [], {}, {}, []
+        self.write_enabled = False
+        self.default, self.head, self.tree = None, None, None
+        self.current = now()
+        self.cancelled_ids = set()
+
+    def failed(self, label):
+        self.failures.append(label)
+        self.lines.append(label + ": evidence unavailable")
+
+    def notify(self, kind, target, key, text, *, resolve=False):
+        try:
+            if resolve:
+                alerts.resolve(kind, target, key)
+            else:
+                alerts.open_or_update(kind, target, key, kind + ": " + target, plan.redact(text))
+        except Exception:
+            self.failed("notification " + kind)
+
+    def duty(self, label, function):
+        try:
+            function()
+        except Exception:
+            self.failed(label)
+
+    def defaults(self):
+        # https://docs.github.com/en/rest/repos/repos#get-a-repository
+        # https://docs.github.com/en/rest/git/refs#get-a-reference
+        path = f"/repos/{self.instance}"
+        self.default = gate.rest_get(path)["default_branch"]
+        if not isinstance(self.default, str) or not self.default:
+            raise ValueError()
+        path = f"/repos/{self.instance}/git/ref/heads/{urllib.parse.quote(self.default, safe='')}"
+        self.head = gate.rest_get(path)["object"]["sha"]
+        if not gate.valid_sha(self.head):
+            raise ValueError()
+        # https://docs.github.com/en/rest/git/trees
+        path = f"/repos/{self.instance}/git/trees/{self.head}?recursive=1"
+        tree = gate.rest_get(path)
+        if tree.get("truncated") is not False or not isinstance(tree.get("tree"), list):
+            raise ValueError()
+        self.tree = {e["path"] for e in tree["tree"] if e.get("type") == "blob"}
+
+    def sha_gate(self):
+        if not self.head:
+            raise ValueError()
+        for basename in callers.CALLERS:
+            try:
+                data = gate.read_blob(self.instance, self.head, ".github/workflows/" + basename, gate.rest_get)
+                self.entries.extend(callers.parse(data.decode("ascii"), basename))
+            except Exception:
+                self.failed("caller " + basename)
+        # Validated by the canonical self step, without OIDC in this job.
+        # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
+        value = json.loads(os.environ["SF_JOB_CONTEXT"])
+        shas = {entry.uses.rsplit("@", 1)[1] for entry in self.entries}
+        self.write_enabled = value.get("workflow_repository") == callers.SOURCE and value.get("workflow_sha") in shas
+        self.lines.append("write mode: " + ("active" if self.write_enabled else "report-only"))
+        self.notify("monitor-report-only", "all", "sha", "monitor SHA " + str(value.get("workflow_sha")) + "; ops SHAs " + ", ".join(sorted(shas)), resolve=self.write_enabled)
+
+    def list_runs(self):
+        values = {}
+        # https://docs.github.com/en/rest/actions/workflow-runs
+        for state in ("queued", "pending", "waiting", "in_progress", "completed"):
+            query = {"status": state}
+            if state == "completed":
+                query["created"] = ">=" + (self.current - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            path = f"/repos/{self.instance}/actions/runs?" + urllib.parse.urlencode(query)
+            for run in gate.pages(path, gate.rest_get, key="workflow_runs"):
+                if not gate.positive(run.get("id")):
+                    raise ValueError()
+                values[run["id"]] = run
+        return list(values.values())
+
+    def read_jobs(self, run_id):
+        # https://docs.github.com/en/rest/actions/workflow-jobs
+        path = f"/repos/{self.instance}/actions/runs/{run_id}/jobs?filter=latest"
+        return gate.pages(path, gate.rest_get, key="jobs")
+
+    def inventory(self):
+        self.runs = self.list_runs()
+        for run in self.runs:
+            if dynamic(run):
+                continue
+            try:
+                jobs = self.read_jobs(run["id"])
+                self.jobs[run["id"]] = jobs
+                expected = expected_jobs(run, jobs)
+                if (self.tree is not None and run.get("path") in self.tree and expected
+                        and run.get("head_branch") == self.default
+                        and run.get("event") in ("schedule", "workflow_dispatch", "push")):
+                    self.accepted[run["id"]] = expected
+            except Exception:
+                self.failed("jobs run-" + str(run["id"]))
+        self.lines.append("dynamic runs: " + str(sum(dynamic(r) for r in self.runs)))
+        for target in self.targets:
+            accepted = sum(r["id"] in self.accepted and target in self.targets_of(r, self.accepted[r["id"]]) for r in self.runs)
+            ignored = sum(not dynamic(r) and r["id"] not in self.accepted and target in self.targets_of(r, self.jobs.get(r["id"], [])) for r in self.runs)
+            self.lines.append(f"{target}: accepted {accepted}, ignored {ignored}, pending {self.pending(target, self.runs)}")
+
+    def targets_of(self, run, jobs):
+        return set().union(*(mapped(run, job, self.targets) for job in jobs)) if jobs else set(self.targets)
+
+    def pending(self, target, runs):
+        return sum(r.get("status") in PENDING and not dynamic(r) and target in self.targets_of(r, self.jobs.get(r["id"], [])) for r in runs)
+
+    def equivalent(self, runs, basename, target, after, action=None):
+        for run in runs:
+            if dynamic(run) or filename(run) != basename or run.get("head_branch") != self.default or run.get("event") not in ("schedule", "workflow_dispatch", "push"):
+                continue
+            if instant(run["created_at"]) <= after:
+                continue
+            jobs = self.read_jobs(run["id"])
+            self.jobs[run["id"]] = jobs
+            expected = expected_jobs(run, jobs)
+            name = run_name(run)
+            # A scheduled all-target caller covers every target even when the
+            # jobs response has not yet exposed all its target jobs. Cancelled
+            # jobs themselves still map individually for their retry requests.
+            covers_all = name and name[1] in ("all", "push")
+            if not expected or not covers_all and target not in self.targets_of(run, expected):
+                continue
+            if action is None or name and name[2] == action:
+                return True
+        return False
+
+    def dispatch(self, basename, target, after, action=None):
+        # Re-read immediately before every dispatch. Job concurrency serializes
+        # monitors; only the Actions runs list provides cross-run deduplication.
+        fresh = self.list_runs()
+        for observed in fresh:
+            if observed.get("status") in PENDING and not dynamic(observed):
+                self.jobs[observed["id"]] = self.read_jobs(observed["id"])
+        if self.equivalent(fresh, basename, target, after, action):
+            return
+        self.lines.append(f"{target}: outstanding stop {basename}")
+        self.notify("stop-outstanding", target, basename, "No later equivalent run: " + basename)
+        if self.pending(target, fresh) >= 100:
+            self.notify("queue-overflow", target, "queue", "100 pending runs; stop remains outstanding")
+            self.lines.append(target + ": queue overflow; stop outstanding")
+            return
+        if not self.write_enabled:
+            return
+        inputs = {"target": target}
+        if basename == "ph-power.yml":
+            inputs["action"] = "stop"
+        # https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event
+        path = f"/repos/{self.instance}/actions/workflows/{basename}/dispatches"
+        context.github(path, "POST", {"ref": self.default, "inputs": inputs})
+        self.lines.append(f"{target}: dispatched {basename} stop")
+
+    def cancellations(self):
+        for run in self.runs:
+            jobs = self.accepted.get(run["id"], [])
+            if run.get("status") != "completed":
+                continue
+            cancelled = [job for job in jobs if job.get("conclusion") == "cancelled"]
+            if not cancelled:
+                continue
+            name = run_name(run)
+            operation = name[2] if name else "unknown"
+            for target in sorted(self.targets_of(run, cancelled)):
+                self.notify("host-run-cancelled", target, "run-" + str(run["id"]), str(run.get("html_url", "")) + "; requested " + operation)
+                self.lines.append(f"{target}: cancelled run-{run['id']} requested {operation}")
+
+    def redispatch(self):
+        for run in self.runs:
+            basename = filename(run)
+            jobs = self.accepted.get(run["id"], [])
+            name = run_name(run)
+            if run.get("status") != "completed" or basename not in OPS or basename == "ph-power.yml" and (not name or name[2] != "stop"):
+                continue
+            cancelled = [job for job in jobs if job.get("conclusion") == "cancelled"]
+            if not cancelled:
+                continue
+            for target in sorted(self.targets_of(run, cancelled)):
+                self.duty("redispatch " + target, lambda: self.dispatch(basename, target, instant(run["created_at"]), "stop" if basename == "ph-power.yml" else None))
+
+    def scheduled(self):
+        for target in self.targets:
+            self.duty("scheduled stop " + target, lambda: self.scheduled_target(target))
+
+    def scheduled_target(self, target):
+        starts = [r for r in self.runs if r["id"] in self.accepted and filename(r) == "ph-power.yml"
+                  and run_name(r) and run_name(r)[1:] == (target, "start")
+                  and r.get("status") == "completed" and r.get("conclusion") == "success"
+                  and any(j.get("conclusion") == "success" and target in mapped(r, j, self.targets) for j in self.accepted[r["id"]])]
+        if not starts:
+            return
+        start = max(starts, key=lambda r: instant(r["run_started_at"]))
+        try:
+            value = setting(target, "daily_run_hours")
+            if value is None:
+                self.lines.append(target + ": missing daily_run_hours; using hard cap 14")
+                value = 14
+            hours = min(14, plan.positive(value))
+        except ValueError:
+            hours = 14
+            self.lines.append(target + ": invalid daily_run_hours; using hard cap 14")
+        if self.current >= instant(start["run_started_at"]) + timedelta(hours=hours):
+            self.dispatch("ph-power.yml", target, instant(start["created_at"]), "stop")
+
+    def reaper(self):
+        for target in self.targets:
+            self.duty("reaper " + target, lambda: self.reap_target(target))
+
+    def reap_target(self, target):
+        hold = setting(target, "approval_hold_minutes", 60)
+        if type(hold) is not int or not 15 <= hold <= 240:
+            self.lines.append(target + ": invalid approval_hold_minutes; no reaping")
+            return
+        threshold = self.current - timedelta(minutes=hold)
+        blockers = [r for r in self.runs if r["id"] in self.accepted and filename(r) in OPS
+                    and r.get("status") in ("queued", "pending") and instant(r["created_at"]) <= threshold
+                    and target in self.targets_of(r, self.accepted[r["id"]])]
+        if not blockers:
+            return
+        for run in self.runs:
+            if (run["id"] in self.cancelled_ids or run["id"] not in self.accepted or filename(run) not in PRODUCTION
+                    or run.get("status") != "waiting"):
+                continue
+            waiting = [j for j in self.accepted[run["id"]] if j.get("status") == "waiting" and target in mapped(run, j, self.targets)]
+            if not waiting:
+                self.lines.append(f"{target}: run-{run['id']} no waiting expected job")
+                continue
+            try:
+                times = [instant(j["created_at"]) for j in waiting]
+            except Exception:
+                self.lines.append(f"{target}: run-{run['id']} waiting job created_at unavailable")
+                continue
+            if min(times) > threshold or not self.write_enabled:
+                continue
+            # https://docs.github.com/en/rest/actions/workflow-runs#cancel-a-workflow-run
+            path = f"/repos/{self.instance}/actions/runs/{run['id']}/cancel"
+            try:
+                context.github(path, "POST")
+                self.cancelled_ids.add(run["id"])
+                text = "re-dispatch after approving promptly"
+                self.lines.append(f"{target}: reaped run-{run['id']}")
+            except Exception as exc:
+                text = "cancel refused: " + str(getattr(exc, "code", "unavailable"))
+                self.failures.append("cancel refused")
+                self.lines.append(f"{target}: run-{run['id']} " + text)
+            self.notify("approval-hold-cancelled", target, "run-" + str(run["id"]), text)
+
+    def squat_check(self):
+        for run in self.runs:
+            if dynamic(run) or run.get("status") not in ACTIVE:
+                continue
+            data, accepted = None, True
+            path = run.get("path")
+            if self.tree is None or path not in self.tree:
+                accepted = False
+            elif run.get("head_branch") != self.default:
+                try:
+                    data = gate.read_blob(self.instance, run["head_sha"], path, gate.rest_get)
+                except Exception:
+                    accepted = False
+                try:
+                    default = gate.read_blob(self.instance, self.head, path, gate.rest_get)
+                except Exception:
+                    default = None
+                if accepted:
+                    accepted = squat.accepted(path, data, default, gate.rest_get)
+            if not accepted:
+                text = str(run.get("html_url", "")) + "; " + str(path) + "; branch " + str(run.get("head_branch")) + "; " + squat.diagnostics(data)
+                self.notify("group-squat-suspect", "all", "run-" + str(run["id"]), text)
+                self.lines.append("squat suspect run-" + str(run["id"]) + ": " + str(path))
+                self.accepted.pop(run["id"], None)
+
+    def integrity(self):
+        if not self.head:
+            raise ValueError()
+        if not gate.window_open(self.instance, gate.rest_get, ref=self.head):
+            self.lines.append("merge gate window closed (display only)")
+            return
+        body = plan.gate_report(self.instance, self.head, gate.rest_get)
+        self.notify("merge-gate-missing", "all", "gate", body)
+        self.lines.append(body)
+        try:
+            positive = gate.gate_missing(self.instance, gate.rest_get, ref=self.head)
+        except Exception:
+            # A moving-ref rule (#57) makes both evaluations fail. Own evidence
+            # unavailability takes precedence over a failed latch with no status.
+            self.lines.append("latch evidence unavailable: runner or evidence error")
+            return
+        clearance = gate.parse_clearance(context.gate_clearance_text())
+        if not positive or clearance is None:
+            self.lines.append("latch evidence: positive gate evidence or valid clearance absent")
+            return
+        # https://docs.github.com/en/rest/actions/workflow-jobs
+        # https://docs.github.com/en/rest/commits/statuses
+        try:
+            latch = None
+            for attempt in range(21):
+                jobs = self.read_jobs(int(os.environ["GITHUB_RUN_ID"]))
+                matches = [j for j in jobs if re.fullmatch(r"(?:(?:run|target-[a-z0-9-]+) / )?latch", j.get("name", ""))]
+                if len(matches) != 1:
+                    break
+                latch = matches[0]
+                if latch.get("status") == "completed":
+                    break
+                if attempt < 20:
+                    self.sleep(30)
+            statuses = gate.latch_statuses(self.instance, clearance["anchor"], gate.rest_get)
+            if latch and latch.get("status") == "completed" and latch.get("conclusion") == "failure" and not statuses:
+                self.notify("latch-write-failed", "all", "gate", "latch job failed and no latch status exists; a failed POST (exit 1) and an evaluation error (exit 2) cannot be told apart without execution output")
+                self.lines.append("latch job failure and empty statuses")
+            else:
+                self.lines.append("latch evidence: " + (str(latch.get("conclusion") or "still running") if latch else "missing") + "; statuses " + str(len(statuses)))
+        except Exception:
+            self.lines.append("latch evidence unavailable: runner or evidence error")
+
+    def run(self):
+        self.duty("default branch", self.defaults)
+        self.duty("SHA gate", self.sha_gate)
+        self.duty("Actions inventory", self.inventory)
+        self.duty("squat detection", self.squat_check)
+        self.duty("cancellation alerts", self.cancellations)
+        self.duty("stop reconciliation", self.redispatch)
+        self.duty("scheduled stop", self.scheduled)
+        self.duty("approval reaper", self.reaper)
+        self.duty("integrity", self.integrity)
+        status.update("ph-host-monitor.yml", "all", plan.redact("\n".join(self.lines)))
+        if self.failures:
+            raise context.WorkflowError("monitor-incomplete", ", ".join(self.failures))
+
+
+def main(*, sleep=None):
+    context.trusted_config_sha()
+    Monitor(sleep=time.sleep if sleep is None else sleep).run()

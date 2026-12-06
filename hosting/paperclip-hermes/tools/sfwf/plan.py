@@ -1,0 +1,663 @@
+"""Read-only plans from trusted source HCL and separately validated instance data.
+
+Instance files are never executable inputs. Source layout preserves local modules:
+https://developer.hashicorp.com/terraform/language/modules/sources#local-paths
+Private saved-plan helpers are necessary because host_plan requires a host job
+and tailnet_plan applies. Neither is used here.
+"""
+
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import urllib.parse
+
+from . import alerts, azure, config, context, cost, gate, selfref, squat, status, terraform
+
+SOURCE_TREE = Path(__file__).resolve().parents[2] / "terraform"
+PRICES_ENDPOINT = "https://prices.azure.com/api/retail/prices"
+PROTECTED = frozenset("subscription_resource_id subscription_id resource_group_name tenant tenant_id target_tenant_id client_ids target_client_id deallocator_role_id vault_subscription_id vault_tenant_id prefix state_account_name backends workflow_refs role_home_target".split())
+TRUST_KEYS = frozenset("prefix location vault_subscription_id vault_tenant_id target_tenant_id targets role_home_target target_client_id operator_object_id state_account_name sub_claim_prefix workflow_refs custody pilot_end_date container_retention_fallback".split())
+TRUST_REQUIRED = TRUST_KEYS - {"target_client_id", "workflow_refs", "custody", "container_retention_fallback"}
+ADVISORY = "This failure is advisory: no required status check exists, by design. Logins stay refused until the Owner runs `sf-bootstrap.sh gate-clear`."
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+@contextmanager
+def environment(**values):
+    old = {key: os.environ.get(key) for key in values}
+    try:
+        for key, value in values.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+        yield
+    finally:
+        for key, value in old.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def instance_setting(name):
+    """P-C publication seam; bootstrap.json is always read at the trusted SHA."""
+    try:
+        value = config.load("bootstrap.json")[name]
+        if name == "backends" and isinstance(value, dict) or name == "operator_login" and isinstance(value, str) and value:
+            return value
+    except (config.ConfigError, KeyError, TypeError):
+        pass
+    raise context.WorkflowError("instance-setting-missing", name)
+
+
+def setting(target, key, default=None):
+    # Mirror merged ops.py:65-83; instance first, host tfvars next, ConfigError
+    # defaults. daily_run_hours also uses ph-power's min(14, value), :990.
+    values = config.instance()
+    if key in values:
+        return values[key]
+    try:
+        return config.load(f"config/host-{target}.tfvars.json").get(key, default)
+    except config.ConfigError:
+        return default
+
+
+def positive(value):
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        raise ValueError("positive setting required")
+    return value
+
+
+def trust_variables(values):
+    """Pure bootstrap.trust_vars projection; equality tested on bootstrap fixture."""
+    return {key: value for key, value in values.items() if key in TRUST_KEYS}
+
+
+def trust_inputs(values):
+    result = trust_variables(values)
+    for key in sorted(TRUST_REQUIRED):
+        if key not in result or result[key] is None:
+            raise context.WorkflowError("instance-setting-missing", "trust." + key)
+    return result
+
+
+def terraform_path():
+    # install.install returns a path but the preceding workflow step cannot
+    # persist PATH; prefer its documented RUNNER_TEMP destination explicitly.
+    directory = str(Path(os.environ["RUNNER_TEMP"]) / "sf-bin")
+    os.environ.pop("TF_DATA_DIR", None)
+    os.environ.pop("TF_WORKSPACE", None)
+    os.environ["PATH"] = directory + os.pathsep + os.environ.get("PATH", "")
+
+
+@contextmanager
+def stack_copy(stack):
+    with tempfile.TemporaryDirectory(prefix="sf-readonly-") as directory:
+        destination = Path(directory) / "terraform"
+        shutil.copytree(SOURCE_TREE, destination, ignore=shutil.ignore_patterns(".terraform", "*.tfstate", "*.tfstate.*"))
+        yield destination / "stacks" / stack
+
+
+def init(directory, backend_name, target, side):
+    try:
+        backend = instance_setting("backends")[backend_name]
+        required = {"storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"}
+        if (not isinstance(backend, dict) or set(backend) - required - {"container_name"}
+                or any(not isinstance(backend.get(k), str) or not backend[k] for k in required)
+                or backend.get("container_name", "tfstate") != "tfstate"):
+            raise ValueError()
+        if side == "vault":
+            vault = config.vault_for(target)
+            subscription, tenant = vault["vault_subscription_id"], vault["vault_tenant_id"]
+        else:
+            subscription, tenant = config.host(target)["subscription_id"], config.target(target)["tenant"]
+        if config.guid(backend["subscription_id"]) != config.guid(subscription) or config.guid(backend["tenant_id"]) != config.guid(tenant):
+            raise ValueError()
+    except (KeyError, TypeError, ValueError):
+        raise context.WorkflowError("instance-setting-missing", "backends." + backend_name) from None
+    # Session subscription/tenant are forcibly appended by terraform.tf.
+    # https://developer.hashicorp.com/terraform/language/backend/azurerm
+    terraform.tf(directory, "init", "-input=false",
+                 "-backend-config=storage_account_name=" + backend["storage_account_name"],
+                 "-backend-config=resource_group_name=" + backend["resource_group_name"],
+                 "-backend-config=container_name=tfstate", "-backend-config=key=" + backend["key"],
+                 target=target, identity="plan", side=side)
+
+
+@contextmanager
+def tailnet_environment():
+    verified = selfref.verify()["workflow_ref"]
+    values = config.load("config/tailnet/federation.json")
+    matches = [v for v in values.values() if isinstance(v, dict) and v.get("environment") == "plan" and v.get("job_workflow_ref") == verified]
+    if len(matches) != 1 or any(not isinstance(matches[0].get(k), str) or not matches[0][k] for k in ("client_id", "audience")):
+        raise context.WorkflowError("instance-setting-missing", "tailnet.federation")
+    # Provider discovers runtime OIDC itself; no token is passed to Terraform.
+    # https://registry.terraform.io/providers/tailscale/tailscale/0.30.0/docs
+    with environment(TAILSCALE_OAUTH_CLIENT_ID=matches[0]["client_id"], TAILSCALE_AUDIENCE=matches[0]["audience"]):
+        yield
+
+
+def tailnet_variables(*, baseline=False):
+    values = config.instance()
+    result = {"operator_login": instance_setting("operator_login"), "issue_join_key": False}
+    for key in ("non_operator_login", "isolation_destinations", "mode", "hardening_applied"):
+        if key not in values:
+            raise context.WorkflowError("instance-setting-missing", "tailnet." + key)
+        result[key] = values[key]
+    if (result["mode"] not in ("baseline", "hardening") or type(result["hardening_applied"]) is not bool
+            or not isinstance(result["isolation_destinations"], list) or not result["isolation_destinations"]
+            or any(not isinstance(v, str) for v in result["isolation_destinations"])
+            or result["non_operator_login"] is not None and not isinstance(result["non_operator_login"], str)):
+        raise context.WorkflowError("instance-setting-missing", "tailnet.variables")
+    if baseline:
+        result.update(mode="baseline", hardening_applied=False)
+    return result
+
+
+def redact(text):
+    text = re.sub(r"/subscriptions/[^\s`\"<>]+", "<resource-id>", str(text), flags=re.I)
+    text = re.sub(r"\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b", "<guid>", text, flags=re.I)
+    return text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+
+
+def plan_lines(data):
+    return [redact(str(r["address"]) + ": " + ", ".join(r["change"]["actions"])) for r in data["resource_changes"]]
+
+
+def no_diff(data):
+    return (isinstance(data, dict) and isinstance(data.get("resource_changes"), list)
+            and not data.get("errored") and not data.get("deferred_changes") and data.get("complete") is not False
+            and all(r.get("change", {}).get("actions") == ["no-op"] for r in data["resource_changes"]))
+
+
+def summary(writer, lines):
+    text = redact("\n".join(lines))
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+        stream.write(text + "\n")
+    status.update(writer, "all", text)
+
+
+def gate_report(instance, ref, get):
+    """Recompute display evidence; never read an alert or use its old body."""
+    try:
+        evidence = "positive missing-gate evidence" if gate.gate_missing(instance, get, ref=ref) else "gate present"
+    except Exception:
+        evidence = "gate evidence unavailable"
+    lines = [evidence, ADVISORY]
+    try:
+        # https://docs.github.com/en/rest/commits/commits#list-commits
+        # https://docs.github.com/en/rest/commits/commits#compare-two-commits
+        path = f"/repos/{instance}"
+        branch = get(path)["default_branch"]
+        path = f"/repos/{instance}/git/ref/heads/{urllib.parse.quote(branch, safe='')}"
+        head = get(path)["object"]["sha"]
+        path = f"/repos/{instance}/commits?" + urllib.parse.urlencode({"sha": head, "path": ".github/CODEOWNERS", "per_page": 1})
+        anchor = get(path)[0]["sha"]
+        commits = []
+        if anchor != head:
+            for page in range(1, 4):
+                path = f"/repos/{instance}/compare/{anchor}...{head}?per_page=100&page={page}"
+                comparison = get(path)
+                if comparison["status"] != "ahead" or comparison["merge_base_commit"]["sha"] != anchor:
+                    raise ValueError()
+                batch = comparison["commits"]
+                if not isinstance(batch, list):
+                    raise ValueError()
+                commits.extend(batch[:250 - len(commits)])
+                if comparison["total_commits"] > 250:
+                    if page == 3:
+                        lines.append("touching commits truncated at 250 commits")
+                if len(commits) >= min(250, comparison["total_commits"]):
+                    break
+                if len(batch) != 100:
+                    raise ValueError()
+        for commit in commits:
+            sha = commit["sha"]
+            if not gate.valid_sha(sha):
+                raise ValueError()
+            path = f"/repos/{instance}/commits/{sha}"
+            files = gate.pages(path, get, key="files")
+            touched = [name for file in files for name in (file["filename"], file.get("previous_filename", ""))
+                       if name == ".github/CODEOWNERS" or re.fullmatch(r"\.github/workflows/ph-[^/]*\.ya?ml", name)]
+            if touched:
+                lines.append(sha + ": " + ", ".join(sorted(set(touched))))
+    except Exception:
+        lines.append("touching commit evidence unavailable")
+    return "\n".join(lines)
+
+
+def read_file(sha, path):
+    # JSON-decoding raw contents transport cannot return arbitrary file bytes.
+    # https://docs.github.com/en/rest/git/trees
+    # https://docs.github.com/en/rest/git/blobs
+    return gate.read_blob(os.environ["GITHUB_REPOSITORY"], sha, path, gate.rest_get)
+
+
+def classify(base):
+    if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
+        return None, [], False, True
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    pr = event["pull_request"]
+    head = pr["head"]["sha"]
+    if not gate.valid_sha(head):
+        raise context.WorkflowError("untrusted-context", "head SHA")
+    try:
+        path = f"{context.repo_path()}/compare/{base}...{head}"
+        files = context.github(path)["files"]
+        if (not isinstance(files, list) or len(files) >= 300
+                or any(not isinstance(f, dict) or not isinstance(f.get("filename"), str) or not isinstance(f.get("status"), str) for f in files)):
+            raise ValueError()
+        names = {name for f in files for name in (f["filename"], f.get("previous_filename", "")) if name}
+        baseline = (pr["head"]["ref"] == "sf/tailnet-import" and pr["head"].get("repo", {}).get("full_name") == os.environ["GITHUB_REPOSITORY"]
+                    and bool(names) and names <= {"config/tailnet/policy.hujson", "config/tailnet/import.json"})
+        touches = any(n.startswith(".github/") or n in ("CODEOWNERS", "docs/CODEOWNERS") for n in names)
+        return head, files, baseline, touches
+    except Exception:
+        return head, [], False, True
+
+
+def _protected_changes(base, head):
+    """Include protected descendants when a container is added or removed."""
+    if isinstance(base, (dict, list)) and isinstance(head, (dict, list)) and type(base) is not type(head):
+        return _protected_changes(base, None) or _protected_changes(None, head)
+    missing = object()
+    if isinstance(base, dict) or isinstance(head, dict):
+        old_map = base if isinstance(base, dict) else {}
+        new_map = head if isinstance(head, dict) else {}
+        for key in old_map.keys() | new_map.keys():
+            old, new = old_map.get(key, missing), new_map.get(key, missing)
+            if key in PROTECTED and old != new or _protected_changes(old, new):
+                return True
+    elif isinstance(base, list) or isinstance(head, list):
+        old_items = base if isinstance(base, list) else []
+        new_items = head if isinstance(head, list) else []
+        for index in range(max(len(old_items), len(new_items))):
+            old = old_items[index] if index < len(old_items) else missing
+            new = new_items[index] if index < len(new_items) else missing
+            if _protected_changes(old, new):
+                return True
+    return False
+
+
+def _trusted_values(base, head):
+    """Equal protected fields still enter variables from the trusted base."""
+    if isinstance(base, dict) and isinstance(head, dict):
+        return {key: base[key] if key in PROTECTED else _trusted_values(base.get(key), value)
+                for key, value in head.items()}
+    if isinstance(base, list) and isinstance(head, list):
+        return [_trusted_values(base[index] if index < len(base) else None, value)
+                for index, value in enumerate(head)]
+    return head
+
+
+def head_inputs(base, head, targets):
+    paths = ["config/instance.tfvars.json", "bootstrap.json"]
+    paths += [f"config/targets/{t}.json" for t in targets] + [f"config/host-{t}.tfvars.json" for t in targets]
+    result = {}
+    if head:
+        inventories = []
+        for sha in (base, head):
+            path = f"{context.repo_path()}/git/trees/{sha}?recursive=1"
+            tree = context.github(path)
+            if tree.get("truncated") is not False or not isinstance(tree.get("tree"), list):
+                raise context.WorkflowError("invalid-state", "configuration tree unavailable")
+            inventories.append({e["path"] for e in tree["tree"] if re.fullmatch(r"config/(targets/[^/]+\.json|host-[^/]+\.tfvars\.json)", e["path"])})
+        if inventories[0] != inventories[1]:
+            raise context.WorkflowError("untrusted-context", "target file set changed")
+        paths = sorted(set(paths) | inventories[0])
+    for path in paths:
+        try:
+            old = json.loads(read_file(base, path))
+        except Exception:
+            if path == "bootstrap.json":
+                # P-C absence affects only stacks needing bootstrap settings.
+                old = {}
+            elif not head and path.startswith("config/host-"):
+                # P-C: a missing host variables file affects that stack alone.
+                result[path] = None
+                continue
+            else:
+                raise context.WorkflowError("instance-setting-missing", path) from None
+        if not isinstance(old, dict):
+            if not head and path.startswith("config/host-"):
+                result[path] = None
+                continue
+            raise context.WorkflowError("instance-setting-missing", path)
+        try:
+            new = json.loads(read_file(head, path)) if head else old
+        except Exception:
+            if path == "bootstrap.json" and not old:
+                new = {}
+            else:
+                raise context.WorkflowError("instance-setting-missing", path) from None
+        if not isinstance(new, dict) or _protected_changes(old, new):
+            raise context.WorkflowError("untrusted-context", "credential configuration changed: " + path)
+        result[path] = _trusted_values(old, new)
+    return result
+
+
+def vm_listing(target):
+    """Hostless read, restricted to trusted target RG; never call azure.az('vm')."""
+    host = config.host(target)
+    env = dict(os.environ, AZURE_CONFIG_DIR=azure._login_entry(target, "plan", "target")["directory"])
+    # https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/list
+    result = subprocess.run(["az", "vm", "list", "--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"],
+                             "--output", "json", "--only-show-errors"], env=env, capture_output=True, text=True, timeout=120)
+    if result.returncode:
+        raise context.WorkflowError("azure-error", "VM list unavailable")
+    try:
+        values = json.loads(result.stdout)
+        if not isinstance(values, list) or len(values) > 1:
+            raise ValueError()
+        if not values:
+            return None
+        value = values[0]
+        props = value.get("properties", value)
+        config.guid(props["vmId"])
+        instant = datetime.fromisoformat(props["timeCreated"].replace("Z", "+00:00"))
+        if instant.tzinfo is None:
+            raise ValueError()
+        prefix = f'/subscriptions/{host["subscription_id"]}/resourceGroups/{host["resource_group_name"]}/providers/Microsoft.Compute/virtualMachines/'
+        resource, tags = value["id"], value["tags"]
+        if (not isinstance(resource, str) or not resource.lower().startswith(prefix.lower())
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+", resource[len(prefix):]) or not isinstance(tags, dict)
+                or any(not isinstance(k, str) or not isinstance(v, str) for k, v in tags.items())):
+            raise ValueError()
+        return {k: v for k, v in tags.items() if k in azure.PROTOCOL}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise context.WorkflowError("invalid-state", "missing or malformed VM fields") from None
+
+
+def custom_data(state):
+    # Current AVM state may omit its write-only value. Never guess from a receipt
+    # that Reader cannot read. Probe: values.root_module...resources[VM_ADDRESS]
+    # .values.custom_data. Missing value leaves this host stack unavailable.
+    # https://developer.hashicorp.com/terraform/cli/commands/show
+    def resources(module):
+        yield from module.get("resources", [])
+        for child in module.get("child_modules", []):
+            yield from resources(child)
+    matches = [r for r in resources(state["values"]["root_module"]) if r.get("address") == terraform.VM_ADDRESS]
+    if len(matches) != 1 or not isinstance(matches[0].get("values", {}).get("custom_data"), str):
+        raise context.WorkflowError("invalid-state", "host state custom_data unavailable: values.custom_data")
+    return matches[0]["values"]["custom_data"]
+
+
+def login(target, side):
+    with environment(SF_TARGET=target):
+        azure.login("plan", side)
+
+
+def saved(directory, variables, target, side):
+    return terraform._saved_plan(directory, variables, target=target, identity="plan", side=side, env="plan")
+
+
+def costs(target, values):
+    lines = []
+    try:
+        size, location = values["vm_size"], values["location"]
+        if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location)):
+            raise ValueError()
+        hours = min(14, positive(setting(target, "daily_run_hours", 14)))
+        filter_text = f"serviceName eq 'Virtual Machines' and armRegionName eq '{location}' and armSkuName eq '{size}' and priceType eq 'Consumption'"
+        # https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
+        prices = cost.retail_prices(filter_text, endpoint=PRICES_ENDPOINT)
+        rates = [positive(p["retailPrice"]) for p in prices if p.get("unitOfMeasure") == "1 Hour" and p.get("currencyCode") == "USD" and "Windows" not in p.get("productName", "") and not any(x in p.get("meterName", "") for x in ("Spot", "Low Priority"))]
+        if not rates:
+            raise ValueError()
+        lines.append(f"{target}: Retail Prices estimate USD {min(rates) * hours * 30:.2f}/30 days")
+    except Exception:
+        lines.append(target + ": Retail Prices estimate unavailable: vm_size/location/prices")
+    missing = [key for key in ("billing_period_start_day", "monthly_credit", "pilot_monthly_cap", "headroom") if setting(target, key) is None]
+    day = setting(target, "billing_period_start_day")
+    if day is not None and (type(day) is not int or not 1 <= day <= 28):
+        missing.append("billing_period_start_day")
+    for key in ("monthly_credit", "pilot_monthly_cap", "headroom"):
+        try:
+            positive(setting(target, key))
+        except ValueError:
+            if key not in missing:
+                missing.append(key)
+    if missing:
+        return lines + [target + ": headroom/projected spending-limit date unavailable: " + key for key in missing]
+    try:
+        current = now()
+        start = current.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+        if start > current:
+            start = (start.replace(day=1) - timedelta(days=1)).replace(day=day)
+        body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": start.isoformat(), "to": current.isoformat()},
+                "dataset": {"granularity": "None", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}}
+        # https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
+        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+        def amount(value):
+            props = value["properties"]
+            columns = props["columns"]
+            index = next(i for i, c in enumerate(columns) if c["name"] in ("Cost", "PreTaxCost"))
+            amounts = [row[index] for row in props["rows"]]
+            if not amounts or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in amounts):
+                raise ValueError()
+            return sum(amounts)
+        spent = amount(cost.query(target, body))
+        forecast_body = dict(body, type="Usage", includeActualCost=True, includeFreshPartialCost=False)
+        forecast_body["timePeriod"] = {"from": start.isoformat(), "to": ((start.replace(day=28) + timedelta(days=4)).replace(day=day)).isoformat()}
+        projected = amount(cost.forecast(target, forecast_body))
+        credit = positive(setting(target, "monthly_credit"))
+        lines.append(f"{target}: headroom {cost.headroom(credit, projected):.2f}")
+        rate = spent / max(1, (current - start).total_seconds() / 86400)
+        lines.append(target + ": projected spending-limit date " + ((start + timedelta(days=credit / rate)).date().isoformat() if rate > 0 else "unavailable: daily run rate"))
+    except cost.CostAuthz:
+        lines.append(target + ": headroom/projected spending-limit date unavailable: cost-authz")
+    except Exception:
+        lines.append(target + ": headroom/projected spending-limit date unavailable: cost read")
+    return lines
+
+
+def release_lines(base, head, files, inputs, targets):
+    from . import callers
+    lines = []
+    if not head:
+        return lines
+    for file in files:
+        path = file["filename"]
+        if not re.fullmatch(r"\.github/workflows/ph-[^/]+\.ya?ml", path) or file["status"] == "removed":
+            continue
+        try:
+            old, new = read_file(base, path).decode("ascii").splitlines(), read_file(head, path).decode("ascii").splitlines()
+            old_refs = [squat.USES.fullmatch(line) for line in old]
+            old_refs = [m for m in old_refs if m]
+            new_refs = [squat.USES.fullmatch(line) for line in new]
+            new_refs = [m for m in new_refs if m]
+            for left, right in zip(old_refs, new_refs):
+                if left[0] != right[0]:
+                    lines.append(f"release notes: {left[5]} -> {right[5]} https://github.com/{callers.SOURCE}/releases/tag/{right[5]}")
+        except Exception:
+            lines.append("release notes unavailable: " + path)
+    for target in targets:
+        path = f"config/host-{target}.tfvars.json"
+        old = json.loads(read_file(base, path))
+        if old.get("apps") != inputs[path].get("apps"):
+            lines.append(target + ": apps " + json.dumps(inputs[path].get("apps"), sort_keys=True))
+    return lines
+
+
+def main():
+    base = context.trusted_config_sha()  # Must precede alerts, OIDC and Terraform.
+    head, files, baseline, touches = classify(base)
+    lines, failures = [], []
+    if head and not files:
+        failures.append("changed files unavailable or empty")
+        lines.append("changed files unavailable or empty: workflow integrity unproven")
+    instance = os.environ["GITHUB_REPOSITORY"]
+    def failure(label, exc):
+        failures.append(label)
+        reason = str(exc) if isinstance(exc, context.WorkflowError) else "evidence unavailable"
+        lines.append(label + ": " + reason)
+    if touches and gate.window_open(instance, gate.rest_get, ref=gate.trusted_base_sha()):
+        body = gate_report(instance, base, gate.rest_get)
+        alerts.open_or_update("merge-gate-missing", "all", "gate", "Merge gate missing", body)
+        lines.append(body)
+        if head:
+            failures.append("merge-gate-missing")
+    if head and touches:
+        for file in files:
+            path = file["filename"]
+            if not path.startswith(".github/workflows/"):
+                continue
+            if file["status"] == "removed":
+                lines.append("removed workflow: " + path)
+                continue
+            try:
+                data = read_file(head, path)
+            except Exception:
+                data = None
+            try:
+                default = read_file(base, path)
+            except Exception:
+                default = None
+            if not squat.accepted(path, data, default, gate.rest_get):
+                key = "pr-" + str(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["number"]) + "-" + hashlib.sha256(path.encode()).hexdigest()[:16]
+                text = path + ": unaccepted workflow shape or source binding; " + squat.diagnostics(data)
+                alerts.open_or_update("group-squat-suspect", "all", key, "Workflow shape suspect", text)
+                failures.append("group-squat-suspect")
+                lines.append(text)
+    targets = config.active_targets()
+    home = config.instance().get("role_home_target") or (targets[0] if targets else None)
+    sessions = set()
+    for target, side in [(t, "target") for t in targets] + ([(home, "vault")] if home else []):
+        try:
+            login(target, side)
+            sessions.add((target, side))
+        except Exception as exc:
+            failure("login " + target + " " + side, exc)
+    try:
+        inputs = head_inputs(base, head, targets)
+        lines.extend(release_lines(base, head, files, inputs, targets))
+    except Exception as exc:
+        failure("head configuration refused", exc)
+        summary("ph-plan.yml", lines)
+        raise context.WorkflowError("plan-refused", "head configuration") from None
+    terraform_path()
+    policy = None
+    try:
+        policy = read_file(head or base, "config/tailnet/policy.hujson").decode("ascii")
+    except Exception:
+        # Only a tree proving absence permits the not-imported fallback.
+        path = f"{context.repo_path()}/git/trees/{head or base}?recursive=1"
+        tree = context.github(path)
+        if tree.get("truncated") is not False or any(e.get("path") == "config/tailnet/policy.hujson" for e in tree.get("tree", [])):
+            failure("tailnet policy unavailable", context.WorkflowError("invalid-state", "policy unreadable"))
+            summary("ph-plan.yml", lines)
+            raise context.WorkflowError("plan-refused", "policy unreadable") from None
+        lines.append("tailnet not imported yet: run ph-tailnet-import")
+    with tempfile.TemporaryDirectory(prefix="sf-policy-") as temp:
+        policy_path = Path(temp) / "policy.hujson"
+        if policy is not None:
+            policy_path.write_text(policy, encoding="ascii")
+            if not baseline:
+                try:
+                    operator = instance_setting("operator_login")
+                except context.WorkflowError as exc:
+                    # P-C outranks stack ordering: without this input, tailnet
+                    # cannot lint or plan, but independent stacks still run.
+                    failure("tailnet inputs", exc)
+                    policy = None
+                else:
+                    try:
+                        lines.append(terraform.policy_lint("enforcing", policy=policy_path, operator=operator))
+                    except Exception as exc:
+                        failure("policy-lint", exc)
+                        summary("ph-plan.yml", lines)
+                        raise context.WorkflowError("plan-refused", "policy-lint") from None
+        if policy is not None:
+            try:
+                from . import tailnet
+                if (home, "vault") not in sessions:
+                    raise context.WorkflowError("login-failed", "tailnet")
+                manifest = json.loads(read_file(head or base, "config/tailnet/import.json"))
+                imports = tailnet.render_imports(manifest)
+                variables = tailnet_variables(baseline=baseline)
+                variables.update(policy=policy, settings=manifest["settings"], magic_dns=manifest["magic_dns"])
+                with tailnet_environment(), stack_copy("tailnet") as directory:
+                    (directory / "imports.tf").write_text(imports, encoding="ascii")
+                    init(directory, "tailnet", home, "vault")
+                    result = saved(directory, variables, home, "vault")
+                    try:
+                        lines.append("tailnet")
+                        lines.extend(plan_lines(result.data))
+                        terraform._guard(result)
+                        if baseline:
+                            if not no_diff(result.data):
+                                raise context.WorkflowError("plan-refused", "baseline has a diff")
+                            live = tailnet.live_read(target=home)
+                            lines.append(tailnet.lint(policy, result.data, live.policy, instance_setting("operator_login")))
+                    finally:
+                        result.close()
+            except Exception as exc:
+                failure("tailnet", exc)
+        for target in targets:
+            try:
+                if config.target(target)["tenant"] != config.vault_for(target)["vault_tenant_id"]:
+                    raise context.WorkflowError("instance-setting-missing", "host plan unavailable: cross-tenant state read (owner: trust module)")
+                if (target, "target") not in sessions:
+                    raise context.WorkflowError("login-failed", "host")
+                if not isinstance(inputs[f"config/host-{target}.tfvars.json"], dict):
+                    raise context.WorkflowError("instance-setting-missing", f"config/host-{target}.tfvars.json")
+                tags = vm_listing(target)
+                with stack_copy("host") as directory:
+                    init(directory, "host-" + target, target, "target")
+                    raw = None if tags is None else custom_data(json.loads(terraform.tf(directory, "show", "-json", target=target, identity="plan", side="target")))
+                    variables = dict(inputs[f"config/host-{target}.tfvars.json"], protocol_tags=tags or {}, bootstrap_custom_data=raw,
+                                     bootstrap_render_for_new_vm=tags is None, allow_disk_destroy=False)
+                    result = saved(directory, variables, target, "target")
+                    try:
+                        lines.append("host " + target)
+                        lines.extend(plan_lines(result.data))
+                        terraform._guard(result)
+                    finally:
+                        result.close()
+            except Exception as exc:
+                failure("host " + target, exc)
+        try:
+            variables = trust_inputs(inputs["config/instance.tfvars.json"])
+            if (home, "vault") not in sessions:
+                raise context.WorkflowError("login-failed", "trust")
+            with stack_copy("trust") as directory:
+                init(directory, "trust", home, "vault")
+                result = saved(directory, variables, home, "vault")
+                try:
+                    lines.append("trust")
+                    lines.extend(plan_lines(result.data))
+                    changed = [r["address"] for r in result.data["resource_changes"] if r["change"]["actions"] != ["no-op"]]
+                    guard_error = None
+                    try:
+                        terraform._guard(result)
+                    except context.WorkflowError as exc:
+                        guard_error = exc
+                    if os.environ["GITHUB_EVENT_NAME"] == "schedule":
+                        if changed:
+                            alerts.open_or_update("trust-drift", "all", "trust", "Trust drift", redact("run `sf-bootstrap.sh trust --apply`\n" + "\n".join(changed)))
+                        elif guard_error is None:
+                            alerts.resolve("trust-drift", "all", "trust")
+                    if guard_error is not None:
+                        raise guard_error
+                finally:
+                    result.close()
+        except Exception as exc:
+            failure("trust", exc)
+    for target in targets:
+        lines.extend(costs(target, inputs[f"config/host-{target}.tfvars.json"]))
+    summary("ph-plan.yml", lines)
+    if failures:
+        raise context.WorkflowError("plan-refused", ", ".join(failures))

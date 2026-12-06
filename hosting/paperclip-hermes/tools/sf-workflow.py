@@ -33,6 +33,8 @@ def main(argv=None):
     for name in ("ops", "ops-decommission", "power", "cost-guard", "cost-dispatch",
                  "backup-verify-preflight", "backup-verify"):
         commands.add_parser(name)
+    for name in ("plan", "tailnet-import", "monitor"):
+        commands.add_parser(name)
     args = parser.parse_args(argv)
     try:
         if args.command == "gate-latch":
@@ -83,6 +85,15 @@ def main(argv=None):
         elif args.command in ("backup-verify-preflight", "backup-verify"):
             from sfwf import backupcheck
             (backupcheck.preflight if args.command.endswith("preflight") else backupcheck.verify)()
+        elif args.command == "plan":
+            from sfwf import plan
+            plan.main()
+        elif args.command == "tailnet-import":
+            from sfwf import tailnet
+            tailnet.main()
+        elif args.command == "monitor":
+            from sfwf import monitor
+            monitor.main()
         elif args.command == "self-verify":
             from sfwf.selfref import verify
             verify()

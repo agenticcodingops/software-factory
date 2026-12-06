@@ -1,0 +1,381 @@
+"""Metadata-only host monitor acceptance against a local Actions service."""
+
+import ast
+import copy
+from datetime import timedelta
+import json
+import os
+from pathlib import Path
+from unittest import mock
+
+from test_ph_plan import BASE, HEAD, PIN, NEW, CLOCK, ReadonlyTestCase, canonical, plain, check_shape, squat_cases
+from test_sfwf_stdlib import TOOLS
+from sfwf import callers, gate, monitor, status
+
+
+class HostMonitorTests(ReadonlyTestCase):
+    def setUp(self):
+        super().setUp()
+        self.job_context("ph-host-monitor.yml")
+        os.environ["SF_IDENTITIES"] = ""
+        os.environ["GITHUB_JOB"] = "monitor"
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(monitor, "now", return_value=CLOCK).start()
+        self.sleep = mock.patch.object(monitor.time, "sleep").start()
+        self.autodispatch = True
+        self.created_id = 10000
+        previous = self.respond
+        def respond(method, path, body):
+            if method == "POST" and path.endswith("/dispatches") and self.autodispatch:
+                self.created_id += 1
+                basename = path.split("/")[-2]
+                target = body["inputs"]["target"]
+                action = body["inputs"].get("action", "run")
+                self.add_run(self.created_id, basename, target, action=action, state="queued", created="2026-12-01T12:00:00Z")
+            return previous(method, path, body)
+        self.respond = respond
+
+    def add_target_b(self):
+        value = self.value("config/instance.tfvars.json")
+        value["targets"]["b"] = dict(value["targets"]["a"], resource_group_name="rg-b")
+        self.put(BASE, "config/instance.tfvars.json", value)
+        target = self.value("config/targets/a.json")
+        target["resource_group_name"] = "rg-b"
+        self.put(BASE, "config/targets/b.json", target)
+        self.put(BASE, "config/host-b.tfvars.json", self.value("config/host-a.tfvars.json"))
+
+    def add_run(self, number, basename="ph-ops.yml", target="a", *, action="run", state="completed", conclusion="cancelled", job_id="host", job_name=None,
+                created="2026-12-01T09:00:00Z", job_created=None, branch="main", event="workflow_dispatch", title=None):
+        if state == "waiting":
+            run = json.loads((TOOLS / "tests/fixtures/actions-runs/waiting.json").read_text())
+        else:run = {}
+        run.update(id=number, path=".github/workflows/" + basename, head_branch=branch, event=event, head_sha=HEAD if branch != "main" else BASE,
+                   display_title=title or f"{basename[:-4]} {target} {action}", status=state, conclusion=conclusion if state == "completed" else None,
+                   created_at=created, run_started_at=created, html_url=f"https://github.com/example-org/example-instance/actions/runs/{number}")
+        job = dict(name=job_name or f"target-{target} / {job_id}", status=state, conclusion=run["conclusion"], created_at=job_created or created)
+        self.runs.append(run)
+        self.run_jobs[number] = [job]
+        return run
+
+    def run_monitor(self):
+        with mock.patch.object(status, "update", wraps=status.update) as update:
+            result = self.run_cli("monitor")
+        self.assertEqual(update.call_count, 1)
+        self.status_text = update.call_args.args[2]
+        self.assertEqual(update.call_args.args[:2], ("ph-host-monitor.yml", "all"))
+        return result
+
+    def writes(self, suffix):
+        return [c for c in self.calls if c[0] == "POST" and c[1].endswith(suffix)]
+
+    def test_workflow_shapes(self):
+        check_shape(self, "ph-host-monitor.yml", "monitor", 30)
+
+    def test_per_target_reaping(self):
+        self.add_target_b()
+        self.add_run(1, state="pending")
+        self.add_run(2, "ph-deploy.yml", state="waiting", job_id="deploy")
+        self.add_run(3, "ph-deploy.yml", "b", state="waiting", job_id="deploy")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual([c[1].split("/")[-2] for c in self.writes("/cancel")], ["2"])
+        self.assertIn("b: accepted 1", self.status_text)
+
+    def test_unparseable_job_name_counts_for_every_target(self):
+        self.add_target_b()
+        run = self.add_run(1, state="pending", title="unparseable run name")
+        self.run_jobs[1].append(dict(name="unknown job name", status="pending"))
+        self.add_run(2, "ph-deploy.yml", "b", state="waiting", job_id="deploy")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(len(self.writes("/cancel")), 1)
+        self.assertEqual(monitor.mapped(run, {"name": "unparseable"}, ["a", "b"]), {"a", "b"})
+        for target in ("all", "push"):
+            with self.subTest(target=target):
+                run["display_title"] = f"ph-ops {target} run"
+                self.assertEqual(monitor.mapped(run, {"name": "run / host"}, ["a", "b"]), {"a", "b"})
+
+    def test_expected_job_exact(self):
+        for job in ("ops", "host"):
+            with self.subTest(job=job):
+                self.reset()
+                self.runs.clear()
+                self.add_run(1, job_id=job)
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(len(self.writes("/dispatches")), int(job == "host"))
+        self.reset()
+        self.runs.clear()
+        self.add_run(1, state="pending")
+        self.add_run(2, "ph-restore.yml", state="waiting", job_id="rebuild")
+        self.add_run(3, "ph-restore.yml", state="waiting", job_id="deploy")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual([c[1].split("/")[-2] for c in self.writes("/cancel")], ["2"])
+        self.reset()
+        self.runs.clear()
+        self.add_run(1, "ph-backup-verify.yml", state="queued", job_id="host")
+        self.add_run(2, "ph-deploy.yml", state="waiting", job_id="deploy")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/cancel"), [])
+        self.assertIn("release-source", monitor.EXPECTED["ph-move.yml"])
+
+    def test_cancelled_host_jobs_redispatched_once(self):
+        for basename in ("ph-ops.yml", "ph-cost-guard.yml", "ph-power.yml"):
+            with self.subTest(caller=basename):
+                self.reset()
+                self.runs.clear()
+                run = self.add_run(1, basename, action="stop" if basename == "ph-power.yml" else "run")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(len(self.writes("/dispatches")), 1)
+                self.assertTrue(self.alerts_of("host-run-cancelled"))
+                self.calls.clear()
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.writes("/dispatches"), [])
+                if basename == "ph-power.yml":
+                    self.assertNotIn("completed stop", self.status_text)
+                    self.assertNotIn("cleared", self.status_text)
+        self.reset()
+        self.runs.clear()
+        run = self.add_run(1, title="ph-ops all run", event="schedule")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches")[0][2]["inputs"], {"target": "a"})
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.reset()
+        self.runs.clear()
+        self.add_target_b()
+        self.add_run(1, target="b")
+        self.add_run(2, target="a", title="ph-ops all run", event="schedule", state="queued", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.writes("/dispatches"), [])
+
+    def test_reconcile_ignores_issue_state(self):
+        # With no usable notification reads the handler still dispatches from
+        # Actions evidence, then fails its final exit for notification failure.
+        for state in ("deleted", "edited", "closed", "error"):
+            with self.subTest(state=state):
+                self.reset()
+                self.runs.clear()
+                self.add_run(1)
+                if state == "error":self.overrides["/repos/example-org/example-instance/issues"] = (500, {})
+                elif state != "deleted":
+                    self.issues.append(dict(number=1, node_id="fixture", user={"login": "github-actions[bot]"}, state="closed" if state == "closed" else "open", body="<!-- sf-status -->\noperator edited display"))
+                self.run_monitor()
+                self.assertEqual(len(self.writes("/dispatches")), 1)
+                self.calls.clear()
+                self.run_monitor()
+                self.assertEqual(self.writes("/dispatches"), [])
+                self.overrides.clear()
+
+    def test_pending_limit(self):
+        for count in (99, 100):
+            with self.subTest(pending=count):
+                self.reset()
+                self.runs.clear()
+                self.add_run(1)
+                self.run_jobs[1][0].pop("started_at", None)
+                for index in range(count):self.add_run(index + 10, "ph-plan.yml", state="queued", job_id="plan")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(len(self.writes("/dispatches")), int(count == 99))
+                self.assertTrue(self.alerts_of("host-run-cancelled"))
+                if count == 100:
+                    self.assertTrue(self.alerts_of("queue-overflow"))
+                    self.assertIn("stop outstanding", self.status_text)
+
+    def test_scheduled_stop_once(self):
+        self.add_run(1, "ph-power.yml", action="start", conclusion="success", created="2026-12-01T08:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        dispatch = self.writes("/dispatches")
+        self.assertEqual(len(dispatch), 1)
+        self.assertEqual(dispatch[0][2], dict(ref="main", inputs=dict(target="a", action="stop")))
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.writes("/dispatches"), [])
+
+    def test_in_progress_never_cancelled(self):
+        self.add_run(1, state="pending")
+        self.add_run(2, "ph-deploy.yml", state="in_progress", job_id="deploy")
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.writes("/cancel"), [])
+
+    def test_refused_cancel_alerts(self):
+        self.add_run(1, state="pending")
+        self.add_run(2, "ph-deploy.yml", state="waiting", job_id="deploy")
+        self.overrides["/repos/example-org/example-instance/actions/runs/2/cancel"] = (409, {})
+        self.assertEqual(self.run_monitor(), 1)
+        self.assertIn("cancel refused: 409", self.alerts_of("approval-hold-cancelled")[0]["body"])
+
+    def test_reaper_measures_job_wait(self):
+        self.add_run(1, state="pending")
+        self.add_run(2, "ph-deploy.yml", state="waiting", job_id="deploy", created="2026-12-01T01:00:00Z", job_created="2026-12-01T11:45:00Z")
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.writes("/cancel"), [])
+        self.run_jobs[2][0].pop("created_at")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.writes("/cancel"), [])
+        self.assertIn("waiting job created_at unavailable", self.status_text)
+        self.run_jobs[2][0]["status"] = "in_progress"
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertIn("no waiting expected job", self.status_text)
+
+    def test_overlapping_monitors_dispatch_once(self):
+        self.add_run(1)
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(len(self.writes("/dispatches")), 1)
+        check_shape(self, "ph-host-monitor.yml", "monitor", 30)
+
+    def test_sha_gate(self):
+        for sha, repository in ((NEW, callers.SOURCE), (PIN, "example-org/example-instance")):
+            with self.subTest(sha=sha, repository=repository):
+                self.reset()
+                self.runs.clear()
+                self.job_context(sha=sha, repository=repository)
+                self.add_run(1)
+                self.add_run(2, "ph-deploy.yml", state="waiting", job_id="deploy")
+                self.add_run(3, "ph-power.yml", action="stop", state="pending")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.writes("/cancel") + self.writes("/dispatches"), [])
+                self.assertTrue(self.alerts_of("monitor-report-only"))
+                self.assertTrue(self.alerts_of("host-run-cancelled"))
+                self.assertIn("report-only", self.status_text)
+
+    def test_reaper_works_while_release_deploy_waits(self):
+        for job, sha in (("deploy", PIN), ("host", PIN), ("deploy", NEW)):
+            with self.subTest(job=job, sha=sha):
+                self.reset()
+                self.runs.clear()
+                self.job_context(sha=sha)
+                self.add_run(1, "ph-deploy.yml", state="waiting", job_id=job, event="push")
+                self.add_run(2, "ph-power.yml", action="stop", state="pending")
+                self.assertEqual(self.run_monitor(), 0)
+                self.assertEqual(len(self.writes("/cancel")), int(sha == PIN))
+                self.assertEqual(bool(self.alerts_of("monitor-report-only")), sha != PIN)
+
+    def test_monitor_endpoints_static(self):
+        for module in (monitor,):
+            tree = ast.parse(Path(module.__file__).read_text())
+            posts = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "github" and len(n.args) > 1]
+            self.assertEqual(len(posts), 2)
+            self.assertTrue(all(isinstance(n.args[1], ast.Constant) and n.args[1].value == "POST" for n in posts))
+        from sfwf import squat
+        for module in (monitor, squat):
+            tree = ast.parse(Path(module.__file__).read_text())
+            for constant in [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)]:
+                with self.subTest(module=module.__name__, constant=constant):
+                    self.assertFalse(any(token in constant for token in ("force-cancel", "rerun", "disable", "enable", "logs", "artifacts", "DELETE", "PATCH", "PUT")))
+                    self.assertNotIn("pull" + "s", constant)
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertFalse(any("/logs" in p or "/artifacts" in p for _, p, _, _ in self.calls))
+
+    def test_squat_detection(self):
+        for label, data, default, accepted, compare in squat_cases():
+            with self.subTest(case=label):
+                self.reset()
+                self.runs.clear()
+                self.compare_status = compare
+                basename = "ph-ops.yml" if label.startswith("ops") else "claude.yml" if label == "identical" else "ph-plan.yml"
+                path = ".github/workflows/" + basename
+                if default is None:
+                    # A new canonical ops caller can be accepted by shape, but
+                    # the monitor separately refuses paths absent on main.
+                    self.put(BASE, path, canonical(basename) if basename in callers.CALLERS else plain())
+                else:self.put(BASE, path, default)
+                self.put(HEAD, path, data)
+                self.add_run(1, basename, state="queued", branch="feature")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                expected = accepted
+                if label == "unreadable-base":expected = False
+                if label == "unreadable-base":
+                    # Head comparison is a shape check; a default data read is
+                    # explicitly refused without removing its tree entry.
+                    blob = self.files[BASE][path]
+                    import hashlib
+                    self.overrides["/repos/example-org/example-instance/git/blobs/" + hashlib.sha1(blob).hexdigest()] = (500, {})
+                    self.reset()
+                    self.run_monitor()
+                    self.overrides.clear()
+                self.assertEqual(bool(self.alerts_of("group-squat-suspect")), not expected)
+                self.assertEqual(self.writes("/cancel") + self.writes("/dispatches"), [])
+        self.reset()
+        self.runs.clear()
+        self.files[BASE].pop(".github/workflows/ph-selftest.yml", None)
+        self.add_run(1, "ph-selftest.yml", state="queued")
+        self.add_run(2, "ph-plan.yml", state="queued", event="dynamic")
+        self.runs[-1]["path"] = "dynamic/fixture"
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(len(self.alerts_of("group-squat-suspect")), 1)
+        self.assertIn("dynamic runs: 1", self.status_text)
+        self.assertFalse(any("/logs" in p or "/artifacts" in p for _, p, _, _ in self.calls))
+
+    def test_ignored_run_shapes(self):
+        for change in (dict(head_branch="feature"), dict(event="pull_request"), dict(path="unexpected.yml")):
+            with self.subTest(change=change):
+                self.reset()
+                self.runs.clear()
+                run = self.add_run(1)
+                run.update(change)
+                self.assertEqual(self.run_monitor(), 0)
+                self.assertEqual(self.writes("/dispatches"), [])
+
+    def test_squat_read_errors(self):
+        path = ".github/workflows/ph-plan.yml"
+        self.put(BASE, path, plain())
+        self.put(HEAD, path, plain(sha=NEW))
+        for failure in ("compare", "fork-head", "truncated-tree"):
+            with self.subTest(failure=failure):
+                self.reset()
+                self.runs.clear()
+                self.overrides.clear()
+                run = self.add_run(1, "ph-plan.yml", state="queued", branch="feature")
+                if failure == "compare":
+                    self.overrides["/repos/" + callers.SOURCE + "/compare/" + NEW + "...main"] = (500, {})
+                elif failure == "fork-head":
+                    run["head_sha"] = "f" * 40
+                else:
+                    self.overrides["/repos/example-org/example-instance/git/trees/" + BASE] = (200, dict(truncated=True, tree=[]))
+                self.assertEqual(self.run_monitor(), 1 if failure == "truncated-tree" else 0, self.error)
+                self.assertTrue(self.alerts_of("group-squat-suspect"))
+                self.assertEqual(self.writes("/cancel") + self.writes("/dispatches"), [])
+                if failure == "compare":
+                    self.assertTrue(any("/compare/" + NEW + "...main" in p for _, p, _, _ in self.calls))
+
+    def test_integrity_duty(self):
+        self.put(BASE, ".github/CODEOWNERS", gate.CARVE_OUT_LINE + "\n")
+        self.overrides["/repos/example-org/example-instance/rules/branches/main"] = (200, [])
+        for conclusion in ("failure", "success", "skipped", "cancelled", None, "missing", "present-status", "unreadable", "moving-ref", "status-error"):
+            with self.subTest(conclusion=conclusion):
+                self.reset()
+                self.run_jobs[999] = [] if conclusion == "missing" else [dict(name="run / latch", status="in_progress" if conclusion is None else "completed", conclusion="failure" if conclusion in ("present-status", "unreadable", "moving-ref", "status-error") else conclusion)]
+                statuses = "/repos/example-org/example-instance/commits/" + BASE + "/statuses"
+                self.overrides[statuses] = (200, [dict(context=gate.LATCH_CONTEXT, state="failure")]) if conclusion == "present-status" else (500, {}) if conclusion == "status-error" else (200, [])
+                if conclusion in ("unreadable", "moving-ref"):
+                    self.overrides["/repos/example-org/example-instance/rules/branches/main"] = (500, {}) if conclusion == "unreadable" else (200, [dict(type="workflows", ruleset_source_type="Organization", ruleset_id=1, parameters=dict(workflows=[dict(path=gate.GATE_PATH, ref="main", sha=PIN, repository_id=1)]))])
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertTrue(self.alerts_of("merge-gate-missing"))
+                self.assertEqual(self.alerts_of("merge-gate-missing")[0]["state"], "open")
+                self.assertEqual(bool(self.alerts_of("latch-write-failed")), conclusion == "failure")
+                if conclusion in ("unreadable", "moving-ref", "status-error"):
+                    self.assertIn("latch evidence unavailable: runner or evidence error", self.status_text)
+                if conclusion is None:self.assertEqual(self.sleep.call_count, 20)
+                self.sleep.reset_mock()
+                self.overrides["/repos/example-org/example-instance/rules/branches/main"] = (200, [])
+        self.alerts_of("merge-gate-missing")[0]["body"] += "\noperator injected display"
+        self.run_monitor()
+        self.assertNotIn("operator injected display", self.alerts_of("merge-gate-missing")[0]["body"])
+
+    def test_settings_validation_and_independent_duties(self):
+        self.add_run(1, state="pending")
+        self.add_run(2, "ph-deploy.yml", state="waiting", job_id="deploy")
+        value = self.value("config/instance.tfvars.json")
+        value["approval_hold_minutes"] = 10
+        self.put(BASE, "config/instance.tfvars.json", value)
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertIn("no reaping", self.status_text)
+        self.assertEqual(self.writes("/cancel"), [])
+        self.calls.clear()
+        value["approval_hold_minutes"] = 60
+        self.put(BASE, "config/instance.tfvars.json", value)
+        with mock.patch.object(monitor.Monitor, "cancellations", side_effect=ValueError("fixture")):
+            self.assertEqual(self.run_monitor(), 1)
+        self.assertEqual(len(self.writes("/cancel")), 1)
+        self.assertIn("merge gate window closed", self.status_text)
