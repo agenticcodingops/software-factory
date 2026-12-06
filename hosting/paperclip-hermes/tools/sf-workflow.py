@@ -33,7 +33,7 @@ def main(argv=None):
     for name in ("ops", "ops-decommission", "power", "cost-guard", "cost-dispatch",
                  "backup-verify-preflight", "backup-verify"):
         commands.add_parser(name)
-    for name in ("plan", "tailnet-import"):
+    for name in ("plan", "tailnet-import", "monitor"):
         commands.add_parser(name)
     args = parser.parse_args(argv)
     try:
@@ -91,6 +91,9 @@ def main(argv=None):
         elif args.command == "tailnet-import":
             from sfwf import tailnet
             tailnet.main()
+        elif args.command == "monitor":
+            from sfwf import monitor
+            monitor.main()
         elif args.command == "self-verify":
             from sfwf.selfref import verify
             verify()
