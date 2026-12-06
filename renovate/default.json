@@ -72,6 +72,9 @@
     },
     {
       "description": "Paperclip stable CalVer, preserving a leading v when present.",
+      "prBodyNotes": [
+        "Claude Code is bundled in this image and pinned in `hosting/paperclip-hermes/kit/container/claude-subscription.sh` (`CLAUDE_CODE_VERSION`). kit-e2e fails if the new image bundles another version; update the constant and the kit README pin text in this PR after reviewing the Claude Code changes."
+      ],
       "matchPackageNames": [
         "ghcr.io/paperclipai/paperclip"
       ],

@@ -52,6 +52,15 @@ contracts the scripts rely on; recheck them before changing image pins.
 
 ## Paperclip v2026.1117.0
 
+- [Image CLI install and HOME](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/Dockerfile)
+  put unmodified Claude Code in the image with HOME=/paperclip. Its default
+  credential would land in the fully backed-up home. The opt-in wrapper instead
+  selects /claude-auth/.claude on an unbacked volume; no service exports that
+  config directory. [Config resolution and remote seeding](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/claude-config.ts)
+  explain why filesystem scopes and remote targets are excluded: they relocate
+  or copy config/credentials. Restores require fresh projects and a new Claude
+  sign-in; upgrade rollback leaves this volume as it is.
+
 - [Storage guide](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/deploy/storage.md)
   locates the default instance config below the instance directory and explains
   external storage. The kit sets PAPERCLIP_HOME=/paperclip and instance default.
