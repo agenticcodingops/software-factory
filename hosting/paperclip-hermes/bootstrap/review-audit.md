@@ -34,12 +34,12 @@ The cited external pages were fetched during this review. Relevant contracts:
 | 1142 | Dry-run describes state checks without executing pull/list against uninitialized stacks. Fixture rejects state reads without init. | Python `test_state_dry_runs_never_pull_or_list_uninitialized_backend`; Bats `all remaining modes default to dry-run without key generation or remote mutations` |
 | 866 | Separate generation/escrow from idempotent publication. Record a pending public fingerprint before escrow; exact-key recovery uses key adapter; retry publication without new key generation. | Bats `age publication resumes after variable failure without generating another key`, `age escrow pending fingerprint recovers the same key after a lost response` |
 | 965 | Replace managed description matches whose claims/settings changed, verify removal and recreate/read back the authorized key. | Bats `tailscale withdraws removed refs and replaces changed release claims` |
-| 322 | Give every generated pattern operator owners, including the final caller pattern. Update the ADR to defer its planned ref-only carve-out until a reviewed gate implementation exists. | Python `test_generated_codeowners_has_no_unowned_overrides`; Bats `init stages owned CODEOWNERS in a PR and preserves the previous gate receipt` |
+| 322 | Implement the owner-less caller carve-out only in verified required-workflow mode behind the PR3 gate; operator-only bytes remain unchanged. | Python `test_generated_codeowners_has_no_unowned_overrides`; new Bats `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init computes merge mode before staging and stages the receipt and carve-out in one run`; kept Bats `init stages owned CODEOWNERS in a PR and preserves the previous gate receipt` |
 
-The original ADR explicitly intended unowned callers behind a required workflow,
-but this checkout does not contain the later merge-gate implementation. Retaining
-operator ownership now also agrees with the bootstrap's promised CODEOWNER review
-for static caller changes. The documentation records this conservative restriction.
+The required-workflow carve-out is implemented behind the PR3 gate and verified
+receipt/readbacks. Operator-only output is unchanged. Static additions, removals
+and target-input changes still require current-head CODEOWNER review. The named
+new and kept tests cover both modes and bootstrap PR staging.
 
 Recovery state is intentionally retained rather than destroyed with the rendered
 tree: deleting the only unsaved state would prevent safe recovery. It is an explicit,
