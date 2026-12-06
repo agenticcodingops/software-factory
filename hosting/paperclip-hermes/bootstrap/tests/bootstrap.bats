@@ -2857,7 +2857,13 @@ assert 'gate-clear' in d['statuses']['a'*40][0]['description']
 PY
     else
       [ "$status" -ne 0 ]
-      [[ "$output" == *'latch status could not be posted at the new anchor; run sf-bootstrap.sh gate-clear'* ]]
+      [[ "$output" == *'latch status could not be posted at the new anchor; the previous clearance was restored; run sf-bootstrap.sh gate-clear'* ]]
+      python3 - <<'PY'
+import json,os
+from pathlib import Path
+d=json.loads(Path(os.environ['FAKE_DB']).read_text())
+assert json.loads(d['variables']['SF_MERGE_GATE_CLEARANCE']['value'])['anchor']=='b'*40
+PY
     fi
   done
 }

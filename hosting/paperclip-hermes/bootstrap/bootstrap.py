@@ -724,8 +724,17 @@ class Bootstrap:
                     else:
                         posted = gate.mark_latched(self.repo(), text, None,
                                                    lambda path, body: self.gh(path.lstrip("/"), "POST", body))
+                        if not posted:
+                            # The new clearance must not stay effective: restore the previous value, whose
+                            # gate_sha no longer matches the re-pinned rule, so logins refuse until gate-clear.
+                            try:
+                                self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": old["value"]})
+                                restored = True
+                            except Exception:
+                                restored = False
+                            require(restored, "latch status could not be posted and the previous clearance could not be restored; logins may accept the new clearance; run sf-bootstrap.sh gate-clear now")
                         progress("NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear")
-                        require(posted, "latch status could not be posted at the new anchor; run sf-bootstrap.sh gate-clear")
+                        require(posted, "latch status could not be posted at the new anchor; the previous clearance was restored; run sf-bootstrap.sh gate-clear")
         try:
             published = gate.load_receipt(json.loads(self.head_file(self.head_sha(), "config/receipts/rulesets.json")))
         except Exception:
