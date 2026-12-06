@@ -3,6 +3,7 @@
 # shellcheck disable=SC2030,SC2031
 
 setup() {
+  export WP6_CALLER_TOOLS="$BATS_TEST_DIRNAME/../../tools"
   export SF_INSTANCE_DIR="$BATS_TEST_TMPDIR/private"
   export FAKE_DB="$BATS_TEST_TMPDIR/cloud.json" CALLS="$BATS_TEST_TMPDIR/calls"
   # The clock shim runs under the interpreter the environment selected (a venv included).
@@ -563,8 +564,10 @@ PY
 
 @test 'static target caller additions preserve other targets workflow refs and await review' {
   python3 - <<'PY'
-import json,os,base64
+import json,os,base64,sys
 from pathlib import Path
+sys.path.insert(0,str(Path(os.environ['WP6_CALLER_TOOLS']).resolve()))
+from sfwf import callers
 home=Path(os.environ['SF_INSTANCE_DIR']);db=Path(os.environ['FAKE_DB'])
 v=json.loads((home/'config/instance.tfvars.json').read_text());c=json.loads((home/'config/receipts/oidc.json').read_text())
 x=json.loads(db.read_text())
@@ -572,7 +575,7 @@ for w in ('ph-ops','ph-power','ph-cost-guard','ph-backup-verify'):
  ref='example-org/example-instance/.github/workflows/'+w+'.yml@'+'a'*40
  v['workflow_refs']['ops'][w]=ref
  c['claims']['ops'][w]={'job_workflow_ref':ref,'sub':'repo:sample@7/instance@8:environment:ops:job_workflow_ref:'+ref}
- text='name: '+w+'\non: workflow_dispatch\npermissions: {}\njobs:\n  target-other:\n    uses: example-org/example-instance/.github/workflows/'+w+'.yml@'+'b'*40+' # v0.9.0\n    with:\n      target: other\n'
+ text=callers.header(w+'.yml')+"  target-other:\n    if: inputs.target == '' || inputs.target == 'other'\n    permissions:\n      contents: read\n      id-token: write\n    uses: example-org/example-instance/.github/workflows/"+w+'.yml@'+'b'*40+' # v0.9.0\n    with:\n      target: other\n'+''.join(f'      {key}: {value}\n' for key,value in callers.WITH[w+'.yml'])
  x['files']['.github/workflows/'+w+'.yml']=base64.b64encode(text.encode()).decode()
 (home/'config/instance.tfvars.json').write_text(json.dumps(v));(home/'config/receipts/oidc.json').write_text(json.dumps(c));db.write_text(json.dumps(x))
 PY
@@ -1252,9 +1255,11 @@ if mode in ('ops','recovery','finalized','expired','future','incomplete','unpubl
  if mode=='annotated': cloud['annotated']=True
  if mode=='handoff':
   import base64
+  sys.path.insert(0,str(Path(os.environ['WP6_CALLER_TOOLS']).resolve()))
+  from sfwf import callers
   for file in ops:
    workflow=file.removesuffix('.yml')
-   text='name: '+workflow+'\non: workflow_dispatch\npermissions: {}\njobs:\n  target-primary:\n    permissions:\n      contents: read\n      id-token: write\n    uses: '+source+file+'@'+'b'*40+' # v0.9.0\n    with:\n      target: primary\n'
+   text=callers.header(file)+"  target-primary:\n    if: inputs.target == '' || inputs.target == 'primary'\n    permissions:\n      contents: read\n      id-token: write\n    uses: "+source+file+'@'+'b'*40+' # v0.9.0\n    with:\n      target: primary\n'+''.join(f'      {key}: {value}\n' for key,value in callers.WITH[file])
    cloud['files']['.github/workflows/'+file]=base64.b64encode(text.encode()).decode()
 (home/'config/instance.tfvars.json').write_text(json.dumps(v)); (home/'config/receipts/oidc.json').write_text(json.dumps(c))
 (home/'probe-request.json').write_text(json.dumps({'nonce':'fixture-nonce','refs':v['workflow_refs'],'caller_sha':'a'*40}))
@@ -1764,4 +1769,152 @@ PY
   run gh api repos/example-org/example-instance/git/ref/tags/v1.0.0
   [ "$status" -eq 0 ]
   python3 -c 'import json,sys; assert json.loads(sys.argv[1])["object"]=={"type":"commit","sha":"a"*40}' "$output"
+}
+
+# Canonical caller fixtures use the shared grammar; assertions retain literal
+# byte spans so staging cannot rewrite an unrelated target during handoff.
+wp6_caller_fixture() {
+  python3 - "$1" <<'PYCALLER'
+import base64, json, os, sys
+from pathlib import Path
+sys.path.insert(0,str(Path(os.environ['WP6_CALLER_TOOLS']).resolve()))
+from sfwf import callers
+mode=sys.argv[1]
+p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text())
+for file in callers.CALLERS:
+ text=callers.header(file)
+ entry=("  target-other:\n    if: inputs.target == '' || inputs.target == 'other'\n    permissions:\n"
+        "      contents: read\n      id-token: write\n    uses: example-org/example-instance/.github/workflows/"
+        +file+'@'+'b'*40+' # v0.9.0\n    with:\n      target: other\n'
+        +''.join(f'      {key}: {value}\n' for key,value in callers.WITH[file]))
+ if mode=='old-entry':entry=entry.replace("    if: inputs.target == '' || inputs.target == 'other'\n",'')
+ if mode=='old-header':text='name: obsolete\non: workflow_dispatch\npermissions: {}\njobs:\n'
+ cloud['files']['.github/workflows/'+file]=base64.b64encode((text+entry).encode()).decode()
+ (Path(os.environ['BATS_TEST_TMPDIR'])/(file+'.entry')).write_text(entry)
+p.write_text(json.dumps(cloud))
+PYCALLER
+}
+
+@test 'WP6 ops callers stage the exact shared headers stanzas and configured fork source' {
+  wp6_config ops
+  run trust --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'CODEOWNER review'* ]]
+  python3 - <<'PYCALLER'
+import ast, json, os, sys
+from pathlib import Path
+root=Path(os.environ['WP6_CALLER_TOOLS']).resolve().parent
+sys.path.insert(0,str(root/'tools'))
+from sfwf import callers
+nodes=ast.parse((root/'bootstrap/bootstrap.py').read_text()).body
+permissions=ast.literal_eval(next(n.value for n in nodes if isinstance(n,ast.Assign) and any(isinstance(t,ast.Name) and t.id=='OPS_CALLER_PERMISSIONS' for t in n.targets)))
+home=Path(os.environ['SF_INSTANCE_DIR']); source=json.loads((home/'bootstrap.json').read_text())['source_repo']
+assert source=='example-org/example-instance'
+for file in callers.CALLERS:
+ expected=(callers.header(file)+"  target-primary:\n    if: inputs.target == '' || inputs.target == 'primary'\n    permissions:\n"
+           +''.join(f'      {key}: {level}\n' for key,level in sorted(permissions[file].items()))
+           +f'    uses: {source}/.github/workflows/{file}@'+ 'a'*40+' # v1.0.0\n    with:\n      target: primary\n'
+           +''.join(f'      {key}: {value}\n' for key,value in callers.WITH[file]))
+ text=(home/'.github/workflows'/file).read_text()
+ assert text==expected,(file,text,expected)
+ jobs=callers.parse(text,file,source=source)
+ assert len(jobs)==1 and jobs[0].target=='primary'
+ if file=='ph-power.yml':assert 'schedule:' not in text
+ else:assert "cron: '"+callers.SCHEDULES[file]+"'" in text
+PYCALLER
+  refute_match 'PUT repos/sample/instance/contents/.github/workflows/ph-' "$CALLS"
+  assert_clean
+}
+
+@test 'WP6 ops callers refuse an old entry with its file and name before staging' {
+  wp6_config ops
+  wp6_caller_fixture old-entry
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'ph-ops.yml entry target-other'* ]]
+  for workflow in ph-ops ph-power ph-cost-guard ph-backup-verify; do
+    [ ! -e "$SF_INSTANCE_DIR/.github/workflows/$workflow.yml" ]
+  done
+  refute_match 'PUT repos/sample/instance/contents/.github/workflows/ph-' "$CALLS"
+  assert_clean
+}
+
+@test 'WP6 ops callers restage outdated headers and preserve other entry bytes' {
+  wp6_config ops
+  wp6_caller_fixture old-header
+  run trust --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'header restaged for CODEOWNER review'* ]]
+  python3 - <<'PYCALLER'
+import os,sys
+from pathlib import Path
+sys.path.insert(0,str(Path(os.environ['WP6_CALLER_TOOLS']).resolve()))
+from sfwf import callers
+for file in callers.CALLERS:
+ text=(Path(os.environ['SF_INSTANCE_DIR'])/'.github/workflows'/file).read_text()
+ jobs=callers.parse(text,file,source='example-org/example-instance')
+ other=next(job for job in jobs if job.target=='other')
+ assert ''.join(text.splitlines(keepends=True)[other.start:other.end])==(Path(os.environ['BATS_TEST_TMPDIR'])/(file+'.entry')).read_text()
+ assert text.startswith(callers.header(file))
+ assert {job.target for job in jobs}=={'primary','other'}
+PYCALLER
+  refute_match 'PUT repos/sample/instance/contents/.github/workflows/ph-' "$CALLS"
+  assert_clean
+}
+
+@test 'WP6 ops caller source and release refusals name the file and target before writes' {
+  wp6_config ops
+  python3 - <<'PYCALLER'
+import copy, importlib.util, os
+from pathlib import Path
+from unittest import mock
+root=Path(os.environ['WP6_CALLER_TOOLS']).resolve().parent
+spec=importlib.util.spec_from_file_location('caller_bootstrap',root/'bootstrap/bootstrap.py')
+b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
+app=b.Bootstrap(b.parser().parse_args(['init','--apply','--instance-dir',os.environ['SF_INSTANCE_DIR'],'--org','example-org','--instance-repo','example-instance']))
+refs={w:'example-org/example-instance/.github/workflows/'+w+'.yml@'+'a'*40 for w in ('ph-ops','ph-power','ph-cost-guard','ph-backup-verify')}
+for case in ('source','release','release-null','release-error'):
+ selected=copy.deepcopy(refs)
+ if case=='source':selected['ph-ops']=selected['ph-ops'].replace('example-org/example-instance','agenticcodingops/software-factory')
+ with mock.patch.object(app,'ops_caller_refs',return_value=selected),mock.patch.object(app,'release_for_sha',return_value=None if case=='release-null' else 'v1.0.0-rc.1',side_effect=b.Refusal('no published release') if case=='release-error' else None) as release,mock.patch.object(app,'gh') as gh,mock.patch.object(app,'save') as save:
+  try:app.ops_callers('primary',selected,False)
+  except b.Refusal as exc:
+   assert 'ph-ops.yml' in str(exc) and 'target-primary' in str(exc),str(exc)
+  else:raise AssertionError('invalid caller accepted: '+case)
+  if case=='source':release.assert_not_called()
+  gh.assert_not_called();save.assert_not_called()
+PYCALLER
+}
+
+@test 'WP6 ops caller removal deletes exactly the shared parser span' {
+  wp6_config ops
+  wp6_caller_fixture old-header
+  python3 - <<'PYCALLER'
+import base64, importlib.util, json, os, sys
+from pathlib import Path
+from unittest import mock
+root=Path(os.environ['WP6_CALLER_TOOLS']).resolve().parent
+sys.path.insert(0,str(root/'tools'))
+from sfwf import callers
+spec=importlib.util.spec_from_file_location('caller_bootstrap',root/'bootstrap/bootstrap.py')
+b=importlib.util.module_from_spec(spec);spec.loader.exec_module(b)
+app=b.Bootstrap(b.parser().parse_args(['init','--apply','--instance-dir',os.environ['SF_INSTANCE_DIR'],'--org','example-org','--instance-repo','example-instance']))
+texts={}
+for file in callers.CALLERS:
+ other=(Path(os.environ['BATS_TEST_TMPDIR'])/(file+'.entry')).read_text()
+ primary=other.replace('target-other:','target-primary:').replace("inputs.target == 'other'","inputs.target == 'primary'").replace('target: other','target: primary')
+ texts['.github/workflows/'+file]=callers.header(file)+primary+other
+ def gh(path):
+  if '/git/trees/' in path:return {'tree':[{'path':p} for p in texts],'truncated':False}
+  key=path.split('/contents/',1)[1].split('?',1)[0]
+  return {'content':base64.b64encode(texts[key].encode()).decode()}
+with mock.patch.object(app,'gh',side_effect=gh),mock.patch.object(app,'release_for_sha') as release:
+ app.ops_callers('primary',{},True)
+ release.assert_not_called()
+for file in callers.CALLERS:
+ other=(Path(os.environ['BATS_TEST_TMPDIR'])/(file+'.entry')).read_text()
+ text=(Path(os.environ['SF_INSTANCE_DIR'])/'.github/workflows'/file).read_text()
+ assert text==callers.header(file)+other
+ assert [job.target for job in callers.parse(text,file,source='example-org/example-instance')]==['other']
+PYCALLER
 }

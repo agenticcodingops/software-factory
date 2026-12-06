@@ -1,0 +1,1165 @@
+"""Ops duties with one per-target SHA decision and an immutable host proof per run.
+
+Later workflows may import host_state and host_initialized without changing them.
+Kit health has no installed-service inventory; status last-backup/last-op proves
+initialization (kit/kit-control.py status, kit/backup-restore.py publish_backup).
+All credentials remain on encryption stdin; only Ciphertext reaches RunCommand.
+
+Interfaces and live assumptions:
+https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
+https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas
+https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
+https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+https://docs.github.com/en/rest/repos/contents#get-repository-content
+https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event
+https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#inputs-context
+https://docs.python.org/3/library/tempfile.html
+https://docs.python.org/3/library/zoneinfo.html
+https://docs.python.org/3/library/datetime.html
+Pinned kit contract sources (read locally, never downloaded):
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/README.md
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/kit-control.py
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/backup-restore.py
+"""
+
+import base64
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+import urllib.parse
+from zoneinfo import ZoneInfo
+
+from . import alerts, azure, callers, config, context, cost, envelope, opscheck
+from . import receipts, runcmd, selfref, status, timeguard
+
+# kit/kit-control.py: RESOLVED_PHASES and RECOVERY_PHASES; ast-checked in tests.
+RESOLVED_PHASES = {"complete", "rolled-back", "prepare-failed"}
+RECOVERY_PHASES = {"installing", "healthy-awaiting-handoff", "rollback-failed", "creating-rollback-point",
+                   "restored-services-started", "preparation-restarting"}
+BACKUP_FIELDS = ("target", "vm_id", "blob", "sha256", "size", "backup_id", "completed_at",
+                 "success", "data_backup", "stop_operation_id")
+
+
+def _utcnow():
+    # Keep default clocks patchable so receipt windows and daily keys use fixture time.
+    return datetime.now(timezone.utc)
+
+
+def gate_window_open():
+    """PR3 owns the latch; absence and errors mean deallocate-only."""
+    try:
+        value = context.gate_window_open()
+        return value if type(value) is bool else True
+    except Exception:
+        return True
+
+
+def setting(target, key, *, default=None):
+    values = config.instance()
+    if key in values:
+        return values[key]
+    try:
+        return config.load(f"config/host-{target}.tfvars.json").get(key, default)
+    except config.ConfigError:
+        return default
+
+
+def number(value, *, positive=False):
+    if type(value) not in (float, int) or not math.isfinite(value) or positive and value <= 0:
+        raise ValueError("invalid numeric setting")
+    return value
+
+
+def configured(target, key, default):
+    value = setting(target, key)
+    return default if value is None else number(value, positive=True)
+
+
+def event_input(key):
+    if os.environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch":
+        return None
+    try:
+        value = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        return value.get("inputs", {}).get(key)
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None
+
+
+def host_state(status, health, vm_resource_id, vm_time_created):
+    """Return immutable duty state and PR2's backup/restore proof, never health proof."""
+    proof = runcmd.host_initialized(status, vm_resource_id, vm_time_created)
+    return ("uninitialized" if proof is None else
+            "healthy" if isinstance(health, dict) and health.get("healthy") is True else "unhealthy", proof)
+
+
+def host_initialized(state):
+    return state != "uninitialized"
+
+
+def account():
+    return config.instance()["prefix"] + "backups"
+
+
+@contextmanager
+def vault_session(target):
+    """Validate the (ops, vault) session once for one receipt or blob traversal.
+
+    PR2's azure._login_entry re-validates an environment-backed session on every
+    CLI call, and each validation loads trusted configuration (a GitHub compare
+    and a contents request). A 45-day history made over 1,000 such requests,
+    above the GITHUB_TOKEN limit. The validated entry is kept in azure.LOGINS
+    only inside this block and the previous value is restored afterwards, even
+    on error. A missing or unsafe session is not cached, so the first CLI call
+    still raises PR2's own error.
+    https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api
+    https://docs.python.org/3/library/contextlib.html#contextlib.contextmanager
+    """
+    key = (target, "ops", "vault")
+    missing = object()
+    previous = azure.LOGINS.get(key, missing)
+    try:
+        entry = azure._login_entry(target, "ops", "vault")
+    except Exception:
+        entry = None
+    if entry is not None:
+        azure.LOGINS[key] = entry
+    try:
+        yield
+    finally:
+        if previous is missing:
+            azure.LOGINS.pop(key, None)
+        else:
+            azure.LOGINS[key] = previous
+
+
+def operation():
+    return "-".join(context.stamp()[:2])
+
+
+def write_receipt(target, kind, key, record):
+    return azure.blob_write(target, account(), "backups", receipts.naming(target, kind, key), record, identity="ops")
+
+
+def read_receipts(target, *, now=None, days=47):
+    """Filter listing metadata BEFORE downloading; receipts have no lifecycle.
+
+    Only the duty horizon is read, including seven days of SAS receipts. Missing
+    service timestamps fail closed without downloading an unbounded history.
+    The trust/vault owner may separately add receipts/ retention in Terraform.
+    """
+    now = timeguard.instant(now or _utcnow())
+    prefix = f"receipts/{target}/"
+    result = []
+    with vault_session(target):
+        # Trusted configuration is fixed for the run; load the account once.
+        storage_account = account()
+        for item in azure.blob_list(target, storage_account, "backups", prefix, identity="ops"):
+            name = item.get("name", "")
+            if not isinstance(name, str) or not name.startswith(prefix):
+                continue
+            short = name[len(prefix):]
+            if not re.fullmatch(r"(?:[0-9a-f]{32}|(?:sas|start|stop|backup)-[A-Za-z0-9_-]+)\.json", short):
+                continue
+            try:
+                receipts.resolve(name)
+                props = item["properties"]
+                created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
+                if created < now - timedelta(days=7 if short.startswith("sas-") else days):
+                    continue
+                size = props["contentLength"]
+                if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
+                    raise ValueError("invalid listing")
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / "receipt.json"
+                    azure.az("storage", "blob", "download", "--account-name", storage_account,
+                             "--container-name", "backups", "--name", name, "--file", str(path),
+                             "--auth-mode", "login", target=target, identity="ops", side="vault")
+                    if path.stat().st_size > 65536:
+                        raise ValueError("oversized receipt")
+                    value = json.loads(path.read_bytes())
+                if not isinstance(value, dict):
+                    raise ValueError("invalid receipt")
+                result.append((short, value))
+            except Exception:
+                # Preserve unreadable start/stop/backup evidence as an invalid record;
+                # one corrupt WORM object must not disable the rest of the duty.
+                result.append((short, {}))
+    return result
+
+
+def normalized(record):
+    value = dict(record)
+    value.pop("pre_stop", None)
+    if record.get("pre_stop") == "true" or record.get("pre_stop") is True:
+        value["pre_stop"] = True
+    return value
+
+
+def correlation_record(record):
+    # The exact base accepts the kit string; public callers also retain booleans.
+    # No receipt or authority is changed at this compatibility boundary.
+    value = normalized(record)
+    if value.get("pre_stop") is True:
+        value["pre_stop"] = "true"
+    return value
+
+
+def correlate(backup, stop, window):
+    return (receipts.correlate(normalized(backup), stop, window_minutes=window)
+            or receipts.correlate(correlation_record(backup), stop, window_minutes=window))
+
+
+def receipt_groups(records, *, target, vm_id=None, now, invalid=None):
+    """Validate every untrusted record independently, bound to its consumer."""
+    backups, starts, stops = {}, [], []
+    for name, value in records:
+        try:
+            if name.startswith("sas-"):
+                continue
+            if value.get("target") != target or vm_id is not None and value.get("vm_id") != vm_id:
+                raise ValueError("receipt binding")
+            if not isinstance(value.get("vm_id"), str) or not value["vm_id"]:
+                raise ValueError("receipt VM")
+            if re.fullmatch(r"[0-9a-f]{32}\.json|backup-[A-Za-z0-9_-]+-[0-9a-f]{32}\.json", name):
+                if value.get("success") is not True or value.get("data_backup") is not True:
+                    continue
+                stamp = timeguard.instant(value["completed_at"])
+                if not re.fullmatch(r"[0-9a-f]{32}", value["backup_id"]):
+                    raise ValueError("backup id")
+                record = normalized(value)
+                if re.fullmatch(r"[0-9a-f]{32}\.json", name) and value.get("pre_stop") != "true":
+                    record.pop("pre_stop", None)
+                destination = backups
+            elif re.fullmatch(r"start-[A-Za-z0-9_-]+\.json", name):
+                stamp = timeguard.instant(value["started_at"])
+                record, destination = value, starts
+            elif re.fullmatch(r"stop-[A-Za-z0-9_-]+\.json", name):
+                stamp = timeguard.instant(value["stopped_at"])
+                if not re.fullmatch(r"[A-Za-z0-9_-]{1,255}", value["stop_operation_id"]):
+                    raise ValueError("stop operation")
+                record, destination = value, stops
+            else:
+                continue
+            if stamp > now + timedelta(minutes=5):
+                raise ValueError("future receipt")
+            if destination is backups:
+                # Ops' validated pre-stop wrapper takes precedence over kit data.
+                if value["backup_id"] not in backups or name.startswith("backup-"):
+                    backups[value["backup_id"]] = record
+            else:
+                destination.append(record)
+        except (KeyError, ValueError, TypeError, AttributeError):
+            if invalid is not None:
+                invalid.append(name)
+    return list(backups.values()), starts, stops
+
+
+class Notifications:
+    """Cache existing notifications; their state never decides a duty.
+
+    All writes stay in PR2's alerts helpers. Existing notifications use a single
+    snapshot and skip closed/unchanged PATCHes. Creating a missing marker needs
+    PR2's canonical lookup; a marker is created at most once in this run.
+    """
+    def __init__(self):
+        self._snapshot = None
+        self._created = set()
+
+    def _matches(self, kind, target, key):
+        marker = alerts._marker(kind, target, key)
+        if self._snapshot is None:
+            self._snapshot = alerts._issues()
+        return marker, sorted((v for v in self._snapshot if alerts._owned_marker(v, marker)), key=lambda v:v["number"])
+
+    def _patch(self, issue, payload):
+        current = dict(issue)
+        if isinstance(current.get("labels"), list):
+            current["labels"] = [v.get("name") if isinstance(v, dict) else v for v in current["labels"]]
+        if any(current.get(k) != v for k, v in payload.items()):
+            alerts._patch(issue["number"], payload)
+            issue.update(payload)
+
+    def open(self, kind, target, key, title, text, *, reason=None):
+        marker, matches = self._matches(kind, target, key)
+        body = marker+"\n"+("reason: "+alerts._safe_text(reason)+"\n" if reason is not None else "")+alerts._safe_text(text)
+        payload = dict(title=title, body=body, labels=["ops-alert"], state="open")
+        if matches:
+            self._patch(matches[0], payload)
+        elif marker not in self._created:
+            alerts.open_or_update(kind, target, key, title, text, reason=reason)
+            self._created.add(marker)
+        for issue in matches[1:]:
+            if issue.get("state") != "closed":
+                self._patch(issue, dict(state="closed", body=alerts.DUPLICATE))
+
+    def resolve(self, kind, target, key):
+        marker, matches = self._matches(kind, target, key)
+        if marker in self._created:
+            alerts.resolve(kind, target, key)
+            self._created.remove(marker)
+        for index, issue in enumerate(matches):
+            if issue.get("state") != "closed":
+                self._patch(issue, dict(state="closed", title=kind+": "+target, labels=["ops-alert"],
+                    body=marker+"\nResolved by the workflow's authoritative state check." if index == 0 else alerts.DUPLICATE))
+
+
+def job_deadline(target):
+    """Use the current attempt's job start, never duty-start wall time.
+
+    Job names for static reusable callers are a live-probe assumption. Run.long
+    falls back to the earlier run-created timestamp when this lookup fails.
+    https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
+    """
+    run, attempt, _ = context.stamp()
+    expected = "target-" + target + " / " + os.environ["GITHUB_JOB"]
+    matches = []
+    for page in range(1, 101):
+        value = context.github(context.repo_path() + f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100&page={page}")
+        jobs = value["jobs"]
+        if not isinstance(jobs, list):
+            raise ValueError("job metadata unavailable")
+        matches.extend(job for job in jobs if job.get("name") == expected)
+        if len(jobs) < 100:
+            break
+    else:
+        raise ValueError("job metadata truncated")
+    if len(matches) != 1:
+        raise ValueError("current job start ambiguous")
+    return timeguard.instant(matches[0]["started_at"]) + timedelta(minutes=270)
+
+
+@dataclass
+class Run:
+    target: str
+    writer: str
+    clock: object = lambda: _utcnow()
+    sleep: object = time.sleep
+    deadline: object = None
+    lines: list = field(default_factory=list)
+    failed: bool = False
+    vm: object = None
+    vm_observed: bool = False
+    mode: str = "refuse"
+    power: object = None
+    state: str = "uninitialized"
+    proof: object = None
+    kit: object = None
+    gate: bool = True
+    slots: int = 0
+    transport_failed: bool = False
+    receipt_cache: object = None
+    notifications: object = field(default_factory=Notifications)
+
+    def records(self):
+        if self.receipt_cache is None:
+            hours = configured(self.target, "backup_runtime_threshold_hours", 24)
+            self.receipt_cache = read_receipts(self.target, now=self.now(), days=max(47, hours/24+2))
+        return self.receipt_cache
+
+    def save_receipt(self, kind, key, record):
+        write_receipt(self.target, kind, key, record)
+        if self.receipt_cache is not None:
+            self.receipt_cache.append((kind+"-"+key+".json", record))
+
+    def groups(self):
+        invalid = []
+        grouped = receipt_groups(self.records(), target=self.target,
+            vm_id=self.vm["id"] if self.vm else None, now=self.now(), invalid=invalid)
+        if invalid:
+            kind = "backup-verify-failed" if self.writer == "ph-backup-verify.yml" else "dead-man"
+            self.duty("receipt validation", lambda: self.finding(kind,
+                "Invalid or unreadable receipts ignored: " + str(len(invalid)), "receipts"))
+        return grouped
+
+    def now(self):
+        return timeguard.instant(self.clock())
+
+    def finding(self, kind, text, key="ops", **kwargs):
+        self.lines.append(kind + ": " + text)
+        if kind in ("dead-man", "backup-failed", "backup-verify-failed"):
+            self.failed = True
+        self.notifications.open(kind, self.target, key, kind + ": " + self.target, text, **kwargs)
+
+    def clear(self, kind, key="ops"):
+        self.notifications.resolve(kind, self.target, key)
+
+    def transport(self):
+        self.transport_failed = True
+        self.state, self.proof = "uninitialized", None
+        self.kit = None
+        self.failed = True
+        self.duty("agent alert", lambda: self.finding("agent-unavailable", "Host managed Run Command unavailable; inspect the private host journal."))
+
+    def duty(self, name, callback):
+        try:
+            callback()
+            self.lines.append(name + ": checked")
+        except runcmd.RunCommandTransportError:
+            self.transport()
+            self.lines.append(name + ": transport unavailable")
+        except Exception as exc:
+            self.failed = True
+            if isinstance(exc, context.WorkflowError) and exc.outcome == "agent-unavailable":
+                try:
+                    self.finding("agent-unavailable", "Host agent recipient unavailable; no credential delivered.")
+                except Exception:
+                    self.lines.append("agent alert: notification unavailable")
+            # No host stderr, credentials, arbitrary exception or remote text in Status.
+            self.lines.append(name + ": failed; inspect the private run journal")
+
+    def decide(self):
+        self.gate = gate_window_open()
+        self.mode, alert = opscheck.decide(selfref.verify()["workflow_sha"], self.vm["tags"], self.now(), gate_window_open=self.gate)
+        if alert == "sha-mismatch":
+            self.duty("SHA alert", lambda: self.finding(alert, "Workflow SHA is not authorized for this target.", "ops-"+self.writer.removesuffix(".yml")))
+        elif alert == "merge-gate-missing":
+            self.lines.append("merge gate window open: ops is deallocate-only")
+        elif self.mode == "normal":
+            self.duty("SHA alert resolution", lambda: self.clear("sha-mismatch", "ops-"+self.writer.removesuffix(".yml")))
+
+    def observe_host(self):
+        if self.power == "running" and self.mode != "refuse" and not self.transport_failed:
+            try:
+                self.kit = runcmd.kit_status(self.target)
+                health = runcmd.health(self.target)
+                self.state, self.proof = host_state(self.kit, health, self.vm["id"], self.vm["timeCreated"])
+            except runcmd.RunCommandTransportError:
+                self.transport()
+                return
+            if self.proof is None:
+                self.finding("host-uninitialized", "No current-VM data backup or completed restore proof; approved restore required.")
+            else:
+                self.clear("host-uninitialized")
+
+    def begin(self):
+        def observe_vm():
+            self.vm = azure.vm_show(self.target)
+            self.vm_observed = True
+        self.duty("VM observation", observe_vm)
+        if self.vm is None:
+            self.lines.append("no VM" if self.vm_observed else "VM observation unavailable")
+            return False
+        self.duty("power observation", lambda: setattr(self, "power", azure.power_state(self.target)))
+        self.duty("authorization", self.decide)
+        self.duty("host status", self.observe_host)
+        return True
+
+    def long(self, name, argv, *, protected=None, canary=False):
+        if self.mode == "refuse":
+            self.lines.append(name + ": skipped: refuse mode")
+            return None
+        if self.deadline is None:
+            try:
+                self.deadline = job_deadline(self.target)
+            except Exception:
+                try:
+                    # Run creation predates job start, so this bound is conservative
+                    # even after queueing; process-start time would extend the budget.
+                    run_id = context.stamp()[0]
+                    value = context.github(context.repo_path()+f"/actions/runs/{run_id}")
+                    self.deadline = timeguard.instant(value["created_at"]) + timedelta(minutes=270)
+                    self.lines.append(name + ": budget from run creation time")
+                except Exception:
+                    self.failed = True
+                    self.lines.append(name + ": deferred: job and run start metadata unavailable")
+                    return None
+        if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=125):
+            self.lines.append(name + ": deferred: per-run budget")
+            return None
+        self.slots += 1
+        result = runcmd.RunCommand(self.target, name, self.mode, identity="ops").run(argv, protected=protected, canary=canary)
+        alerts.from_kit_stderr(self.target, result.stderr)
+        return result
+
+    def finish(self, *, park=False):
+        self.lines.insert(0, f"mode: {self.mode}; state: {self.state}; power: {self.power}")
+        try:
+            status.update(self.writer, self.target, "\n".join(self.lines))
+        except Exception:
+            if not park:
+                raise
+            print("park dispatch pending: Status update unavailable")
+        if self.failed and not park:
+            raise context.WorkflowError("ops-failed", "one or more duties failed; see Status")
+
+
+def remint(run, *, force=False):
+    if not host_initialized(run.state) or run.power != "running" or run.mode == "refuse":
+        run.lines.append("re-mint: skipped: host state or mode")
+        return False
+    if run.proof == "restore" and run.mode == "recovery":
+        run.finding("host-first-backup-failed", "needs a run at the approved SHA")
+        return False
+    newest = []
+    invalid_receipt = False
+    for name, value in run.records():
+        if re.fullmatch(r"sas-[A-Za-z0-9_-]+\.json", name):
+            try:
+                minted = timeguard.instant(value["minted_at"])
+                expiry = timeguard.instant(value["expires_at"])
+                if (value.get("target") != run.target or value.get("vm_id") != run.vm["id"]
+                        or value.get("vm_guid") != run.vm["vmId"]
+                        or value.get("recipient_fp") != envelope.fingerprint(run.vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
+                        or minted > run.now()+timedelta(minutes=5) or not minted < expiry <= minted+timedelta(days=7)):
+                    raise ValueError("SAS receipt binding")
+                newest.append((minted, value))
+            except (KeyError, ValueError, TypeError):
+                invalid_receipt = True
+    if invalid_receipt:
+        run.lines.append("SAS receipt unparseable: re-mint required")
+    if newest and not force and not invalid_receipt:
+        try:
+            value = max(newest, key=lambda pair: pair[0])[1]
+            if value.get("vm_id") == run.vm["id"] and timeguard.instant(value["expires_at"]) - run.now() >= timedelta(hours=72):
+                run.lines.append("re-mint: not due")
+                return True
+        except (KeyError, ValueError, TypeError):
+            pass
+    now = run.now()
+    expires = now + timedelta(days=7)
+    sas = azure.user_delegation_sas(run.target, account(), "backups", expires=expires, now=now, permissions="cw", identity="ops")
+    recipient = runcmd.agent(run.target, "recipient")
+    try:
+        envelope.check_recipient(run.vm["tags"].get("sf-delivery-recipient"), run.vm["vmId"], recipient)
+    except envelope.RecipientMismatch:
+        run.finding("recipient-mismatch", "Delivery recipient differs from the deployment pin; no credential delivered.")
+        run.failed = True
+        return False
+    plain = ("BACKUP_AGE_RECIPIENT=" + config.instance()["age_recipient"] + "\n"
+             "BACKUP_CONTAINER_SAS_URL=https://" + account() + ".blob.core.windows.net/backups?" + sas + "\n").encode()
+    ciphertext = envelope.encrypt(plain, recipient, binary=str(Path(os.environ["RUNNER_TEMP"]) / "sf-bin/age"))
+    result = run.long("sf-set-backup-credential", ["sfctl", "set-backup-credential"], protected=ciphertext, canary=run.proof != "restore")
+    if result is None or result.exit_code:
+        run.failed = True
+        run.lines.append("re-mint: credential delivery failed or deferred")
+        return False
+    run.duty("SAS receipt", lambda: run.save_receipt("sas", operation(), dict(target=run.target,
+        expires_at=expires.isoformat(), minted_at=now.isoformat(), vm_id=run.vm["id"], vm_guid=run.vm["vmId"],
+        recipient_fp=envelope.fingerprint(recipient), run=context.stamp()[0], attempt=context.stamp()[1])))
+    # A delivered credential remains delivered when its bookkeeping upload fails.
+    return True
+
+
+def nightly(run):
+    if not host_initialized(run.state) or run.mode != "normal" or run.transport_failed:
+        run.lines.append("nightly backup: skipped: host state or mode")
+        return False
+    result = run.long("sf-backup-nightly", ["backup.sh", "--reason", "nightly", "--target", run.target, "--vm-id", run.vm["id"]])
+    if result is None or result.exit_code:
+        run.failed = True
+        run.finding("host-first-backup-failed" if run.proof == "restore" else "backup-failed",
+                    "Data backup failed; re-run approved ph-restore phase=restore or arrange operator action.")
+        return False
+    if run.receipt_cache is not None:
+        def remember_backup():
+            record = (runcmd.kit_status(run.target) or {}).get("last-backup", {})
+            name = record["backup_id"]+".json"
+            valid, _, _ = receipt_groups([(name, record)], target=run.target,
+                vm_id=run.vm["id"], now=run.now())
+            if len(valid) != 1:
+                raise ValueError("completed backup receipt unavailable")
+            run.receipt_cache.append((name, record))
+        run.duty("backup receipt observation", remember_backup)
+    return True
+
+
+def _waiting(run, tags, kit):
+    try:
+        maintenance = timedelta(0) < timeguard.instant(tags.get("sf-maintenance-until")) - run.now() <= timeguard.MAINTENANCE_CAP
+    except (ValueError, TypeError):
+        maintenance = False
+    locked = host_initialized(run.state) and run.mode != "refuse" and isinstance(kit, dict) and (kit.get("last-op") or {}).get("phase") == "running"
+    return maintenance or locked
+
+
+def stop(run, reason="pre-stop"):
+    """ARM stop survives backup/transport errors; maintenance has a bounded wait."""
+    if run.power == "deallocated":
+        run.lines.append("stop: already deallocated")
+        return
+    end = run.now() + timedelta(minutes=20)
+    tags, kit = run.vm["tags"], run.kit
+    for _ in range(21):
+        if not _waiting(run, tags, kit):
+            break
+        if run.now() >= end:
+            # sfctl status exposes journals, not the actual flock. A running
+            # journal can survive a reboot; recover acquires op.lock itself.
+            if _waiting(run, tags, None):
+                run.finding("stop-outstanding", "Stop skipped: maintenance after 20 minutes.")
+                run.failed = True
+                return
+            recovered = []
+            run.kit = kit
+            run.duty("recover before stop", lambda: recovered.append(recover(run)))
+            if recovered != [True]:
+                run.finding("stop-outstanding", "Stop skipped: op.lock unresolved after 20 minutes.")
+                run.failed = True
+                return
+            break
+        run.sleep(min(60, max(0, (end - run.now()).total_seconds())))
+        try:
+            tags = azure.vm_tags(run.target)
+        except Exception:
+            tags = {}  # Missing maintenance evidence must not suppress ARM stop.
+            run.failed = True
+            run.lines.append("stop: tag refresh unavailable")
+        if host_initialized(run.state) and run.mode != "refuse" and not run.transport_failed:
+            try:
+                kit = runcmd.kit_status(run.target)
+            except runcmd.RunCommandTransportError:
+                run.transport()
+                kit = None
+            except Exception:
+                run.failed = True
+                run.lines.append("stop: kit refresh unavailable; retaining last journal")
+    else:
+        run.finding("stop-outstanding", "Stop skipped: bounded maintenance wait.")
+        run.failed = True
+        return
+    op, backups = operation(), []
+    try:
+        window = configured(run.target, "pre_stop_backup_window_minutes", 15)
+    except Exception:
+        window = 15
+        run.failed = True
+        run.lines.append("stop: invalid backup window; default 15 minutes")
+    for attempt in (1, 2):
+        if not host_initialized(run.state) or run.transport_failed or not opscheck.allowed(run.mode, "backup-pre-stop"):
+            break
+        if attempt == 2 and (not backups or run.now() - timeguard.instant(backups[-1]["completed_at"]) <= timedelta(minutes=max(0, window-5))):
+            break
+        try:
+            result = run.long("sf-backup-pre-stop", ["backup.sh", "--reason", "pre-stop", "--stop-operation-id", op,
+                              "--target", run.target, "--vm-id", run.vm["id"]])
+            if result is None:
+                break
+            if result.exit_code:
+                raise ValueError("backup failed")
+            record = (runcmd.kit_status(run.target) or {}).get("last-backup", {})
+            expected = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op)
+            if (any(record.get(key) != value for key, value in expected.items()) or
+                    record.get("success") is not True or record.get("data_backup") is not True or record.get("pre_stop") != "true"):
+                raise ValueError("backup proof invalid")
+            receipt = {key: record[key] for key in BACKUP_FIELDS}
+            if not re.fullmatch(r"[0-9a-f]{32}", receipt["backup_id"]):
+                raise ValueError("backup id invalid")
+            timeguard.instant(receipt["completed_at"])
+            receipt["pre_stop"] = True
+            run.save_receipt("backup", op + "-" + receipt["backup_id"], receipt)
+            backups.append(receipt)
+        except Exception as exc:
+            if isinstance(exc, runcmd.RunCommandTransportError):
+                run.transport()
+            run.failed = True
+            # Alert or receipt failure must not prevent the ARM stop either.
+            run.duty("backup failure notification", lambda: run.finding("backup-failed", "Pre-stop data backup failed; deallocation will continue."))
+            run.duty("backup failure receipt", lambda: write_receipt(run.target, "backup-failed", f"{op}-{attempt}",
+                dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, success=False)))
+            break
+    azure.deallocate(run.target)
+    if azure.power_state(run.target) != "deallocated":
+        raise context.WorkflowError("stop-failed", "deallocation not confirmed")
+    run.power = "deallocated"
+    record = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, stopped_at=run.now().isoformat(),
+                  initialized=host_initialized(run.state) and run.mode != "refuse" and not run.transport_failed, mode=run.mode)
+    run.save_receipt("stop", op, record)
+    run.lines.append("stop: deallocated: " + reason)
+    if record["initialized"] and not any(correlate(backup, record, window) for backup in backups):
+        run.finding("dead-man", "Stop has no correlated data backup.", "stop-" + op)
+
+
+def intervals(starts, stops, now, current=None):
+    """Pair start receipts with the next stop; merge overlap with current ARM start."""
+    values = []
+    for start in starts:
+        begin = timeguard.instant(start["started_at"])
+        ends = [timeguard.instant(stop["stopped_at"]) for stop in stops if timeguard.instant(stop["stopped_at"]) >= begin]
+        values.append((begin, min(ends) if ends else now))
+    if current is not None:
+        values.append((timeguard.instant(current), now))
+    merged = []
+    for begin, end in sorted(values):
+        if end < begin:
+            raise ValueError("negative runtime")
+        if merged and begin <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(end, merged[-1][1]))
+        else:
+            merged.append((begin, end))
+    return merged
+
+
+def dead_man(run):
+    if run.vm is None:
+        run.failed = True
+        run.lines.append("dead-man: current VM identity unavailable; no receipt trusted")
+        return None
+    backups, starts, stops = run.groups()
+    now = run.now()
+    if run.power == "deallocated" and starts and (not stops or max(timeguard.instant(v["started_at"]) for v in starts) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
+        observed = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id="observed-" + operation(),
+                        stopped_at=now.isoformat(), initialized=False, mode=run.mode)
+        run.save_receipt("stop", observed["stop_operation_id"], observed)
+        stops.append(observed)
+    current = running_start(run, starts, stops) if run.power == "running" else None
+    running = intervals(starts, stops, now, current)
+    window = configured(run.target, "pre_stop_backup_window_minutes", 15)
+    adapted = [normalized(b) if any(receipts.correlate(normalized(b), s, window_minutes=window) for s in stops) else correlation_record(b) for b in backups]
+    result = receipts.dead_man(adapted, stops, running,
+        threshold_hours=configured(run.target, "backup_runtime_threshold_hours", 24), window_minutes=window)
+    if result["runtime_exceeded"]:
+        run.finding("dead-man", "Runtime since latest successful data backup exceeds threshold.", "runtime")
+    elif run.power == "deallocated" or current is not None or starts:
+        run.clear("dead-man", "runtime")
+    matched = [s for s in stops if any(correlate(b, s, window) for b in backups)]
+    latest = max((timeguard.instant(s["stopped_at"]) for s in matched), default=None)
+    for s in stops:
+        key = "stop-" + s["stop_operation_id"]
+        if s.get("initialized") is False and not s["stop_operation_id"].startswith("observed-"):
+            run.clear("dead-man", key)
+            continue
+        if s in result["unmatched_stops"] and (latest is None or timeguard.instant(s["stopped_at"]) > latest):
+            run.finding("dead-man", "Stop has no correlated data backup.", key)
+        else:
+            if s in result["unmatched_stops"]:
+                if "dead-man history: older unmatched stops superseded" not in run.lines:
+                    run.lines.append("dead-man history: older unmatched stops superseded")
+            run.clear("dead-man", key)
+    return result
+
+
+def duty_window(run):
+    try:
+        local = run.now().astimezone(ZoneInfo(setting(run.target, "timezone")))
+        inside = 7 <= local.hour < 23
+        run.lines.append("duty window: " + ("open" if inside else "outside 07:00-23:00"))
+        return inside
+    except Exception:
+        run.failed = True
+        run.lines.append("duty window: missing or invalid timezone; closed")
+        return False
+
+
+def running_start(run, starts=None, stops=None):
+    try:
+        return azure.start_time(run.target)
+    except Exception:
+        if starts is None:
+            _, starts, stops = run.groups()
+        latest_stop = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
+        candidates = [timeguard.instant(v["started_at"]) for v in starts
+                      if latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop]
+        if candidates:
+            run.lines.append("uptime: using newest current-VM start receipt")
+            return max(candidates)
+        run.failed = True
+        run.lines.append("uptime unavailable: no ARM time or current start receipt; unmatched stops still checked")
+        return None
+
+
+def recorded_deadline(run, started):
+    """Return stop_due_at from this boot's ph-power start receipt, or None.
+
+    Only a start receipt for the current VM that is newer than every stop
+    receipt and within the ten-minute start wait of the ARM start time belongs
+    to this boot, so an older boot's deadline never stops a new one. The ARM
+    start time to start-receipt gap is an assumption for live probes.
+    """
+    _, starts, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now())
+    latest_stop = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
+    current = [v for v in starts if (latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop)
+               and (started is None or abs(timeguard.instant(v["started_at"]) - started) <= timedelta(minutes=10))]
+    if not current:
+        return None
+    return timeguard.instant(max(current, key=lambda v: timeguard.instant(v["started_at"]))["stop_due_at"])
+
+
+def stop_due(run):
+    """Due at the recorded start deadline, the daily runtime or the 14 h cap.
+
+    Each limit is due at equality. This is a predicate, not a scheduler:
+    ph-host-monitor dispatches the scheduled ph-power stop and ph-ops is the
+    backstop. ph-ops runs at 07:00-23:00 UTC every two hours (callers.SCHEDULES),
+    so the backstop stops a VM up to two hours after its limit inside that span
+    and up to eight hours after it between 23:00 and 07:00 UTC, plus job start,
+    the bounded maintenance wait, the pre-stop backups and ARM deallocation.
+    """
+    if run.power != "running":
+        return False
+    due = False
+    started = running_start(run)
+    if started is not None:
+        uptime = run.now()-started
+        due = uptime >= timedelta(hours=14)
+        try:
+            due |= uptime >= timedelta(hours=configured(run.target, "daily_run_hours", 14))
+        except Exception:
+            run.failed = True
+            run.lines.append("stop due: invalid daily_run_hours; hard cap remains active")
+    try:
+        deadline = recorded_deadline(run, started)
+        due |= deadline is not None and deadline <= run.now()
+    except Exception:
+        run.lines.append("stop due: recorded start deadline unavailable; uptime limits remain active")
+    try:
+        due |= timeguard.instant(run.vm["tags"].get("expires")) <= run.now()
+    except (ValueError, TypeError):
+        pass
+    return due
+
+
+def recover(run):
+    op = (run.kit or {}).get("last-op") or {}
+    # A backup or restore is unresolved while the kit's service-op journal is
+    # not complete (backup-restore.py require_no_service_operation), whatever
+    # last-op says: main() can mark last-op failed while service-op is still
+    # running. kit-control.py recover_service_operation() handles that journal
+    # first and returns without touching an upgrade, so it also precedes the
+    # handoff report; with no unresolved journal, recover only handles upgrades.
+    service = (run.kit or {}).get("service-op")
+    service_unresolved = isinstance(service, dict) and service.get("phase") != "complete"
+    interrupted = (service_unresolved or op.get("operation") == "upgrade"
+                   and op.get("phase") in RECOVERY_PHASES - {"healthy-awaiting-handoff"})
+    if op.get("phase") == "healthy-awaiting-handoff" and not service_unresolved:
+        run.lines.append("recover: healthy-awaiting-handoff; awaiting reviewed caller handoff")
+    elif interrupted and host_initialized(run.state) and opscheck.allowed(run.mode, "recover"):
+        result = run.long("sf-recover", ["sfctl", "recover"])
+        if result is None or result.exit_code:
+            run.failed = True
+            return False
+        return True
+    else:
+        run.lines.append("recover: skipped: no eligible initialized interrupted operation")
+
+
+def token_expiry(run):
+    record = (run.kit or {}).get("github-token")
+    if record is None:
+        return
+    text = record.get("expires_at")
+    expiry = datetime.strptime(text, "%Y-%m-%d %H:%M:%S UTC").replace(tzinfo=timezone.utc) if text is not None else None
+    if expiry is None or expiry - run.now() <= timedelta(days=7):
+        run.finding("token-expiry", "Worker token expires within seven days or no longer matches the recorded token.")
+    else:
+        run.clear("token-expiry")
+
+
+def expires(run):
+    value = run.vm["tags"].get("expires")
+    if value is None:
+        return
+    if timeguard.instant(value) - run.now() <= timedelta(days=3):
+        run.finding("expires", "VM expires within three days; renew through an approved deployment.")
+    else:
+        run.clear("expires")
+
+
+def worm(run):
+    value = config.instance().get("pilot_end_date")
+    if value is None or timeguard.instant(value) > run.now():
+        return
+    try:
+        receipt = config.load("config/receipts/pilot-closure.json")
+    except config.ConfigError:
+        receipt = {}
+    if not all(receipt.get(k) is True for k in ("inventory_verified", "temporary_roles_removed")):
+        run.finding("worm-unlocked", "Pilot ended without verified inventory and temporary-role removal; run approved pilot closure.")
+    else:
+        run.clear("worm-unlocked")
+
+
+def handoff(run):
+    tags = run.vm["tags"]
+    # Contents is authoritative for handoff; issue state is never an input.
+    unresolved = bool(tags.get("sf-recovery-sha"))
+    for file in callers.CALLERS:
+        path = context.repo_path()+"/contents/.github/workflows/"+file+"?"+urllib.parse.urlencode({"ref":context.trusted_config_sha()})
+        value = context.github(path)
+        text = base64.b64decode(value["content"], validate=False).decode("ascii")
+        jobs = callers.parse(text, file, source=selfref.verify()["workflow_repository"])
+        entry = next((job for job in jobs if job.target == run.target), None)
+        unresolved |= entry is None or entry.uses.rsplit("@",1)[1] != tags.get("sf-approved-sha")
+    kinds = ("handoff-pending", "handoff-expiring", "handoff-expired")
+    if not unresolved:
+        for kind in kinds:
+            run.clear(kind)
+        return
+    if not tags.get("sf-recovery-until"):
+        run.finding("handoff-pending", "Per-target reviewed caller handoff is incomplete; Owner action required.")
+        return
+    until = timeguard.instant(tags.get("sf-recovery-until"))
+    age = run.now() - (until - timedelta(hours=24))
+    selected = ("handoff-expired" if run.now() >= until else
+                "handoff-expiring" if until - run.now() <= timedelta(hours=2) else
+                "handoff-pending" if age >= timedelta(hours=1) else None)
+    for kind in kinds:
+        if kind == selected:
+            run.finding(kind, "Per-target reviewed caller handoff is incomplete; Owner action required.")
+        else:
+            run.clear(kind)
+
+
+def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
+    target = target or os.environ["SF_TARGET"]
+    context.require_host(target)
+    run = Run(target, "ph-ops.yml", clock or _utcnow, sleep, deadline)
+    try:
+        run.begin()
+        if run.vm is None and run.vm_observed:
+            run.finish()
+            return run
+        if run.vm is not None:
+            inside = duty_window(run)
+            due_values = []
+            run.duty("stop due", lambda: due_values.append(stop_due(run)))
+            due = due_values == [True]
+            if run.proof == "restore" and run.mode == "recovery" and (due or not inside):
+                run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))
+            if due:
+                run.lines.append("re-mint, first-sight backup, recover: deferred: stop due")
+            elif inside and host_initialized(run.state) and run.mode != "refuse":
+                delivered = []
+                run.duty("re-mint", lambda: delivered.append(remint(run, force=run.proof == "restore")))
+                if run.proof == "restore":
+                    if run.mode == "normal" and delivered == [True]:
+                        run.duty("first-sight backup", lambda: nightly(run))
+                    else:
+                        run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed",
+                            "needs a run at the approved SHA" if run.mode == "recovery" else
+                            "Credential delivery failed; re-run approved ph-restore phase=restore or arrange operator action."))
+            else:
+                run.lines.append("re-mint, first-sight backup: skipped: duty window, host state or mode")
+            if due:
+                run.duty("stop", lambda: stop(run, "uptime cap, daily runtime or expires"))
+            else:
+                run.lines.append("stop: not due")
+            run.duty("dead-man", lambda: dead_man(run))
+            if not due and inside and run.proof != "restore":
+                run.duty("recover", lambda: recover(run))
+            elif not due:
+                run.lines.append("recover: skipped: window or first-sight backup priority")
+            run.lines.append("disk usage: not reported by the kit")
+        else:
+            run.duty("dead-man", lambda: dead_man(run))
+        for name, callback in (("token expiry", token_expiry), ("expires", expires), ("WORM", worm), ("handoff", handoff)):
+            run.duty(name, lambda callback=callback: callback(run))
+    except Exception as exc:
+        if isinstance(exc, runcmd.RunCommandTransportError):
+            run.transport()
+        run.failed = True
+        run.lines.append("host observation: failed")
+    run.finish()
+    return run
+
+
+def ops_decommission(target=None):
+    target = target or os.environ["SF_TARGET"]
+    if config.target(target).get("status") != "decommissioning":
+        return
+    today = _utcnow().date().isoformat()
+    text = "Decommissioning target is unreachable by active-target ops; request a new approved destroy run."
+    alerts.open_or_update("decommission-unreachable", target, today, "Decommission requires approval", text)
+    status.update("ph-ops.yml", target, text)
+
+
+def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
+    target = target or os.environ["SF_TARGET"]
+    context.require_host(target)
+    action = event_input("action")
+    if action not in ("start", "stop"):
+        raise context.WorkflowError("invalid-request", "action must be start or stop from workflow_dispatch")
+    run = Run(target, "ph-power.yml", clock or _utcnow, sleep, deadline)
+    run.vm = azure.vm_show(target)
+    if run.vm is None:
+        raise context.WorkflowError("invalid-request", "no VM")
+    if action == "start":
+        run.duty("authorization", run.decide)
+        if not opscheck.allowed(run.mode, "start"):
+            run.failed = True
+            run.lines.append("start: refused: command outside the authorized mode")
+            run.finish()
+        try:
+            hours = min(14, configured(target, "daily_run_hours", 14))
+        except Exception:
+            hours = 14
+            run.failed = True
+            run.lines.append("start: invalid daily_run_hours; using 14 h hard cap")
+        started = []
+        def start_and_wait():
+            azure.start(target)
+            started.append(run.now())
+            end = run.now() + timedelta(minutes=10)
+            for _ in range(61):
+                observed = []
+                run.duty("start power observation", lambda: observed.append(azure.power_state(target)))
+                if observed == ["running"]:
+                    run.power = "running"
+                    return
+                if run.now() >= end:
+                    break
+                run.sleep(10)
+            raise context.WorkflowError("start-failed", "VM did not become running")
+        run.duty("start", start_and_wait)
+        if started:
+            run.duty("start receipt", lambda: write_receipt(target, "start", operation(), dict(target=target,
+                vm_id=run.vm["id"], started_at=started[0].isoformat(),
+                stop_due_at=(started[0]+timedelta(hours=hours)).isoformat())))
+        run.duty("power observation", lambda: setattr(run, "power", azure.power_state(target)))
+        run.duty("host status", run.observe_host)
+        if host_initialized(run.state):
+            delivered = []
+            run.duty("re-mint", lambda: delivered.append(remint(run, force=run.proof == "restore")))
+            if delivered == [True]:
+                run.duty("catch-up backup", lambda: nightly(run))
+            else:
+                run.lines.append("catch-up backup: skipped: credential delivery failed")
+                if run.proof == "restore":
+                    run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))
+            if not run.transport_failed:
+                run.duty("health", lambda: runcmd.health(target))
+    else:
+        run.duty("power observation", lambda: setattr(run, "power", azure.power_state(target)))
+        run.duty("authorization", run.decide)
+        run.duty("host status", run.observe_host)
+        run.duty("stop", lambda: stop(run))
+    run.finish()
+    return run
+
+
+def amount(value, *, forecast=False):
+    properties = value["properties"]
+    if properties.get("nextLink") or forecast and not properties["rows"]:
+        raise ValueError("incomplete cost data")
+    columns = [i for i, col in enumerate(properties["columns"]) if col["name"].lower() in ("cost", "totalcost", "pretaxcost")]
+    if len(columns) != 1:
+        raise ValueError("exactly one cost amount column required")
+    return number(sum(number(row[columns[0]]) for row in properties["rows"]))
+
+
+def cost_settings(target, now):
+    day = setting(target, "billing_period_start_day")
+    if type(day) is not int or not 1 <= day <= 28:
+        raise ValueError("billing period day")
+    credit = number(setting(target, "monthly_credit"), positive=True)
+    cap = number(setting(target, "pilot_monthly_cap"), positive=True)
+    headroom = number(setting(target, "headroom"))
+    override = setting(target, "override_cost", default=False)
+    if type(override) is not bool:
+        raise ValueError("override_cost")
+    start = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
+    if start > now:
+        start = (start.replace(day=1) - timedelta(days=1)).replace(day=day)
+    end = (start.replace(day=28) + timedelta(days=4)).replace(day=day)
+    return start, end, credit, cap if override else max(5, math.floor(min(cap, headroom)))
+
+
+def thresholds(subscription, rg, credit, budget, days):
+    rate = subscription / max(1, days)
+    return {name: actual + 0.005 + 1e-9 >= fraction * limit - 4 * rate
+            for name, actual, fraction, limit in (("rg80", rg, .80, budget), ("rg100", rg, 1, budget),
+                ("subscription85", subscription, .85, credit), ("subscription100", subscription, 1, credit))}
+
+
+def park_dispatch(target):
+    try:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+        body = {"ref": event["repository"]["default_branch"], "inputs": {
+            "target": target, "mode": "park", "confirm": config.host(target)["resource_group_name"]}}
+        context.github(context.repo_path() + "/actions/workflows/ph-teardown.yml/dispatches", "POST", body)
+    except Exception:
+        try:
+            alerts.open_or_update("cost-forecast", target, "ops", "Park dispatch failed", "park dispatch failed")
+        except Exception:
+            pass  # Registered dispatch token has no issues:write; retain outcome.
+        raise context.WorkflowError("park-dispatch-failed", "park dispatch failed") from None
+
+
+def cost_dispatch():
+    park_dispatch(os.environ["SF_TARGET"])
+
+
+def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
+    target = target or os.environ["SF_TARGET"]
+    context.require_host(target)
+    # GitHub step outputs are consumed only by the registered hostless dispatch job.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#setting-an-output-parameter
+    def park_output(value):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+            output.write("park=" + value + "\n")
+    park_output("false")
+    run = Run(target, "ph-cost-guard.yml", clock or _utcnow, sleep, deadline)
+    if config.is_drill(target):
+        run.lines.append("drill: cost checks skipped")
+        run.finish()
+        return run
+    park = []
+    def evaluate():
+        try:
+            start, end, credit, budget = cost_settings(target, run.now())
+        except Exception:
+            run.finding("cost-forecast", "Missing or invalid cost configuration; evaluation failed closed.", reason="cost configuration")
+            run.failed = True
+            return
+        # billing_month_verified gates Logic App time grain only; never read here.
+        body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": start.isoformat(), "to": run.now().isoformat()},
+                "dataset": {"granularity": "None", "aggregation": {"totalCost": {"name": "Cost", "function": "Sum"}}}}
+        try:
+            subscription = amount(cost.query(target, body))
+            rg_body = dict(body, dataset=dict(body["dataset"], filter={"dimensions": {"name": "ResourceGroupName", "operator": "In", "values": [config.host(target)["resource_group_name"]]}}))
+            rg = amount(cost.query(target, rg_body))
+        except cost.CostAuthz:
+            run.finding("cost-authz", "Cost Management authorization failed; evaluation failed closed.")
+            run.failed = True
+            return
+        except Exception:
+            run.finding("cost-forecast", "Cost response malformed or unavailable; evaluation failed closed.")
+            run.failed = True
+            return
+        run.duty("cost authorization alert resolution", lambda: run.clear("cost-authz"))
+        hits = thresholds(subscription, rg, credit, budget, (run.now() - start).total_seconds() / 86400)
+        run.lines.append("cost thresholds: " + json.dumps(hits, sort_keys=True))
+        if any(hits.values()) and run.vm is not None:
+            run.duty("stop", lambda: stop(run, "cost threshold"))
+        # Forecast GranularityType is Daily or Monthly, unlike Query's None.
+        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+        forecast_body = {"type":"Usage", "timeframe":"Custom", "includeActualCost":True,
+            "timePeriod":{"from":start.isoformat(), "to":end.isoformat()},
+            "dataset":{"granularity":"Daily", "aggregation":{"totalCost":{"name":"Cost", "function":"Sum"}}}}
+        try:
+            projected = amount(cost.forecast(target, forecast_body), forecast=True)
+        except cost.CostAuthz:
+            run.failed = True
+            run.finding("cost-authz", "Forecast authorization failed; evaluation failed closed.")
+            return
+        except Exception:
+            run.failed = True
+            run.finding("cost-forecast", "Forecast malformed or unavailable; evaluation failed closed.")
+            return
+        if projected > .95 * credit:
+            text = "park requested; dispatch pending: ph-teardown mode=park confirm=" + config.host(target)["resource_group_name"]
+            if run.gate:
+                text += "; park is blocked by merge-gate-missing"
+            park_output("true")
+            park.append(True)
+            run.finding("cost-forecast", text)
+        else:
+            run.clear("cost-forecast")
+    run.duty("host observation", run.begin)
+    if run.vm is None and run.vm_observed:
+        run.finish()
+        return run
+    run.duty("cost evaluation", evaluate)
+    if park:
+        # PR2 registers an if-form with implicit success(). Preserve that shape:
+        # Status keeps every failure; a valid park request must reach dispatch.
+        run.lines.append("park dispatch pending: host completion preserved despite duty failures" if run.failed else "park dispatch pending")
+    run.finish(park=bool(park))
+    return run

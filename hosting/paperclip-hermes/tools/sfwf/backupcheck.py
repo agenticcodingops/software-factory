@@ -1,0 +1,151 @@
+"""Hostless ciphertext metadata and 64-byte age header verification; no decryption.
+
+Kit/backup-restore.py publish_backup defines the metadata and receipt fields.
+https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob-properties
+https://learn.microsoft.com/en-us/rest/api/storageservices/specifying-the-range-header-for-blob-service-operations
+https://docs.python.org/3/library/tempfile.html
+Pinned kit contract sources (read locally, never downloaded):
+https://github.com/agenticcodingops/software-factory/blob/5baeacc00fdbe2d5c42290fee9184cd87fabe95a/hosting/paperclip-hermes/kit/backup-restore.py
+"""
+
+from datetime import datetime, timedelta, timezone
+import os
+from pathlib import Path
+import re
+import tempfile
+
+from . import azure, context, ops, timeguard
+
+METADATA = frozenset("kit_commit image_digests image_count schema schema_count recipient_fp target vm_id backup_id completed_at reason".split())
+
+
+def preflight():
+    value = ops.event_input("delegation_probe")
+    if value is True or value == "true":
+        raise context.WorkflowError("invalid-request", "delegation probe not implemented")
+
+
+def header(target, name, storage_account=None):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "header"
+        azure.az("storage", "blob", "download", "--account-name", storage_account or ops.account(), "--container-name", "backups",
+                 "--name", name, "--start-range", "0", "--end-range", "63", "--file", str(path),
+                 "--auth-mode", "login", target=target, identity="ops", side="vault")
+        return path.stat().st_size <= 64 and path.read_bytes().startswith(b"age-encryption.org/v1\n")
+
+
+def running_days(starts, stops, now):
+    result = set()
+    for begin, end in ops.intervals(starts, stops, now):
+        day = begin.date()
+        while day <= end.date():
+            # A stop at exactly midnight contributes no runtime to the next day.
+            if datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc) < end:
+                result.add(day)
+            day += timedelta(days=1)
+    return result
+
+
+def verify(target=None, *, clock=None):
+    preflight()
+    target = target or os.environ["SF_TARGET"]
+    run = ops.Run(target, "ph-backup-verify.yml", clock or ops._utcnow)
+    def check():
+        # Trusted configuration is fixed for the run; load the account once.
+        storage_account = ops.account()
+        failed, passed = set(), {"retention", "transport", "receipts", "name", "ops"}
+        def finding(text, key):
+            failed.add(key)
+            run.finding("backup-verify-failed", text, key)
+        backups, starts, stops = run.groups()
+        if run.failed:
+            finding("Invalid or unreadable receipt records were ignored.", "receipts")
+        backups.sort(key=lambda value: timeguard.instant(value["completed_at"]))
+        # Lifecycle applies to backups/, never to receipts/. Retention therefore
+        # measures service timestamps of blobs that still exist, not old receipts.
+        listed = azure.blob_list(target, storage_account, "backups", "backups/", identity="ops")
+        names = set()
+        for blob in listed:
+            name = blob.get("name", "")
+            names.add(name)
+            try:
+                props = blob["properties"]
+                created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
+                if run.now()-created >= timedelta(days=47):
+                    finding("Oldest backup is not younger than 47 days.", "retention")
+            except (KeyError, ValueError, TypeError):
+                finding("Stored backup creation timestamp unavailable.", "retention")
+        # Stop correlation uses every validated receipt in the receipt horizon:
+        # lifecycle deletes a backup blob after 45 days, but its stop receipt
+        # is still read for up to 47, and a receipt proves the backup happened.
+        history = list(backups)
+        backups = [v for v in backups if v.get("blob") in names or
+                   run.now()-timeguard.instant(v["completed_at"]) <= timedelta(days=45)]
+        days, previous = set(), None
+        if not backups:
+            finding("No successful data backup receipts found in the verification window.", "ops")
+        for backup in backups:
+            key = backup["backup_id"]
+            passed.add(key)
+            days.add(timeguard.instant(backup["completed_at"]).date())
+            def blob_check(backup=backup, key=key):
+                nonlocal previous
+                name = backup.get("blob", "")
+                if not re.fullmatch(r"backups/paperclip-hermes-[A-Za-z0-9_-]+-[0-9a-f]+\.tar\.age", name):
+                    finding("Invalid backup blob name.", "name")
+                    return
+                props = azure.blob_properties(target, storage_account, "backups", name, identity="ops")
+                metadata = props.get("metadata") or {}
+                if any(k not in metadata or metadata[k] is None or metadata[k] == "" for k in METADATA):
+                    finding("Required backup metadata missing.", key)
+                if metadata.get("target") != target or metadata.get("vm_id") != backup.get("vm_id"):
+                    finding("Backup metadata target or VM identity differs from its receipt.", key)
+                size = props.get("properties", {}).get("contentLength")
+                if type(size) is not int or size <= 0:
+                    finding("Invalid blob size.", key)
+                else:
+                    if previous is not None and abs(size-previous) > previous*.20:
+                        finding("Backup size changed by more than 20 percent.", key)
+                    previous = size
+                if not header(target, name, storage_account):
+                    finding("Invalid age ciphertext header.", key)
+            try:
+                blob_check()
+            except Exception:
+                passed.discard(key)
+                finding("Blob metadata or header verification could not be completed.", "transport")
+        # Restrict daily coverage to the backup lifecycle window, even if a
+        # receipt timestamp claims a much older start.
+        oldest_day = (run.now()-timedelta(days=45)).date()
+        bounded_starts = [dict(v, started_at=max(timeguard.instant(v["started_at"]),
+            run.now()-timedelta(days=45)).isoformat()) for v in starts]
+        # The current UTC day is unfinished and its backup may still arrive, so
+        # only completed days are required; the next weekly run covers today.
+        expected = {day for day in running_days(bounded_starts, stops, run.now()) if day < run.now().date()}
+        for day in sorted(expected | days):
+            key = "day-"+day.isoformat()
+            if day < oldest_day:
+                continue
+            passed.add(key)
+            if day in expected-days:
+                finding("No data backup for a day the VM ran: "+day.isoformat(), key)
+        window = ops.configured(target, "pre_stop_backup_window_minutes", 15)
+        for stopped in stops:
+            key = "stop-"+stopped["stop_operation_id"]
+            passed.add(key)
+            if stopped.get("initialized") is True and not stopped["stop_operation_id"].startswith("observed-"):
+                if not any(ops.correlate(backup, stopped, window) for backup in history):
+                    finding("Stop receipt has no correlated data backup.", key)
+        for key in sorted(passed-failed):
+            run.clear("backup-verify-failed", key)
+    def guarded_check():
+        try:
+            # One validated vault session for the whole metadata/header loop.
+            with ops.vault_session(target):
+                check()
+        except Exception:
+            run.failed = True
+            run.finding("backup-verify-failed", "Receipt verification could not be completed.", "receipts")
+    run.duty("backup verification", guarded_check)
+    run.finish()
+    return run

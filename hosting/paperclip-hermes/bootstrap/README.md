@@ -33,7 +33,7 @@ Ciphertext is held in memory during copying; provision memory for the largest bl
 `key_vault_id`, `key_vault_name`. These names and resource IDs belong only in the
 private instance directory. `config/instance.tfvars.json` extends the instance
 skeleton with WP4's `prefix`, `location`, `state_account_name`, `pilot_end_date`,
-`monthly_credit`, immutable `role_home_target`, and Owner-authorized `workflow_refs`. Prefixes match the trust root: 1–17 lowercase alphanumeric characters. Trust and host initialization pass only variables
+`monthly_credit`, immutable `role_home_target`, and Owner-authorized `workflow_refs`. Prefixes match the trust root: 1-17 lowercase alphanumeric characters. Trust and host initialization pass only variables
 accepted by the corresponding root; backend authentication explicitly uses the
 operator CLI, Entra authentication and `use_oidc=false`. Every subprocess receives an environment allowlist: `PATH`, `HOME`, `LANG`,
 `LC_ALL`, `LC_CTYPE`, `TZ`, plus `XDG_CONFIG_HOME` and `AZURE_CONFIG_DIR` for CLIs.
@@ -93,7 +93,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    Cost forecast input is in private `cost-query.json` (Azure Forecast API body).
    Usage and forecast authorization failures fail the operation. The command prints
    vCPU family/Total Regional and credit-minus-forecast headroom. Repeated targets
-   extend the same trust state and retain existing entries. Every trust initialization uses `render-trust.py` with the full inventory and subscription aliases; removal retains old aliases for that apply. New trees exclude state, plans, tfvars and provider caches. Bootstrap refuses source symlinks that escape the source tree and private output parents that escape the instance directory. When ops refs exist, bootstrap selects the target’s live `sf-approved-sha` for static caller additions in the private directory for CODEOWNER review. A missing approved tag refuses staging; existing entries remain for the reviewed deployment handoff. Other targets’ literal refs are preserved byte-for-byte. It never pushes these caller edits to main. More than one foreign
+   extend the same trust state and retain existing entries. Every trust initialization uses `render-trust.py` with the full inventory and subscription aliases; removal retains old aliases for that apply. New trees exclude state, plans, tfvars and provider caches. Bootstrap refuses source symlinks that escape the source tree and private output parents that escape the instance directory. When ops refs exist, bootstrap selects the target's live `sf-approved-sha` for static caller additions in the private directory for CODEOWNER review. A missing approved tag refuses staging; existing entries remain for the reviewed deployment handoff. Other targets' literal refs are preserved byte-for-byte. Each file uses the shared `sfwf.callers.header()` with its ADR schedule (ph-power is dispatch-only), followed by independent `target-NAME` jobs with `if: inputs.target == '' || inputs.target == 'NAME'`, the reusable workflow's permission union, a full SHA and `# vX.Y.Z`, and the shared `with` fields (`action` or `delegation_probe` where required). Caller refs must use the configured `source_repo`; forks are supported. An outdated header is restaged in full for CODEOWNER review, while existing target entries retain their exact bytes. An old-format entry or invalid source/release is refused with the file and entry name. It never pushes these caller edits to main. More than one foreign
    target tenant requires a separately reviewed root composition.
    `--vault-mode same-subscription` requires identical subscriptions. With a
    spending limit On, it additionally requires `--accept-vault-risk`: exhausted
@@ -102,9 +102,9 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    `--remove-target` requires `config/receipts/destroy-NAME.json` with that target
    and `destroyed=true`, from the approved teardown package, and refuses the last
    target or the trust home. Caller entry removal still requires review.
-   Decision 4: for each release, after `ph-deploy` publishes approval/recovery tags and its four-ref manifest, the Owner authorizes the four ops refs through `trust --apply` within the maximum 24 h recovery window. Every SHA group must include all four ops files, equal an active target’s live approved SHA or unexpired recovery SHA (at most 24 h ahead), and resolve to a published non-prerelease `vX.Y.Z` release with a peeled commit on main (compare ahead or identical). Stale refusals list each SHA and exact `workflow_refs.ops` entries to remove after finalization/expiry. Never copy SHAs from alert text. See [VM reads](https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-show), [releases](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name), [tag refs](https://docs.github.com/en/rest/git/refs#get-a-reference), [tag objects](https://docs.github.com/en/rest/git/tags#get-a-tag) and [comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits).
+   Decision 4: for each release, after `ph-deploy` publishes approval/recovery tags and its four-ref manifest, the Owner authorizes the four ops refs through `trust --apply` within the maximum 24 h recovery window. Every SHA group must include all four ops files, equal an active target's live approved SHA or unexpired recovery SHA (at most 24 h ahead), and resolve to a published non-prerelease `vX.Y.Z` release with a peeled commit on main (compare ahead or identical). Stale refusals list each SHA and exact `workflow_refs.ops` entries to remove after finalization/expiry. Never copy SHAs from alert text. See [VM reads](https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-show), [releases](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name), [tag refs](https://docs.github.com/en/rest/git/refs#get-a-reference), [tag objects](https://docs.github.com/en/rest/git/tags#get-a-tag) and [comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits).
    Ops, mint and deploy refs must name the configured `source_repo`; the check runs before release lookups. A parked, decommissioned or absent VM approves no SHA. A destroyed target is removed from the approval inventory before validating surviving refs. A new target without a VM completes trust and reports `no live sf-approved-sha`; its callers are staged only after deployment publishes approval tags. Multiple VMs or unreadable inventory still refuse. Missing releases (HTTP 404) on one matching tag do not prevent checking other tags; other HTTP errors fail closed. See [resource-group existence](https://learn.microsoft.com/en-us/cli/azure/group#az-group-exists), [VM listing](https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-list) and [HTTP response headers](https://cli.github.com/manual/gh_api).
-   Trust prints every identity’s expanded credential count and refuses above 20 with pruning guidance. Mint has only backup writer/reader and delegation rights, no VM grants or target twin. Production workflows have no ops job. Restore deploy credentials exist only for the three allowlisted restore/move files; ph-restore rebuilds and rejoins under production before approved restore steps. Per-target ops isolation is enforced in approved code. P1 remains the operator’s release-blocking live denial probe.
+   Trust prints every identity's expanded credential count and refuses above 20 with pruning guidance. Mint has only backup writer/reader and delegation rights, no VM grants or target twin. Production workflows have no ops job. Restore deploy credentials exist only for the three allowlisted restore/move files; ph-restore rebuilds and rejoins under production before approved restore steps. Per-target ops isolation is enforced in approved code. P1 remains the operator's release-blocking live denial probe.
 4. `age-key --custody operator --escrow-cmd EXECUTABLE --apply` creates an in-memory
    key. The escrow adapter takes the key on stdin, stores it in a password manager,
    retrieves/derives it and returns **only its public recipient** on stdout as
@@ -273,23 +273,23 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | Requirement | Bats test name (in `tests/bootstrap.bats`) |
 | --- | --- |
 | Payloads outside the rulesets command are announced, never silently skipped | `rulesets name every committed payload they do not apply` |
-| Dry-run and idempotence | `dry-run is default…`, `trust applies WP4 variables…`, `rulesets resolve pinned gate…` |
-| Actual immutable subjects and exact workflow refs | `environment-scoped probe collects real sub…`, `probe refuses wrong sub…`, `trust refuses changed subject template…`, `tailscale federates exact probe claims…` |
-| Role scopes and WP4 names | `trust applies WP4 variables…`, `subscription scope sets host RG ownership`, all three `vault …` phase tests |
+| Dry-run and idempotence | `dry-run is default...`, `trust applies WP4 variables...`, `rulesets resolve pinned gate...` |
+| Actual immutable subjects and exact workflow refs | `environment-scoped probe collects real sub...`, `probe refuses wrong sub...`, `trust refuses changed subject template...`, `tailscale federates exact probe claims...` |
+| Role scopes and WP4 names | `trust applies WP4 variables...`, `subscription scope sets host RG ownership`, all three `vault ...` phase tests |
 | RG grants, account delegation, ops cost reader/twins, ABAC write/delete constraint | WP4 `trust.tftest.hcl` mock assertions and `test_terraform_contract.py`, also run by `check.sh`; bootstrap passes these exact stacks and preserves all targets |
-| Secrets never in argv/output/disk | `age-key vault custody…`, `operator custody…`, `restore-assist streams…`, `vault keys copy…`, `tailscale federates…` and injected-failure tests |
-| One/two reviewers | `single reviewer disables…`, `two distinct reviewers enable…` |
-| Unsupported/unknown capability and invalid Actions policy | `init refuses Free Pro Team…`, `init reports only the wrong…` |
-| Protection-rule readback and reviewer wait | `init refuses failed protection…`, `single reviewer disables…` |
-| Spending-limited same-subscription refusal | `spending-limited same-subscription vault…` |
-| No baseline policy/settings/tag-owner writes or device joins | `tailscale federates exact probe claims…`, `tailscale creation failure…` |
-| Temporary age write role and cleanup | `age-key vault custody…`, `age-key refuses missing escrow…`, `lost grant response and SIGTERM…`, `cleanup failures retain crash ledger…` |
-| Migration verification and all cleanup paths | `every migration phase cleans…`, `vault migration refuses lost lease…`, all three successful phase tests |
-| Historical key preservation/selection | `key rotation preserves enabled…`, `vault keys copy…`, `restore-assist refuses unknown…` |
-| Static caller isolation | `static target caller additions preserve…` |
-| Interrupted migration and retry | `state migration inventory failure…`, `backend migration init failure…`, `vault state migration isolates…` |
-| Grant propagation and token cleanup failures | `age-key cleans after failed grant…`, `tailscale reports token cleanup…` |
-| Target removal and authorization-only revocation | `target removal requires…`, `revoke targets only…` |
+| Secrets never in argv/output/disk | `age-key vault custody...`, `operator custody...`, `restore-assist streams...`, `vault keys copy...`, `tailscale federates...` and injected-failure tests |
+| One/two reviewers | `single reviewer disables...`, `two distinct reviewers enable...` |
+| Unsupported/unknown capability and invalid Actions policy | `init refuses Free Pro Team...`, `init reports only the wrong...` |
+| Protection-rule readback and reviewer wait | `init refuses failed protection...`, `single reviewer disables...` |
+| Spending-limited same-subscription refusal | `spending-limited same-subscription vault...` |
+| No baseline policy/settings/tag-owner writes or device joins | `tailscale federates exact probe claims...`, `tailscale creation failure...` |
+| Temporary age write role and cleanup | `age-key vault custody...`, `age-key refuses missing escrow...`, `lost grant response and SIGTERM...`, `cleanup failures retain crash ledger...` |
+| Migration verification and all cleanup paths | `every migration phase cleans...`, `vault migration refuses lost lease...`, all three successful phase tests |
+| Historical key preservation/selection | `key rotation preserves enabled...`, `vault keys copy...`, `restore-assist refuses unknown...` |
+| Static caller isolation | `static target caller additions preserve...` |
+| Interrupted migration and retry | `state migration inventory failure...`, `backend migration init failure...`, `vault state migration isolates...` |
+| Grant propagation and token cleanup failures | `age-key cleans after failed grant...`, `tailscale reports token cleanup...` |
+| Target removal and authorization-only revocation | `target removal requires...`, `revoke targets only...` |
 
 These are offline implementation checks, not live approval, token exchange, restore
 or cloud authorization evidence. This repository still lacks the later deployment,
@@ -307,23 +307,23 @@ Ported from `b6b019e` against final WP4 (`574d9d3`), preserving its existing gua
 provider/module pins and seven prefixed role definitions. The WP5 migration role
 is also prefixed and grants read/add/write blob data only.
 
-| Bootstrap side ↔ final Terraform contract | Regression evidence |
+| Bootstrap side <-> final Terraform contract | Regression evidence |
 | --- | --- |
-| Vault RG, state account, `tfstate`, `state-cannot-delete` IDs ↔ all four root import blocks | Bats `bootstrap calls and receipts match parsed WP4…` invokes `verify_contracts.py`, parsing the real blocks and comparing executed resource/lock calls |
-| State GRS/network/OAuth/TLS/shared-key settings and seven-day blob/container soft delete ↔ `module.state` | Same parsed-contract test, unsafe-storage tests and `trust_storage_and_authorization` Terraform mock |
-| Complete target inventory ↔ rendered subscription providers, RG readiness and moved addresses | Parsed-contract Bats; `trust home survives…`; WP4 renderer and workload RG mocks |
-| Shared trust/revoke input allowlist ↔ every declared and required root variable, including `role_home_target` and `target_client_id` | `test_allowlist_equals_actual_trust_root_variables`; parsed-contract Bats; `revoke targets only…` |
-| Explicit stable home and twin lookup ↔ persisted home guard and home-bound target aliases | `trust home survives…`; `trust_home`/missing-home/earlier-target Terraform tests; target-removal Bats |
-| Prefixed migration role lookup ↔ `${var.prefix} SF Backup Migration Writer`; other role names and ABAC remain WP4-owned | `vault backups stream…`; Terraform migration permission/name assertion and second-prefix role test |
-| Vault/target plan client receipt ↔ `target_client_id` on default target and generated aliases; plan read grants | Cross-tenant/parsed-contract Bats; WP4 `trust_read_findings` on actual same/cross-tenant plans |
-| Owner provider/feature registration ↔ registration-disabled providers and read-only deploy prerequisite gate | `Owner registers all final namespaces…`; WP4 preflight/provider tests |
-| Owner role creation → recorded deallocator ID → host RG only → full trust ↔ host-owned RG data read before grants | `host-owned RG initialization…` parses host variables and verifies ordering |
-| Original bootstrap and five protocol/maintenance inputs ↔ host pass-through; obsolete budget start omitted | Same host initialization Bats; WP4 host upgrade and plan-guard tests |
-| Separate staging account, container and receipt ↔ WORM-free `module.staging` and one-day lifecycle | `restore staging account and receipt…`; WP4 staging storage/lifecycle mocks |
-| Temporary storage roles on unlocked vault RG ↔ account deletion locks; ledger cleanup | `temporary storage roles refuse inherited RG locks…`; all migration/cleanup Bats |
-| Pilot closure receipt ↔ Locked account/fallback defaults plus complete version locks | Two `pilot closure…` Bats, WP4 fallback-lock mocks and paginated/partial-failure/expiry-preservation tool tests |
-| Fresh private rendered trees ↔ renderer containment and literal disk protection | Parsed-contract Bats; `test_renderers_reject_source_symlink_escapes_before_execution`, `test_private_parent_symlinks_cannot_write_outside_instance`, WP4 renderer regressions |
-| No tailnet baseline mutations ↔ three-import no-diff baseline, real non-operator deny source and strict policy lint | Existing tailnet Bats; retained WP4 tailnet/policy suites (bootstrap owns no policy/deny-test inputs) |
+| Vault RG, state account, `tfstate`, `state-cannot-delete` IDs <-> all four root import blocks | Bats `bootstrap calls and receipts match parsed WP4...` invokes `verify_contracts.py`, parsing the real blocks and comparing executed resource/lock calls |
+| State GRS/network/OAuth/TLS/shared-key settings and seven-day blob/container soft delete <-> `module.state` | Same parsed-contract test, unsafe-storage tests and `trust_storage_and_authorization` Terraform mock |
+| Complete target inventory <-> rendered subscription providers, RG readiness and moved addresses | Parsed-contract Bats; `trust home survives...`; WP4 renderer and workload RG mocks |
+| Shared trust/revoke input allowlist <-> every declared and required root variable, including `role_home_target` and `target_client_id` | `test_allowlist_equals_actual_trust_root_variables`; parsed-contract Bats; `revoke targets only...` |
+| Explicit stable home and twin lookup <-> persisted home guard and home-bound target aliases | `trust home survives...`; `trust_home`/missing-home/earlier-target Terraform tests; target-removal Bats |
+| Prefixed migration role lookup <-> `${var.prefix} SF Backup Migration Writer`; other role names and ABAC remain WP4-owned | `vault backups stream...`; Terraform migration permission/name assertion and second-prefix role test |
+| Vault/target plan client receipt <-> `target_client_id` on default target and generated aliases; plan read grants | Cross-tenant/parsed-contract Bats; WP4 `trust_read_findings` on actual same/cross-tenant plans |
+| Owner provider/feature registration <-> registration-disabled providers and read-only deploy prerequisite gate | `Owner registers all final namespaces...`; WP4 preflight/provider tests |
+| Owner role creation -> recorded deallocator ID -> host RG only -> full trust <-> host-owned RG data read before grants | `host-owned RG initialization...` parses host variables and verifies ordering |
+| Original bootstrap and five protocol/maintenance inputs <-> host pass-through; obsolete budget start omitted | Same host initialization Bats; WP4 host upgrade and plan-guard tests |
+| Separate staging account, container and receipt <-> WORM-free `module.staging` and one-day lifecycle | `restore staging account and receipt...`; WP4 staging storage/lifecycle mocks |
+| Temporary storage roles on unlocked vault RG <-> account deletion locks; ledger cleanup | `temporary storage roles refuse inherited RG locks...`; all migration/cleanup Bats |
+| Pilot closure receipt <-> Locked account/fallback defaults plus complete version locks | Two `pilot closure...` Bats, WP4 fallback-lock mocks and paginated/partial-failure/expiry-preservation tool tests |
+| Fresh private rendered trees <-> renderer containment and literal disk protection | Parsed-contract Bats; `test_renderers_reject_source_symlink_escapes_before_execution`, `test_private_parent_symlinks_cannot_write_outside_instance`, WP4 renderer regressions |
+| No tailnet baseline mutations <-> three-import no-diff baseline, real non-operator deny source and strict policy lint | Existing tailnet Bats; retained WP4 tailnet/policy suites (bootstrap owns no policy/deny-test inputs) |
 
 All acceptance checks are offline. The probe workflow must still run in the private
 instance and the operator must verify live approvals, token exchanges, RBAC, WORM,

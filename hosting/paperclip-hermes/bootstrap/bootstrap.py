@@ -36,6 +36,29 @@ CLAIMS = ["repo", "context", "job_workflow_ref"]
 REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_-]+\.ya?ml@[a-f0-9]{40}")
 TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_id", "target_tenant_id", "targets", "role_home_target", "target_client_id", "operator_object_id", "state_account_name", "sub_claim_prefix", "workflow_refs", "custody", "pilot_end_date", "container_retention_fallback"}
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
+# Union of reusable job permissions (workflow_policy C6), checked by ops tests.
+OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
+                          'id-token': 'write',
+                          'issues': 'write',
+                          'statuses': 'read'},
+ 'ph-cost-guard.yml': {'actions': 'write',
+                       'contents': 'read',
+                       'id-token': 'write',
+                       'issues': 'write',
+                       'pull-requests': 'read',
+                       'statuses': 'read'},
+ 'ph-ops.yml': {'actions': 'read',
+                'contents': 'read',
+                'id-token': 'write',
+                'issues': 'write',
+                'pull-requests': 'read',
+                'statuses': 'read'},
+ 'ph-power.yml': {'actions': 'read',
+                  'contents': 'read',
+                  'id-token': 'write',
+                  'issues': 'write',
+                  'pull-requests': 'read',
+                  'statuses': 'read'}}
 PROVIDERS = ("Microsoft.Compute", "Microsoft.Network", "Microsoft.Logic", "Microsoft.Insights", "Microsoft.Consumption", "Microsoft.DevTestLab", "Microsoft.ManagedIdentity", "Microsoft.Storage", "Microsoft.KeyVault")
 INTERRUPTS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "AZURE_CONFIG_DIR"}
@@ -1184,62 +1207,89 @@ class Bootstrap:
         # Stage a reviewable local change. Never overwrite other targets' current
         # approved refs with stale local copies, and never push callers to main.
         variables = self.load("config/instance.tfvars.json", {})
-        self.validate_source_refs({**variables.get("workflow_refs", {}), "ops": refs})
         try:
-            import yaml
-        except ImportError as exc:
-            raise Refusal("PyYAML is required to preserve existing static caller entries") from exc
+            self.validate_source_refs({**variables.get("workflow_refs", {}), "ops": refs})
+        except Refusal as exc:
+            raise Refusal(f"Caller entry target-{target}: {exc}") from exc
+        # Load the shared grammar by path, as for tool(); register dataclass metadata.
+        spec = importlib.util.spec_from_file_location("sf_ops_callers", HERE.parent / "tools/sfwf/callers.py")
+        callers = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = callers
+        spec.loader.exec_module(callers)
+        source = self.cfg("source_repo")
         if not removing and not prepared:
             refs = self.ops_caller_refs(target, refs, variables)
             if refs is None:
                 return
+        # Validate every reference before staging any file.
+        versions = {}
+        if not removing:
+            for caller in callers.CALLERS:
+                workflow = caller.removesuffix(".yml")
+                ref = refs[workflow]
+                require(ref.startswith(source + "/.github/workflows/" + caller + "@"),
+                        f"{caller} entry target-{target}: caller source must be {source}")
+                sha = ref.rsplit("@", 1)[1]
+                try:
+                    release = releases[(source, sha)] if prepared else self.release_for_sha(source, sha)
+                except Refusal as exc:
+                    raise Refusal(f"{caller} entry target-{target}: {exc}") from exc
+                require(isinstance(release, str) and re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", release),
+                        f"{caller} entry target-{target}: release must be vX.Y.Z")
+                versions[caller] = release
         tree = self.gh(f"repos/{self.repo()}/git/trees/main?recursive=1")
         require(not tree.get("truncated"), "Caller inventory is truncated")
         paths = {entry["path"] for entry in tree["tree"]}
-        for workflow in ("ph-ops", "ph-power", "ph-cost-guard", "ph-backup-verify"):
-            path = f".github/workflows/{workflow}.yml"
-            if path in paths:
-                text = base64.b64decode(self.gh(f"repos/{self.repo()}/contents/{path}?ref=main")["content"]).decode()
-            else:
-                text = (f"name: {workflow}\non:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: true\n        type: string\npermissions: {{}}\njobs:\n")
-            try:
-                parsed = yaml.compose(text, Loader=yaml.BaseLoader)
-            except yaml.YAMLError as exc:
-                raise Refusal("Existing caller YAML is invalid") from exc
-            jobs = next((v for k, v in parsed.value if k.value == "jobs"), None)
-            require(jobs is not None, "Existing caller has no jobs mapping")
-            entries = jobs.value if isinstance(jobs, yaml.MappingNode) else []
-            key = "target-" + target
-            current = next(((k, v) for k, v in entries if k.value == key), None)
+        staged = {}
+        for caller in callers.CALLERS:
+            workflow = caller.removesuffix(".yml")
+            path = f".github/workflows/{caller}"
+            header = callers.header(caller)
+            text = (base64.b64decode(self.gh(f"repos/{self.repo()}/contents/{path}?ref=main")["content"]).decode("ascii")
+                    if path in paths else header)
+            restaged = False
+            if not text.startswith(header):
+                lines = text.splitlines(keepends=True)
+                first = next((i for i, line in enumerate(lines) if line.startswith("  target-")), len(lines))
+                text = header + "".join(lines[first:])
+                restaged = True
+                progress(f"{caller} header restaged for CODEOWNER review")
+            def parse(value):
+                try:
+                    return callers.parse(value, caller, source=source)
+                except ValueError as exc:
+                    entries = ", ".join(line.strip().removesuffix(":") for line in value.splitlines()
+                                        if line.startswith("  target-")) or "target-" + target
+                    raise Refusal(f"{caller} entry {entries}: {exc}") from exc
+            entries = parse(text) if text != header else []
+            current = next((entry for entry in entries if entry.target == target), None)
             if current and not removing:
-                existing_ref = next((v.value for k, v in current[1].value if k.value == "uses"), None)
+                existing_ref = current.uses
                 progress(f"Preserving existing {target}/{workflow} caller {existing_ref} for reviewed deployment handoff")
+                if restaged:
+                    staged[path] = text
                 continue
             if removing:
                 if not current:
+                    if restaged and entries:
+                        staged[path] = text
                     continue
                 require(len(entries) > 1, "Review deletion of the final caller file manually")
                 lines = text.splitlines(keepends=True)
-                del lines[current[0].start_mark.line:current[1].end_mark.line]
+                del lines[current.start:current.end]
                 text = "".join(lines)
             else:
-                ref = refs[workflow]
-                source, sha = ref.split("/.github/", 1)[0], ref.rsplit("@", 1)[1]
-                release = releases[(source, sha)] if prepared else self.release_for_sha(source, sha)
-                stanza = (f"  {key}:\n    if: inputs.target == '{target}'\n    permissions:\n      contents: read\n      id-token: write\n    uses: {ref} # {release}\n    with:\n      target: {target}\n")
-                # Insert before the mapping ends, preserving every other byte,
-                # including comments and each other target's literal workflow SHA.
-                line = jobs.end_mark.line if isinstance(jobs, yaml.MappingNode) else jobs.start_mark.line + 1
-                lines = text.splitlines(keepends=True)
-                lines.insert(line, stanza)
-                text = "".join(lines)
-            try:
-                result = yaml.safe_load(text)
-            except yaml.YAMLError as exc:
-                raise Refusal("Staged caller YAML is invalid") from exc
-            require(isinstance(result.get("jobs"), dict) and
-                    (key not in result["jobs"] if removing else result["jobs"].get(key, {}).get("uses") == refs[workflow]),
-                    "Staged caller job readback mismatch")
+                stanza = (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n"
+                          + "".join(f"      {key}: {level}\n" for key, level in sorted(OPS_CALLER_PERMISSIONS[caller].items()))
+                          + f"    uses: {refs[workflow]} # {versions[caller]}\n    with:\n      target: {target}\n"
+                          + "".join(f"      {key}: {value}\n" for key, value in callers.WITH[caller]))
+                text += stanza
+            result = parse(text)
+            require((all(entry.target != target for entry in result) if removing else
+                     next((entry.uses for entry in result if entry.target == target), None) == refs[workflow]),
+                    f"{caller} entry target-{target}: staged caller readback mismatch")
+            staged[path] = text
+        for path, text in staged.items():
             self.save(path, text, plain=True)
         progress("Static caller changes staged in the private instance directory; submit them for CODEOWNER review.")
 
