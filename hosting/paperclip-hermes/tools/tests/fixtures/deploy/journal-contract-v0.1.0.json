@@ -1,0 +1,18 @@
+{
+  "kit": "v0.1.0",
+  "note": "Copied by hand from hosting/paperclip-hermes/kit/kit-control.py and backup-restore.py, unchanged since v0.1.0.",
+  "operation": "upgrade",
+  "protocol": 1,
+  "read_operation": {
+    "absolute_path": ["rollback_point"],
+    "patterns": {
+      "candidate_sha": "[a-f0-9]{40}",
+      "operation_id": "[a-f0-9]{64}",
+      "previous_sha": "[a-f0-9]{40}",
+      "run_id": "[A-Za-z0-9_-]{1,255}"
+    },
+    "services": ["postgres", "paperclip", "hermes", "sandbox", "caddy"]
+  },
+  "recovery_phases": ["installing", "healthy-awaiting-handoff", "rollback-failed", "creating-rollback-point", "restored-services-started", "preparation-restarting"],
+  "resolved_phases": ["complete", "rolled-back", "prepare-failed"]
+}
