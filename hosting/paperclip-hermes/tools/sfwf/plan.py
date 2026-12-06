@@ -639,13 +639,19 @@ def main():
                 try:
                     lines.append("trust")
                     lines.extend(plan_lines(result.data))
-                    terraform._guard(result)
                     changed = [r["address"] for r in result.data["resource_changes"] if r["change"]["actions"] != ["no-op"]]
+                    guard_error = None
+                    try:
+                        terraform._guard(result)
+                    except context.WorkflowError as exc:
+                        guard_error = exc
                     if os.environ["GITHUB_EVENT_NAME"] == "schedule":
                         if changed:
                             alerts.open_or_update("trust-drift", "all", "trust", "Trust drift", redact("run `sf-bootstrap.sh trust --apply`\n" + "\n".join(changed)))
-                        else:
+                        elif guard_error is None:
                             alerts.resolve("trust-drift", "all", "trust")
+                    if guard_error is not None:
+                        raise guard_error
                 finally:
                     result.close()
         except Exception as exc:

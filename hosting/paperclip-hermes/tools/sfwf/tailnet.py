@@ -12,6 +12,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import tempfile
 
 from . import config, context, plan, push, status, terraform
@@ -151,7 +152,8 @@ def main():
             stream.write("Create branch sf/tailnet-import with exactly these two files (ph-plan re-verifies them against the live tailnet)\n\n")
             for path, value in sorted(files.items()):
                 # Longer fences cannot be closed by untrusted live policy bytes.
-                fence = "`" * max(3, max((len(part) for part in value.splitlines() if part and set(part) == {"`"}), default=0) + 1)
+                closers = [re.fullmatch(r" {0,3}(`{3,})[ \t]*", part) for part in value.splitlines()]
+                fence = "`" * max(3, max((len(match[1]) for match in closers if match), default=0) + 1)
                 stream.write(path + " SHA-256 " + hashlib.sha256(value.encode("ascii")).hexdigest() + "\n\n" + fence + "\n" + value + ("" if value.endswith("\n") else "\n") + fence + "\n\n")
         plan.summary("ph-tailnet-import.yml", lines)
     except Exception as exc:

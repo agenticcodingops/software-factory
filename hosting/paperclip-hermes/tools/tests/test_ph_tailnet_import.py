@@ -86,6 +86,13 @@ class TailnetImportTests(ReadonlyFixture):
                     self.assertFalse(any("/git/refs" in path for _, path, _, _ in self.calls))
                 else:
                     self.assertNotIn("Create branch", self.output)
+        self.reset()
+        # A Markdown closer allows indentation and trailing whitespace. Live
+        # policy remains data even when a HuJSON comment contains such a line.
+        self.live["policy"] = "/*\n   ```   \n*/\n" + LIVE["policy"]
+        with mock.patch.dict(os.environ, LIVE=json.dumps(self.live)):
+            self.assertEqual(self.run_cli("tailnet-import"), 0, self.error)
+        self.assertIn("\n````\n", self.output)
         # Missing known live before values cannot become a fabricated baseline.
         self.reset()
         live = copy.deepcopy(self.live)

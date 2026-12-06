@@ -139,6 +139,13 @@ class HostMonitorTests(ReadonlyFixture):
         self.calls.clear()
         self.assertEqual(self.run_monitor(), 0)
         self.assertEqual(self.writes("/dispatches"), [])
+        self.reset()
+        self.runs.clear()
+        self.add_target_b()
+        self.add_run(1, target="b")
+        self.add_run(2, target="a", title="ph-ops all run", event="schedule", state="queued", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0)
+        self.assertEqual(self.writes("/dispatches"), [])
 
     def test_reconcile_ignores_issue_state(self):
         # With no usable notification reads the handler still dispatches from
@@ -309,6 +316,28 @@ class HostMonitorTests(ReadonlyFixture):
                 run.update(change)
                 self.assertEqual(self.run_monitor(), 0)
                 self.assertEqual(self.writes("/dispatches"), [])
+
+    def test_squat_read_errors(self):
+        path = ".github/workflows/ph-plan.yml"
+        self.put(BASE, path, plain())
+        self.put(HEAD, path, plain(sha=NEW))
+        for failure in ("compare", "fork-head", "truncated-tree"):
+            with self.subTest(failure=failure):
+                self.reset()
+                self.runs.clear()
+                self.overrides.clear()
+                run = self.add_run(1, "ph-plan.yml", state="queued", branch="feature")
+                if failure == "compare":
+                    self.overrides["/repos/" + callers.SOURCE + "/compare/" + NEW + "...main"] = (500, {})
+                elif failure == "fork-head":
+                    run["head_sha"] = "f" * 40
+                else:
+                    self.overrides["/repos/example-org/example-instance/git/trees/" + BASE] = (200, dict(truncated=True, tree=[]))
+                self.assertEqual(self.run_monitor(), 1 if failure == "truncated-tree" else 0, self.error)
+                self.assertTrue(self.alerts_of("group-squat-suspect"))
+                self.assertEqual(self.writes("/cancel") + self.writes("/dispatches"), [])
+                if failure == "compare":
+                    self.assertTrue(any("/compare/" + NEW + "...main" in p for _, p, _, _ in self.calls))
 
     def test_integrity_duty(self):
         self.put(BASE, ".github/CODEOWNERS", gate.CARVE_OUT_LINE + "\n")

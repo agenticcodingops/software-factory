@@ -3,7 +3,7 @@
 The SHA check limits this release's own writes; it cannot constrain arbitrary
 code already holding actions:write. Ref handoff review and the merge gate remain
 separate controls. Renovate's monitor exclusion is pending PR13; until then a
-grouped monitor bump needs CODEOWNER approval (tools/README.md:704-705).
+grouped monitor bump needs CODEOWNER approval (tools/README.md:707-708).
 
 Runs/jobs metadata only, never executable observed content:
 https://docs.github.com/en/rest/actions/workflow-runs
@@ -121,6 +121,8 @@ class Monitor:
             self.failed(label)
 
     def defaults(self):
+        # https://docs.github.com/en/rest/repos/repos#get-a-repository
+        # https://docs.github.com/en/rest/git/refs#get-a-reference
         path = f"/repos/{self.instance}"
         self.default = gate.rest_get(path)["default_branch"]
         if not isinstance(self.default, str) or not self.default:
@@ -208,9 +210,13 @@ class Monitor:
             jobs = self.read_jobs(run["id"])
             self.jobs[run["id"]] = jobs
             expected = expected_jobs(run, jobs)
-            if not expected or target not in self.targets_of(run, expected):
-                continue
             name = run_name(run)
+            # A scheduled all-target caller covers every target even when the
+            # jobs response has not yet exposed all its target jobs. Cancelled
+            # jobs themselves still map individually for their retry requests.
+            covers_all = name and name[1] in ("all", "push")
+            if not expected or not covers_all and target not in self.targets_of(run, expected):
+                continue
             if action is None or name and name[2] == action:
                 return True
         return False

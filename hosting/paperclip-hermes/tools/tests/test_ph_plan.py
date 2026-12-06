@@ -489,6 +489,11 @@ class PlanTests(ReadonlyFixture):
             self.assertEqual(self.run_cli(), 0)
         self.assertEqual(self.run_cli(), 0)
         self.assertEqual(self.alerts_of("trust-drift")[0]["state"], "closed")
+        self.reset()
+        with mock.patch.dict(os.environ, PLAN_ACTIONS=json.dumps({"trust": ["update"]}), BAD_TRUST="1"):
+            self.assertEqual(self.run_cli(), 1)
+        self.assertTrue(self.alerts_of("trust-drift"))
+        self.assertIn("plan-guard", self.output)
 
     def test_merge_gate_missing_on_github_pr(self):
         self.event_name("pull_request")
@@ -536,9 +541,17 @@ class PlanTests(ReadonlyFixture):
                 self.assertEqual(bool(self.alerts_of("group-squat-suspect")), not accepted)
         self.reset()
         self.compare_status = "ahead"
+        path = ".github/workflows/ph-plan.yml"
         self.put(BASE, path, plain())
         self.put(HEAD, path, plain(sha=NEW))
+        self.pr_files = [dict(filename=path, status="modified")]
         self.overrides["/repos/" + callers.SOURCE + "/compare/" + NEW + "...main"] = (500, {})
+        self.assertEqual(self.run_cli(), 1)
+        self.assertTrue(self.alerts_of("group-squat-suspect"))
+        self.assertTrue(any("/compare/" + NEW + "...main" in p for _, p, _, _ in self.calls))
+        self.overrides.clear()
+        self.reset()
+        self.overrides["/repos/example-org/example-instance/git/blobs/" + hashlib.sha1(plain().encode()).hexdigest()] = (500, {})
         self.assertEqual(self.run_cli(), 1)
         self.assertTrue(self.alerts_of("group-squat-suspect"))
 
@@ -623,6 +636,44 @@ class PlanTests(ReadonlyFixture):
                 self.assertEqual(self.records("terraform"), [])
                 self.assertIn("target file set changed", self.output)
                 self.files[HEAD].pop(path)
+
+    def test_head_values_are_data(self):
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename="config/host-a.tfvars.json", status="modified")]
+        value = self.value("config/host-a.tfvars.json", HEAD)
+        value.update(vm_size="Standard_B4ms", apps=["paperclip"])
+        self.put(HEAD, "config/host-a.tfvars.json", value)
+        self.assertEqual(self.run_cli(), 0, self.error)
+        host = next(r for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "host")
+        self.assertEqual(host["variables"]["vm_size"], "Standard_B4ms")
+        self.assertEqual(host["variables"]["apps"], ["paperclip"])
+        self.assertEqual(host["env"]["ARM_SUBSCRIPTION_ID"], guid(1))
+        self.assertIn('a: apps ["paperclip"]', self.output)
+
+    def test_each_host_has_fresh_backend(self):
+        instance = self.value("config/instance.tfvars.json")
+        instance["targets"]["b"] = dict(instance["targets"]["a"], resource_group_name="rg-b")
+        self.put(BASE, "config/instance.tfvars.json", instance)
+        self.put(BASE, "config/targets/b.json", dict(self.value("config/targets/a.json"), resource_group_name="rg-b"))
+        self.put(BASE, "config/host-b.tfvars.json", dict(self.value("config/host-a.tfvars.json"), name="b", resource_group_name="rg-b"))
+        bootstrap = self.value("bootstrap.json")
+        bootstrap["backends"]["host-b"] = dict(bootstrap["backends"]["host-a"], key="host-b.tfstate")
+        self.put(BASE, "bootstrap.json", bootstrap)
+        self.assertEqual(self.run_cli(), 0, self.error)
+        hosts = [r for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "host"]
+        self.assertEqual(len(hosts), 2)
+        self.assertNotEqual(hosts[0]["directory"], hosts[1]["directory"])
+        for host in hosts:
+            with self.subTest(target=host["variables"]["name"]):
+                inits = [r for r in self.records("terraform") if r["directory"] == host["directory"] and r["argv"][0] == "init"]
+                self.assertEqual(len(inits), 2)
+                self.assertEqual([r["backend"]["key"] for r in inits], ["host-" + host["variables"]["name"] + ".tfstate"] * 2)
+
+    def test_policy_absence_skips_only_tailnet(self):
+        self.files[BASE].pop("config/tailnet/policy.hujson")
+        self.assertEqual(self.run_cli(), 0, self.error)
+        self.assertIn("tailnet not imported yet: run ph-tailnet-import", self.output)
+        self.assertEqual([Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"], ["host", "trust"])
 
     def test_existing_vm_preserves_state_and_protocol_tags(self):
         tags = {key: "fixture-" + str(index) for index, key in enumerate(azure.PROTOCOL)}
