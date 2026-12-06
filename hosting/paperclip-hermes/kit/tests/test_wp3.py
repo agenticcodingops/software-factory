@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -287,6 +288,11 @@ def test_profile_matrix_compose_config(tmp_path, profiles, expected):
 def test_secret_to_service_isolation_and_capabilities():
     config=yaml.safe_load((KIT/'compose.yaml').read_text())
     services=config['services']
+    assert not any('claude' in name or 'anthropic' in name for name in config['secrets'])
+    for service in services.values():
+        assert not any(name in {'ANTHROPIC_API_KEY', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN',
+                               'CLAUDE_CONFIG_DIR'} or name.startswith('ACPX_AUTH_')
+                       for name in service.get('environment', {}))
     intended={
         'postgres_password': {'postgres','paperclip'},
         'better_auth_secret': {'paperclip'}, 'paperclip_agent_jwt_secret': {'paperclip'},
@@ -1884,3 +1890,78 @@ def test_upgrade_preserves_previous_build_before_snapshot(tmp_path, tagging_fail
     assert events == (['preserve'] if tagging_fails else ['preserve', 'capture'])
     assert (c.STATE / 'last-op.json').exists() is (not tagging_fails)
     assert stack.running == set(stack.installed)
+
+
+def test_claude_auth_mount_and_wrapper():
+    config = yaml.safe_load((KIT / 'compose.yaml').read_text())
+    assert config['volumes']['claude_auth'] == {}
+    mounts = {name: [mount for mount in service.get('volumes', []) if mount.startswith('claude_auth:')]
+              for name, service in config['services'].items()}
+    assert mounts.pop('paperclip') == ['claude_auth:/claude-auth']
+    assert not any(mounts.values())
+    assert './container/claude-subscription.sh:/usr/local/bin/claude-subscription:ro' in config['services']['paperclip']['volumes']
+
+
+def test_claude_bundled_pin_consistency():
+    wrapper = KIT / 'container/claude-subscription.sh'
+    script = wrapper.read_text()
+    version = re.search(r'^CLAUDE_CODE_VERSION=(\d+\.\d+\.\d+)$', script, re.M).group(1)
+    assert f'Claude Code **{version}**' in (KIT / 'README.md').read_text()
+    assert wrapper.stat().st_mode & 0o111 == 0o111
+    auth = re.search(r'^CLAUDE_AUTH_DIR=(/[^\n]+)$', script, re.M).group(1)
+    model = yaml.safe_load((KIT / 'compose.yaml').read_text())
+    target = next(mount.split(':')[1] for mount in model['services']['paperclip']['volumes']
+                  if mount.startswith('claude_auth:'))
+    assert Path(target) in Path(auth).parents
+    assert all('CLAUDE_CONFIG_DIR' not in service.get('environment', {}) for service in model['services'].values())
+    entry = (KIT / 'container/paperclip-entrypoint.sh').read_text()
+    assert 'install -d -m 0700 -o 1000 -g 1000 /claude-auth /claude-auth/.claude' in entry
+
+
+def test_restore_override_keeps_claude_auth(tmp_path):
+    root = tmp_path / 'kit'
+    shutil.copytree(KIT, root)
+    # Mirror backup-restore.restore's nocopy override, including all services.
+    mounts = {service: [] for service in ('postgres', *r.SERVICES)}
+    for name, (service, destination) in {**r.VOLUMES, 'hermes': ('hermes', '/opt/data'),
+            'sandbox': ('sandbox', '/workspace'), 'postgres': ('postgres', '/var/lib/postgresql/data')}.items():
+        mounts[service].append(dict(type='volume', source=name, target=destination, volume={'nocopy': True}))
+    mounts['paperclip'].append(dict(type='volume', source='public_ca', target='/caddy-ca',
+                                   read_only=True, volume={'nocopy': True}))
+    override = root / 'restore-volumes.json'
+    override.write_text(json.dumps({'services': {service: {'volumes': volumes} for service, volumes in mounts.items()}}))
+    env = {name: value for name, value in os.environ.items() if not name.startswith('COMPOSE_')}
+    result = subprocess.run(['docker', 'compose', '--profile', '*', '-f', 'compose.yaml', '-f', str(override),
+                             'config', '--format', 'json'], cwd=root, env=env, text=True, capture_output=True, check=True)
+    model = json.loads(result.stdout)
+    auth = [mount for mount in model['services']['paperclip']['volumes'] if mount['target'] == '/claude-auth']
+    assert len(auth) == 1 and auth[0]['source'] == 'claude_auth' and auth[0]['type'] == 'volume'
+
+
+def test_rollback_capture_excludes_claude_auth(tmp_path):
+    # Exercise real volume_map, never Stack's patched inventory.
+    logicals = ('postgres', 'paperclip', 'hermes', 'sandbox', 'sandbox_hostkeys',
+                'caddy_data', 'caddy_config', 'public_ca', 'claude_auth')
+    model = MagicMock(name='compose')
+    model.name = 'fixture'
+    model.return_value = json.dumps({'volumes': {name: {'name': 'fixture_' + name} for name in logicals}})
+    inspected = []
+    for name in logicals:
+        (tmp_path / name).mkdir()
+    def docker(args, **kwargs):
+        if args[1:3] == ['volume', 'ls']:
+            return '\n'.join('fixture_' + name for name in logicals)
+        name = args[-1].removeprefix('fixture_')
+        inspected.append(name)
+        return json.dumps([dict(Name='fixture_' + name, Mountpoint=str(tmp_path / name), CreatedAt='generation',
+            Labels={'com.docker.compose.project': 'fixture', 'com.docker.compose.volume': name})])
+    with patch.object(r, 'run', side_effect=docker):
+        captured = c.volume_map(model)
+        assert set(captured) == set(logicals) - {'claude_auth'}
+        assert 'claude_auth' not in inspected
+        assert c.volume_map(model, captured) == captured
+        # Existing exact physical-identity verification still applies to captures.
+        (tmp_path / 'paperclip').rename(tmp_path / 'old-paperclip')
+        (tmp_path / 'paperclip').mkdir()
+        with pytest.raises(r.RecoveryError, match='inventory changed'):
+            c.volume_map(model, captured)

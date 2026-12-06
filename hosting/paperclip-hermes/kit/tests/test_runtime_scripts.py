@@ -478,3 +478,171 @@ class HermesTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+@unittest.skipUnless(POSIX, 'requires a POSIX shell and python3')
+class ClaudeSubscriptionTests(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='claude fixture ')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.auth = self.root / 'auth'
+        self.auth.mkdir()
+        self.stray = self.root / 'stray'
+        self.stray.mkdir()
+        self.calls = self.root / 'calls'
+        binary = self.root / 'claude'
+        binary.write_text('''#!/usr/bin/env python3
+import json, os, pathlib, sys
+record = dict(argv=sys.argv[1:], updates=[os.getenv('DISABLE_AUTOUPDATER'),
+              os.getenv('DISABLE_UPDATES')], config=os.getenv('CLAUDE_CONFIG_DIR'))
+with pathlib.Path(os.environ['FIXTURE_CALLS']).open('a') as stream:
+    stream.write(json.dumps(record) + '\\n')
+if sys.argv[1:] == ['--version']:
+    print(os.getenv('FIXTURE_VERSION', '2.1.325 (Claude Code)'))
+    sys.exit(int(os.getenv('FIXTURE_VERSION_EXIT', '0')))
+print(json.dumps(record))
+''')
+        binary.chmod(0o755)
+        self.script = (KIT / 'container/claude-subscription.sh').read_text()
+        for old, new in [('CLAUDE_BIN=/usr/local/bin/claude', 'CLAUDE_BIN="$FIXTURE_BIN"'),
+                         ('CLAUDE_AUTH_DIR=/claude-auth/.claude', 'CLAUDE_AUTH_DIR="$FIXTURE_AUTH"'),
+                         ('STRAY_CLAUDE_DIR=/paperclip/.claude', 'STRAY_CLAUDE_DIR="$FIXTURE_STRAY"')]:
+            self.assertIn(old, self.script)
+            self.script = self.script.replace(old, new)
+        self.env = dict(PATH=os.environ['PATH'], FIXTURE_BIN=str(binary), FIXTURE_AUTH=str(self.auth),
+                        FIXTURE_STRAY=str(self.stray), FIXTURE_CALLS=str(self.calls))
+
+    def invoke(self, extra=None, args=('argument with spaces', '--fixture')):
+        return subprocess.run(['sh', '-c', self.script, 'claude-subscription', *args],
+                              env={**self.env, **(extra or {})}, text=True, capture_output=True, check=False)
+
+    def records(self):
+        return [json.loads(line) for line in self.calls.read_text().splitlines()] if self.calls.exists() else []
+
+    def refused(self, result, name, no_probe=False):
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn(name, result.stderr)
+        self.assertEqual(result.stdout, '')
+        self.assertFalse(any(call['argv'] != ['--version'] for call in self.records()))
+        if no_probe:
+            self.assertEqual(self.records(), [])
+        self.assertNotIn('fixture-not-a-key-1', result.stdout + result.stderr)
+
+    def test_clean_environment_execs_pinned_binary_with_arguments_unchanged(self):
+        result = self.invoke()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stderr, 'claude-subscription: preflight passed (Claude Code 2.1.325; '
+                         f'refused variables absent; config dir {self.auth})\n')
+        calls = self.records()
+        self.assertEqual([call['argv'] for call in calls], [['--version'], ['argument with spaces', '--fixture']])
+        self.assertTrue(all(call['updates'] == ['1', '1'] for call in calls))
+        self.assertEqual(json.loads(result.stdout)['config'], str(self.auth))
+
+    def test_api_key_refused_even_when_empty(self):
+        for value in ('fixture-not-a-key-1', ''):
+            with self.subTest(empty=not value):
+                result = self.invoke({'ANTHROPIC_API_KEY': value})
+                self.refused(result, 'ANTHROPIC_API_KEY', no_probe=True)
+                self.assertEqual(result.stderr, 'claude-subscription: refused: ANTHROPIC_API_KEY is set; '
+                                 'the subscription agent runs only without API or ACP credentials '
+                                 '(see the kit README, "Billing path per agent")\n')
+
+    def test_acpx_auth_variables_refused(self):
+        for name, value in [('ACPX_AUTH_TOKEN', 'fixture-not-a-key-1'), ('ACPX_AUTH_', 'fixture-not-a-key-1'),
+                            ('ACPX_AUTH_X_Y', 'fixture-not-a-key-1'), ('ACPX_AUTH_TOKEN', '')]:
+            with self.subTest(name=name, empty=not value):
+                self.refused(self.invoke({name: value}), name, no_probe=True)
+        self.assertEqual(self.invoke({'ACPX_OTHER': 'fixture-not-a-key-1',
+                                      'MY_ACPX_AUTH_X': 'fixture-not-a-key-1'}).returncode, 0)
+
+    def test_multiple_refused_names_never_print_values(self):
+        result = self.invoke({'ANTHROPIC_API_KEY': 'fixture-not-a-key-1', 'ACPX_AUTH_X': 'fixture-not-a-key-1'})
+        self.refused(result, 'ANTHROPIC_API_KEY', no_probe=True)
+        self.assertIn('ACPX_AUTH_X', result.stderr)
+
+    def test_forged_newline_value_fails_closed(self):
+        self.refused(self.invoke({'INNOCENT': 'x\nACPX_AUTH_FAKE=1'}), 'ACPX_AUTH_FAKE', no_probe=True)
+
+    def test_version_mismatch_or_garbage_refused(self):
+        for version, code in [('0.0.1 (Claude Code)', '0'), ('', '0'), ('garbage', '0'),
+                              ('2.1.325 (Claude Code)', '1')]:
+            with self.subTest(version=version, code=code):
+                self.calls.unlink(missing_ok=True)
+                self.refused(self.invoke({'FIXTURE_VERSION': version, 'FIXTURE_VERSION_EXIT': code}), '2.1.325')
+                self.assertEqual(len(self.records()), 1)
+                self.assertEqual(self.records()[0]['updates'], ['1', '1'])
+
+    def test_config_dir_must_be_the_unbacked_volume(self):
+        for value in (str(self.root / 'other'), ''):
+            with self.subTest(config=value):
+                self.refused(self.invoke({'CLAUDE_CONFIG_DIR': value}), 'CLAUDE_CONFIG_DIR')
+        self.auth.rmdir()
+        self.refused(self.invoke(), 'CLAUDE_CONFIG_DIR')
+        other = self.root / 'other'
+        other.mkdir()
+        self.auth.symlink_to(other, target_is_directory=True)
+        self.refused(self.invoke(), 'CLAUDE_CONFIG_DIR')
+        self.auth.unlink()
+        self.auth.mkdir()
+        os.chown(self.auth, 65534, 65534)
+        try:
+            self.refused(self.invoke(), 'CLAUDE_CONFIG_DIR')
+        finally:
+            os.chown(self.auth, os.getuid(), os.getgid())
+        for extra in ({}, {'CLAUDE_CONFIG_DIR': str(self.auth)}):
+            with self.subTest(equal=bool(extra)):
+                result = self.invoke(extra)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)['config'], str(self.auth))
+
+    def test_stray_home_credential_refused(self):
+        for name in ('.credentials.json', 'credentials.json'):
+            for home in (str(self.root), str(self.root / 'different-home')):
+                with self.subTest(name=name, home=home):
+                    path = self.stray / name
+                    # Deliberately empty file: tests never handle credential contents.
+                    path.touch()
+                    before = path.stat()
+                    self.refused(self.invoke({'HOME': home}), str(path))
+                    after = path.stat()
+                    self.assertEqual((after.st_size, after.st_mtime_ns), (0, before.st_mtime_ns))
+                    path.unlink()
+
+    def test_stray_directory_equal_to_auth_is_allowed(self):
+        self.env['FIXTURE_STRAY'] = str(self.auth)
+        self.assertEqual(self.invoke().returncode, 0)
+
+    def test_wake_reason_allowlist(self):
+        for reason in (None, 'issue_commented', 'task_retry', 'retry_failed_run', 'issue_monitor_due',
+                       'issue_monitor_recovery', 'scheduled_retry', 'issue_assigned', 'goal_control', 'future', ''):
+            with self.subTest(reason=reason):
+                self.calls.unlink(missing_ok=True)
+                result = self.invoke({} if reason is None else {'PAPERCLIP_WAKE_REASON': reason})
+                if reason is None or reason in ('issue_commented', 'task_retry', 'retry_failed_run'):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.refused(result, 'PAPERCLIP_WAKE_REASON')
+
+    def test_managed_connection_env_refused(self):
+        result = self.invoke({'ANTHROPIC_API_KEY': '', 'CLAUDE_CONFIG_DIR': str(self.root / 'managed')})
+        self.refused(result, 'ANTHROPIC_API_KEY', no_probe=True)
+        self.assertIn('CLAUDE_CONFIG_DIR', result.stderr)
+
+    def test_other_auth_sources_remain_operator_decisions(self):
+        result = self.invoke({name: 'fixture-not-a-key-1' for name in ('CLAUDE_CODE_OAUTH_TOKEN',
+            'ANTHROPIC_AUTH_TOKEN', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_PROFILE',
+            'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY')})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_server_check_mode(self):
+        for extra, code in [({}, 0), ({'ANTHROPIC_API_KEY': ''}, 2),
+                            ({'ACPX_AUTH_TOKEN': 'fixture-not-a-key-1'}, 2)]:
+            with self.subTest(extra=tuple(extra)):
+                result = self.invoke(extra, args=('--server-check',))
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(self.records(), [])
+                self.assertNotIn('fixture-not-a-key-1', result.stdout + result.stderr)
+        entry = (KIT / 'container/paperclip-entrypoint.sh').read_text().split('set -eu\n', 1)[1]
+        commands = [line for line in entry.splitlines() if line and not line.startswith('#')]
+        self.assertEqual(commands[0], '/bin/sh /kit/claude-subscription.sh --server-check')

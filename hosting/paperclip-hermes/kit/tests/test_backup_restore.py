@@ -1278,3 +1278,11 @@ class RestoredProvenanceTests(unittest.TestCase):
                 self.assertEqual(recovery.kit_commit(), 'unknown')
                 self.assertTrue(recovery.kit_modified())
             self.assertEqual((target / '.kit-provenance.json').stat().st_mode & 0o777, 0o600)
+
+
+class ClaudeBackupContractTests(unittest.TestCase):
+    def test_claude_auth_is_never_an_offsite_payload_or_secret(self):
+        self.assertNotIn('claude_auth', recovery.VOLUMES)
+        self.assertNotIn('claude_auth.tar', recovery.PAYLOADS)
+        self.assertFalse(any('claude' in name.lower() or 'anthropic' in name.lower()
+                             for name in (*recovery.CONFIG, *recovery.SECRET_FILES)))
