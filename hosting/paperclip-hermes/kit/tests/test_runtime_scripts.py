@@ -476,10 +476,6 @@ class HermesTests(unittest.TestCase):
                 self.assertNotEqual(self.validate(text).returncode, 0)
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 @unittest.skipUnless(POSIX, 'requires a POSIX shell and python3')
 class ClaudeSubscriptionTests(unittest.TestCase):
     def setUp(self):
@@ -646,3 +642,7 @@ print(json.dumps(record))
         entry = (KIT / 'container/paperclip-entrypoint.sh').read_text().split('set -eu\n', 1)[1]
         commands = [line for line in entry.splitlines() if line and not line.startswith('#')]
         self.assertEqual(commands[0], '/bin/sh /kit/claude-subscription.sh --server-check')
+
+
+if __name__ == '__main__':
+    unittest.main()
