@@ -30,6 +30,8 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent / "tools"))
+from sfwf import gate
 ISSUER = "https://token.actions.githubusercontent.com"
 AUD = "api://AzureADTokenExchange"
 CLAIMS = ["repo", "context", "job_workflow_ref"]
@@ -670,6 +672,7 @@ class Bootstrap:
         # Keep real required-workflow gate evidence across reusable probe collections.
         previous = self.load("config/receipts/oidc.json", {})
         current = self.load("config/instance.tfvars.json", {}).get("workflow_refs", {}).get("plan", {})
+        retained_gate = False
         if previous.get("sub_claim_prefix") == result["sub_claim_prefix"]:
             for key, ref in current.items():
                 if workflow_file(ref) != "sf-merge-gate.yml":
@@ -678,58 +681,82 @@ class Bootstrap:
                     if (claim.get("job_workflow_ref") == ref and
                             claim.get("sub") == f"{result['sub_claim_prefix']}:environment:plan:job_workflow_ref:{ref}"):
                         result["claims"].setdefault("plan", {})[key] = dict(claim, environment="plan")
+                        retained_gate = True
+        if retained_gate:
+            for field in ("gate_run_id", "gate_job_context"):
+                if field in previous:
+                    result[field] = previous[field]
         if self.a.apply:
             self.save("config/receipts/oidc.json", result)
         return result
 
     def collect_gate_claims(self):
-        # Required workflows run on PRs; they do not implement workflow_call.
+        # https://docs.github.com/en/rest/actions/workflow-runs (metadata and logs)
+        # https://docs.github.com/en/actions/reference/security/oidc (public claims)
+        receipt = self.load("config/receipts/rulesets.json")
+        require(receipt is not None, "run rulesets --apply first")
+        receipt = gate.load_receipt(receipt)
+        source = self.cfg("source_repo")
+        source_id = self.gh(f"repos/{source}").get("id")
+        require(type(source_id) is int and source_id == receipt["source_repository_id"],
+                "P2 rulesets receipt source repository ID differs")
+        sha = receipt["gate_sha"]
+        ref = f"{source}/{gate.GATE_PATH}@{sha}"
         run = self.gh(f"repos/{self.repo()}/actions/runs/{self.a.gate_run}")
+        require(isinstance(run, dict), "untrusted gate run metadata (live probe P15)")
+        repository = run.get("repository")
+        references = run.get("referenced_workflows", [])
+        matches = [entry for entry in references if isinstance(entry, dict) and entry.get("path") == ref] if isinstance(references, list) else []
+        referenced = len(matches) == 1 and ("sha" not in matches[0] or matches[0]["sha"] == sha)
         require(str(run.get("id")) == str(self.a.gate_run) and run.get("event") == "pull_request" and
-                run.get("conclusion") == "success", "Untrusted gate run metadata")
-        refs = self.load("config/instance.tfvars.json", {}).get("workflow_refs", {}).get("plan", {})
-        gate_refs = {ref for ref in refs.values() if workflow_file(ref) == "sf-merge-gate.yml"}
-        actual = {entry["path"] for entry in run.get("referenced_workflows", [])}
-        run_refs = gate_refs & actual
-        require(run_refs, "Gate run does not reference Owner-authorized gate refs")
+                run.get("conclusion") == "success" and isinstance(repository, dict) and repository.get("full_name") == self.repo() and
+                (run.get("path") == ref or referenced), "untrusted gate run metadata (live probe P15)")
         archive = self.gh(f"repos/{self.repo()}/actions/runs/{run['id']}/logs", raw=True)
-        records = []
+        records, contexts = [], set()
         with zipfile.ZipFile(io.BytesIO(archive)) as logs:
             for name in logs.namelist():
                 for line in logs.read(name).decode().splitlines():
                     marker = "SF_OIDC_CLAIMS="
-                    if marker in line and line.split(marker, 1)[1].startswith("{"):
-                        claim = json.loads(line.split(marker, 1)[1])
+                    if marker in line:
+                        try:
+                            claim = json.loads(line.split(marker, 1)[1])
+                        except ValueError:
+                            raise Refusal("P2 invalid gate claim record") from None
+                        require(isinstance(claim, dict), "P2 gate claim record must be an object")
                         if claim not in records:
                             records.append(claim)
+                    marker = "SF_JOB_CONTEXT="
+                    if marker in line:
+                        payload = line.split(marker, 1)[1].rstrip()
+                        # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
+                        # P12: echoed scripts contain the marker too; keep only whole JSON objects.
+                        if payload.startswith("{"):
+                            try:
+                                value = json.loads(payload)
+                            except ValueError:
+                                continue
+                            if isinstance(value, dict):
+                                contexts.add(payload)
         repo = self.gh(f"repos/{self.repo()}")
         prefix = f"repo:{repo['owner']['login']}@{repo['owner']['id']}/{repo['name']}@{repo['id']}"
-        receipt = self.load("config/receipts/oidc.json", {})
-        require(not receipt or receipt.get("sub_claim_prefix") == prefix, "Gate immutable subject prefix differs")
-        result = receipt or {"sub_claim_prefix": prefix, "claims": {}}
-        # Local entry keys may be renamed or reused during a release handoff.
-        # Preserve authorized evidence by its exact ref before adding this run.
-        previous = list(result["claims"].get("plan", {}).values())
-        for key, ref in refs.items():
-            if ref not in gate_refs:
-                continue
-            claim = next((c for c in previous if c.get("job_workflow_ref") == ref and
-                          c.get("sub") == f"{prefix}:environment:plan:job_workflow_ref:{ref}"), None)
-            if claim:
-                result["claims"].setdefault("plan", {})[key] = dict(claim, environment="plan")
-        for key, ref in refs.items():
-            if ref not in run_refs:
-                continue
-            envs_for("plan", ref)
-            found = [c for c in records if c.get("job_workflow_ref") == ref and c.get("environment") == "plan"]
-            require(len(found) == 1, "Missing or ambiguous real gate claim; gate must emit public claims")
-            claim = found[0]
-            require(claim.get("iss") == ISSUER and claim.get("aud") == AUD and
-                    claim.get("sub") == f"{prefix}:environment:plan:job_workflow_ref:{ref}", "Gate claim mismatch")
-            result["claims"].setdefault("plan", {})[key] = {k: claim[k] for k in ("sub", "job_workflow_ref", "environment")}
-        result["gate_run_id"] = run["id"]
+        result = self.load("config/receipts/oidc.json")
+        require(result is not None, "run oidc-probe --probe-run first")
+        require(result.get("sub_claim_prefix") == prefix, "P2 gate immutable subject prefix differs")
+        require(len(records) == 1, "P2 expected exactly one distinct real gate claim")
+        claim = records[0]
+        require(claim.get("iss") == ISSUER and claim.get("aud") == AUD and
+                claim.get("job_workflow_ref") == ref and claim.get("environment") == "plan" and
+                claim.get("sub") == f"{prefix}:environment:plan:job_workflow_ref:{ref}", "P2 gate claim mismatch")
+        key = "sf-merge-gate-" + sha[:12]
+        claims = result["claims"].setdefault("plan", {})
+        require(key not in claims or claims[key].get("job_workflow_ref") == ref, "P2 gate claim key collision")
+        require(contexts, "P12 no job context evidence in gate logs")
+        claims[key] = {field: claim[field] for field in ("sub", "job_workflow_ref", "environment")}
+        result.update(gate_run_id=run["id"], gate_job_context=sorted(contexts))
         if self.a.apply:
             self.save("config/receipts/oidc.json", result)
+        else:
+            progress(f"DRY-RUN: {key}: {ref}; {len(contexts)} job context line(s); no receipt")
         return result
 
     def oidc_probe(self):
@@ -1517,50 +1544,132 @@ class Bootstrap:
             self.setting(f"repos/{self.repo()}/actions/variables/{variable}", {"name": variable, "value": json.dumps(value)})
 
     def rulesets(self):
+        require(not (self.a.check and self.a.apply), "Choose --check or --apply")
         repo = self.repo()
         source = self.cfg("source_repo")
+        org = self.cfg("org")
+        owner, source_name = source.split("/")
         sha = self.cfg("release_sha")
+        team = getattr(self.a, "release_team", None) or self.config.get("release_team")
+        require(team is None or isinstance(team, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", team),
+                "Invalid release team slug")
         require(re.fullmatch(r"[a-f0-9]{40}", sha) and sha != "0" * 40, "Rulesets require a full non-placeholder release SHA")
         tags = self.gh(f"repos/{source}/tags?per_page=100")
         require(any(t["commit"]["sha"] == sha and re.fullmatch(r"v\d+\.\d+\.\d+", t["name"]) for t in tags), "Gate SHA must be a tagged release")
         self.gh(f"repos/{source}/contents/.github/workflows/sf-merge-gate.yml?ref={sha}")
         source_id = self.gh(f"repos/{source}")["id"]
+        require(type(source_id) is int and source_id > 0, "Source repository ID is unresolved")
         targets = (("public-repo", f"repos/{source}/rulesets"),
-                   ("org-merge-gate", f"orgs/{self.cfg('org')}/rulesets"),
-                   ("instance-repo", f"repos/{repo}/rulesets"))
+                   ("org-merge-gate", f"orgs/{org}/rulesets"),
+                   ("instance-repo", f"repos/{repo}/rulesets"),
+                   ("org-release-notes-gate", f"orgs/{owner}/rulesets"),
+                   ("public-release-tags", f"repos/{source}/rulesets"))
+        require({stem for stem, _ in targets} == gate.RULESET_STEMS, "Managed ruleset stems differ from gate contract")
         unmanaged = sorted(p.name for p in (HERE.parent / "rulesets").glob("*.json")
                            if not p.name.endswith(".pin.json") and p.stem not in {t for t, _ in targets})
         if unmanaged:
             progress("NOT APPLIED by rulesets (operator applies by hand, see rulesets/README.md): " + ", ".join(unmanaged))
+        planned, statuses = [], []
+        # Resolve every body and read every existing object before the first write.
         for template, endpoint in targets:
+            if template == "public-release-tags" and team is None:
+                if self.a.check:
+                    statuses.append((template, "skipped"))
+                else:
+                    progress("SKIPPED public-release-tags: no release team configured (pass --release-team SLUG once the dedicated release team exists; see rulesets/README.md)")
+                continue
             body = json.loads((HERE.parent / "rulesets" / (template + ".json")).read_text())
             body["enforcement"] = "active"
             if template == "org-merge-gate":
                 body["conditions"]["repository_name"]["include"] = [self.cfg("instance_repo")]
                 workflow = body["rules"][0]["parameters"]["workflows"][0]
                 workflow.update(repository_id=source_id, sha=sha)
-            current = self.gh(endpoint + "?per_page=100")
-            require(len(current) < 100, "Ruleset listing needs pagination")
-            matches = [r for r in current if r["name"] == body["name"]]
-            require(len(matches) <= 1, "Duplicate managed ruleset name")
-            existing = self.gh(f"{endpoint}/{matches[0]['id']}") if matches else None
-            if template == "org-merge-gate":
+            if template == "org-release-notes-gate":
+                workflow = body["rules"][0]["parameters"]["workflows"][0]
+                pin = json.loads((HERE.parent / "rulesets/org-release-notes-gate.pin.json").read_text())
+                require(isinstance(pin, dict) and pin.get("path") == workflow["path"] and
+                        gate.valid_sha(pin.get("blob_sha")), "release-notes workflow pin is unresolved")
+                path = pin["path"]
+                # Newest-first path-filtered commits and Git blob identity:
+                # https://docs.github.com/en/rest/commits/commits#list-commits
+                # https://docs.github.com/en/rest/repos/contents#get-repository-content
+                commits = self.gh(f"repos/{source}/commits?sha=main&path={path}&per_page=1")
+                commit = commits[0].get("sha") if isinstance(commits, list) and commits and isinstance(commits[0], dict) else None
+                require(gate.valid_sha(commit), "release-notes workflow commit is unresolved")
+                require(self.gh(f"repos/{source}/contents/{path}?ref={commit}").get("sha") == pin["blob_sha"],
+                        "release-notes workflow at main differs from the reviewed pin")
+                # https://docs.github.com/en/rest/commits/commits#compare-two-commits
+                require(self.gh(f"repos/{source}/compare/{commit}...{sha}").get("status") in ("ahead", "identical"),
+                        "release-notes workflow commit is not contained in the release")
+                workflow.update(repository_id=source_id, sha=commit)
+                body["conditions"]["repository_name"].update(include=[source_name], exclude=[])
+            if template == "public-release-tags":
+                # https://docs.github.com/en/rest/teams/teams#get-a-team-by-name
+                try:
+                    team_id = self.gh(f"orgs/{owner}/teams/{team}").get("id")
+                except Refusal:
+                    raise Refusal(f"release team {team} lookup failed") from None
+                require(type(team_id) is int and team_id > 0, f"release team {team} is unresolved")
+                for actor in body["bypass_actors"]:
+                    if actor["actor_type"] == "Team":
+                        actor["actor_id"] = team_id
+            # List and full-object GET contracts; repository lists exclude inherited rulesets:
+            # https://docs.github.com/en/rest/orgs/rules
+            # https://docs.github.com/en/rest/repos/rules
+            try:
+                current = self.gh(endpoint + "?per_page=100" + ("&includes_parents=false" if endpoint.startswith("repos/") else ""))
+                require(len(current) < 100, "Ruleset listing needs pagination")
+                matches = [r for r in current if r["name"] == body["name"]]
+                require(len(matches) <= 1, "Duplicate managed ruleset name")
+                rule_id = matches[0]["id"] if matches else None
+                existing = self.gh(f"{endpoint}/{rule_id}") if matches else None
+            except Refusal:
+                if not self.a.check:
+                    raise
+                statuses.append((template, "unreadable"))
+                continue
+            if template in ("org-merge-gate", "org-release-notes-gate"):
                 selector = body["conditions"]["repository_name"]
                 if existing:
                     previous = existing["conditions"]["repository_name"]
-                    selector["include"] = sorted(set(previous["include"]) | {self.cfg("instance_repo")})
+                    selector["include"] = sorted(set(previous["include"]) | set(selector["include"]))
                     selector["exclude"] = list(previous.get("exclude", []))
-                selector["exclude"] = sorted(set(selector["exclude"]) | {source.split("/")[1]})
+                if template == "org-merge-gate":
+                    selector["exclude"] = sorted(set(selector["exclude"]) | {source_name})
+                    old = existing["rules"][0]["parameters"]["workflows"][0]["sha"] if existing else sha
+                    if old != sha:
+                        progress(f"NOTICE org-merge-gate re-pinned from {old} to {sha}: refresh the merge-gate clearance (decision 10; not done by this command)")
+                else:
+                    require(source_name not in selector["exclude"], "release-notes source repository is excluded")
+            if self.a.check:
+                status = "drift" if existing is None else ("disabled" if existing.get("enforcement") != "active" else
+                                                          "match" if subset(body, existing) else "drift")
+                statuses.append((template, status))
+            planned.append((template, endpoint, body, existing, rule_id))
+        if self.a.check:
+            for template, status in statuses:
+                progress(f"{template}: {status}")
+            require(all(status == "match" for _, status in statuses), "Rulesets check did not match all five payloads")
+            return
+        applied = {}
+        for template, endpoint, body, existing, rule_id in planned:
             if existing is None or not subset(body, existing):
-                result = self.gh(f"{endpoint}/{matches[0]['id']}" if matches else endpoint,
-                                 "PUT" if matches else "POST", body)
-                rule_id = matches[0]["id"] if matches else result.get("id")
-            else:
-                rule_id = matches[0]["id"]
+                result = self.gh(f"{endpoint}/{rule_id}" if existing else endpoint,
+                                 "PUT" if existing else "POST", body)
+                if existing is None:
+                    rule_id = result.get("id")
             if self.a.apply:
-                require(rule_id is not None and subset(body, self.gh(f"{endpoint}/{rule_id}")), "Full ruleset readback mismatch")
+                require(type(rule_id) is int and rule_id > 0, "Full ruleset readback mismatch: ruleset ID is unresolved")
+                readback = self.gh(f"{endpoint}/{rule_id}")
+                require(type(readback.get("id")) is int and readback["id"] == rule_id and subset(body, readback),
+                        "Full ruleset readback mismatch")
+                applied[template] = readback["id"]
         if self.a.apply:
-            self.save("config/receipts/rulesets.json", {"gate_sha": sha, "source_repository_id": source_id})
+            receipt = gate.load_receipt({"gate_sha": sha, "source_repository_id": source_id, "rulesets": applied})
+            self.save("config/receipts/rulesets.json", receipt)
+            if team is not None:
+                self.config["release_team"] = team
+                self.save("bootstrap.json", self.config)
 
     def blob_token(self, subscription):
         return self.az("account", "get-access-token", "--subscription", subscription,
@@ -1843,13 +1952,13 @@ def parser():
     action.add_argument("--apply", action="store_true")
     action.add_argument("--dry-run", action="store_true")
     p.add_argument("--instance-dir", default=os.environ.get("SF_INSTANCE_DIR", "../sf-instance-private"))
-    for name in ("org", "operator-login", "instance-repo", "reviewer", "source-repo", "release-sha", "vault-subscription", "subscription", "target", "role-home-target", "resource-group", "location", "escrow-cmd", "probe-run", "gate-run", "key-cmd", "blob", "version", "backup-account", "staging-account", "staging-blob", "ephemeral-recipient"):
+    for name in ("org", "operator-login", "instance-repo", "reviewer", "source-repo", "release-sha", "release-team", "vault-subscription", "subscription", "target", "role-home-target", "resource-group", "location", "escrow-cmd", "probe-run", "gate-run", "key-cmd", "blob", "version", "backup-account", "staging-account", "staging-blob", "ephemeral-recipient"):
         p.add_argument("--" + name)
     p.add_argument("--vault-mode", choices=["separate-subscription", "same-subscription"])
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
     p.add_argument("--custody", choices=["operator", "vault"])
     p.add_argument("--phase", choices=["state", "backups", "keys"])
-    for name in ("accept-vault-risk", "remove-target", "rotate", "token-stdin", "print-subject", "revoke", "close-pilot"):
+    for name in ("accept-vault-risk", "remove-target", "rotate", "token-stdin", "print-subject", "revoke", "close-pilot", "check"):
         p.add_argument("--" + name, action="store_true")
     p.add_argument("--attempts", type=int, default=6)
     p.add_argument("--retry-delay", type=float, default=5)

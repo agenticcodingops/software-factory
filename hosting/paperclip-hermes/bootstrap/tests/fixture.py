@@ -143,12 +143,25 @@ if exe == 'gh':
     if value is not None:
         with LOG.open('a') as log:
             log.write('GH_BODY ' + json.dumps(value) + '\n')
+    if method == 'GET' and any(path.startswith(prefix) for prefix in state.get('forbidden', [])):
+        print('fixture forbidden GET', file=sys.stderr)
+        sys.exit(1)
     if path == 'user': out({'login': os.environ.get('GH_LOGIN', 'operator'), 'type': 'User'})
     if path == 'orgs/sample': out({'plan': {'name': os.environ.get('PLAN', 'enterprise')}})
     if path == 'orgs/sample/actions/permissions': out({'enabled_repositories': 'all', 'allowed_actions': 'all' if not os.environ.get('BAD_ACTIONS') else 'selected'})
     if path.startswith('users/'): out({'id': 2 if path.endswith('second') else 1})
     if path.startswith('orgs/sample/repos'):
         out([{'name': 'instance'}])
+    if path.startswith('orgs/sample/teams/'):
+        slug = path.rsplit('/', 1)[1]
+        if slug not in state.get('teams', {}): sys.exit(4)
+        out({'id': state['teams'][slug], 'slug': slug})
+    if path == 'repos/example-org/example-instance': out({'id': 9})
+    if '/commits?' in path and 'path=.github/workflows/release-notes-gate.yml' in path:
+        out([{'sha': state.get('notes_commit', 'c' * 40)}])
+    if '/contents/.github/workflows/release-notes-gate.yml?ref=' in path:
+        pin = json.loads((Path(__file__).resolve().parents[2] / 'rulesets/org-release-notes-gate.pin.json').read_text())
+        out({'sha': state.get('notes_blob', pin['blob_sha'])})
     if path == 'repos/sample/source': out({'id': 9})
     if path == 'repos/sample/instance': out({'private': True, 'default_branch': 'main', 'id': 8, 'name': 'instance', 'owner': {'login': 'sample', 'id': 7}})
     if 'oidc/customization/sub' in path:
@@ -205,15 +218,23 @@ if exe == 'gh':
     if '/pending_deployments' in path:
         out([] if os.environ.get('NO_WAIT') else [{'environment': {'name': e}, 'reviewers': [{'id': 1}]} for e in ('production', 'restore')])
     if '/actions/runs/' in path:
+        run_id = path.split('/actions/runs/')[1].split('/')[0]
+        if run_id in state.get('gate_runs', {}):
+            entry = state['gate_runs'][run_id]
+            if path.endswith('/logs'):
+                data = io.BytesIO()
+                with zipfile.ZipFile(data, 'w') as archive:
+                    for member in ('step.txt', 'job.txt'):
+                        archive.writestr(member, '\n'.join(entry['lines']))
+                out(data.getvalue(), raw=True)
+            out(entry['run'])
         if path.endswith('/logs'):
             request = json.loads((HOME / 'probe-request.json').read_text())
             records, seen = [], set()
             for i, entries in request['refs'].items():
                 for key, ref in entries.items():
-                    if state.get('gate_run_refs') is not None and ref not in state['gate_run_refs']: continue
                     file = ref.rsplit('/', 1)[1].split('@')[0]
-                    if file == 'sf-merge-gate.yml' and not state.get('gate_producer'): continue
-                    if state.get('gate_producer') and (file != 'sf-merge-gate.yml' or state.get('missing_gate_claim')): continue
+                    if file == 'sf-merge-gate.yml': continue
                     envs = ['production', 'restore'] if i == 'deploy' and file in ('ph-move.yml', 'ph-restore.yml', 'ph-vault-move.yml') else [ENVS[i]]
                     for env in envs:
                         if (env, ref) in seen: continue
@@ -227,8 +248,8 @@ if exe == 'gh':
                 z.writestr('probe.txt', '\n'.join('SF_OIDC_CLAIMS=' + json.dumps(c) for c in records))
             out(data.getvalue(), raw=True)
         request = json.loads((HOME / 'probe-request.json').read_text())
-        out({'id': 1, 'event': 'pull_request' if state.get('gate_producer') else 'workflow_dispatch', 'head_branch': 'main', 'head_sha': SHA,
-             'referenced_workflows': [{'path': ref} for ref in sorted({r for entries in request['refs'].values() for r in entries.values() if (state.get('gate_producer') or 'sf-merge-gate.yml@' not in r) and (state.get('gate_run_refs') is None or r in state['gate_run_refs'])})], 'path': '.github/workflows/sf-bootstrap-probe.yml', 'conclusion': 'success'})
+        out({'id': 1, 'event': 'workflow_dispatch', 'head_branch': 'main', 'head_sha': SHA,
+             'referenced_workflows': [{'path': ref} for ref in sorted({r for entries in request['refs'].values() for r in entries.values() if 'sf-merge-gate.yml@' not in r})], 'path': '.github/workflows/sf-bootstrap-probe.yml', 'conclusion': 'success'})
     if path.endswith('/dispatches'): out({})
     if '/tags?' in path: out([{'name': 'v1.0.' + str(n), 'commit': {'sha': sha}} for n, sha in enumerate(state.get('release_shas', [SHA]))])
     if '/git/ref/tags/' in path:
@@ -247,7 +268,9 @@ if exe == 'gh':
             print(json.dumps({'message': 'fixture HTTP error'}))
             sys.exit(1)
         out(dict({'tag_name': path.rsplit('/', 1)[1], 'draft': False, 'prerelease': False, 'published_at': '2026-11-28T00:00:00Z'}, **state.get('release_overrides', {})))
-    if '/compare/' in path: out({'status': state.get('compare_status', 'ahead')})
+    if '/compare/' in path:
+        notes = path.split('/compare/')[1].startswith(state.get('notes_commit', 'c' * 40) + '...')
+        out({'status': state.get('notes_compare', 'ahead') if notes else state.get('compare_status', 'ahead')})
     if '/rulesets' in path:
         endpoint = path.split('?')[0]
         parts = endpoint.rsplit('/', 1)
@@ -255,11 +278,13 @@ if exe == 'gh':
             store, key = parts[0], parts[1]
             if method == 'PUT': state['rulesets'][store][key] = dict(value, id=int(key))
             result = dict(state['rulesets'][store][key])
+            result.update(state.get('readback_overrides', {}).get(endpoint, {}))
             if os.environ.get('BAD_RULESET'): result['enforcement'] = 'disabled'
             out(result)
         rules = state['rulesets'].setdefault(endpoint, {})
         if method == 'POST':
-            key = str(len(rules) + 1); rules[key] = dict(value, id=int(key)); out(rules[key])
+            key = str(len(rules) + 1); rules[key] = dict(value, id=int(key))
+            out(state.get('ruleset_post_response', rules[key]))
         out(list(rules.values()))
 if exe == 'az':
     if args[:2] == ['group', 'exists']:

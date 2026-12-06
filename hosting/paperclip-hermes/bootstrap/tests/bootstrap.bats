@@ -339,19 +339,6 @@ PYTS
   assert_no_secrets
 }
 
-@test 'rulesets resolve pinned gate, use all three endpoints, read full objects and are idempotent' {
-  sha=$(printf 'a%.0s' {1..40})
-  run boot rulesets --source-repo sample/source --release-sha "$sha" --apply
-  [ "$status" -eq 0 ]
-  grep -E 'POST repos/sample/source/rulesets' "$CALLS"
-  grep -E 'POST repos/sample/instance/rulesets' "$CALLS"
-  grep -E 'POST orgs/sample/rulesets' "$CALLS"
-  before=$(grep -E -c -- '--method POST.*rulesets' "$CALLS")
-  run boot rulesets --source-repo sample/source --release-sha "$sha" --apply
-  [ "$status" -eq 0 ]
-  [ "$(grep -E -c -- '--method POST.*rulesets' "$CALLS")" -eq "$before" ]
-}
-
 @test 'rulesets refuse unresolved SHA and full payload readback mismatch' {
   run boot rulesets --source-repo sample/source --release-sha 0000 --apply
   [ "$status" -eq 1 ]
@@ -359,25 +346,6 @@ PYTS
   sha=$(printf 'a%.0s' {1..40})
   run boot rulesets --source-repo sample/source --release-sha "$sha" --apply
   [ "$status" -eq 1 ]
-}
-
-@test 'rulesets name every committed payload they do not apply' {
-  sha=$(printf 'a%.0s' {1..40})
-  run boot rulesets --source-repo sample/source --release-sha "$sha"
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'NOT APPLIED'*'org-release-notes-gate.json'*'public-release-tags.json'* ]]
-  [[ "$output" != *'.pin.json'* ]]
-  run boot rulesets --source-repo sample/source --release-sha "$sha" --apply
-  [ "$status" -eq 0 ]
-  [[ "$output" == *'NOT APPLIED'*'org-release-notes-gate.json'*'public-release-tags.json'* ]]
-  [[ "$output" != *'.pin.json'* ]]
-  python3 - <<'PYTEST'
-import json, os
-from pathlib import Path
-cloud = json.loads(Path(os.environ['FAKE_DB']).read_text())
-names = {r['name'] for store in cloud['rulesets'].values() for r in store.values()}
-assert names == {'software-factory-main', 'software-factory-instance-merge-gate', 'software-factory-instance-main'}, names
-PYTEST
 }
 
 @test 'restore-assist streams plaintext only between age processes and verifies staged hash' {
@@ -1230,8 +1198,6 @@ if mode in ('probe','tailscale','gate','prefix','missing-gate','gate-run','gate-
  set_refs('plan',['sf-merge-gate.yml','ph-selftest.yml'])
  if mode=='prefix': c['sub_claim_prefix']='repo:foreign@3/foreign@4'
  if mode in ('missing-gate','gate-run','gate-empty'): c['claims']['plan'].pop('sf-merge-gate')
- if mode in ('gate-run','gate-empty'): cloud['gate_producer']=True
- if mode=='gate-empty': cloud['missing_gate_claim']=True
 if mode=='probe-only':
  v['workflow_refs']['plan']['probe']=source+'sf-oidc-probe.yml@'+'a'*40
  c['claims']['plan']['probe']={'job_workflow_ref':v['workflow_refs']['plan']['probe'],'sub':c['sub_claim_prefix']+':environment:plan:job_workflow_ref:'+v['workflow_refs']['plan']['probe']}
@@ -1449,25 +1415,32 @@ PY
 
 @test 'WP6 gate-run collects real PR gate evidence without a reusable caller' {
   wp6_config gate-run
-  run boot oidc-probe --gate-run 1 --apply
+  gate_run_fixture
+  run boot oidc-probe --gate-run 41 --apply
   [ "$status" -eq 0 ]
   run boot --print-subject
   [ "$status" -eq 0 ]
-  python3 - <<'PY'
+  python3 - <<'PYTEST'
 import json,os
 from pathlib import Path
 c=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/oidc.json').read_text())
-assert c['gate_run_id']==1 and c['claims']['plan']['sf-merge-gate']['environment']=='plan'
-PY
+assert c['gate_run_id']==41 and c['claims']['plan']['sf-merge-gate-aaaaaaaaaaaa']['environment']=='plan'
+PYTEST
   refute_match 'GH_BODY|/dispatches' "$CALLS"
 }
 
 @test 'WP6 gate-run refuses missing producer claims without changing receipt' {
   wp6_config gate-empty
+  gate_run_fixture
+  python3 - <<'PYTEST'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); d['gate_runs']['41']['lines']=['SF_JOB_CONTEXT={}']; p.write_text(json.dumps(d))
+PYTEST
   cp "$SF_INSTANCE_DIR/config/receipts/oidc.json" "$BATS_TEST_TMPDIR/oidc-before"
-  run boot oidc-probe --gate-run 1 --apply
+  run boot oidc-probe --gate-run 41 --apply
   [ "$status" -eq 1 ]
-  [[ "$output" == *'Missing or ambiguous real gate claim'* ]]
+  [[ "$output" == *'P2 expected exactly one distinct real gate claim'* ]]
   cmp "$SF_INSTANCE_DIR/config/receipts/oidc.json" "$BATS_TEST_TMPDIR/oidc-before"
 }
 
@@ -1684,45 +1657,33 @@ PY
 
 @test 'WP6 fix3 gate handoff collects one authorized pin per run and federation requires both' {
   wp6_config gate-run
-  python3 - <<'PY'
-import json, os
-from pathlib import Path
-home=Path(os.environ['SF_INSTANCE_DIR'])
-p=home/'config/instance.tfvars.json'; v=json.loads(p.read_text())
-ref=v['workflow_refs']['plan']['sf-merge-gate']; second=ref.rsplit('@',1)[0]+'@'+'b'*40
-v['workflow_refs']['plan']['second-gate']=second; p.write_text(json.dumps(v))
-p=home/'probe-request.json'; request=json.loads(p.read_text()); request['refs']=v['workflow_refs']; p.write_text(json.dumps(request))
-p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text()); cloud['gate_run_refs']=[ref]; p.write_text(json.dumps(cloud))
-PY
-  run boot oidc-probe --gate-run 1 --apply
+  gate_run_fixture a 41
+  run boot oidc-probe --gate-run 41 --apply
   [ "$status" -eq 0 ]
-  python3 - <<'PY'
-import json, os
+  python3 - <<'PYTEST'
+import json,os
 from pathlib import Path
-home=Path(os.environ['SF_INSTANCE_DIR'])
+home=Path(os.environ['SF_INSTANCE_DIR']); p=home/'config/instance.tfvars.json'; v=json.loads(p.read_text())
+refs=v['workflow_refs']['plan']; refs['renamed-gate']=refs.pop('sf-merge-gate'); refs['sf-merge-gate']=refs['renamed-gate'].rsplit('@',1)[0]+'@'+'b'*40
+p.write_text(json.dumps(v))
 c=json.loads((home/'config/receipts/oidc.json').read_text())
-assert c['claims']['plan']['sf-merge-gate']['job_workflow_ref'].endswith('@'+'a'*40)
-assert 'second-gate' not in c['claims']['plan']
-p=home/'config/instance.tfvars.json'; v=json.loads(p.read_text()); refs=v['workflow_refs']['plan']
-refs['renamed-gate']=refs.pop('sf-merge-gate'); refs['sf-merge-gate']=refs.pop('second-gate'); p.write_text(json.dumps(v))
-p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text())
-cloud['gate_run_refs']=[refs['sf-merge-gate']]; p.write_text(json.dumps(cloud))
-PY
+assert {r['job_workflow_ref'] for r in c['claims']['plan'].values() if '/sf-merge-gate.yml@' in r['job_workflow_ref']}=={refs['renamed-gate']}
+PYTEST
   run boot --print-subject
   [ "$status" -eq 1 ]
   [[ "$output" == *'has no recorded claim; run oidc-probe --gate-run'* ]]
   refute_match 'assignment create|^terraform |GH_BODY' "$CALLS"
-  run boot oidc-probe --gate-run 1 --apply
+  gate_run_fixture b 42
+  run boot oidc-probe --gate-run 42 --apply
   [ "$status" -eq 0 ]
   run boot --print-subject
   [ "$status" -eq 0 ]
-  python3 - <<'PY'
-import json, os
+  python3 - <<'PYTEST'
+import json,os
 from pathlib import Path
 c=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/oidc.json').read_text())
-for key, sha in (('renamed-gate','a'*40),('sf-merge-gate','b'*40)):
- assert c['claims']['plan'][key]['job_workflow_ref'].endswith('@'+sha)
-PY
+assert {r['job_workflow_ref'].rsplit('@',1)[1] for r in c['claims']['plan'].values() if '/sf-merge-gate.yml@' in r['job_workflow_ref']}=={'a'*40,'b'*40}
+PYTEST
   refute_match 'assignment create|^terraform |GH_BODY' "$CALLS"
 }
 
@@ -1917,4 +1878,515 @@ for file in callers.CALLERS:
  assert text==callers.header(file)+other
  assert [job.target for job in callers.parse(text,file,source='example-org/example-instance')]==['other']
 PYCALLER
+}
+
+# Shared setup for ruleset acceptance; all API calls remain fixture-only.
+ruleset_team() {
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+d['teams']={'example-release-team': 3}; p.write_text(json.dumps(d))
+PY
+}
+ruleset_boot() {
+  boot rulesets --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" "$@"
+}
+no_ruleset_write() {
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY' "$CALLS"
+  [ ! -f "$SF_INSTANCE_DIR/config/receipts/rulesets.json" ]
+}
+
+@test 'rulesets apply all five payloads in order and write the stem-keyed receipt' {
+  ruleset_team
+  run ruleset_boot --release-team example-release-team --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" != *'NOT APPLIED'* ]]
+  python3 -I - "$WP6_CALLER_TOOLS" <<'PY'
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1]); from sfwf import gate
+home=Path(os.environ['SF_INSTANCE_DIR']); d=json.loads(Path(os.environ['FAKE_DB']).read_text())
+r=gate.load_receipt(json.loads((home/'config/receipts/rulesets.json').read_text()))
+stems=['public-repo','org-merge-gate','instance-repo','org-release-notes-gate','public-release-tags']
+assert r['rulesets']==dict(zip(stems,[1,1,1,2,2]))
+lines=Path(os.environ['CALLS']).read_text().splitlines()
+bodies=[json.loads(line.removeprefix('GH_BODY ')) for line in lines if line.startswith('GH_BODY ')]
+assert [b['name'] for b in bodies]==['software-factory-main','software-factory-instance-merge-gate','software-factory-instance-main','software-factory-release-notes-gate','software-factory-release-tags']
+for endpoint,store in d['rulesets'].items():
+ for key in store:
+  assert any('--method GET '+endpoint+'/'+key+' ' in line for line in lines)
+for line in lines:
+ if '--method GET repos/' in line and '/rulesets?' in line: assert 'includes_parents=false' in line
+body=d['rulesets']['orgs/sample/rulesets']['1']
+rule=dict(body['rules'][0],ruleset_source_type='Organization',ruleset_id=body['id'])
+def get(path):
+ if path=='/repos/sample/instance': return {'default_branch':'main'}
+ assert path=='/repos/sample/instance/rules/branches/main?per_page=100&page=1', path
+ return [rule]
+assert gate.rule_active('sample/instance',r,get)
+rule['ruleset_id']+=1
+assert not gate.rule_active('sample/instance',r,get)
+assert json.loads((home/'bootstrap.json').read_text())['release_team']=='example-release-team'
+PY
+  : > "$CALLS"
+  run ruleset_boot --release-team example-release-team --apply
+  [ "$status" -eq 0 ]
+  refute_match -- '--method POST' "$CALLS"
+  : > "$CALLS"
+  run ruleset_boot --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" != *'SKIPPED'* ]]
+  grep -F -- '--method GET repos/sample/source/rulesets/2 ' "$CALLS"
+  refute_match -- '--method POST' "$CALLS"
+}
+
+@test 'rulesets dry-run renders all five payloads and writes nothing' {
+  ruleset_team
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+  run ruleset_boot --release-team example-release-team
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -c 'APPLY gh api --method POST')" -eq 5 ]
+  no_ruleset_write
+  cmp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+}
+
+@test 'rulesets notes gate refuses a blob mismatch and a non-ancestor commit' {
+  for scenario in blob behind diverged unresolved; do
+    ruleset_reset
+    ruleset_team
+    python3 - "$scenario" <<'PY'
+import json, os, sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); scenario=sys.argv[1]
+if scenario=='blob': d['notes_blob']='b'*40
+elif scenario=='unresolved': d['notes_commit']='bad'
+else: d['notes_compare']=scenario
+p.write_text(json.dumps(d))
+PY
+    : > "$CALLS"
+    run ruleset_boot --release-team example-release-team --apply
+    [ "$status" -eq 1 ]
+    case "$scenario" in
+      blob) [[ "$output" == *'release-notes workflow at main differs from the reviewed pin'* ]] ;;
+      unresolved) [[ "$output" == *'release-notes workflow commit is unresolved'* ]] ;;
+      *) [[ "$output" == *'release-notes workflow commit is not contained in the release'* ]] ;;
+    esac
+    no_ruleset_write
+  done
+  ruleset_reset
+  ruleset_team
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); d['notes_compare']='identical'; p.write_text(json.dumps(d))
+PY
+  run ruleset_boot --release-team example-release-team --apply
+  [ "$status" -eq 0 ]
+  # Isolate malformed pins from the working tree and other Bats tests.
+  python3 - "$BATS_TEST_DIRNAME/../.." "$BATS_TEST_TMPDIR/checkout/hosting/paperclip-hermes" <<'PY'
+import shutil,sys
+from pathlib import Path
+source,dest=map(Path,sys.argv[1:])
+for name in ('bootstrap','rulesets','tools/sfwf'):
+ shutil.copytree(source/name,dest/name,ignore=shutil.ignore_patterns('__pycache__'))
+p=dest/'terraform/modules/trust'; p.mkdir(parents=True)
+shutil.copy(source/'terraform/modules/trust/federation-allowlist.json',p)
+PY
+  bootstrap="$BATS_TEST_TMPDIR/checkout/hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh"
+  for scenario in blob empty path; do
+    ruleset_reset
+    ruleset_team
+    python3 - "$scenario" "$BATS_TEST_TMPDIR/checkout/hosting/paperclip-hermes/rulesets/org-release-notes-gate.pin.json" <<'PY'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[2]); d=json.loads(p.read_text())
+d.update(blob_sha='a'*40,path='.github/workflows/release-notes-gate.yml')
+if sys.argv[1]=='blob': d['blob_sha']='bad'
+else: d['path']='' if sys.argv[1]=='empty' else '.github/workflows/other.yml'
+p.write_text(json.dumps(d))
+PY
+    : > "$CALLS"
+    run ruleset_boot --release-team example-release-team --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'release-notes workflow pin is unresolved'* ]]
+    no_ruleset_write
+  done
+}
+
+@test 'rulesets notes gate renders the resolved commit, source ID and selector union' {
+  ruleset_team
+  run ruleset_boot --release-team example-release-team --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+r=d['rulesets']['orgs/sample/rulesets']['2']
+assert r['rules'][0]['parameters']['workflows'][0]['sha']=='c'*40
+assert r['rules'][0]['parameters']['workflows'][0]['repository_id']==9
+assert r['enforcement']=='active'
+assert r['conditions']['repository_name']['include']==['source']
+r['conditions']['repository_name']['include']=['other']
+p.write_text(json.dumps(d))
+PY
+  run ruleset_boot --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); r=d['rulesets']['orgs/sample/rulesets']['2']
+assert r['conditions']['repository_name']['include']==['other','source']
+r['conditions']['repository_name']['exclude']=['source']; p.write_text(json.dumps(d))
+PY
+  rm "$SF_INSTANCE_DIR/config/receipts/rulesets.json"
+  : > "$CALLS"
+  run ruleset_boot --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'source repository is excluded'* ]]
+  no_ruleset_write
+}
+
+@test 'rulesets release tags are skipped without a team and require a resolvable nonzero team' {
+  run ruleset_boot --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'SKIPPED public-release-tags: no release team configured (pass --release-team SLUG once the dedicated release team exists; see rulesets/README.md)'* ]]
+  python3 -I - "$WP6_CALLER_TOOLS" <<'PY'
+import json,os,sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1]); from sfwf import gate
+home=Path(os.environ['SF_INSTANCE_DIR']); r=gate.load_receipt(json.loads((home/'config/receipts/rulesets.json').read_text()))
+assert set(r['rulesets'])==gate.RULESET_STEMS-{'public-release-tags'}
+d=json.loads(Path(os.environ['FAKE_DB']).read_text())
+assert not any(r['target']=='tag' for store in d['rulesets'].values() for r in store.values())
+PY
+  for scenario in malformed unknown zero bool; do
+    ruleset_reset
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+d['teams']={} if sys.argv[1]=='unknown' else {'example-release-team': True if sys.argv[1]=='bool' else 0}
+p.write_text(json.dumps(d))
+PY
+    slug=example-release-team
+    if [ "$scenario" = malformed ]; then slug='bad/team'; fi
+    : > "$CALLS"
+    run ruleset_boot --release-team "$slug" --apply
+    [ "$status" -eq 1 ]
+    if [ "$scenario" = malformed ]; then
+      [ ! -s "$CALLS" ]
+    elif [ "$scenario" = unknown ]; then
+      [[ "$output" == *'release team example-release-team lookup failed'* ]]
+    else
+      [[ "$output" == *'release team example-release-team is unresolved'* ]]
+    fi
+    no_ruleset_write
+  done
+  for scenario in team-null admin-null wrong-id bool-id; do
+    ruleset_reset
+    ruleset_team
+    run ruleset_boot --release-team example-release-team --apply
+    [ "$status" -eq 0 ]
+    python3 - "$scenario" <<'PY'
+import json,os,sys,copy
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); r=copy.deepcopy(d['rulesets']['repos/sample/source/rulesets']['2'])
+assert next(a['actor_id'] for a in r['bypass_actors'] if a['actor_type']=='Team')==3
+if sys.argv[1].endswith('null'):
+ for a in r['bypass_actors']:
+  if a['actor_type']==('Team' if sys.argv[1]=='team-null' else 'OrganizationAdmin'): a['actor_id']=None
+else: r['id']=True if sys.argv[1]=='bool-id' else 42
+d['readback_overrides']={'repos/sample/source/rulesets/2':r}; p.write_text(json.dumps(d))
+PY
+    rm "$SF_INSTANCE_DIR/config/receipts/rulesets.json"
+    run ruleset_boot --apply
+    if [ "$scenario" = admin-null ]; then
+      [ "$status" -eq 0 ]
+    else
+      [ "$status" -eq 1 ]
+      [[ "$output" == *'Full ruleset readback mismatch'* ]]
+      [ ! -f "$SF_INSTANCE_DIR/config/receipts/rulesets.json" ]
+    fi
+  done
+}
+
+@test 'rulesets manage every committed payload and announce none as not applied' {
+  ruleset_team
+  for mode in --dry-run --apply; do
+    run ruleset_boot --release-team example-release-team "$mode"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'NOT APPLIED'* && "$output" != *'.pin.json'* ]]
+  done
+  python3 - "$BATS_TEST_DIRNAME/../../rulesets" <<'PY'
+import json,os,sys
+from pathlib import Path
+d=json.loads(Path(os.environ['FAKE_DB']).read_text())
+assert {r['name'] for store in d['rulesets'].values() for r in store.values()}=={json.loads(p.read_text())['name'] for p in Path(sys.argv[1]).glob('*.json') if not p.name.endswith('.pin.json')}
+PY
+}
+
+@test 'rulesets check is read-only and reports match, drift, disabled and unreadable' {
+  ruleset_team
+  run ruleset_boot --release-team example-release-team --apply
+  [ "$status" -eq 0 ]
+  cp "$FAKE_DB" "$BATS_TEST_TMPDIR/applied"
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+  cp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/receipt-before"
+  for scenario in match drift disabled unreadable unreadable-full skipped; do
+    cp "$BATS_TEST_TMPDIR/applied" "$FAKE_DB"
+    cp "$BATS_TEST_TMPDIR/config-before" "$SF_INSTANCE_DIR/bootstrap.json"
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); scenario=sys.argv[1]
+if scenario=='drift': d['rulesets']['orgs/sample/rulesets']['1']['rules'][0]['parameters']['workflows'][0]['sha']='b'*40
+if scenario=='disabled': d['rulesets']['repos/sample/instance/rulesets']['1']['enforcement']='disabled'
+if scenario.startswith('unreadable'): d['forbidden']=['repos/sample/instance/rulesets' + ('/1' if scenario=='unreadable-full' else '?')]
+p.write_text(json.dumps(d))
+if scenario=='skipped':
+ p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; c=json.loads(p.read_text()); c.pop('release_team'); p.write_text(json.dumps(c))
+PY
+    cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/check-config"
+    : > "$CALLS"
+    run ruleset_boot --check
+    if [ "$scenario" = match ]; then
+      [ "$status" -eq 0 ]
+      [ "$(printf '%s\n' "$output" | grep -c ': match$')" -eq 5 ]
+    else
+      [ "$status" -eq 1 ]
+      case "$scenario" in
+        drift) [[ "$output" == *'org-merge-gate: drift'* ]] ;;
+        disabled) [[ "$output" == *'instance-repo: disabled'* ]] ;;
+        unreadable*) [[ "$output" == *'instance-repo: unreadable'* && "$output" == *'public-release-tags: match'* ]] ;;
+        skipped) [[ "$output" == *'public-release-tags: skipped'* ]] ;;
+      esac
+    fi
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY|github.com user' "$CALLS"
+    cmp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/check-config"
+    cmp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/receipt-before"
+  done
+  : > "$CALLS"
+  run ruleset_boot --check --apply
+  [ "$status" -eq 1 ]
+  [ ! -s "$CALLS" ]
+}
+
+@test 'rulesets port the by-hand apply safeguards' {
+  for scenario in listing full duplicate hundred; do
+    ruleset_reset
+    ruleset_team
+    python3 - "$scenario" "$BATS_TEST_DIRNAME/../../rulesets/org-release-notes-gate.json" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); scenario=sys.argv[1]
+r=json.loads(Path(sys.argv[2]).read_text()); r['id']=1
+if scenario=='listing': d['forbidden']=['orgs/sample/rulesets?']
+else:
+ d['rulesets']['orgs/sample/rulesets']={'1':r}
+ if scenario=='full': d['forbidden']=['orgs/sample/rulesets/1']
+ if scenario=='duplicate': d['rulesets']['orgs/sample/rulesets']['2']=dict(r,id=2)
+ if scenario=='hundred': d['rulesets']['orgs/sample/rulesets']={str(i):dict(r,id=i) for i in range(1,101)}
+p.write_text(json.dumps(d))
+PY
+    : > "$CALLS"
+    run ruleset_boot --release-team example-release-team --apply
+    [ "$status" -eq 1 ]
+    if [ "$scenario" = duplicate ]; then [[ "$output" == *'Duplicate managed ruleset name'* ]]; fi
+    if [ "$scenario" = hundred ]; then [[ "$output" == *'Ruleset listing needs pagination'* ]]; fi
+    no_ruleset_write
+  done
+  for scenario in post-missing post-zero post-bool extra-rule removed-rule enforcement conditions extra-bypass changed-bypass last-push merge integration removed-parameter; do
+    ruleset_reset
+    ruleset_team
+    python3 - "$scenario" "$BATS_TEST_DIRNAME/../../rulesets/public-repo.json" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); scenario=sys.argv[1]
+r=json.loads(Path(sys.argv[2]).read_text()); r.update(id=1,enforcement='active')
+if scenario.startswith('post-'): d['ruleset_post_response']={} if scenario=='post-missing' else {'id':0 if scenario=='post-zero' else True}
+else:
+ if scenario=='extra-rule': r['rules'].append({'type':'required_signatures'})
+ if scenario=='removed-rule': r['rules'].pop()
+ if scenario=='enforcement': r['enforcement']='disabled'
+ if scenario=='conditions': r['conditions']['ref_name']['include'].append('refs/heads/other')
+ if scenario=='extra-bypass': r['bypass_actors'].append({'actor_id':5,'actor_type':'RepositoryRole','bypass_mode':'always'})
+ if scenario=='changed-bypass': r['bypass_actors'][0]['bypass_mode']='always'
+ for rule in r['rules']:
+  if rule['type']=='pull_request':
+   if scenario=='last-push': rule['parameters']['require_last_push_approval']=False
+   if scenario=='merge': rule['parameters']['allowed_merge_methods'].append('merge')
+   if scenario=='removed-parameter': rule['parameters'].pop('require_code_owner_review')
+  if rule['type']=='required_status_checks' and scenario=='integration': rule['parameters']['required_status_checks'][0]['integration_id']=42
+ d['readback_overrides']={'repos/sample/source/rulesets/1':r}
+p.write_text(json.dumps(d))
+PY
+    run ruleset_boot --release-team example-release-team --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Full ruleset readback mismatch'* ]]
+    [ ! -f "$SF_INSTANCE_DIR/config/receipts/rulesets.json" ]
+  done
+}
+
+# Receipt-pinned gate run; SHA/ref may change independently of workflow_refs.
+gate_run_fixture() {
+  python3 - "${1:-a}" "${2:-41}" <<'PY'
+import json,os,sys
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR']); db=Path(os.environ['FAKE_DB']); d=json.loads(db.read_text())
+sha=sys.argv[1]*40; run_id=int(sys.argv[2]); ref='example-org/example-instance/.github/workflows/sf-merge-gate.yml@'+sha
+(home/'config/receipts/rulesets.json').write_text(json.dumps({'gate_sha':sha,'source_repository_id':9,'rulesets':{'org-merge-gate':1}}))
+claim={'iss':'https://token.actions.githubusercontent.com','aud':'api://AzureADTokenExchange','sub':'repo:sample@7/instance@8:environment:plan:job_workflow_ref:'+ref,'job_workflow_ref':ref,'environment':'plan','nonce':''}
+contexts=['{}','{"workflow_ref": "'+ref+'"}']
+lines=['SF_OIDC_CLAIMS='+json.dumps(claim),'SF_JOB_CONTEXT='+contexts[1]+'  \r','SF_JOB_CONTEXT='+contexts[0],
+ 'print("SF_JOB_CONTEXT=" + json.dumps({key: job.get(key) for key in FIELDS}, separators=(",", ":")))',
+ 'print("SF_JOB_CONTEXT={}")','SF_JOB_CONTEXT=[1]','SF_JOB_CONTEXT={bad']
+d.setdefault('gate_runs',{})[str(run_id)]={'run':{'id':run_id,'event':'pull_request','conclusion':'success','repository':{'full_name':'sample/instance'},'path':ref},'lines':lines}
+db.write_text(json.dumps(d))
+PY
+}
+
+@test 'WP6 gate-run accepts only the receipt-pinned gate claim' {
+  gate_run_fixture
+  cp "$FAKE_DB" "$BATS_TEST_TMPDIR/gate-baseline"
+  cp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/rulesets-baseline"
+  cp "$SF_INSTANCE_DIR/config/receipts/oidc.json" "$BATS_TEST_TMPDIR/oidc-before"
+  run boot oidc-probe --gate-run 41
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'sf-merge-gate-aaaaaaaaaaaa'* && "$output" == *'2 job context line(s)'* ]]
+  cmp "$SF_INSTANCE_DIR/config/receipts/oidc.json" "$BATS_TEST_TMPDIR/oidc-before"
+  for shape in path referenced; do
+    python3 - "$shape" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); r=d['gate_runs']['41']['run']
+if sys.argv[1]=='referenced':
+ r['referenced_workflows']=[{'path':r.pop('path'),'sha':'a'*40}]
+p.write_text(json.dumps(d))
+PY
+    run boot oidc-probe --gate-run 41 --apply
+    [ "$status" -eq 0 ]
+    python3 - "$BATS_TEST_TMPDIR/oidc-before" <<'PY'
+import json,os,sys
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR']); old=json.loads(Path(sys.argv[1]).read_text()); c=json.loads((home/'config/receipts/oidc.json').read_text())
+ref='example-org/example-instance/.github/workflows/sf-merge-gate.yml@'+'a'*40
+assert c['gate_run_id']==41
+assert c['gate_job_context']==sorted(['{}','{"workflow_ref": "'+ref+'"}'])
+assert c['claims']['plan'].pop('sf-merge-gate-aaaaaaaaaaaa')=={'sub':c['sub_claim_prefix']+':environment:plan:job_workflow_ref:'+ref,'job_workflow_ref':ref,'environment':'plan'}
+assert c['claims']==old['claims']
+assert {k:v for k,v in c.items() if k not in ('gate_run_id','gate_job_context')}==old
+PY
+  done
+  for scenario in no-rules malformed-receipt source-id event conclusion repository malformed-run malformed-repository shape duplicate-reference referenced-sha run-id sha claim-repo file environment prefix suffix oidc-prefix issuer audience two extra missing invalid non-object no-context no-oidc collision; do
+    cp "$BATS_TEST_TMPDIR/gate-baseline" "$FAKE_DB"
+    cp "$BATS_TEST_TMPDIR/rulesets-baseline" "$SF_INSTANCE_DIR/config/receipts/rulesets.json"
+    cp "$BATS_TEST_TMPDIR/oidc-before" "$SF_INSTANCE_DIR/config/receipts/oidc.json"
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR']); db=Path(os.environ['FAKE_DB']); d=json.loads(db.read_text()); entry=d['gate_runs']['41']; r=entry['run']; case=sys.argv[1]
+p=home/'config/receipts/rulesets.json'; receipt=json.loads(p.read_text())
+if case=='no-rules': p.unlink()
+if case=='malformed-receipt': receipt['gate_sha']='bad'
+if case=='source-id': receipt['source_repository_id']=8
+if case in ('malformed-receipt','source-id'): p.write_text(json.dumps(receipt))
+if case=='event': r['event']='push'
+if case=='conclusion': r['conclusion']='failure'
+if case=='repository': r['repository']['full_name']='sample/source'
+if case=='malformed-run': entry['run']=[]
+if case=='malformed-repository': r['repository']=None
+if case=='shape': r['path']='.github/workflows/other.yml'
+if case in ('duplicate-reference','referenced-sha'):
+ ref=r.pop('path'); r['referenced_workflows']=[{'path':ref,'sha':'b'*40}] if case=='referenced-sha' else [{'path':ref},{'path':ref}]
+if case=='run-id': r['id']=42
+claim=json.loads(entry['lines'][0].split('=',1)[1])
+if case=='sha': claim['job_workflow_ref']=claim['job_workflow_ref'].rsplit('@',1)[0]+'@'+'b'*40
+if case=='claim-repo': claim['job_workflow_ref']=claim['job_workflow_ref'].replace('example-org/example-instance','sample/source')
+if case=='file': claim['job_workflow_ref']=claim['job_workflow_ref'].replace('sf-merge-gate','ph-plan')
+if case=='environment': claim['environment']='production'
+if case=='prefix': claim['sub']=claim['sub'].replace('repo:sample@7','repo:sample@6')
+if case=='suffix': claim['sub']+=':other'
+if case=='issuer': claim['iss']='other'
+if case=='audience': claim['aud']='other'
+entry['lines'][0]='SF_OIDC_CLAIMS='+json.dumps(claim)
+if case in ('two','extra'):
+ second=dict(claim,nonce='other') if case=='two' else dict(claim,job_workflow_ref='other')
+ entry['lines'].append('SF_OIDC_CLAIMS='+json.dumps(second))
+if case=='missing': entry['lines']=entry['lines'][1:]
+if case=='invalid': entry['lines'][0]='SF_OIDC_CLAIMS={bad'
+if case=='non-object': entry['lines'][0]='SF_OIDC_CLAIMS=[]'
+if case=='no-context': entry['lines']=entry['lines'][:1]
+p=home/'config/receipts/oidc.json'; c=json.loads(p.read_text())
+if case=='oidc-prefix': c['sub_claim_prefix']='repo:sample@6/instance@8'; p.write_text(json.dumps(c))
+if case=='collision':
+ c['claims']['plan']['sf-merge-gate-aaaaaaaaaaaa']={'job_workflow_ref':'other'}; p.write_text(json.dumps(c))
+if case=='no-oidc': p.unlink()
+db.write_text(json.dumps(d))
+PY
+    if [ "$scenario" != no-oidc ]; then cp "$SF_INSTANCE_DIR/config/receipts/oidc.json" "$BATS_TEST_TMPDIR/refusal-before"; fi
+    run boot oidc-probe --gate-run 41 --apply
+    [ "$status" -eq 1 ]
+    case "$scenario" in
+      no-rules) [[ "$output" == *'run rulesets --apply first'* ]] ;;
+      no-oidc) [[ "$output" == *'run oidc-probe --probe-run first'* ]] ;;
+      malformed-receipt) [[ "$output" == *'REFUSED'* ]] ;;
+      event|conclusion|repository|malformed-run|malformed-repository|shape|run-id|duplicate-reference|referenced-sha) [[ "$output" == *'P15'* ]] ;;
+      no-context) [[ "$output" == *'P12'* ]] ;;
+      *) [[ "$output" == *'P2'* ]] ;;
+    esac
+    if [ "$scenario" != no-oidc ]; then
+      cmp "$SF_INSTANCE_DIR/config/receipts/oidc.json" "$BATS_TEST_TMPDIR/refusal-before"
+    else
+      [ ! -f "$SF_INSTANCE_DIR/config/receipts/oidc.json" ]
+    fi
+  done
+  refute_match 'GH_BODY|/dispatches' "$CALLS"
+}
+
+@test 'WP6 gate-run then probe then trust keeps the gate claim without Tailscale' {
+  wp6_config missing-gate
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['SF_INSTANCE_DIR'])/'config/instance.tfvars.json'; v=json.loads(p.read_text()); v['workflow_refs']['plan'].pop('sf-merge-gate'); p.write_text(json.dumps(v))
+PY
+  gate_run_fixture
+  run boot oidc-probe --gate-run 41 --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR']); p=home/'config/instance.tfvars.json'; v=json.loads(p.read_text())
+v['workflow_refs']['plan']['renamed-gate']='example-org/example-instance/.github/workflows/sf-merge-gate.yml@'+'a'*40
+p.write_text(json.dumps(v))
+(home/'probe-request.json').write_text(json.dumps({'nonce':'fixture-nonce','caller_sha':'a'*40,'refs':v['workflow_refs']}))
+PY
+  run boot oidc-probe --probe-run 1 --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+c=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/oidc.json').read_text())
+assert c['claims']['plan']['renamed-gate']['job_workflow_ref'].endswith('@'+'a'*40)
+assert c['gate_run_id']==41 and len(c['gate_job_context'])==2
+PY
+  run boot --print-subject
+  [ "$status" -eq 0 ]
+  run trust --apply
+  [ "$status" -eq 0 ]
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+d=json.loads(Path(os.environ['FAKE_DB']).read_text())
+assert d['federations'] and all('sf-merge-gate' not in r['subject'] for r in d['federations'].values())
+assert {r['description'] for r in d['federations'].values()}=={'sf-plan-bootstrap','sf-plan-ph-selftest','sf-production-bootstrap','sf-production-ph-restore'}
+PY
+}
+
+ruleset_reset() {
+  python3 "$BATS_TEST_DIRNAME/fixture.py" init
+  rm -f "$SF_INSTANCE_DIR/config/receipts/rulesets.json"
 }
