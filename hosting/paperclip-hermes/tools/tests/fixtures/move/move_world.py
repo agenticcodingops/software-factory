@@ -11,7 +11,7 @@ are placeholders built at import time; nothing leaves the process except request
 
 import base64
 import copy
-from datetime import timedelta
+from datetime import datetime, timedelta
 import http.server
 import json
 import os
@@ -233,10 +233,21 @@ class MoveMixin:
                 raise context.WorkflowError("azure-error", "CLI request failed")
             return {"accessToken": "fixture-management-token"}
         if a[:3] == ["monitor", "activity-log", "list"]:
-            self.log.append(("activity-list", rw.option(a, "--resource-id"), rw.option(a, "--start-time")))
+            start, end, cap = rw.option(a, "--start-time"), rw.option(a, "--end-time"), rw.option(a, "--max-events")
+            self.log.append(("activity-list", rw.option(a, "--resource-id"), start, end, cap))
             if "activity" in self.failing:
                 raise context.WorkflowError("azure-error", "CLI request failed")
-            return copy.deepcopy(self.activity)
+            # The CLI's window: without --end-time it ends --offset (default 6 h) after --start-time; at most
+            # --max-events (default 50) events. An event without a readable timestamp is always listed.
+            low = datetime.fromisoformat(start)
+            high = datetime.fromisoformat(end) if end else low + timedelta(hours=6)
+
+            def inside(event):
+                try:
+                    return low <= datetime.fromisoformat(event["eventTimestamp"]) <= high
+                except (KeyError, TypeError, ValueError):
+                    return True
+            return copy.deepcopy([event for event in self.activity if inside(event)][:int(cap or 50)])
         if a[:2] == ["vm", "get-instance-view"]:
             self.log.append(("instance-view",))
             status = {"code": "PowerState/" + (self.power or "deallocated")}

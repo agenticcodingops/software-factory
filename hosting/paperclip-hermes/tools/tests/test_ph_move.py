@@ -1007,6 +1007,37 @@ class ReleaseCutoverTests(MoveTestCase):
             self.assertIsNone(self.run_phase("release_source"), self.stdout)
             self.assertEqual(self.deleted, ["n1"])
 
+    def test_release_source_reads_activity_log_since_fence(self):
+        fenced = datetime_of(mw.FENCED_AT)
+        with self.subTest("window from the fence to now"):
+            self.ready_release()
+            self.now = fenced + timedelta(days=3)
+            self.assertIsNone(self.run_phase("release_source"), self.stdout)
+            listed = [e for e in self.log if e[0] == "activity-list"]
+            self.assertEqual(listed, [("activity-list", w.vm_id(), mw.FENCED_AT, self.now.isoformat(), "5000")] * 2)
+        late = [self.event("deallocate/action", timestamp=fenced + timedelta(hours=1, minutes=n)) for n in range(60)]
+        cases = {
+            "start 7 h after the fence": ([self.event("start/action", timestamp=fenced + timedelta(hours=7))], None,
+                                          "source-started-after-fence"),
+            "start after 60 other events": (late + [self.event("start/action", timestamp=fenced + timedelta(hours=3))], None,
+                                            "source-started-after-fence"),
+            "event cap reached": ([self.event("deallocate/action", timestamp=fenced + timedelta(hours=1))] * 3, 3,
+                                  "source-state-unknown"),
+            "fence older than the retention": ([], None, "source-state-unknown"),
+        }
+        for name, (events, cap, reason) in cases.items():
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_release()
+                self.now = fenced + (timedelta(days=89) if "retention" in name else timedelta(days=3))
+                self.activity = events
+                if cap is not None:
+                    self.patch(mock.patch.object(move, "ACTIVITY_MAX_EVENTS", cap))
+                self.refused(self.run_phase("release_source"), reason)
+                self.assertEqual(self.deleted, [])
+                self.assertNotIn("device-delete", self.names())
+
     def test_cutover_refuses_while_old_device_present(self):
         self.ready_cutover()
         self.holders = [("n2", mw.HOSTNAME + "-next", "demo"), ("n1", mw.HOSTNAME, "primary")]

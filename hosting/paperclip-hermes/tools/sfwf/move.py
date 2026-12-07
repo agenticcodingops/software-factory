@@ -75,6 +75,10 @@ SKIP_STATES = ("Disabled", "Deleted", "SubscriptionNotFound")
 RELEASE_STATES = ("Disabled", "Deleted", "Warned", "SubscriptionNotFound")
 STARTS = ("microsoft.compute/virtualmachines/start/action", "microsoft.compute/virtualmachines/restart/action",
           "microsoft.compute/virtualmachines/redeploy/action")
+# release-source's Activity Log read: an explicit window to now (the CLI's default is 6 h after --start-time) and an
+# event cap it must stay under (the CLI's default is 50); the Activity Log keeps 90 days, so an older fence is unknown.
+ACTIVITY_MAX_EVENTS = 5000
+ACTIVITY_RETENTION = timedelta(days=89)
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
 
@@ -889,10 +893,14 @@ def release_source():
 def _no_start_since(f, fence):
     """No VM start since the fence, from the Activity Log and the deallocated status time (6.8 step 2)."""
     started = False
+    end = now()
+    if end - timeguard.instant(fence["fenced_at"]) >= ACTIVITY_RETENTION:
+        raise deploy.refused("source-state-unknown", "the fence is older than the Activity Log's 90-day retention")
     try:
         events = azure.az("monitor", "activity-log", "list", "--resource-id", fence["vm_id"], "--start-time",
-                          fence["fenced_at"], target=f)
-        if not isinstance(events, list):
+                          fence["fenced_at"], "--end-time", end.isoformat(), "--max-events", str(ACTIVITY_MAX_EVENTS),
+                          target=f)
+        if not isinstance(events, list) or len(events) >= ACTIVITY_MAX_EVENTS:
             raise ValueError()
         for event in events:
             value = event["operationName"]["value"]
