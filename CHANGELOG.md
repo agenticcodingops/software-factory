@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/agenticcodingops/software-factory/compare/v0.2.0...v0.3.0) (2026-12-07)
+
+
+### Features
+
+* **workflows:** ph-deploy with recipient pinning and manifest handoff, per-target ph-rotate-age and ph-selftest, journal-compat release check ([#85](https://github.com/agenticcodingops/software-factory/issues/85)) ([b5ac457](https://github.com/agenticcodingops/software-factory/commit/b5ac457b5929b48a2bffdf6e596777b0cde812b2))
+
 ## [0.2.0](https://github.com/agenticcodingops/software-factory/compare/v0.1.0...v0.2.0) (2026-12-07)
 
 
