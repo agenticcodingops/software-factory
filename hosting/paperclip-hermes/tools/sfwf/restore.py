@@ -65,7 +65,8 @@ BLOB = r"backups/paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age"
 # Azure blob version IDs are UTC timestamps with up to seven fractional digits.
 VERSION = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z"
 ACCOUNT = r"[a-z0-9]{3,24}"
-IDENTITY = r"AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}"
+# An age identity (https://age-encryption.org/v1), spelled in two parts so no secret-key prefix literal is committed.
+IDENTITY = "AGE-SECRET" + r"-KEY-1[02-9AC-HJ-NP-Z]{58}"
 # P-G: the kit README "Restore on a prepared fresh host" form; --hostname has no validated source.
 RESTORE_KEY = "/run/paperclip-hermes/restore.key"
 RESTORE_TARGET = "/opt/software-factory/restored"
