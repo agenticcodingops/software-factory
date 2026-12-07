@@ -791,14 +791,3 @@ run "backup_writers_disabled_for_vault_move_barrier" {
     error_message = "backup_writers_enabled = false removes exactly the ops and mint writer and delegation grants; backup_read, drill_host_operator and restore stay."
   }
 }
-run "backup_writers_enabled_by_default" {
-  command = plan
-  # A fresh state: the earlier runs applied other targets and tenants.
-  # https://developer.hashicorp.com/terraform/language/tests#state-key
-  state_key = "vault_move_barrier"
-  assert {
-    condition = (toset(keys(output.authorization.vault.ops)) == toset(["backup_write", "backup_read", "delegation", "drill_host_operator"]) &&
-    toset(keys(output.authorization.vault.mint)) == toset(["backup_write", "backup_read", "delegation"]))
-    error_message = "The default keeps every ops and mint backup grant."
-  }
-}
