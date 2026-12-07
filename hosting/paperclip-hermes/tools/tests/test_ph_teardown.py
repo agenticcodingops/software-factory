@@ -254,6 +254,21 @@ class ParkTests(TeardownTestCase):
                 self.assertFalse([e for e in self.log if e[0] == "apply"])
                 self.assertNotIn("parked: demo", self.stdout)
 
+    def test_park_custom_data_reuses_stored_invariants(self):
+        # A rebuilt VM has no step-3 receipt and its azapi state carries no custom_data; a job-SHA render after a
+        # release would differ from the stored invariants input and make the park plan update that resource.
+        stored = "c3RvcmVkLWJvb3RzdHJhcA=="
+        state = {"values": {"root_module": {"child_modules": [{"resources": [
+            {"address": w.VM_ADDRESS, "type": "azapi_resource", "values": {"id": w.vm_id()}},
+            {"address": rw.INVARIANTS, "type": "terraform_data", "values": {"input": stored, "output": stored}}]}]}}}
+        with mock.patch.object(deploy, "step3_receipt", return_value=None), \
+                mock.patch.object(terraform, "_speculative_render", return_value="cmVuZGVyZWQtYXQtam9iLXNoYQ==") as render:
+            self.assertEqual(teardown.custom_data_bytes(w.TARGET, w.NEW_GUID, "host", {}, state), (stored, "host invariants"))
+            render.assert_not_called()
+            state["values"]["root_module"]["child_modules"][0]["resources"].pop()
+            self.assertEqual(teardown.custom_data_bytes(w.TARGET, w.NEW_GUID, "host", {}, state),
+                             ("cmVuZGVyZWQtYXQtam9iLXNoYQ==", "job-SHA render"))
+
     def test_park_failure_after_backup_deallocates(self):
         self.failing.add("park-apply")
         error = self.run_teardown()

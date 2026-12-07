@@ -271,6 +271,15 @@ def after_failure(job):
 
 # ---------------------------------------------------------------- custom_data (6.6 step 4)
 
+def stored_custom_data(state):
+    """terraform_data.invariants values.input from host state (modules/host/variables.tf)."""
+    matches = [r for r in state_resources(state) if r.get("address") == PREPARATORY_UPDATES[0]]
+    value = matches[0]["values"]["input"] if len(matches) == 1 else None
+    if not isinstance(value, str) or not value:
+        raise ValueError()
+    return value
+
+
 def custom_data_bytes(target, vm_guid, directory, variables, state):
     if vm_guid is not None:
         receipt = deploy.step3_receipt(target, vm_guid)
@@ -279,6 +288,12 @@ def custom_data_bytes(target, vm_guid, directory, variables, state):
     try:
         return plan.custom_data(state), "host state"
     except (context.WorkflowError, KeyError, TypeError, AttributeError):
+        pass
+    try:
+        # The bytes the last host apply stored (a rebuilt VM has no step-3 receipt); reusing them keeps the
+        # unconditional invariants resource unchanged, which inspect_park requires.
+        return stored_custom_data(state), "host invariants"
+    except (KeyError, TypeError, ValueError, AttributeError):
         pass
     try:
         # Private helper: the job-SHA render (recorded deviation).
