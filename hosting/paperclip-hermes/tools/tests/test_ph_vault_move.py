@@ -621,6 +621,38 @@ class SwitchTests(VaultMoveTestCase):
             self.refused(result, "vault-move-receipt-invalid")
             self.assertIsNone(files)
 
+    def test_switch_push_moves_custody_key_versions(self):
+        # Review 4829541673: after the switch the destination restore identity cannot read the source Key Vault, so
+        # config/age-keys.json must name the destination versions bootstrap --phase keys recorded.
+        self.target_tenant = v.VAULT_TENANT
+        self.values.update(custody="vault")
+        destination_uri = "https://kv-destination.vault.azure.net/secrets/age-" + v.rw.BACKUP_FP + "/" + "e" * 32
+        receipt = v.move_receipt()
+        receipt["keys"] = {v.rw.BACKUP_FP: {"source_version_uri": v.rw.VERSION_URI, "destination_version_uri": destination_uri,
+                                            "recipient": v.rw.BACKUP_RECIPIENT}}
+        self.commit("config/receipts/vault-move.json", receipt)
+        result, files = self.push()
+        self.assertNotIsInstance(result, Exception, self.stdout)
+        keys = json.loads(files["config/age-keys.json"])
+        self.assertEqual(keys, {v.rw.BACKUP_FP: dict(self.age_keys[v.rw.BACKUP_FP], version_uri=destination_uri)})
+        for field, value in (("source_version_uri", "https://examplevault.vault.azure.net/secrets/age-" + v.rw.BACKUP_FP + "/" + "0" * 32),
+                             ("destination_version_uri", v.rw.VERSION_URI),
+                             ("destination_version_uri", "https://kv-destination.vault.azure.net/secrets/age-other/" + "e" * 32),
+                             ("recipient", "age1" + "y" * 58)):
+            with self.subTest(field=field, value=value):
+                changed = copy.deepcopy(receipt)
+                changed["keys"][v.rw.BACKUP_FP][field] = value
+                self.commit("config/receipts/vault-move.json", changed)
+                result, files = self.push()
+                self.refused(result, "vault-move-receipt-invalid")
+                self.assertIsNone(files)
+        with self.subTest("operator custody publishes no key map"):
+            self.values.update(custody="operator")
+            self.commit("config/receipts/vault-move.json", receipt)
+            result, files = self.push()
+            self.assertNotIsInstance(result, Exception, self.stdout)
+            self.assertNotIn("config/age-keys.json", files)
+
 
 # ---------------------------------------------------------------- B.12: verify
 

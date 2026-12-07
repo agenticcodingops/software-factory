@@ -357,6 +357,7 @@ def switch():
 
 
 BACKEND_KEYS = frozenset(("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"))
+KEY_URI = r"https://[a-z0-9-]{3,24}\.vault\.azure\.net/secrets/age-%s/[0-9a-f]{32}"
 
 
 def destination_backends(block, receipt, names):
@@ -384,6 +385,24 @@ def destination_backends(block, receipt, names):
     return published
 
 
+def destination_keys(receipt):
+    """config/age-keys.json with each version_uri replaced by the receipt's verified destination version; the receipt
+    keeps source_version_uri for rollback. After the switch the restore identity reads only the destination vault."""
+    keys = config.load("config/age-keys.json")
+    if not isinstance(keys, dict) or not keys:
+        raise invalid()
+    moved = {}
+    for fp, entry in keys.items():
+        record = receipt["keys"].get(fp)
+        if (not isinstance(entry, dict) or not isinstance(record, dict) or record.get("source_version_uri") != entry.get("version_uri")
+                or record.get("recipient") != entry.get("recipient") or not isinstance(record.get("destination_version_uri"), str)
+                or not re.fullmatch(KEY_URI % re.escape(fp), record["destination_version_uri"])
+                or record["destination_version_uri"] == entry["version_uri"]):
+            raise invalid()
+        moved[fp] = dict(entry, version_uri=record["destination_version_uri"])
+    return moved
+
+
 def switch_files(block, receipt):
     instance = config.instance()
     destination = block["destination"]
@@ -397,6 +416,8 @@ def switch_files(block, receipt):
     names = sorted(instance.get("targets") or {})
     try:
         files["bootstrap.json"] = json.dumps(destination_backends(block, receipt, names), indent=2) + "\n"
+        if instance.get("custody") == "vault":
+            files["config/age-keys.json"] = json.dumps(destination_keys(receipt), indent=2) + "\n"
     except (config.ConfigError, KeyError, TypeError, AttributeError):
         raise invalid() from None
     for name in names:

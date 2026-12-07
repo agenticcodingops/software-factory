@@ -399,6 +399,9 @@ it with `delegation_probe=true`).
    target-side logins too, and the old trust destroy deletes them.
    It sets `bootstrap.json` `backends` to the destination backends the receipt
    verified (`states.<key>.backend`); ph-plan and ph-deploy read them there.
+   Under vault custody it sets each `config/age-keys.json` `version_uri` to the
+   receipt's `destination_version_uri`; the receipt keeps the source versions
+   for rollback.
 8. Dispatch `ph-vault-move phase=verify target=<t> blob=backups/migrated/<64 hex>.age`
    (add `drill=true` when `<t>` is the configured drill target, and
    `accept_runner_exposure=true` under vault custody) onto a rebuilt or drill
