@@ -3129,6 +3129,25 @@ barrier_sequence() {
   assert_nothing_barrier
 }
 
+@test 'trust and barrier refuse a backup_writers_enabled that is not a JSON boolean' {
+  vault_world fencing
+  vault_edit "p = '.github/workflows/ph-backup-verify.yml'; t = base64.b64decode(cloud['files'][p]).decode().replace('      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n', ''); cloud['files'][p] = base64.b64encode(t.encode()).decode()"
+  vault_edit "v = load('config/instance.tfvars.json'); v['backup_writers_enabled'] = 'false'; save('config/instance.tfvars.json', v)"
+  : > "$CALLS"
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'backup_writers_enabled must be the JSON boolean true or false'* ]]
+  refute_match '^terraform' "$CALLS"
+  vault_world fencing
+  vault_edit "cloud['writer_grants'] = True"
+  vault_edit "v = load('config/instance.tfvars.json'); v['backup_writers_enabled'] = 'false'; save('config/instance.tfvars.json', v)"
+  run barrier
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'backup_writers_enabled must be the JSON boolean true or false'* ]]
+  [[ "$output" != *'PRECONDITIONS PASSED'* ]]
+  assert_nothing_barrier
+}
+
 @test 'barrier refuses while source writer grants are still present' {
   vault_world fencing
   vault_edit "cloud['writer_grants'] = True"

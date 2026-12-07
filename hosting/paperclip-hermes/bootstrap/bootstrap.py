@@ -110,6 +110,13 @@ def require(test, message):
         raise Refusal(message)
 
 
+def backup_writers_enabled(variables):
+    """6.11: absent or a JSON boolean. Terraform would read the string "false" as false, so any other value refuses."""
+    value = variables.get("backup_writers_enabled", True)
+    require(type(value) is bool, "backup_writers_enabled must be the JSON boolean true or false")
+    return value
+
+
 def workflow_file(ref):
     require(isinstance(ref, str) and REF.fullmatch(ref), "Workflow ref requires owner/repo/.github/workflows/file@40hex")
     return ref.rsplit("/", 1)[1].split("@", 1)[0]
@@ -1228,7 +1235,7 @@ class Bootstrap:
 
     def trust(self):
         private = self.load("config/instance.tfvars.json", {})
-        if private.get("backup_writers_enabled") is False:
+        if not backup_writers_enabled(private):
             # 6.11 (amendment 1): fail closed before any grant goes; the barrier preconditions run first.
             migration = self.load("migration.json", {})
             require((private.get("vault_move") or {}).get("state") == "fencing", "backup_writers_enabled=false only during a vault move barrier")
@@ -2443,7 +2450,7 @@ class Bootstrap:
         pre = self.vault_preconditions(migration, variables)
         self.revocation_target(src, block)  # fail closed before any round is evaluated or saved
         present = self.writer_grants_present(src)
-        disabled = variables.get("backup_writers_enabled") is False
+        disabled = not backup_writers_enabled(variables)
         if not self.a.apply and (present or not disabled):
             progress("PRECONDITIONS PASSED; source writer grants still present: the Owner applies the source trust with backup_writers_enabled=false next")
             return
