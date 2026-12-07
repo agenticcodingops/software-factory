@@ -576,6 +576,13 @@ if exe == 'terraform':
         state.setdefault('tfvars_by_stack', {})[Path(args[0].split('=', 1)[1]).name] = values
         if '-target=module.host.module.workload_rg[0]' in command_args: state['host_rg'] = True
         if command_args[0] == 'plan' and os.environ.get('TF_DRIFT'): sys.exit(2)
+        if (command_args[0] == 'apply' and values.get('backup_writers_enabled') is False and state.get('writer_grants')
+                and not any(a.startswith('-target=') for a in command_args)):
+            # The barrier apply deletes the ops/mint writer assignments on the backup account and its backups
+            # container; Azure rejects that beneath the account's CanNotDelete lock (ScopeLocked).
+            locks = state.get('storage_locks', {}).get(VAULT_SUB)
+            if locks is None or any('/storageAccounts/examplebackups/' in lock['id'] for lock in locks): sys.exit(96)
+            state['writer_grants'] = False
         if command_args[0] == 'destroy':
             # Azure rejects RBAC deletion beneath an account deletion lock.
             if any(state.get('storage_locks', {}).values()): sys.exit(96)

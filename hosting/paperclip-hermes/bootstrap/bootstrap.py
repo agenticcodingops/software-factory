@@ -1378,7 +1378,22 @@ class Bootstrap:
                 if self.a.apply:
                     require(self.az("group", "show", "--name", self.cfg("resource_group"), "--subscription", sub).get("name") == self.cfg("resource_group"),
                             "Host RG creation readback failed")
-        self.tf("trust", "apply", "-input=false", "-auto-approve", variables=tfvars, change=True)
+        # The barrier apply deletes the ops/mint writer grants on the backup account and its backups container. The
+        # account's CanNotDelete lock blocks deleting those RBAC assignments, so lift it for this apply only, with
+        # locks.json as the recovery ledger, and restore and read it back even if the apply fails.
+        writer_scopes = []
+        if not backup_writers_enabled(tfvars):
+            backup_account = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{prefix}backups"
+            writer_scopes = [backup_account, backup_account + "/blobServices/default/containers/backups"]
+            if self.a.apply:
+                self.unlock_role_scopes(writer_scopes)
+            else:
+                progress("DRY-RUN: lift the backup account CanNotDelete lock for the writer-grant delete, then restore and read it back")
+        try:
+            self.tf("trust", "apply", "-input=false", "-auto-approve", variables=tfvars, change=True)
+        finally:
+            if writer_scopes and self.a.apply:
+                self.restore_locks()
         if self.a.apply:
             # A no-diff refresh plan reads all settings back through the providers.
             self.tf("trust", "plan", "-input=false", "-detailed-exitcode", variables=tfvars)

@@ -3129,6 +3129,35 @@ barrier_sequence() {
   assert_nothing_barrier
 }
 
+@test 'source barrier trust lifts only the backup account lock around the writer delete and restores it' {
+  vault_world fencing
+  vault_edit "cloud['writer_grants'] = True"
+  export FAIL='apply -input=false -auto-approve'
+  run trust --apply
+  [ "$status" -eq 1 ]
+  assert_locks_restored
+  assert_clean
+  vault_assert "assert cloud['writer_grants'] is True"
+  unset FAIL
+  : > "$CALLS"
+  run trust --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  assert_locks_restored
+  assert_clean
+  vault_assert "assert cloud['writer_grants'] is False"
+  python3 - <<'PY'
+import os
+from pathlib import Path
+lines=Path(os.environ['CALLS']).read_text().splitlines()
+deletes=[i for i,l in enumerate(lines) if l.startswith('az lock delete ')]
+restores=[i for i,l in enumerate(lines) if l.startswith('az rest --method put ')]
+apply=[i for i,l in enumerate(lines) if l.startswith('terraform ') and ' apply ' in l]
+assert len(deletes)==len(restores)==1 and len(apply)==1, (deletes, restores, apply)
+assert '/storageAccounts/examplebackups/providers/Microsoft.Authorization/locks/' in lines[deletes[0]], lines[deletes[0]]
+assert deletes[0]<apply[0]<restores[0]
+PY
+}
+
 @test 'trust and barrier refuse a backup_writers_enabled that is not a JSON boolean' {
   vault_world fencing
   vault_edit "p = '.github/workflows/ph-backup-verify.yml'; t = base64.b64decode(cloud['files'][p]).decode().replace('      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n', ''); cloud['files'][p] = base64.b64encode(t.encode()).decode()"
