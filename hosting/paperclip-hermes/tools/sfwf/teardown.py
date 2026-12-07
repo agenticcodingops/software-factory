@@ -579,15 +579,16 @@ def _destroy(job, receipt, confirm_destroy):
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
     except Exception:
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
+    progress = {"applied": False}
     try:
-        device = window(job, kit, vm, disk, variables, data, authorization, run)
+        device = window(job, kit, vm, disk, variables, data, authorization, run, progress)
     except (KeyboardInterrupt, SystemExit):
         # A cancelled runner has seconds: no Terraform at all; the approved recovery run re-applies protection.
         print(NOTICE.format(t=t), flush=True)
         job.lines.append(NOTICE.format(t=t))
         raise
     except Exception:
-        protect(job, key, variables, data, disk)
+        protect(job, key, variables, data, disk, progress)
         raise
     try:
         alerts.resolve("disk-unprotected", t, key)
@@ -606,7 +607,7 @@ def _destroy(job, receipt, confirm_destroy):
     job.line("then run: " + TRUST_LINE.format(t=t))
 
 
-def window(job, kit, vm, disk, variables, data, authorization, run):
+def window(job, kit, vm, disk, variables, data, authorization, run, progress):
     """Steps 6-11, inside the disk-unprotected window."""
     t = job.target
     workspace = tempfile.mkdtemp(prefix="sf-destroy-", dir=os.environ["RUNNER_TEMP"])
@@ -624,6 +625,7 @@ def window(job, kit, vm, disk, variables, data, authorization, run):
                                    working_dir=rendered, variables=dict(variables, parked=vm is None), custom_data=data)
         try:
             inspect_preparatory(prep.data)
+            progress["applied"] = True
             terraform.tf(rendered, "apply", "-input=false", str(prep.path), target=t, identity="deploy")
             destroy_variables = dict(prep.variables, allow_disk_destroy=True)
         finally:
@@ -660,9 +662,17 @@ def window(job, kit, vm, disk, variables, data, authorization, run):
         shutil.rmtree(workspace, ignore_errors=True)
 
 
-def protect(job, key, variables, data, disk):
+def protect(job, key, variables, data, disk, progress):
     """6.7 step 9: re-apply protection on the unrendered stack, or keep the urgent marker open."""
     t = job.target
+    if not progress["applied"]:
+        # Nothing was applied in the window: protection is unchanged and step 9 is not needed.
+        try:
+            alerts.resolve("disk-unprotected", t, key)
+        except Exception:
+            job.line("disk-unprotected marker resolution failed; protection is unchanged")
+        job.alert("teardown-failed", "destroy stopped before any change; protection unchanged", key=key)
+        return
     try:
         with deploy.host_stack(t) as directory:
             present = DATA_DISK in state_list(directory, t)

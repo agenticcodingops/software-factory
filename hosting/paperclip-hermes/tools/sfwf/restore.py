@@ -78,7 +78,7 @@ SAS_LIFETIME = timedelta(hours=1)
 # Existing kinds keep their meaning; every other named failure of this module is restore-failed.
 ALERTS = {"recipient-mismatch": "recipient-mismatch", "recipient-unproven": "recipient-unproven",
           "agent-unavailable": "agent-unavailable", "host-uninitialized": "host-uninitialized"}
-FINISHED = "the host is installed; to replace a damaged VM, run ph-teardown target={t} mode=park confirm={rg}, then ph-restore phase=rebuild target={t}"
+FINISHED = "no rebuild needed; the host is installed; to replace a damaged VM, run ph-teardown target={t} mode=park confirm={rg}, then ph-restore phase=rebuild target={t}"
 CANDIDATE = ("Re-run failed jobs of the interrupted rebuild run at its original SHA, or run ph-teardown target={t} mode=park "
              "confirm={rg} and then a new ph-restore phase=rebuild target={t}")
 PENDING = ("ph-restore restored {t} from its backup. The host is fenced from messaging unless the run unfenced it, and it "
