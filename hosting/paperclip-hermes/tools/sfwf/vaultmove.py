@@ -375,6 +375,17 @@ def switch_files(block):
         if not isinstance(value.get("client_ids"), dict):
             raise invalid()
         value["client_ids"]["vault"] = dict(destination["client_ids"])
+        # In the vault's tenant, bootstrap trust records the source trust's vault identities as client_ids.target too,
+        # so the old trust destroy would delete the target-side logins: move them to the destination's. A target in
+        # another tenant logs in with source-trust twins of which the destination has no record (a follow-up).
+        try:
+            same_tenant = config.guid(value.get("tenant")) == config.guid(destination["tenant_id"])
+        except config.ConfigError:
+            same_tenant = False
+        if not same_tenant:
+            raise deploy.refused("vault-move-target-tenant", "target " + name + " is outside the vault's tenant; "
+                                 "moving its target-side identities is a follow-up")
+        value["client_ids"]["target"] = {k: c for k, c in destination["client_ids"].items() if k != "mint"}
         files["config/targets/" + name + ".json"] = json.dumps(value, indent=2) + "\n"
     return files
 

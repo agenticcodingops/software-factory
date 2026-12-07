@@ -99,6 +99,7 @@ class VaultWorld(rw.RestoreWorld):
                            targets={TARGET: {"resource_group_name": "rg-example"}})
         self.source = [listed(ARCHIVE, "2026-11-29T10:00:00+00:00", '"0x1"'), listed(RECEIPT, "2026-11-29T10:00:00+00:00", '"0x2"')]
         self.destination_names = [MIGRATED, RECEIPT]
+        self.target_tenant = None  # the deploy world's target tenant differs from the vault's unless a test sets one
         config.SELECTIONS.clear()
         self.addCleanup(config.SELECTIONS.clear)
 
@@ -133,6 +134,8 @@ class VaultWorld(rw.RestoreWorld):
 
     def config_target(self, name=None):
         value = super().config_target(name)
+        if self.target_tenant:
+            value["tenant"] = self.target_tenant
         if name not in (None, TARGET):
             if name not in self.statuses:
                 raise config.ConfigError("missing target")

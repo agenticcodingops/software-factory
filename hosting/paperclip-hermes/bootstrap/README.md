@@ -359,7 +359,9 @@ it with `delegation_probe=true`).
    `config/instance.tfvars.json` (account, container `backups`, subscription,
    tenant, state account, staging account and the real client IDs of `plan`, `ops`,
    `deploy`, `restore` and `mint`) with `state` still `none`, through review. The
-   destination must be in the same tenant as the source.
+   destination must be in the same tenant as the source and as every active
+   target: switch refuses `vault-move-target-tenant` for a target in another
+   tenant, whose target-side identities belong to the source trust (a follow-up).
 2. `sf-bootstrap.sh vault-move --phase prepare --apply`. It refuses while a
    destination client ID is a placeholder, and runs the barrier preconditions
    before any grant is removed: every recovery SHA, open handoff and caller SHA on
@@ -391,7 +393,10 @@ it with `delegation_probe=true`).
    repository variable `SF_RECEIPT_ACCOUNT` to the destination account. The pushed
    `config/instance.tfvars.json` drops `backup_writers_enabled`, so the destination
    trust keeps its ops and mint writer grants; never set it to `false` again after
-   the switch (`trust` refuses it outside the barrier).
+   the switch (`trust` refuses it outside the barrier). The branch also moves each
+   active target's `client_ids.vault` and `client_ids.target` to the destination
+   identities: in the vault's tenant the source trust's identities are the
+   target-side logins too, and the old trust destroy deletes them.
 8. Dispatch `ph-vault-move phase=verify target=<t> blob=backups/migrated/<64 hex>.age`
    (add `drill=true` when `<t>` is the configured drill target, and
    `accept_runner_exposure=true` under vault custody) onto a rebuilt or drill

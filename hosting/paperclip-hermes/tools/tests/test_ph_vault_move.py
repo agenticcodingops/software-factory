@@ -522,6 +522,7 @@ class SwitchTests(VaultMoveTestCase):
 
     def test_switch_push_rewrites_config_only(self):
         self.use_phase("push")
+        self.target_tenant = v.VAULT_TENANT
         self.values["backup_writers_enabled"] = False
         pushed = []
         github = []
@@ -547,7 +548,6 @@ class SwitchTests(VaultMoveTestCase):
         self.assertNotIn("backup_writers_enabled", instance)
         target = json.loads(content["config/targets/" + TARGET + ".json"])
         self.assertEqual(target["client_ids"]["vault"], v.DESTINATION_CLIENTS)
-        self.assertEqual(target["client_ids"]["target"], v.rw.CLIENT_IDS["target"])
         self.assertEqual(self.log, [])
         self.assertIn("NEXT review and merge sf/vault-switch; then set SF_RECEIPT_ACCOUNT to " + v.DESTINATION, self.stdout)
         with self.subTest("an invalid receipt refuses with no push"):
@@ -565,6 +565,35 @@ class SwitchTests(VaultMoveTestCase):
                     mock.patch.object(vaultmove.pushmod, "push_branch", side_effect=lambda *a, **k: pushed.append(a)):
                 self.refused(self.call(vaultmove.switch_push), "vault-move-receipt-invalid")
             self.assertEqual(pushed, [])
+
+    def push(self):
+        """Run switch_push with GitHub faked: (result or error, pushed files or None)."""
+        self.use_phase("push")
+        pushed = []
+
+        def fake_github(path, *args, **kwargs):
+            if "/git/matching-refs/heads/" in path:
+                return []
+            raise AssertionError(path)
+        with mock.patch.object(context, "github", side_effect=fake_github), \
+                mock.patch.object(vaultmove.pushmod, "push_branch", side_effect=lambda b, f, refresh=False: pushed.append(f)):
+            result = self.call(vaultmove.switch_push)
+        return result, (pushed[0] if pushed else None)
+
+    def test_switch_push_moves_target_side_identities(self):
+        # Review 4829541473: in the vault's tenant the source vault identities are also client_ids.target, and the old
+        # trust destroy deletes them; the switch must move the target side to the destination's identities too.
+        self.target_tenant = v.VAULT_TENANT
+        result, files = self.push()
+        self.assertNotIsInstance(result, Exception, self.stdout)
+        target = json.loads(files["config/targets/" + TARGET + ".json"])
+        self.assertEqual(target["client_ids"]["target"], {k: c for k, c in v.DESTINATION_CLIENTS.items() if k != "mint"})
+        self.assertFalse(set(target["client_ids"]["target"].values()) & set(v.SOURCE_CLIENTS.values()))
+        with self.subTest("a target outside the vault's tenant refuses with no push"):
+            self.target_tenant = None
+            result, files = self.push()
+            self.refused(result, "vault-move-target-tenant")
+            self.assertIsNone(files)
 
 
 # ---------------------------------------------------------------- B.12: verify
