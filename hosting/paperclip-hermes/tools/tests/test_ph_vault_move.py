@@ -480,6 +480,11 @@ class SwitchTests(VaultMoveTestCase):
             "target without fence or writer-absent": (lambda: self.files.pop("config/receipts/vault-fence-" + TARGET + ".json"),
                                                       "vault-move-receipt-invalid"),
             "listed object without etag": (lambda: self.source[0]["properties"].pop("etag"), "source-listing-unavailable"),
+            "vault custody with no migrated keys": (lambda: self.values.update(custody="vault"), "vault-move-receipt-invalid"),
+            "vault custody without a keys section": (lambda: (self.values.update(custody="vault"),
+                                                              files(receipt, lambda r: r.pop("keys"))()), "vault-move-receipt-invalid"),
+            "archive entry outside backups/migrated/": (files(mapping, lambda m: m["entries"].update({v.ARCHIVE: "backups/" + "3" * 64 + ".age"})),
+                                                        "vault-move-receipt-invalid"),
         }
         for name, (change, reason) in cases.items():
             with self.subTest(name):
@@ -489,6 +494,16 @@ class SwitchTests(VaultMoveTestCase):
                 self.moved()
                 change()
                 self.refused(self.switch(), reason)
+        with self.subTest("vault custody with migrated keys proceeds"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            self.values.update(custody="vault")
+            value = self.files["config/receipts/vault-move.json"]
+            value["keys"] = {"a" * 64: {"status": "verified"}}
+            self.commit("config/receipts/vault-move.json", value)
+            self.assertEqual(self.switch(), 2, self.stdout)
         with self.subTest("a writer-absent target needs no fence"):
             self.setup_world()
             self.use_phase("switch")
@@ -500,6 +515,7 @@ class SwitchTests(VaultMoveTestCase):
 
     def test_switch_push_rewrites_config_only(self):
         self.use_phase("push")
+        self.values["backup_writers_enabled"] = False
         pushed = []
         github = []
 
@@ -520,6 +536,8 @@ class SwitchTests(VaultMoveTestCase):
         instance = json.loads(content["config/instance.tfvars.json"])
         self.assertEqual((instance["vault_subscription_id"], instance["vault_tenant_id"], instance["state_account_name"],
                           instance["vault_move"]["state"]), (v.guid(20), v.VAULT_TENANT, "destinationstate", "switched"))
+        # The barrier's backup_writers_enabled=false belongs to the source trust; the destination keeps its writers.
+        self.assertNotIn("backup_writers_enabled", instance)
         target = json.loads(content["config/targets/" + TARGET + ".json"])
         self.assertEqual(target["client_ids"]["vault"], v.DESTINATION_CLIENTS)
         self.assertEqual(target["client_ids"]["target"], v.rw.CLIENT_IDS["target"])
@@ -528,6 +546,14 @@ class SwitchTests(VaultMoveTestCase):
         with self.subTest("an invalid receipt refuses with no push"):
             pushed.clear()
             self.files.pop("config/receipts/vault-move.json")
+            with mock.patch.object(context, "github", side_effect=fake_github), \
+                    mock.patch.object(vaultmove.pushmod, "push_branch", side_effect=lambda *a, **k: pushed.append(a)):
+                self.refused(self.call(vaultmove.switch_push), "vault-move-receipt-invalid")
+            self.assertEqual(pushed, [])
+        with self.subTest("vault custody with no migrated keys refuses with no push"):
+            pushed.clear()
+            self.moved()
+            self.values.update(custody="vault")
             with mock.patch.object(context, "github", side_effect=fake_github), \
                     mock.patch.object(vaultmove.pushmod, "push_branch", side_effect=lambda *a, **k: pushed.append(a)):
                 self.refused(self.call(vaultmove.switch_push), "vault-move-receipt-invalid")
@@ -593,6 +619,33 @@ class VerifyTests(VaultMoveTestCase):
                 change()
                 self.refused(self.verify(), reason)
                 self.assertNotIn("VERIFY MANIFEST", self.stdout)
+
+        def receipt(change):
+            def apply():
+                value = self.files["config/receipts/vault-move.json"]
+                change(value)
+                self.commit("config/receipts/vault-move.json", value)
+            return apply
+        record = json.dumps([v.ARCHIVE, "archive-version"])
+        # 6.8 step 2: each refuses vault-move-receipt-invalid before maintenance and before any restore step.
+        inventory = {
+            "destination version differs from the receipt": lambda: self.blob_props.update(versionId="2026-11-30T11:00:00.1234567Z"),
+            "destination metadata names another target": lambda: self.blob_props["metadata"].update(target="other"),
+            "destination bytes differ from the receipt sha256": lambda: setattr(self, "ciphertext", self.ciphertext + b"x"),
+            "receipt sha256 malformed": receipt(lambda r: r["blobs"][record].update(sha256="A" * 64)),
+            "two receipt records name the blob": receipt(lambda r: r["blobs"].update({json.dumps(["backups/x.age", "v"]): dict(r["blobs"][record])})),
+            "the archive missing from the destination listing": lambda: setattr(self, "destination_names", [v.RECEIPT]),
+            "a receipt of the target missing from the destination listing": lambda: setattr(self, "destination_names", [v.MIGRATED]),
+        }
+        for name, change in inventory.items():
+            with self.subTest(name):
+                self.setup_world()
+                self.ready()
+                change()
+                self.refused(self.verify(), "vault-move-receipt-invalid")
+                self.assertNotIn("VERIFY MANIFEST", self.stdout)
+                self.assertEqual(self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1]), -1, self.log)
+                self.assertFalse([e for e in self.log if e[0] == "command"], self.log)
         with self.subTest("vault custody with accept_runner_exposure proceeds"):
             self.setup_world()
             self.ready()
@@ -730,6 +783,31 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
 
 
 # ---------------------------------------------------------------- B.16
+
+class RunOrderDocsTests(unittest.TestCase):
+    """The documented fence and verify dispatches carry drill=true for the drill target (read_inputs refuses otherwise),
+    and the documented switch says the pushed config drops backup_writers_enabled."""
+
+    DOCS = (TOOLS.parent / "bootstrap" / "README.md", ROOT / "docs" / "adr" / "0001-azure-deployment.md")
+
+    def steps(self, path):
+        """The numbered run-order items of the vault-move section (an item ends at the next item or a blank line)."""
+        text = path.read_text()
+        return [item for item in re.split(r"\n(?=\d+\. )|\n\n", text) if re.match(r"\d+\. ", item)]
+
+    def test_fence_verify_and_switch_steps(self):
+        for path in self.DOCS:
+            steps = self.steps(path)
+            for phase in ("fence", "verify"):
+                with self.subTest(doc=path.name, phase=phase):
+                    found = [item for item in steps if "`ph-vault-move phase=" + phase + " target=<t>" in item]
+                    self.assertEqual(len(found), 1, path.name)
+                    self.assertIn("`drill=true` when `<t>` is the configured drill target", " ".join(found[0].split()))
+            with self.subTest(doc=path.name, phase="switch"):
+                found = [item for item in steps if "phase=switch" in item and "sf/vault-switch" in item]
+                self.assertEqual(len(found), 1, path.name)
+                self.assertIn("`config/instance.tfvars.json` drops `backup_writers_enabled`", " ".join(found[0].split()))
+
 
 class EntryPointTests(unittest.TestCase):
     def test_workflow_entry_points(self):

@@ -10,7 +10,10 @@ https://docs.github.com/en/rest/repos/contents#get-repository-content
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 import re
+import shutil
+import tempfile
 import urllib.parse
 
 from . import alerts, azure, config, context, deploy, envelope, ops, receipts, restore, runcmd, selfref, timeguard
@@ -356,6 +359,8 @@ def switch_files(block):
     instance["vault_tenant_id"] = destination["tenant_id"]
     instance["state_account_name"] = destination["state_account_name"]
     instance["vault_move"] = dict(instance["vault_move"], state="switched")
+    # The barrier's backup_writers_enabled=false belongs to the source trust; the destination trust keeps its writers.
+    instance.pop("backup_writers_enabled", None)
     files = {"config/instance.tfvars.json": json.dumps(instance, indent=2) + "\n"}
     for name in sorted(instance.get("targets") or {}):
         if not re.fullmatch(NAME, name):
@@ -415,8 +420,24 @@ class VerifyJob(restore.RestoreJob):
         self.line("refused: " + str(exc))
 
 
+def destination_sha256(target, account, blob, version):
+    """The sha256 of the destination object at the receipt's version, downloaded with the restore identity (6.8 step 2).
+    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (version-id)
+    """
+    directory = tempfile.mkdtemp(prefix="sf-verify-", dir=os.environ["RUNNER_TEMP"])
+    try:
+        path = Path(directory) / "archive.age"
+        azure.az("storage", "blob", "download", "--account-name", account, "--container-name", "backups", "--name", blob,
+                 "--version-id", version, "--file", str(path), "--auth-mode", "login",
+                 target=target, side="vault", identity="restore", timeout=3600)
+        return restore._file_sha256(path)
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
 def check_inventory(target, blob, block, receipt, mapping):
-    """6.8 step 2 with the restore identity: the blob is a map destination of this target, present at the receipt's version."""
+    """6.8 step 2 with the restore identity: the blob is a map destination of this target, present at the receipt's
+    version with the receipt's sha256, and every map destination of this target is in the destination listing."""
     account = block["destination"]["account"]
     try:
         entries = mapping["entries"]
@@ -425,8 +446,13 @@ def check_inventory(target, blob, block, receipt, mapping):
         if len(sources) != 1 or len(record) != 1:
             raise ValueError("blob not mapped")
         value = azure.blob_properties(target, account, "backups", blob, identity="restore")
-        if not isinstance(value, dict) or value.get("versionId") != record[0].get("version") or (value.get("metadata") or {}).get("target") != target:
+        version, digest = record[0].get("version"), record[0].get("sha256")
+        if not isinstance(version, str) or not version or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("receipt record")
+        if not isinstance(value, dict) or value.get("versionId") != version or (value.get("metadata") or {}).get("target") != target:
             raise ValueError("version")
+        if destination_sha256(target, account, blob, version) != digest:
+            raise ValueError("sha256")
         listed = azure.blob_list(target, account, "backups", "", identity="restore")
         names = {item.get("name") for item in listed if isinstance(item, dict)}
         own = [value for name, value in entries.items() if name.startswith("receipts/" + target + "/")] + [blob]
@@ -436,7 +462,7 @@ def check_inventory(target, blob, block, receipt, mapping):
         if exc.outcome == "invalid-request":
             raise
         raise invalid() from None
-    except (KeyError, TypeError, ValueError, AttributeError):
+    except (KeyError, TypeError, ValueError, AttributeError, OSError):
         raise invalid() from None
 
 

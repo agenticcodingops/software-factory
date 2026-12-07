@@ -8,6 +8,7 @@ process.
 """
 
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,8 @@ BARRIER_AT = "2026-11-29T12:00:00+00:00"
 ARCHIVE = "backups/paperclip-hermes-20261129T100000Z-" + "2" * 32 + ".tar.age"
 MIGRATED = "backups/migrated/" + "3" * 64 + ".age"
 RECEIPT = "receipts/" + TARGET + "/backup-50-1-" + "2" * 32 + ".json"
+# The migrated archive's bytes are the restore world's ciphertext; the receipt records their sha256 (6.8 step 2).
+CIPHERTEXT_SHA256 = hashlib.sha256(rw.CIPHERTEXT).hexdigest()
 
 
 def guid(n):
@@ -64,7 +67,7 @@ def verify_manifest(target=TARGET, **changes):
 def move_receipt():
     states = {key: {"status": "verified", "lineage": "fixture", "serial": 1} for key in ("trust", "host", "tailnet")}
     return {"states": states, "keys": {}, "blobs": {json.dumps([ARCHIVE, "archive-version"]): {"name": MIGRATED, "version": rw.VERSION_ID,
-                                                                                                "sha256": "a" * 64}},
+                                                                                                "sha256": CIPHERTEXT_SHA256}},
             "barrier": {"stage": "complete", "barrier_at": BARRIER_AT, "writer_absent": [],
                         "evidence": [{"round": 2, "kind": "probe-after-revoke", "verdict": "denied", "runs": []}]},
             "backups": {"complete": True, "completed_at": "2026-11-29T14:00:00+00:00", "objects": 2, "post_barrier": []}}
