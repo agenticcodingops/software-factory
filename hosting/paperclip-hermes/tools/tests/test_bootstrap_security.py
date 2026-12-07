@@ -257,6 +257,40 @@ class BootstrapSecurityTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(ValueError):
                 b.codeowners_text('@first', mode)
 
+    def test_probe_caller_satisfies_every_probed_workflow(self):
+        """Every generated probe job passes each required input of its workflow and grants its probe job's permissions."""
+        import yaml
+        workflows = Path(__file__).resolve().parents[4] / '.github/workflows'
+        refs = {identity: {file.removesuffix('.yml'): 'sample/source/.github/workflows/' + file + '@' + 'a' * 40
+                           for file in files if file != 'sf-merge-gate.yml' and (workflows / file).exists()}
+                for identity, files in b.allowlist()['identities'].items()}
+        self.assertIn('ph-rotate-age', refs['deploy'])
+        self.assertIn('ph-selftest', refs['plan'])
+        self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
+        self.app.a.apply = False
+        staged = []
+        with patch.object(self.app, 'put_file', side_effect=lambda path, text, **kw: staged.append(text)), \
+                patch.object(self.app, 'publish_files'):
+            self.app.dispatch_probe()
+        jobs = yaml.safe_load(staged[0])['jobs']
+        rank = {'none': 0, 'read': 1, 'write': 2}
+        called = set()
+        for name, job in jobs.items():
+            file = job['uses'].split(' ')[0].split('@')[0].rsplit('/', 1)[1]
+            called.add(file)
+            workflow = yaml.load((workflows / file).read_text(), Loader=yaml.BaseLoader)
+            inputs = workflow['on']['workflow_call']['inputs']
+            with self.subTest(job=name, file=file):
+                required = {key for key, spec in inputs.items() if spec.get('required') == 'true'}
+                self.assertLessEqual(required, set(job['with']))
+                self.assertLessEqual(set(job['with']), set(inputs))
+                for key, value in job['with'].items():
+                    self.assertIsInstance(value, bool if inputs[key]['type'] == 'boolean' else str, key)
+                for probe in [j for j in workflow['jobs'].values() if j.get('if') == 'inputs.probe_only']:
+                    for scope, level in probe.get('permissions', {}).items():
+                        self.assertGreaterEqual(rank[job['permissions'].get(scope, 'none')], rank[level], scope)
+        self.assertLessEqual({'ph-rotate-age.yml', 'ph-selftest.yml', 'ph-deploy.yml', 'ph-ops.yml'}, called)
+
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
         files, branches, prs = {}, {}, []
         self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})
