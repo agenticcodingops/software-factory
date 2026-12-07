@@ -3278,6 +3278,25 @@ PYCRASH
   [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ]
 }
 
+@test 'a source object newer than the last revocation sends the rerun back to revoke for a later barrier_at' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  vault_edit "cloud['source_extra'] = [
+  {'name': 'backups/late.age', 'versionId': 'late-version', 'properties': {'creationTime': '2026-11-30T13:30:00+00:00', 'etag': '\"0x4\"'}}]"
+  SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Source object backups/late.age created at 2026-11-30T13:30:00+00:00 after the final revocation; rerun the barrier'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['stage'] == 'revoke' and b['barrier_at'] is None, b"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ]
+  SF_FAKE_NOW=2026-11-30T16:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'BARRIER COMPLETE barrier_at=2026-11-30T15:00:00+00:00'* ]]
+}
+
 @test 'stub probe runs that are not evidence are rejected as not denied' {
   for mode in PROBE_MODE=missing PROBE_MODE=two-records PROBE_MODE=echoed PROBE_MODE=wrong-attempt RUN_BRANCH=other \
               RUN_SHA=ffffffffffffffffffffffffffffffffffffffff DISPATCH:REJECT_DISPATCH=ph-backup-verify.yml DISPATCH:DOUBLE_RUN=ph-vault-move.yml \

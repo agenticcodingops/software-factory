@@ -2518,7 +2518,10 @@ class Bootstrap:
                 require(isinstance(items, list), "Source listing failed")
                 for item in items:
                     when, _ = self.server_time(item)
-                    require(when < last, f"Source object {item.get('name')} created at {when.isoformat()} after the final revocation; rerun the barrier")
+                    if when >= last:
+                        barrier["stage"] = "revoke"  # amendment 3 (c): the rerun revokes again for a later barrier_at
+                        self.save("config/receipts/vault-move.json", receipt)
+                        raise Refusal(f"Source object {item.get('name')} created at {when.isoformat()} after the final revocation; rerun the barrier")
                 barrier["barrier_at"] = barrier["revocations"][-1]["revoked_at"]
                 barrier["stage"] = "complete"
                 self.save("config/receipts/vault-move.json", receipt)
