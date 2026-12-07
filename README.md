@@ -34,7 +34,7 @@ Status as of v0.1.0 (2026-12-06). The four labels mean:
 | Deployment workflows `ph-deploy`, `ph-selftest` and `ph-rotate-age` | Pilot: unit-tested offline against a fake Azure and GitHub; a first install and a second upgrade stop with named refusals until the kit commands in issue #83 exist | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
 | Day-2 workflows `ph-restore` and `ph-teardown` | Pilot: unit-tested offline against a fake Azure and GitHub; a restore stops with named refusals until the kit commands in issue #83 exist | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
 | Vault move `ph-vault-move` and the bootstrap's vault-move phases | Pilot: unit-tested offline against a fake Azure and GitHub; moves within one Entra tenant only; the verify job stops with named refusals until the kit commands in issue #83 exist | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
-| Day-2 workflow `ph-move` | Proposed | [ADR 0001](docs/adr/0001-azure-deployment.md) |
+| Day-2 workflow `ph-move` and the bootstrap's config-only drill targets | Pilot: unit-tested offline against a fake Azure, GitHub and Tailscale; only a drill runs end to end, and a real move stops with named refusals until the kit commands in issue #83 and a Tailscale device helper exist | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
 | Components other than the Paperclip and Hermes deployment | Not started | — |
 
 ## Roadmap (proposed, not implemented)

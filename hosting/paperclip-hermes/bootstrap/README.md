@@ -231,6 +231,29 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
     the current head to confirm. Apply requires that exact head without latch
     statuses; it POSTs/PATCHes the canonical value and verifies the readback, then
     records clearance_initialized. Deleted variables are restored only here.
+11. `target --drill NAME [--apply]` registers the config-only drill target `NAME`
+    (`sf-bootstrap.sh target --drill drill --apply` for the default name). `NAME`
+    must equal the instance `drill_target` (default `drill`); set another name
+    there through review first. It refuses a name in the instance `targets` map,
+    an existing `config/targets/NAME.json` without `is_drill: true`, and an
+    instance that `trust` has not set up (`vault_subscription_id`,
+    `vault_tenant_id`, `prefix`, `role_home_target` and `location`). The drill
+    resource group `rg-<prefix>-drill` is in the instance `location`, which trust
+    already created, so `--location` is optional and must match it. Bootstrap
+    reads the five vault-tenant client IDs live (`az identity show` in
+    `rg-<prefix>-vault`) and refuses unless they equal the trust home's
+    `client_ids.vault`. It writes only `config/targets/NAME.json`: `status`
+    `active`, `is_drill: true`, the vault subscription, `rg-<prefix>-drill`, the
+    location, `rg_managed_by: trust`, the vault `tenant`, the vault-tenant IDs as
+    both `client_ids.vault` and `client_ids.target` (mint excluded from the
+    target side, even for a cross-tenant instance), `role_home_target`,
+    `plan_inputs` and `ops_workflow_refs`. It never runs Terraform and never
+    writes `config/instance.tfvars.json`, `bootstrap.json` or trust state. With
+    ops refs and a live `sf-approved-sha` on the drill VM, it also stages the
+    drill's four caller entries for review; with no live tag it prints `Target
+    NAME has no live sf-approved-sha; callers cannot be staged` and succeeds.
+    `trust` refuses a drill target (`drill targets are config only`), and the
+    ops-SHA check of `trust --apply` counts a SHA approved on a valid drill target.
 
 ## Deploy handoff
 
@@ -567,6 +590,90 @@ operator commits through review:
   from the map), `destination_account`, `verified_at`, `run_id`, `attempt` and
   `workflow_sha`. ph-ops needs one valid verify manifest before it raises
   `old-trust-destroy`.
+
+## Moving a target
+
+`ph-move` moves a target to another subscription, one approved phase at a time
+(ADR 0001, "Moving subscriptions"). Each phase holds the host group of the target
+it touches. Workflows never push: prepare, fence and cutover print manifests
+(`config/receipts/move-prepare-<new>.json`, `move-fence-<old>.json`,
+`move-cutover-<new>.json`) that you commit through review.
+
+**Never do:** do not run a live fence, or any real-move phase after prepare, until
+issue 83's join-receipt writer and staged fetch and a Tailscale device helper
+have landed, and a prepare has completed and its manifest is committed. The fence
+enforces this (`move-prerequisites-unavailable`), so at this release only the
+drill runs end to end, and a real move stops at prepare.
+
+Prerequisites: an instance `ph-move.yml` caller pinned at the release to
+authorize; its workflow refs (mint: production; deploy: production and restore;
+restore: restore) applied with `sf-bootstrap.sh oidc-probe --apply` and
+`sf-bootstrap.sh oidc-probe --probe-run RUN --apply`, then the full `trust`
+command with `--apply`; the production Tailscale federation entry for the
+ph-move ref in `config/tailnet/federation.json`; `SF_RECEIPT_ACCOUNT` set; and
+the instance keys `tailnet_hostname` and `tailnet_domain`.
+
+Real move, in order:
+
+1. `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`.
+   A real target may add at most one foreign tenant: a second refuses
+   (`Multiple foreign target tenants require an Owner-reviewed root composition`).
+   Confirm the printed usage and forecast headroom. Supply private
+   `config/host-NEW.tfvars.json` and `bootstrap.json` `backends.host-NEW` through
+   review.
+2. `dispatch ph-move phase=prepare from_target=OLD to_target=NEW` and approve it
+   (production). It stops at the join-receipt refusal until issue 83's writer
+   lands; once it completes, commit the printed prepare manifest.
+3. `dispatch ph-move phase=fence from_target=OLD to_target=NEW` (production), only
+   once the never-do conditions above hold. It turns the old host's messaging
+   off, takes the final backup and deallocates. Commit the fence manifest and the
+   `fenced` status the same day, before any scheduled start. A second fence
+   refuses.
+4. `dispatch ph-move phase=restore from_target=OLD to_target=NEW blob=BLOB`
+   (restore), with the fence manifest's blob.
+5. `dispatch ph-move phase=authorize from_target=OLD to_target=NEW` (production),
+   from a caller pinned at the old target's approved release. Within 24 h of the
+   new target's `sf-approved-sha`, do the decision-4 Owner step for its four ops
+   refs: `sf-bootstrap.sh oidc-probe --apply`, then
+   `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`
+   (it stages the callers), then `sf-handoff.py` with the manifest, review and
+   merge (see "Deploy handoff").
+6. `dispatch ph-move phase=release-source from_target=OLD to_target=NEW`
+   (production). It deletes only the single device the old target owns, by node
+   ID, and refuses `device-ambiguous` otherwise.
+7. `dispatch ph-move phase=cutover from_target=OLD to_target=NEW` (production). It
+   refuses `tailnet-device-list-unavailable` until a Tailscale device helper
+   exists. Afterwards commit the cutover manifest and `default_target`, and do
+   the re-sign-ins on the checklist issue.
+8. After N days (default 7), once the cutover manifest and `default_target` are
+   committed: `dispatch ph-move phase=decommission from_target=OLD to_target=NEW confirm=OLD_RG confirm_destroy=DESTROY OLD`
+   (production), with no `backup_receipt` while the old VM exists. Give
+   `backup_receipt` only when it no longer exists. Commit the destroy manifest,
+   run `sf-bootstrap.sh trust --vault-subscription VAULT --target OLD --subscription OLD_SUBSCRIPTION --resource-group OLD_RG --location REGION --remove-target --role-home-target HOME --apply`,
+   and remove the old target's caller entries through review. If the old
+   subscription is unreachable, set its status to `decommissioning` through
+   review.
+
+**Abort after a fence** (a later phase cannot finish): revert the committed fence
+manifest and the `fenced` status through review, then start the old host with
+`ph-power`. Its messaging stays off; turning it back on is an operator decision.
+
+Drill, in order. Drill targets are config only: they live in the vault
+subscription in `rg-<prefix>-drill`, never enter `trust` and never count as a
+foreign tenant.
+
+1. Set `drill_target` in `config/instance.tfvars.json` through review if it is not
+   `drill`.
+2. `sf-bootstrap.sh target --drill drill --apply`, and merge the target file.
+   Supply `config/host-drill.tfvars.json` (vault subscription, `rg-<prefix>-drill`,
+   `Standard_B2as_v2`) and `backends.host-drill`.
+3. `dispatch ph-move phase=prepare from_target=OLD drill=true drill_target=drill`,
+   then `phase=restore` with `blob=BLOB` and `phase=authorize`, with the same
+   inputs. Prepare refuses when the drill's cost headroom cannot be read.
+4. `sf-bootstrap.sh target --drill drill --apply` again, to stage the drill's ops
+   callers, and merge them. ph-ops then runs there and stops the drill host after
+   3 h of uptime.
+5. Cleanup: `dispatch ph-teardown target=drill mode=destroy confirm=rg-<prefix>-drill confirm_destroy=DESTROY drill`.
 
 ## Plan identities and pilot closure
 

@@ -417,13 +417,33 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   finished by hand until ph-teardown can resume it from the run's
   `destroy-auth` record (finish the destroy plan, the tailnet cleanup, the
   receipt and the manifest).
-- `run_destroy_protocol` refuses `destroy-path-unavailable` under ph-move until
-  `terraform.host_plan` accepts the ph-move decommission job (PR12).
+- `run_destroy_protocol` also serves the ph-move decommission job:
+  `terraform.host_plan` accepts `ph-move.yml`/`decommission`/`production` on the
+  disk destroy path (every other ph-move job still refuses), and its failures
+  are reported as `ph-move phase=decommission`.
 
 Live acceptance (release-blocking, operator): teardown park and destroy with
 injected failures between the preparatory apply and the destroy and during
 partial destruction; key-rotation restore and restore with rebuild (blocked on
 P-F and P-S); P19; L-pin; P3.
+
+Move (`sfwf/move.py`, `sf-workflow.py resolve --move` and `move-<phase>`):
+ph-move runs one host job per phase, and each holds the group of the target it
+touches. It reads every input with `ops.event_input`, and prints the prepare,
+fence and cutover manifests for the operator to commit (no push job). It reads
+the source's approved SHA from main's caller entries at main's head
+(`main_callers`), and a subscription's state with `GET subscriptions/{id}`
+(`subscription_state`; the fence skips only for `Disabled`, `Deleted` and
+`SubscriptionNotFound`). The Tailscale seams `device_holders` and
+`delete_device` return `None` until a device helper exists, so release-source
+reports `operator-pending`, cutover refuses `tailnet-device-list-unavailable`
+and the fence refuses `move-prerequisites-unavailable`. The new host's tailnet
+name comes from the instance keys `tailnet_hostname` and `tailnet_domain`. A
+drill target is valid only when it is the instance `drill_target` and its
+target file has `is_drill: true`, `status: active`, the vault subscription and
+`rg-<prefix>-drill`; ph-ops stops it after 3 h of uptime (`ops.DRILL_CAP`).
+The run order is in the bootstrap README, under
+[Moving a target](../bootstrap/README.md#moving-a-target).
 
 ### Residual risks
 
