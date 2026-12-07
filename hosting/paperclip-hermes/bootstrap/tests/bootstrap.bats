@@ -3795,7 +3795,7 @@ db.write_text(json.dumps(cloud))
 PYDRILL
 }
 drill_snapshot() {
-  rm -rf "$BATS_TEST_TMPDIR/$1" && cp -a "$SF_INSTANCE_DIR" "$BATS_TEST_TMPDIR/$1"
+  rm -rf "${BATS_TEST_TMPDIR:?}/${1:?}" && cp -a "$SF_INSTANCE_DIR" "$BATS_TEST_TMPDIR/$1"
 }
 # Prints every path that differs between the snapshot and the instance directory (added, removed or changed).
 drill_changed() {
