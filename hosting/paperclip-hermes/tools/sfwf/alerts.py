@@ -9,7 +9,8 @@ recipient-mismatch recipient-unproven agent-unavailable sha-mismatch host-uninit
 handoff-pending handoff-expiring handoff-expired owner-trust-step disk token-expiry expires worm-unlocked
 host-run-cancelled approval-hold-cancelled queue-overflow stop-outstanding merge-gate-missing latch-write-failed
 barrier-leak group-squat-suspect monitor-report-only dead-man backup-failed backup-verify-failed
-push-target-ambiguous deploy-failed port-scan-open selftest-failed""".split())
+push-target-ambiguous deploy-failed port-scan-open selftest-failed restore-failed restore-pending teardown-failed
+disk-unprotected""".split())
 DUPLICATE = "Duplicate notification; the lowest-numbered matching issue is canonical."
 
 

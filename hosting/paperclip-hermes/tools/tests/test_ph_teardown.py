@@ -1,0 +1,817 @@
+"""ph-teardown: park and destroy, and run_destroy_protocol (brief 7.B).
+
+The world (fixtures/restore/restore_world.py TeardownWorld, a subclass of
+fixtures/deploy/world.py) fakes Azure, GitHub, the Terraform CLI with the
+protected data disk in state, run command and the clock; the real sfwf code runs
+above it, including the merged plan-guard.py and render-host.py. Nothing leaves
+the process.
+"""
+
+import ast
+import contextlib
+from datetime import timedelta
+import hashlib
+import importlib.util
+import inspect
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+TOOLS = Path(__file__).resolve().parents[1]
+ROOT = TOOLS.parents[2]
+FIXTURES = TOOLS / "tests" / "fixtures"
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(FIXTURES / "deploy"))
+sys.path.insert(0, str(FIXTURES / "restore"))
+
+from sfwf import context, ops, terraform  # noqa: E402
+import workflow_policy as policy  # noqa: E402
+import world as w  # noqa: E402
+
+# The base has no teardown module. Guarded so each named test reports its own failure there and the
+# plan-guard half of B.13 still runs; after this PR the imports always succeed.
+try:
+    from sfwf import deploy, teardown  # noqa: E402
+    import restore_world as rw  # noqa: E402
+    World = rw.TeardownWorld
+except ImportError:
+    deploy = teardown = rw = None
+
+    class World:
+        def setup_world(self):
+            raise ImportError("sfwf.teardown is not on this tree")
+
+WORKFLOW = ROOT / ".github" / "workflows" / "ph-teardown.yml"
+KEY = w.RUN + "-" + w.ATTEMPT
+REAL_SHA256 = hashlib.sha256
+MANIFEST = '{"destroyed":true,"receipt":"receipts/demo/destroy-200-1.json","run_id":"200","target":"demo"}'
+TRUST = ("sf-bootstrap.sh trust --vault-subscription VAULT --target demo --subscription TARGET --resource-group RG "
+         "--location REGION --remove-target --role-home-target HOME --apply")
+
+
+def load_bootstrap():
+    spec = importlib.util.spec_from_file_location("sf_bootstrap_for_teardown", ROOT / "hosting/paperclip-hermes/bootstrap/bootstrap.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class TeardownTestCase(World, unittest.TestCase):
+    def setUp(self):
+        self.setup_world()
+        self.addCleanup(self.check_notifications)
+
+    def check_notifications(self):
+        self.assertNotIn("alert-invalid", self.names())
+
+    def fresh(self):
+        self.setup_world()
+
+    def run_teardown(self):
+        return self.run_deploy(teardown.main)
+
+    def reason(self, error):
+        self.assertIsNotNone(error, self.stdout)
+        return deploy.reason_of(error)
+
+    def command_index(self, *prefix, start=0):
+        return self.index(lambda e: e[0] == "command" and tuple(e[1][:len(prefix)]) == prefix, start)
+
+    def backups(self):
+        return [c for c in self.commands() if c[0] == "backup.sh"]
+
+    def final_argv(self):
+        return ("backup.sh", "--reason", "final", "--stop-operation-id", KEY, "--target", w.TARGET, "--vm-id", w.vm_id())
+
+    def assert_order(self, *positions):
+        self.assertTrue(all(p >= 0 for p in positions), (positions, self.log))
+        self.assertEqual(list(positions), sorted(positions), self.log)
+
+    def written(self, short):
+        return self.index(lambda e: e[0] == "write" and e[1] == short)
+
+    def parked(self, age=timedelta(hours=2)):
+        """A target parked by an earlier run: its final backup and park receipt with mint; no VM."""
+        completed = w.NOW - age
+        record = self.backup(completed, vm=w.vm_id())
+        record.update(reason="final", stop_operation_id="100-1")
+        self.records[record["backup_id"] + ".json"] = record
+        self.records["park-100-1.json"] = {"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": record["backup_id"],
+                                           "run_id": "100", "attempt": "1", "sha": w.NEW, "parked_at": (completed + timedelta(minutes=5)).isoformat()}
+        self.vm_present, self.in_state, self.power = False, False, None
+        self.destroy_inputs(record["backup_id"])
+        return record
+
+    def assert_no_protection_change(self):
+        self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply")], self.log)
+        self.assertEqual(self.written("destroy-auth-" + KEY + ".json"), -1)
+        self.assertNotIn(("alert", "disk-unprotected", KEY), self.log)
+
+
+class ParkTests(TeardownTestCase):
+    def test_confirm_equals_resource_group(self):
+        for mode in ("park", "destroy"):
+            for name, value in (("missing", None), ("wrong", "rg-other"), ("case-changed", "RG-EXAMPLE"),
+                                ("whitespace-padded", " rg-example "), ("trailing space", "rg-example ")):
+                with self.subTest(mode=mode, confirm=name):
+                    self.fresh()
+                    if mode == "destroy":
+                        self.destroy_inputs()
+                    if value is None:
+                        self.inputs.pop("confirm")
+                    else:
+                        self.inputs["confirm"] = value
+                    error = self.run_teardown()
+                    self.assertEqual((self.reason(error), error.guidance), ("invalid-input", "confirm"))
+                    self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command", "apply", "write", "read", "list")], self.log)
+
+    def test_cost_guard_park_inputs_pass(self):
+        self.write_event()
+        bodies = []
+        with mock.patch.object(context, "github", lambda path, method="GET", body=None, **kwargs: bodies.append((path, method, body))):
+            ops.park_dispatch(w.TARGET)
+        self.assertEqual(len(bodies), 1)
+        self.assertTrue(bodies[0][0].endswith("/actions/workflows/ph-teardown.yml/dispatches"))
+        self.inputs = bodies[0][2]["inputs"]
+        self.assertNotIn("confirm_destroy", self.inputs)
+        self.assertNotIn("backup_receipt", self.inputs)
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertIn("parked: demo", self.stdout)
+
+    def test_park_final_backup_when_initialized(self):
+        for initial in ("running", "deallocated"):
+            with self.subTest(initial=initial):
+                self.fresh()
+                self.power = initial
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                maintenance = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1])
+                status = self.command_index("sfctl", "status")
+                backup = self.command_index(*self.final_argv())
+                record = self.records[[n for n in self.records if n.startswith("park-")][0]]
+                receipt = self.index(lambda e: e == ("read", record["backup_id"] + ".json"))
+                plan = self.index(lambda e: e[0] == "tf-plan" and e[2] == "park")
+                apply = self.index(lambda e: e[0] == "apply" and e[-1] == "park")
+                absent = self.index(lambda e: e == ("vm_show",), apply)
+                state = self.index(lambda e: e == ("state-list", "stack"), apply)
+                disks = self.index(lambda e: e == ("disk-list",), apply)
+                written = self.written("park-" + KEY + ".json")
+                positions = [maintenance, status, backup, receipt, plan, apply, absent, state, disks, written]
+                if initial == "deallocated":
+                    positions.insert(1, self.index(lambda e: e == ("start",)))
+                self.assert_order(*positions)
+                self.assertEqual(len(self.backups()), 1)
+                self.assertFalse([a for a in self.addresses() if a.startswith(teardown.PARK_DELETES)])
+                self.assertIn(teardown.DATA_DISK, self.addresses())
+                self.assertFalse(self.vm_present)
+                self.assertEqual(record["backup_id"], self.kit["last-backup"]["backup_id"])
+                self.assertEqual((record["vm_id"], record["vm_guid"], record["run_id"], record["attempt"]), (w.vm_id(), w.GUID, w.RUN, w.ATTEMPT))
+                blob = self.kit["last-backup"]["blob"]
+                self.assertIn("parked: demo; the data disk is retained and protected; restore with ph-restore phase=rebuild target=demo, "
+                              "then phase=restore target=demo blob=" + blob, self.stdout)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
+                self.assertNotIn(("deallocate",), self.log)
+
+    def test_park_skips_backup_when_uninitialized(self):
+        uninitialized = {"last-op": None, "last-backup": None, "service-op": None}
+        for name in ("well-formed status, no backup since timeCreated", "status fails, agent current null"):
+            with self.subTest(name):
+                self.fresh()
+                self.kit = dict(uninitialized)
+                if name.startswith("status fails"):
+                    self.status_mode, self.agent_current = "fail", None
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual(self.backups(), [])
+                self.assertIn("final backup skipped: host uninitialized", self.stdout)
+                self.assertIsNone(self.records["park-" + KEY + ".json"]["backup_id"])
+        for name, mode, present in (("status non-zero, agent current set", "fail", True), ("status malformed, agent current set", "malformed", True),
+                                    ("status fails, agent unreadable", "fail", False)):
+            with self.subTest(name):
+                self.fresh()
+                self.kit = dict(uninitialized)
+                self.status_mode, self.agent_present = mode, present
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "host-status-unavailable")
+                self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply")])
+                self.assertEqual(self.backups(), [])
+
+    def test_park_failed_backup_deletes_nothing(self):
+        for initial in ("running", "deallocated"):
+            with self.subTest(initial=initial):
+                self.fresh()
+                self.power = initial
+                self.failing.add("backup")
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "final-backup-failed")
+                self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply")])
+                self.assertIn("teardown-failed", self.alert_kinds())
+                self.assertEqual(len(self.backups()), 1)
+                self.assertNotIn(("deallocate",), self.log)
+                self.assertTrue(self.vm_present)
+
+    def test_park_plan_inspection(self):
+        deletes = teardown.inspect_park(self.teardown_plan("park"))
+        for prefix in teardown.PARK_DELETES:
+            self.assertTrue([a for a in deletes if a.startswith(prefix)], prefix)
+        self.assertIn(rw.VNET, deletes)
+        self.assertTrue(rw.VNET.startswith("module.host.module.network[0]."))
+
+        def disk(data):
+            data["resource_changes"] = [c for c in data["resource_changes"] if c["address"] != teardown.DATA_DISK] + [
+                self.change(teardown.DATA_DISK, ["delete"])]
+
+        def create(data):
+            data["resource_changes"].append(self.change(rw.PIP, ["create"]) | {"address": rw.PIP + "[1]"})
+
+        def unlisted(data):
+            data["resource_changes"] = [c for c in data["resource_changes"] if c["address"] != rw.TIME] + [self.change(rw.TIME, ["delete"])]
+
+        def no_vm(data):
+            data["resource_changes"] = [c for c in data["resource_changes"] if c["address"] != w.VM_ADDRESS]
+
+        def no_ip(data):
+            data["resource_changes"] = [c for c in data["resource_changes"] if c["address"] != rw.PIP]
+        for name, edit in (("deletes the data disk", disk), ("has a create", create), ("touches an unlisted address", unlisted),
+                           ("has no VM delete", no_vm), ("has no public-IP delete", no_ip)):
+            with self.subTest(name):
+                data = self.teardown_plan("park")
+                edit(data)
+                with self.assertRaises(context.WorkflowError) as failure:
+                    teardown.inspect_park(data)
+                self.assertEqual(deploy.reason_of(failure.exception), "park-plan-unexpected")
+                self.fresh()
+                self.park_edit = edit
+                error = self.run_teardown()
+                # plan-guard refuses the protected data-disk delete before the inspection can.
+                self.assertEqual(self.reason(error), "plan-refused" if edit is disk else "park-plan-unexpected")
+                self.assertFalse([e for e in self.log if e[0] == "apply"])
+                self.assertNotIn("parked: demo", self.stdout)
+
+    def test_park_custom_data_reuses_stored_invariants(self):
+        # A rebuilt VM has no step-3 receipt and its azapi state carries no custom_data; a job-SHA render after a
+        # release would differ from the stored invariants input and make the park plan update that resource.
+        stored = "c3RvcmVkLWJvb3RzdHJhcA=="
+        state = {"values": {"root_module": {"child_modules": [{"resources": [
+            {"address": w.VM_ADDRESS, "type": "azapi_resource", "values": {"id": w.vm_id()}},
+            {"address": rw.INVARIANTS, "type": "terraform_data", "values": {"input": stored, "output": stored}}]}]}}}
+        with mock.patch.object(deploy, "step3_receipt", return_value=None), \
+                mock.patch.object(terraform, "_speculative_render", return_value="cmVuZGVyZWQtYXQtam9iLXNoYQ==") as render:
+            self.assertEqual(teardown.custom_data_bytes(w.TARGET, w.NEW_GUID, "host", {}, state), (stored, "host invariants"))
+            render.assert_not_called()
+            state["values"]["root_module"]["child_modules"][0]["resources"].pop()
+            self.assertEqual(teardown.custom_data_bytes(w.TARGET, w.NEW_GUID, "host", {}, state),
+                             ("cmVuZGVyZWQtYXQtam9iLXNoYQ==", "job-SHA render"))
+
+    def test_park_failure_after_backup_deallocates(self):
+        self.failing.add("park-apply")
+        error = self.run_teardown()
+        self.assertEqual(self.reason(error), "terraform-failed")
+        self.assertEqual(len(self.backups()), 1)
+        backup = self.command_index(*self.final_argv())
+        dealloc = self.index(lambda e: e == ("deallocate",))
+        self.assert_order(backup, dealloc)
+        self.assertFalse([e for e in self.log[dealloc:] if e[0] == "command" and e[1][0] == "backup.sh"])
+        self.assertIn("teardown-failed", self.alert_kinds())
+        self.assertNotIn("parked:", self.stdout)
+        self.assertNotIn("park-" + KEY + ".json", self.records)
+
+
+    def test_park_rechecks(self):
+        """6.6: park takes no destroy inputs; the VM identity before the plan and the state after the apply (rule 18)."""
+        for name, value in (("confirm_destroy", "DESTROY demo"), ("backup_receipt", "1" * 32)):
+            with self.subTest("park with " + name):
+                self.fresh()
+                self.inputs[name] = value
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "invalid-input")
+                self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command", "tf-plan", "apply", "write", "vm_show")], self.log)
+        with self.subTest("vmId changed after prepare"):
+            self.fresh()
+            self.hooks["backup"] = lambda: self.vm.update(vmId=w.NEW_GUID)
+            error = self.run_teardown()
+            self.assertEqual(self.reason(error), "VM identity changed")
+            self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply")], self.log)
+            self.assertNotIn("park-" + KEY + ".json", self.records)
+        with self.subTest("a public IP left in state after the apply"):
+            self.fresh()
+            self.hooks["apply-park"] = lambda: self.extra_addresses.append(rw.PIP)
+            error = self.run_teardown()
+            self.assertEqual(self.reason(error), "park state unexpected")
+            self.assertNotIn("park-" + KEY + ".json", self.records)
+            self.assertNotIn("parked: demo", self.stdout)
+
+    def test_final_backup_identity(self):
+        """6.6 step 3: the last-backup record names this VM and equals the mint-read kit receipt."""
+        other = w.vm_id("other")
+
+        def record_other_vm(record, stored):
+            record["vm_id"] = stored["vm_id"] = other
+
+        def receipt_other_backup(record, stored):
+            stored["backup_id"] = "2" * 32
+
+        def receipt_other_vm(record, stored):
+            stored["vm_id"] = other
+        for mode in ("park", "destroy"):
+            for name, edit in (("last-backup and its receipt name another VM", record_other_vm),
+                               ("the kit receipt has another backup_id", receipt_other_backup),
+                               ("the kit receipt names another VM", receipt_other_vm)):
+                with self.subTest(mode=mode, case=name):
+                    self.fresh()
+                    if mode == "destroy":
+                        self.destroy_inputs()
+                    self.record_edit = edit
+                    error = self.run_teardown()
+                    self.assertEqual(self.reason(error), "final-backup-failed")
+                    self.assertEqual(len(self.backups()), 1)
+                    self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply")], self.log)
+                    self.assertEqual(self.written("destroy-auth-" + KEY + ".json"), -1)
+                    self.assertFalse([n for n in self.records if n.startswith("park-")])
+                    self.assertTrue(self.vm_present)
+
+
+class DestroyTests(TeardownTestCase):
+    def test_destroy_requires_typed_confirmation(self):
+        for value in ("", "destroy demo", "DESTROY  demo", "DESTROY other", "DESTROY *", "DESTROY demo\n"):
+            with self.subTest(value=value):
+                self.fresh()
+                self.destroy_inputs()
+                self.inputs["confirm_destroy"] = value
+                error = self.run_teardown()
+                self.assertEqual((self.reason(error), error.guidance), ("invalid-input", "confirm_destroy"))
+                self.assertFalse([e for e in self.log if e[0] in ("read", "list", "start", "tags", "command", "write")], self.log)
+
+    def test_destroy_requires_fresh_verified_receipt(self):
+        cases = {
+            "older than 24 h": (lambda: self.parked(age=timedelta(hours=25)), "backup-receipt-invalid"),
+            "hash mismatch": (lambda: (self.parked(), setattr(self, "ciphertext", rw.CIPHERTEXT[:-2] + b"A\n")), "backup-hash-mismatch"),
+            "size mismatch": (lambda: (self.parked(), setattr(self, "blob_size", 5)), "backup-hash-mismatch"),
+            "version mismatch": (lambda: (self.parked(), setattr(self, "blob_version", "2026-01-01T00:00:00Z")), "backup-hash-mismatch"),
+            "recipient_fp mismatch": (lambda: (self.parked(), setattr(self, "blob_fp", "d" * 64)), "backup-hash-mismatch"),
+            "target mismatch": (lambda: (self.destroy_inputs(), setattr(self, "receipt_edit", lambda r: r.update(target="other"))), "backup-receipt-invalid"),
+            "VM mismatch": (lambda: (self.parked(), self.records["park-100-1.json"].update(vm_id=w.vm_id("other"))), "backup-receipt-invalid"),
+            "reason not final": (lambda: self.parked().update(reason="nightly"), "backup-receipt-invalid"),
+            "canary": (lambda: self.parked().update(reason="canary"), "backup-receipt-invalid"),
+            "missing field": (lambda: self.parked().pop("version"), "backup-receipt-invalid"),
+            "parked target without backup_receipt": (lambda: (self.parked(), self.destroy_inputs("")), "backup-receipt-required"),
+            "backup_receipt while a VM runs": (lambda: self.destroy_inputs(self.kit["last-backup"]["backup_id"]), "backup-receipt-invalid"),
+            "VM started after the receipt's backup": (lambda: (self.parked(), setattr(self, "vm_present", True), setattr(self, "in_state", True),
+                                                               setattr(self, "power", "running")), "backup-receipt-invalid"),
+            "not the newest park's backup_id": (lambda: (self.parked(), self.records.update({"park-150-1.json": dict(
+                self.records["park-100-1.json"], backup_id="2" * 32, run_id="150", parked_at=w.NOW.isoformat())})), "backup-receipt-invalid"),
+            "a backup from before a later rebuild and park": (lambda: (self.parked(), self.records.update({"park-150-1.json": dict(
+                self.records["park-100-1.json"], backup_id=None, run_id="150", parked_at=w.NOW.isoformat())})), "backup-receipt-invalid"),
+            "live VM uninitialized": (lambda: (self.destroy_inputs(), self.kit.update({"last-backup": None, "last-op": None})), "backup-receipt-required"),
+            "live VM status unreadable": (lambda: (self.destroy_inputs(), setattr(self, "status_mode", "fail")), "backup-receipt-required"),
+            "the newest park receipt names another target": (lambda: (self.parked(), self.records["park-100-1.json"].update(target="other")),
+                                                             "backup-receipt-invalid"),
+            "the park's backup completed after parked_at": (lambda: (self.parked(), self.records["park-100-1.json"].update(
+                parked_at=(w.NOW - timedelta(hours=3)).isoformat())), "backup-receipt-invalid"),
+            "the live VM's final backup completed before its timeCreated": (lambda: (
+                self.destroy_inputs(), self.vm.update(timeCreated=(w.NOW - timedelta(minutes=30)).isoformat()),
+                self.kit.update({"last-backup": self.backup(w.NOW - timedelta(minutes=10), vm=w.vm_id())}),
+                setattr(self, "receipt_edit", lambda r: r.update(completed_at=(w.NOW - timedelta(minutes=45)).isoformat()))),
+                "backup-receipt-invalid"),
+        }
+        for name, (change, expected) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                change()
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), expected, self.stdout)
+                self.assert_no_protection_change()
+        real = teardown.RENDER.authorize
+        for name in ("live VM", "parked"):
+            with self.subTest("writers_stopped evidence", path=name):
+                self.fresh()
+                if name == "parked":
+                    self.parked()
+                else:
+                    self.destroy_inputs()
+
+                def spy(receipt, target, run_id, now=None):
+                    self.log.append(("authorize", receipt["backup"]["writers_stopped"]))
+                    return real(receipt, target, run_id, now)
+                self.patch(mock.patch.object(teardown.RENDER, "authorize", spy))
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                authorize = self.index(lambda e: e == ("authorize", True))
+                if name == "live VM":
+                    self.assert_order(self.command_index(*self.final_argv()), self.index(lambda e: e == ("deallocate",)),
+                                      self.index(lambda e: e == ("power_state",), self.index(lambda e: e == ("deallocate",))), authorize)
+                else:
+                    self.assert_order(self.index(lambda e: e == ("read", "park-100-1.json")), authorize)
+                    self.assertEqual(self.backups(), [])
+
+    def test_preparatory_apply_shows_zero_deletes(self):
+        for name, address, actions in (("a delete", rw.NSG, ["delete"]), ("a create", rw.NSG, ["create"]),
+                                       ("a replace", rw.NSG, ["delete", "create"]),
+                                       ("an update outside PREPARATORY_UPDATES (the data disk)", teardown.DATA_DISK, ["update"])):
+            with self.subTest(name):
+                self.fresh()
+                self.destroy_inputs()
+                change = self.change(address, actions)
+                if "create" in actions:
+                    change["change"]["after"] = {"type": rw.NETWORK_TYPES[rw.NSG]}
+                self.prep_changes = [change]
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "preparatory-plan-deletes")
+                self.assertFalse([e for e in self.log if e[0] == "apply" and e[1] == "host"])
+                self.assertFalse([e for e in self.log if e[0] == "tf-plan" and e[1] == "stack"])
+                self.assertTrue(self.data_disk_present)
+                self.assertTrue(self.resolved("disk-unprotected"))
+        with self.subTest("an update at PREPARATORY_UPDATES is accepted"):
+            self.fresh()
+            self.destroy_inputs()
+            self.prep_changes = [self.change(rw.INVARIANTS, ["update"])]
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertIn(MANIFEST, self.stdout.splitlines())
+
+    def test_destroy_window_rechecks(self):
+        """Rule 18 inside the window: freshness before each plan (steps 6 and 7), VM identity, the step-4 disk ID."""
+        def late():
+            self.now += timedelta(hours=25)
+
+        def other_disk(data):
+            for entry in data["resource_changes"]:
+                if entry["address"] == teardown.DATA_DISK:
+                    entry["change"]["before"] = {"id": rw.DISK_ID + "-other"}
+        cases = (("backup turns 24 h old before the preparatory plan", "init", late, None, "backup-receipt-invalid", False),
+                 ("backup turns 24 h old before the destroy plan", "apply-prep", late, None, "backup-receipt-invalid", True),
+                 ("VM identity changed after the authorization", "init", lambda: self.vm.update(vmId=w.NEW_GUID), None,
+                  "VM identity changed", False),
+                 ("the destroy plan deletes another data disk ID", None, None, other_disk, "destroy-plan-unexpected", True))
+        for name, hook, action, edit, expected, applied in cases:
+            with self.subTest(name):
+                self.fresh()
+                self.destroy_inputs()
+                if hook:
+                    self.hooks[hook] = action
+                self.destroy_edit = edit
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), expected, self.stdout)
+                self.assertGreaterEqual(self.written("destroy-auth-" + KEY + ".json"), 0)
+                self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"], self.log)
+                self.assertEqual(bool([e for e in self.log if e[0] == "apply" and e[-1] == "prep"]), applied, self.log)
+                if expected != "destroy-plan-unexpected":
+                    self.assertFalse([e for e in self.log if e[:3] == ("tf-plan", "rendered", "destroy")], self.log)
+                if not applied:
+                    self.assertFalse([e for e in self.log if e[:3] == ("tf-plan", "rendered", "prep")], self.log)
+                text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+                self.assertEqual(text, "destroy interrupted; protection restored" if applied else
+                                 "destroy stopped before any change; protection unchanged")
+                self.assertIn(("resolve", "disk-unprotected", KEY), self.log)
+                self.assertTrue(self.data_disk_present)
+                self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+
+    def test_destroy_freshness_rechecked_before_each_apply(self):
+        """Rule 18: the 24 h freshness is re-checked after each plan, immediately before its apply."""
+        def late():
+            self.now += timedelta(hours=25)
+        for hook, applied in (("plan-prep", False), ("plan-destroy", True)):
+            with self.subTest(hook):
+                self.fresh()
+                self.destroy_inputs()
+                self.hooks[hook] = late
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "backup-receipt-invalid", self.stdout)
+                self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"], self.log)
+                self.assertEqual(bool([e for e in self.log if e[0] == "apply" and e[-1] == "prep"]), applied, self.log)
+                text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+                self.assertEqual(text, "destroy interrupted; protection restored" if applied else
+                                 "destroy stopped before any change; protection unchanged")
+                self.assertTrue(self.data_disk_present)
+                self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+
+    def test_destroy_order(self):
+        for initial in ("running", "deallocated"):
+            with self.subTest(initial=initial):
+                self.fresh()
+                self.destroy_inputs()
+                self.power = initial
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                backup = self.command_index(*self.final_argv())
+                dealloc = self.index(lambda e: e == ("deallocate",))
+                auth = self.written("destroy-auth-" + KEY + ".json")
+                marker = self.index(lambda e: e == ("alert", "disk-unprotected", KEY))
+                init = self.index(lambda e: e[:2] == ("init", "rendered"))
+                prep = self.index(lambda e: e[:3] == ("tf-plan", "rendered", "prep"))
+                prep_apply = self.index(lambda e: e[0] == "apply" and e[-1] == "prep")
+                plan = self.index(lambda e: e[:3] == ("tf-plan", "rendered", "destroy"))
+                apply = self.index(lambda e: e[0] == "apply" and e[-1] == "destroy")
+                tailnet = self.index(lambda e: e[0] == "apply" and e[1] == "tailnet", apply)
+                removed = self.index(lambda e: e == ("state-list", "rendered"), tailnet)
+                disks = self.index(lambda e: e == ("disk-list",), removed)
+                resolved = self.index(lambda e: e == ("resolve", "disk-unprotected", KEY))
+                receipt = self.written("destroy-" + KEY + ".json")
+                self.assert_order(backup, dealloc, auth, marker, init, prep, prep_apply, plan, apply, tailnet, removed, disks, resolved, receipt)
+                terraform_calls = [i for i, e in enumerate(self.log) if e[0] in ("tf-plan", "apply", "init")]
+                self.assertLess(marker, terraform_calls[0])
+                self.assertEqual(len([e for e in self.log if e == ("deallocate",)]), 1)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
+                destroying = [e for e in self.log if e[0] == "tf-plan" and e[3] is True]
+                self.assertTrue(destroying)
+                self.assertTrue(all(e[1] == "rendered" for e in destroying))
+                self.assertFalse([e for e in self.log if e[0] == "tf-plan" and e[1] == "stack" and e[3]])
+                self.assertIn(MANIFEST, self.stdout.splitlines())
+                self.assertFalse(self.data_disk_present or self.vm_present)
+
+    def test_interruption_reapplies_protection(self):
+        for name, failure in (("failure after the preparatory apply", "destroy-plan"), ("destroy apply failure, disk present", "destroy-apply")):
+            with self.subTest(name):
+                self.fresh()
+                self.destroy_inputs()
+                self.failing.add(failure)
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "terraform-failed")
+                protect = [e for e in self.log if e[0] == "tf-plan" and e[1] == "stack"]
+                self.assertEqual([(e[2], e[3], e[4]) for e in protect], [("protect", False, False), ("protect", False, False)])
+                self.assertTrue([e for e in self.log if e[0] == "apply" and e[-1] == "protect"])
+                self.assertIn(("resolve", "disk-unprotected", KEY), self.log)
+                self.assertIn(("teardown-failed", w.TARGET, KEY), self.alerts)
+                self.assertIn("protection restored", self.alerts[("teardown-failed", w.TARGET, KEY)]["text"])
+                self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+                self.assertNotIn(MANIFEST, self.stdout)
+                self.assertTrue(self.data_disk_present)
+        for name, signal in (("SIGTERM during the destroy plan", SystemExit(143)), ("KeyboardInterrupt", KeyboardInterrupt())):
+            with self.subTest(name):
+                self.fresh()
+                self.destroy_inputs()
+
+                def interrupt(signal=signal):
+                    self.log.append(("signal",))
+                    raise signal
+                self.hooks["plan-destroy"] = interrupt
+                with self.assertRaises(type(signal)):
+                    self.run_teardown()
+                at = self.index(lambda e: e == ("signal",))
+                self.assertLess(self.index(lambda e: e == ("alert", "disk-unprotected", KEY)), at)
+                self.assertFalse([e for e in self.log[at:] if e[0] in ("tf-plan", "apply", "init", "state-list")], self.log[at:])
+                self.assertNotIn(("resolve", "disk-unprotected", KEY), self.log)
+                self.assertIn("NOTICE URGENT: the data disk of demo may be unprotected", self.stdout)
+                self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+                self.assertNotIn(MANIFEST, self.stdout)
+                self.assertIn("host-run-cancelled", self.alert_kinds())
+
+    def test_protection_restore_verifies_plans(self):
+        """6.7 step 9: no create in the protect plan and a no-change re-plan, else the marker stays open."""
+        def create(data):
+            data["resource_changes"].append(self.change(rw.PIP, ["create"]) | {"address": rw.PIP + "[1]"})
+
+        def update(data):
+            data["resource_changes"].append(self.change(rw.INVARIANTS, ["update"]) | {"address": rw.INVARIANTS + "[1]"})
+        for name, edits, applied in (("the protect plan has a create", [create], False),
+                                     ("the re-plan still shows an update", [None, update], True)):
+            with self.subTest(name):
+                self.fresh()
+                self.destroy_inputs()
+                self.failing.add("destroy-plan")
+                self.protect_edits = list(edits)
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "terraform-failed")
+                self.assertEqual(bool([e for e in self.log if e[0] == "apply" and e[-1] == "protect"]), applied, self.log)
+                marker = self.marker()
+                self.assertEqual((marker["count"], marker["text"]), (2, teardown.URGENT.format(t="demo")))
+                self.assertNotIn(("resolve", "disk-unprotected", KEY), self.log)
+                self.assertIn("NOTICE URGENT: the data disk of demo may be unprotected", self.stdout)
+                self.assertNotIn("protection restored", self.stdout + str(self.alerts))
+                self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+
+    def test_interruption_after_disk_deleted_names_operator_steps(self):
+        """The data disk is gone: no protection to restore, and no workflow resumes the destroy, so the alert says so."""
+        def deleted():
+            self.vm_present, self.in_state, self.power, self.data_disk_present = False, False, None, False
+            raise context.WorkflowError("terraform-failed", "saved plan operation")
+        for name, expected in (("the destroy apply fails after deleting the VM and the data disk", "terraform-failed"),
+                               ("the tailnet cleanup fails after the destroy", "deploy-failed")):
+            with self.subTest(name):
+                self.fresh()
+                self.destroy_inputs()
+                if expected == "terraform-failed":
+                    self.hooks["apply-destroy"] = deleted
+                else:
+                    self.failing.add("tailnet-apply")
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), expected, self.stdout)
+                self.assertFalse([e for e in self.log if e[0] == "tf-plan" and e[1] == "stack"], self.log)
+                self.assertIn(("resolve", "disk-unprotected", KEY), self.log)
+                text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+                self.assertNotIn("finish with an approved ph-teardown", text)
+                self.assertTrue(text.startswith("destroy interrupted after the data disk was deleted; no workflow can resume it"), text)
+                self.assertIn("remove the remaining host resources and the tailnet device of demo by hand", text)
+                self.assertIn("receipts/demo/destroy-auth-" + KEY + ".json", text)
+                self.assertIn(text, self.stdout)
+                self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+                self.assertNotIn(MANIFEST, self.stdout)
+                self.assertFalse(self.data_disk_present)
+                # The alert's claim: a re-dispatched destroy refuses before any change.
+                self.log.clear()
+                self.destroy_inputs()
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "backup-receipt-required")
+                self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply", "write")], self.log)
+
+    def test_protection_restore_failure_raises_urgent_alert(self):
+        self.destroy_inputs()
+        self.failing.update({"destroy-plan", "protect-apply"})
+        error = self.run_teardown()
+        self.assertEqual(self.reason(error), "terraform-failed")
+        marker = self.marker()
+        self.assertEqual(marker["count"], 2)
+        self.assertEqual(marker["text"], teardown.URGENT.format(t="demo"))
+        self.assertTrue(marker["text"].startswith("URGENT: a destroy of demo is in progress or was interrupted"))
+        self.assertNotIn(("resolve", "disk-unprotected", KEY), self.log)
+        self.assertIn("NOTICE URGENT: the data disk of demo may be unprotected", self.stdout)
+        self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+
+    def test_destroy_manifest_and_receipt(self):
+        self.destroy_inputs()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        lines = self.stdout.splitlines()
+        self.assertIn(MANIFEST, lines)
+        manifest = json.loads(MANIFEST)
+        self.assertEqual(json.dumps(manifest, sort_keys=True, separators=(",", ":")), MANIFEST)
+        # bootstrap.py trust --remove-target: destroyed.get("destroyed") is True and destroyed.get("target") == target.
+        self.assertTrue(manifest.get("destroyed") is True and manifest.get("target") == "demo")
+        record = self.records["destroy-" + KEY + ".json"]
+        self.assertEqual((record["target"], record["destroyed"], record["run_id"], record["attempt"], record["sha"]),
+                         ("demo", True, w.RUN, w.ATTEMPT, self.sha))
+        self.assertEqual(record["authorization"], "receipts/demo/destroy-auth-" + KEY + ".json")
+        self.assertEqual(set(record["backup"]), {"vm_id", "blob", "version", "ciphertext_sha256", "recipient_fp", "size", "completed_at"})
+        self.assertIn("then run: " + TRUST, lines)
+        self.assertNotIn("--remove-target demo", self.stdout)
+        with self.subTest("parsed by bootstrap.py's parser"):
+            args = load_bootstrap().parser().parse_args(TRUST.split()[1:])
+            self.assertIs(args.remove_target, True)
+            self.assertEqual(args.target, "demo")
+            self.assertTrue(args.apply)
+
+    def test_tailnet_device_pending(self):
+        with self.subTest("seam None"):
+            self.destroy_inputs()
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
+            self.assertIn("NOTICE the tailnet device of demo needs deletion by the operator (P-U follow-up)", self.stdout)
+            self.assertIn(("teardown-failed", w.TARGET, "device-" + KEY), self.alerts)
+            self.assertIn(("resolve", "disk-unprotected", KEY), self.log)
+        with self.subTest("patched seam"):
+            self.fresh()
+            self.destroy_inputs()
+            self.patch(mock.patch.object(teardown, "delete_device", lambda target: True))
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "deleted")
+            self.assertNotIn(("teardown-failed", w.TARGET, "device-" + KEY), self.alerts)
+
+    def test_run_destroy_protocol_is_reusable(self):
+        parameters = list(inspect.signature(teardown.run_destroy_protocol).parameters.values())
+        self.assertEqual([(p.name, p.kind) for p in parameters],
+                         [("target", inspect.Parameter.POSITIONAL_OR_KEYWORD), ("receipt", inspect.Parameter.POSITIONAL_OR_KEYWORD),
+                          ("confirm", inspect.Parameter.KEYWORD_ONLY), ("confirm_destroy", inspect.Parameter.KEYWORD_ONLY)])
+
+        def forbidden(key):
+            raise AssertionError("run_destroy_protocol read a dispatch input")
+
+        def protocol(**kwargs):
+            buffer = io.StringIO()
+            with mock.patch.object(ops, "event_input", forbidden), contextlib.redirect_stdout(buffer):
+                try:
+                    teardown.run_destroy_protocol(w.TARGET, None, **kwargs)
+                except context.WorkflowError as exc:
+                    return exc
+            return None
+        self.workflow, self.job_id = "ph-move.yml", "decommission"
+        for name, kwargs, expected in (("missing confirm", dict(confirm=None, confirm_destroy="DESTROY demo"), ("invalid-input", "confirm")),
+                                       ("wrong confirm", dict(confirm="rg-other", confirm_destroy="DESTROY demo"), ("invalid-input", "confirm")),
+                                       ("wrong confirm_destroy", dict(confirm="rg-example", confirm_destroy="DESTROY other"),
+                                        ("invalid-input", "confirm_destroy")),
+                                       ("correct", dict(confirm="rg-example", confirm_destroy="DESTROY demo"), ("destroy-path-unavailable", None))):
+            with self.subTest(name):
+                self.log.clear()
+                error = protocol(**kwargs)
+                self.assertEqual(self.reason(error), expected[0])
+                if expected[1]:
+                    self.assertEqual(error.guidance, expected[1])
+                else:
+                    self.assertIn("PR12 follow-up", error.guidance)
+                self.assertFalse([e for e in self.log if e[0] in ("read", "list", "command", "tf-plan", "apply", "write", "tags", "start",
+                                                                  "vm_show", "init")], self.log)
+        with self.subTest("ph-restore rebuild job"):
+            self.workflow, self.job_id = "ph-restore.yml", "rebuild"
+            self.log.clear()
+            error = protocol(confirm="rg-example", confirm_destroy="DESTROY demo")
+            self.assertEqual((error.outcome, error.reason), ("invalid-request", "teardown job"))
+            self.assertFalse([e for e in self.log if e[0] in ("read", "list", "command", "tf-plan", "apply", "write", "vm_show")], self.log)
+
+    def test_blob_sha256_streams(self):
+        payload = bytes(range(256)) * 10240  # 2.5 MiB: more than one chunk
+        sizes = []
+
+        class Recorder:
+            def __init__(self):
+                self.inner = REAL_SHA256()
+
+            def update(self, chunk):
+                sizes.append(len(chunk))
+                self.inner.update(chunk)
+
+            def hexdigest(self):
+                return self.inner.hexdigest()
+
+        for fails in (False, True):
+            with self.subTest(fails=fails), tempfile.TemporaryDirectory() as directory:
+                seen = []
+
+                def az(*args, **kwargs):
+                    path = Path(args[args.index("--file") + 1])
+                    seen.append(path)
+                    path.write_bytes(payload)
+                    self.assertEqual(args[args.index("--version-id") + 1], rw.VERSION_ID)
+                    if fails:
+                        raise context.WorkflowError("azure-failed", "download")
+                sizes.clear()
+                with mock.patch.dict(os.environ, RUNNER_TEMP=directory), mock.patch.object(teardown.deploy.azure, "az", az), \
+                        mock.patch.object(teardown.hashlib, "sha256", Recorder):
+                    if fails:
+                        with self.assertRaises(context.WorkflowError):
+                            teardown.blob_sha256(w.TARGET, rw.BLOB, rw.VERSION_ID)
+                    else:
+                        digest = teardown.blob_sha256(w.TARGET, rw.BLOB, rw.VERSION_ID)
+                        self.assertEqual(digest, REAL_SHA256(payload).hexdigest())
+                        self.assertEqual(sizes, [1048576, 1048576, len(payload) - 2097152])
+                self.assertTrue(seen)
+                self.assertFalse(seen[0].exists())
+                self.assertEqual(list(Path(directory).iterdir()), [])
+
+
+class TeardownSourceTests(unittest.TestCase):
+    def test_allow_disk_destroy_only_on_destroy_path(self):
+        def findings(path):
+            tree = ast.parse(path.read_text())
+            found = []
+            for function in ast.walk(tree):
+                if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for node in ast.walk(function):
+                    if isinstance(node, ast.Call):
+                        for keyword in node.keywords:
+                            if keyword.arg in ("destroy_path", "allow_disk_destroy") and isinstance(keyword.value, ast.Constant) and keyword.value.value is True:
+                                found.append((function.name, keyword.arg))
+                        name = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                        if name == "render" and len(node.args) > 2 and isinstance(node.args[2], ast.Constant) and node.args[2].value is True:
+                            found.append((function.name, "render"))
+                    if isinstance(node, ast.Dict):
+                        for key, value in zip(node.keys, node.values):
+                            if isinstance(key, ast.Constant) and key.value == "allow_disk_destroy" and isinstance(value, ast.Constant) and value.value is True:
+                                found.append((function.name, "allow_disk_destroy"))
+            return set(found)
+        found = findings(TOOLS / "sfwf" / "teardown.py")
+        self.assertEqual({kind for _, kind in found}, {"destroy_path", "allow_disk_destroy", "render"})
+        self.assertEqual({name for name, _ in found}, {"window"})
+        self.assertEqual(findings(TOOLS / "sfwf" / "restore.py"), set())
+        self.assertNotIn("allow_disk_destroy", (ROOT / ".github/workflows/ph-restore.yml").read_text())
+
+    def test_teardown_workflow_policy(self):
+        self.assertTrue(WORKFLOW.exists(), WORKFLOW)
+        self.assertEqual(policy.check(WORKFLOW, root=ROOT), [])
+        result = subprocess.run([sys.executable, str(TOOLS / "check-workflows.py")], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        inputs = data["on"]["workflow_call"]["inputs"]
+        self.assertTrue({"target", "confirm", "mode", "confirm_destroy", "backup_receipt"} <= set(inputs))
+        self.assertFalse([key for key, value in inputs.items() if value.get("required") == "true"])
+        jobs = data["jobs"]
+        self.assertEqual(sorted(jobs), ["host", "probe", "resolve"])
+        self.assertEqual(jobs["host"]["env"]["SF_IDENTITIES"], "deploy mint")
+        self.assertEqual(jobs["host"]["environment"], "production")
+        self.assertEqual(jobs["host"]["env"]["SF_RECEIPT_ACCOUNT"], "${{ vars.SF_RECEIPT_ACCOUNT }}")
+        self.assertFalse([job for job in jobs.values() if job.get("permissions", {}).get("contents") == "write"])
+        self.assertNotIn("push", jobs)
+
+
+class TeardownGuardTests(unittest.TestCase):
+    """The plan-guard half of B.13 (guard): green on the base, proved by a mutation run."""
+
+    def test_protection_restore_guard_refuses_protected_disk_delete(self):
+        data = {"format_version": "1.2", "complete": True, "resource_changes": [
+            {"address": "module.host.azurerm_managed_disk.data", "type": "azurerm_managed_disk",
+             "change": {"actions": ["delete"], "before": {"id": "/subscriptions/x/resourceGroups/rg/providers/Microsoft.Compute/disks/d"},
+                        "after": None, "after_unknown": {}}}]}
+        with tempfile.TemporaryDirectory() as directory:
+            plan = terraform.HostPlan(Path(directory) / "plan", data, {}, Path(directory), tempfile.TemporaryDirectory())
+            try:
+                for override in (False, True):
+                    with self.subTest(override_replace=override), self.assertRaises(context.WorkflowError) as failure:
+                        terraform._guard(plan, override)
+                    self.assertEqual(failure.exception.outcome, "plan-refused")
+            finally:
+                plan.close()
+
+
+if __name__ == "__main__":
+    unittest.main()
