@@ -3155,6 +3155,7 @@ apply=[i for i,l in enumerate(lines) if l.startswith('terraform ') and ' apply '
 assert len(deletes)==len(restores)==1 and len(apply)==1, (deletes, restores, apply)
 assert '/storageAccounts/examplebackups/providers/Microsoft.Authorization/locks/' in lines[deletes[0]], lines[deletes[0]]
 assert deletes[0]<apply[0]<restores[0]
+assert lines[apply[0]].endswith(' -refresh=false') or ' -refresh=false ' in lines[apply[0]], lines[apply[0]]
 PY
 }
 

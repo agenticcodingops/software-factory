@@ -1389,8 +1389,11 @@ class Bootstrap:
                 self.unlock_role_scopes(writer_scopes)
             else:
                 progress("DRY-RUN: lift the backup account CanNotDelete lock for the writer-grant delete, then restore and read it back")
+        # Without refresh, Terraform keeps the lifted lock in state and cannot plan to recreate it before the
+        # writer-grant deletes run; restore_locks puts back the same lock ID, and the refresh plan below reads it back.
+        refresh = ["-refresh=false"] if writer_scopes else []
         try:
-            self.tf("trust", "apply", "-input=false", "-auto-approve", variables=tfvars, change=True)
+            self.tf("trust", "apply", "-input=false", "-auto-approve", *refresh, variables=tfvars, change=True)
         finally:
             if writer_scopes and self.a.apply:
                 self.restore_locks()
