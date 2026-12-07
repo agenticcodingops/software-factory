@@ -10,9 +10,9 @@ the operator to commit through review (P-C; workflow_policy rules d and i allow
 no push job after a host job).
 
 run_destroy_protocol(target, receipt, *, confirm, confirm_destroy) is the
-public entry ph-move will call (Decision 7). Until terraform.host_plan accepts
-the ph-move decommission job for the disk destroy path, it refuses
-destroy-path-unavailable under ph-move (PR12 follow-up).
+public entry the ph-move decommission job calls (Decision 7): terraform.host_plan
+accepts that job for the disk destroy path, and the protocol then reports its
+status section and alerts under ph-move.yml with the same refusals and steps.
 
 deploy.restore_power writes stop and backup records and takes a second backup,
 so job.power is cleared right after deploy.prepare (6.6 step 8).
@@ -74,7 +74,7 @@ UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, th
                  "takes a fresh final backup")
 PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; otherwise restore it to a "
           "fenced host to make a fresh one")
-PH_MOVE = "ph-move decommission needs terraform.host_plan to accept its job for the disk destroy path (PR12 follow-up)"
+MOVE_JOB = ("ph-move.yml", "decommission", "production")
 # No workflow resumes a destroy once the data disk is gone: a re-run refuses (no VM and no park receipt, or no data
 # disk in state), so the alert names the operator's steps instead (follow-up: a resume from the destroy-auth record).
 DISK_GONE = ("destroy interrupted after the data disk was deleted; no workflow can resume it and no destroy receipt or "
@@ -119,7 +119,8 @@ class TeardownJob(deploy.Job):
     def fail(self, exc):
         name = deploy.reason_of(exc)
         kind = ALERTS.get(name, "teardown-failed")
-        self.alert(kind, "ph-teardown stopped with " + name + "; see the run's job summary.")
+        prefix = "ph-teardown" if self.workflow == WORKFLOW else "ph-move phase=decommission"
+        self.alert(kind, prefix + " stopped with " + name + "; see the run's job summary.")
         self.line("refused: " + str(exc))
 
 
@@ -540,8 +541,16 @@ def fresh(kit):
 
 
 def run_destroy_protocol(target, receipt, *, confirm, confirm_destroy):
-    """Public destroy entry (Decision 7); it never reads dispatch inputs."""
+    """Public destroy entry (Decision 7); it never reads dispatch inputs.
+
+    Under the ph-move decommission job the status section and alerts name ph-move.yml; destroy() still checks the job.
+    """
     job = TeardownJob(target)
+    try:
+        if context.job() == MOVE_JOB:
+            job.workflow = MOVE_JOB[0]
+    except Exception:
+        pass  # destroy() refuses an unverified job inside the guarded run
     guarded(job, lambda job: destroy(job, receipt, confirm=confirm, confirm_destroy=confirm_destroy))
 
 
@@ -553,8 +562,6 @@ def destroy(job, receipt, *, confirm, confirm_destroy):
     # Step 1: exact, no stripping, no case folding.
     if not isinstance(confirm_destroy, str) or confirm_destroy != "DESTROY " + t:
         raise deploy.refused("invalid-input", "confirm_destroy")
-    if context.job()[0] == "ph-move.yml":
-        raise deploy.refused("destroy-path-unavailable", PH_MOVE)
     context.require_host(t)
     if receipt is not None and (not isinstance(receipt, str) or not re.fullmatch(BACKUP_ID, receipt)):
         raise deploy.refused("invalid-input", "backup_receipt")

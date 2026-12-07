@@ -689,18 +689,29 @@ class DestroyTests(TeardownTestCase):
         for name, kwargs, expected in (("missing confirm", dict(confirm=None, confirm_destroy="DESTROY demo"), ("invalid-input", "confirm")),
                                        ("wrong confirm", dict(confirm="rg-other", confirm_destroy="DESTROY demo"), ("invalid-input", "confirm")),
                                        ("wrong confirm_destroy", dict(confirm="rg-example", confirm_destroy="DESTROY other"),
-                                        ("invalid-input", "confirm_destroy")),
-                                       ("correct", dict(confirm="rg-example", confirm_destroy="DESTROY demo"), ("destroy-path-unavailable", None))):
+                                        ("invalid-input", "confirm_destroy"))):
             with self.subTest(name):
                 self.log.clear()
                 error = protocol(**kwargs)
                 self.assertEqual(self.reason(error), expected[0])
-                if expected[1]:
-                    self.assertEqual(error.guidance, expected[1])
-                else:
-                    self.assertIn("PR12 follow-up", error.guidance)
+                self.assertEqual(error.guidance, expected[1])
                 self.assertFalse([e for e in self.log if e[0] in ("read", "list", "command", "tf-plan", "apply", "write", "tags", "start",
                                                                   "vm_show", "init")], self.log)
+        with self.subTest("correct"):
+            # PR12 (P-K): the ph-move decommission job proceeds past the confirmation checks to its first evidence read.
+            self.log.clear()
+            error = protocol(confirm="rg-example", confirm_destroy="DESTROY demo")
+            self.assertTrue([e for e in self.log if e[0] in ("vm_show", "command", "read", "list")], self.log)
+            if error is not None:
+                self.assertNotEqual(self.reason(error), "destroy-path-unavailable")
+        with self.subTest("full destroy under the ph-move decommission job"):
+            # PR12 (P-K): the same destroy world succeeds under ph-move exactly as under ph-teardown.
+            self.fresh()
+            self.workflow, self.job_id = "ph-move.yml", "decommission"
+            self.patch(mock.patch.object(teardown, "delete_device", lambda target: True))
+            self.assertIsNone(protocol(confirm="rg-example", confirm_destroy="DESTROY demo"))
+            self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "deleted")
+            self.assertFalse([a for a in self.alerts if a[0] == "teardown-failed"], self.alerts)
         with self.subTest("ph-restore rebuild job"):
             self.workflow, self.job_id = "ph-restore.yml", "rebuild"
             self.log.clear()

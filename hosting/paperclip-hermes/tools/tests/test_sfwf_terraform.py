@@ -191,6 +191,23 @@ class TerraformTests(unittest.TestCase):
             terraform.host_plan("demo", env="plan", apply=True, override_replace=False)
         with mock.patch.object(context, "job", return_value=("ph-deploy.yml", "host", "production")), self.assertRaises(context.WorkflowError):
             terraform.host_plan("demo", env="production", apply=True, override_replace=True, destroy_path=True)
+        # PR12 (P-K): exactly the ph-move decommission job joins ph-teardown on the disk destroy path.
+        for job in (("ph-move.yml", "prepare", "production"), ("ph-move.yml", "cutover", "production"),
+                    ("ph-move.yml", "decommission", "restore"), ("ph-deploy.yml", "host", "production")):
+            with self.subTest(refused=job), mock.patch.object(context, "job", return_value=job):
+                with self.assertRaisesRegex(context.WorkflowError, "disk destroy path"):
+                    terraform.host_plan("demo", env="production", apply=True, override_replace=True, destroy_path=True)
+        tree = self.root / "authorized"
+        (tree / "stacks/host").mkdir(parents=True)
+        (tree / "modules/host").mkdir(parents=True)
+        (tree / "modules/host/main.tf").write_text("lifecycle {\n  prevent_destroy = false\n}\n")
+        decommission = ("ph-move.yml", "decommission", "production")
+        with self.subTest(accepted="ph-move decommission"), mock.patch.object(context, "job", return_value=decommission):
+            # Both destroy guards pass; the sentinel stops the plan at its first later step.
+            with mock.patch.object(terraform, "_environment", side_effect=RuntimeError("past both destroy guards")):
+                with self.assertRaisesRegex(RuntimeError, "past both destroy guards"):
+                    terraform.host_plan("demo", env="production", apply=True, override_replace=True, destroy_path=True,
+                                        working_dir=tree / "stacks/host")
         with self.assertRaisesRegex(context.WorkflowError, "plan-guard"):
             terraform.host_plan("demo", env="production", apply=True, override_replace=True, working_dir=self.root, custom_data="changed")
 
