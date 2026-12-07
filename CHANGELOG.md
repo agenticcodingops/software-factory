@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/agenticcodingops/software-factory/compare/v0.3.0...v0.4.0) (2026-12-07)
+
+
+### Features
+
+* **workflows:** ph-restore rebuild and restore phases and ph-teardown park and destroy ([#89](https://github.com/agenticcodingops/software-factory/issues/89)) ([50d3324](https://github.com/agenticcodingops/software-factory/commit/50d3324e6e78d34ab3d508b7851fdedf4b965c46))
+
 ## [0.3.0](https://github.com/agenticcodingops/software-factory/compare/v0.2.0...v0.3.0) (2026-12-07)
 
 
