@@ -64,6 +64,9 @@ OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
                   'statuses': 'read'}}
 VAULT_PLANE_CALLERS = ("ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml")
 VAULT_RECOVERY = ("sf-bootstrap.sh vault-move --phase barrier --apply", "sf-bootstrap.sh vault-move --phase backups --apply")
+# ph-selftest test 2 writes selftest/<target>-<run>-<attempt>.bin in the backups container (sfwf/selftest.py); no lifecycle
+# rule deletes it and WORM keeps it. It is no backup or receipt: the vault move neither copies nor requires it.
+SELFTEST_OBJECT = re.compile(r"selftest/[a-z0-9][a-z0-9-]{0,30}-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}\.bin")
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 PROVIDERS = ("Microsoft.Compute", "Microsoft.Network", "Microsoft.Logic", "Microsoft.Insights", "Microsoft.Consumption", "Microsoft.DevTestLab", "Microsoft.ManagedIdentity", "Microsoft.Storage", "Microsoft.KeyVault")
@@ -108,6 +111,10 @@ class Refusal(Exception):
 def require(test, message):
     if not test:
         raise Refusal(message)
+
+
+def selftest_object(item):
+    return isinstance(item, dict) and isinstance(item.get("name"), str) and SELFTEST_OBJECT.fullmatch(item["name"]) is not None
 
 
 def backup_writers_enabled(variables):
@@ -2192,6 +2199,8 @@ class Bootstrap:
             if not self.a.apply:
                 progress("DRY-RUN: copy every retained blob/version; compare both ciphertext hashes and destination WORM; preserve metadata and source")
                 return
+            selftest = {blob["name"] for blob in blobs if selftest_object(blob)}
+            blobs = [blob for blob in blobs if not selftest_object(blob)]
             source_token, destination_token = self.blob_token(src["subscription"]), self.blob_token(dst["subscription"])
             destination_inventory = self.az("storage", "blob", "list", "--account-name", dst["backup_account"], "--container-name", "backups", "--num-results", "*", "--auth-mode", "login", "--subscription", dst["subscription"])
             existing_names = {blob["name"] for blob in destination_inventory}
@@ -2249,13 +2258,16 @@ class Bootstrap:
             # 6.14 item 4: completeness against a fresh listing.
             again = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups", "--include", "vmi", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
             require(isinstance(again, list), "Source listing failed")
+            selftest |= {blob["name"] for blob in again if selftest_object(blob)}
+            again = [blob for blob in again if not selftest_object(blob)]
             post = []
             for blob in again:
                 require(blob.get("name") in mapping["entries"], f"Source object {blob.get('name')} not copied; rerun backups")
                 when, _ = self.server_time(blob)
                 if barrier_at and when > self.iso(barrier_at):
                     post.append({"name": blob["name"], "server_time": when.isoformat()})
-            receipt["backups"] = {"completed_at": _utcnow().isoformat(), "complete": True, "objects": len(again), "post_barrier": post}
+            receipt["backups"] = {"completed_at": _utcnow().isoformat(), "complete": True, "objects": len(again), "post_barrier": post,
+                                  "selftest": sorted(selftest)}
             self.save("config/receipts/vault-move.json", receipt)
             for item in post:
                 progress(f"POST-BARRIER {item['name']} {item['server_time']}")
@@ -2690,6 +2702,7 @@ class Bootstrap:
         items = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups",
                         "--include", "v", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
         require(isinstance(items, list), "Source listing failed")
+        items = [item for item in items if not selftest_object(item)]
         findings = []
         for item in items:
             when, etag = self.server_time(item)

@@ -3453,6 +3453,28 @@ cloud['blob_copies']['https://destinationbackups.blob.core.windows.net/backups/r
   assert_clean
 }
 
+@test 'backups and the post-switch check skip ph-selftest objects and still refuse other unknown names' {
+  vault_world fencing
+  vault_edit "cloud['source_extra'] = [{'name': 'selftest/primary-77-1.bin', 'versionId': 'v', 'properties': {'creationTime': '2026-11-01T00:00:00+00:00', 'etag': '\"0x6\"'}}]"
+  run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute_match 'HTTP PUT .*selftest/' "$CALLS"
+  vault_assert "
+m = load('config/migration/map.json'); r = load('config/receipts/vault-move.json')
+assert set(m['entries']) == set(m['source_etags']) == {'backups/retained.age'}, m
+assert r['backups']['complete'] is True and r['backups']['objects'] == 1 and r['backups']['selftest'] == ['selftest/primary-77-1.bin'], r['backups']"
+  vault_state switched
+  vault_edit "save('config/migration/map.json', {'barrier_at': '2026-11-30T10:00:00+00:00', 'entries': {'backups/retained.age': 'backups/migrated/' + '0' * 64 + '.age'}, 'source_etags': {'backups/retained.age': '\"0x1\"'}})"
+  run boot vault-move --phase backups
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'SOURCE QUIESCENT barrier_at=2026-11-30T10:00:00+00:00 objects=1'* ]]
+  vault_state fencing
+  vault_edit "cloud['source_extra'] = [{'name': 'selftest/other.bin', 'versionId': 'v', 'properties': {'creationTime': '2026-11-01T00:00:00+00:00', 'etag': '\"0x7\"'}}]"
+  run boot vault-move --phase backups --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Unexpected source object selftest/other.bin'* ]]
+}
+
 @test 'post-switch source check' {
   vault_world switched
   vault_edit "save('config/migration/map.json', {'barrier_at': '2026-11-30T10:00:00+00:00', 'entries': {'backups/retained.age': 'backups/migrated/' + '0' * 64 + '.age'}, 'source_etags': {'backups/retained.age': '\"0x1\"'}})"

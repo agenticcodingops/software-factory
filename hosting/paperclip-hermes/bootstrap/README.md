@@ -446,7 +446,10 @@ Backups request versions, metadata and immutability policies together (`--includ
 require every version to carry `recipient_fp`, stream only ciphertext, preserve metadata,
 use unique destination names and compare both hashes and destination WORM expiry.
 Archives are copied to `backups/migrated/<sha256>.age`; receipts under
-`receipts/<target>/` keep their names. Unexpected objects, receipt-name
+`receipts/<target>/` keep their names. ph-selftest's test objects
+(`selftest/<target>-<run>-<attempt>.bin`) are not backups: backups, its
+completeness check and the post-switch source check skip them, and the receipt
+lists them under `backups.selftest`. Other unexpected objects, receipt-name
 collisions and ambiguous versions are refused. `config/migration/map.json` holds
 `barrier_at`, `entries` (source name to destination name) and `source_etags`. A
 fresh listing must be fully copied; objects with a server Creation-Time after
