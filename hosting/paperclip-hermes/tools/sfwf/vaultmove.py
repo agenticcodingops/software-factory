@@ -356,7 +356,35 @@ def switch():
     return len(objects)
 
 
-def switch_files(block):
+BACKEND_KEYS = frozenset(("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"))
+
+
+def destination_backends(block, receipt, names):
+    """bootstrap.json `backends` with every migrated backend replaced by the verified destination from the receipt.
+    plan.init and deploy._init read their backends there; the instance file alone would leave them on the source."""
+    destination = block["destination"]
+    published = config.load("bootstrap.json")
+    if not isinstance(published, dict) or not isinstance(published.get("backends"), dict):
+        raise invalid()
+    backends = dict(published["backends"])
+    # "host" (one target) first, so a named host-<t> state wins over it.
+    for key in sorted(receipt["states"], key=lambda k: k != "host"):
+        backend = receipt["states"][key].get("backend")
+        if (not isinstance(backend, dict) or set(backend) - BACKEND_KEYS - {"container_name"}
+                or any(not isinstance(backend.get(k), str) or not backend[k] for k in BACKEND_KEYS)
+                or backend.get("container_name", "tfstate") != "tfstate"):
+            raise invalid()
+        if not key.startswith("host") and (backend["storage_account_name"] != destination["state_account_name"]
+                                           or config.guid(backend["subscription_id"]) != config.guid(destination["subscription_id"])
+                                           or config.guid(backend["tenant_id"]) != config.guid(destination["tenant_id"])):
+            raise invalid()
+        for name in (["host-" + n for n in names] if key == "host" else [key]):
+            backends[name] = dict(backend)
+    published["backends"] = backends
+    return published
+
+
+def switch_files(block, receipt):
     instance = config.instance()
     destination = block["destination"]
     instance["vault_subscription_id"] = destination["subscription_id"]
@@ -366,7 +394,12 @@ def switch_files(block):
     # The barrier's backup_writers_enabled=false belongs to the source trust; the destination trust keeps its writers.
     instance.pop("backup_writers_enabled", None)
     files = {"config/instance.tfvars.json": json.dumps(instance, indent=2) + "\n"}
-    for name in sorted(instance.get("targets") or {}):
+    names = sorted(instance.get("targets") or {})
+    try:
+        files["bootstrap.json"] = json.dumps(destination_backends(block, receipt, names), indent=2) + "\n"
+    except (config.ConfigError, KeyError, TypeError, AttributeError):
+        raise invalid() from None
+    for name in names:
         if not re.fullmatch(NAME, name):
             raise invalid()
         value = config.target(name)
@@ -403,7 +436,7 @@ def switch_push():
     block = block_in("fencing")
     receipt, mapping = load_move()
     validate_move(block, receipt, mapping)
-    files = switch_files(block)
+    files = switch_files(block, receipt)
     refs = context.github(context.repo_path() + "/git/matching-refs/heads/" + SWITCH_BRANCH)
     exists = any(isinstance(ref, dict) and ref.get("ref") == "refs/heads/" + SWITCH_BRANCH for ref in refs)
     if exists:

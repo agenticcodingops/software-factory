@@ -397,6 +397,8 @@ it with `delegation_probe=true`).
    active target's `client_ids.vault` and `client_ids.target` to the destination
    identities: in the vault's tenant the source trust's identities are the
    target-side logins too, and the old trust destroy deletes them.
+   It sets `bootstrap.json` `backends` to the destination backends the receipt
+   verified (`states.<key>.backend`); ph-plan and ph-deploy read them there.
 8. Dispatch `ph-vault-move phase=verify target=<t> blob=backups/migrated/<64 hex>.age`
    (add `drill=true` when `<t>` is the configured drill target, and
    `accept_runner_exposure=true` under vault custody) onto a rebuilt or drill

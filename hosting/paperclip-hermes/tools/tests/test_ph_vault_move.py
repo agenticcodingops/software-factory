@@ -539,7 +539,7 @@ class SwitchTests(VaultMoveTestCase):
         self.assertEqual(len(pushed), 1)
         branch, content, refresh = pushed[0]
         self.assertEqual((branch, refresh), ("sf/vault-switch", False))
-        self.assertEqual(set(content), {"config/instance.tfvars.json", "config/targets/" + TARGET + ".json"})
+        self.assertEqual(set(content), {"config/instance.tfvars.json", "config/targets/" + TARGET + ".json", "bootstrap.json"})
         self.assertFalse([path for path in content if path.startswith(".github")])
         instance = json.loads(content["config/instance.tfvars.json"])
         self.assertEqual((instance["vault_subscription_id"], instance["vault_tenant_id"], instance["state_account_name"],
@@ -593,6 +593,32 @@ class SwitchTests(VaultMoveTestCase):
             self.target_tenant = None
             result, files = self.push()
             self.refused(result, "vault-move-target-tenant")
+            self.assertIsNone(files)
+
+    def test_switch_push_publishes_destination_backends(self):
+        # Review 4829541615: plan.init and deploy._init read bootstrap.json backends; the switch must repoint them to
+        # the destination backends the receipt verified.
+        self.target_tenant = v.VAULT_TENANT
+        result, files = self.push()
+        self.assertNotIsInstance(result, Exception, self.stdout)
+        published = json.loads(files["bootstrap.json"])
+        self.assertEqual(published["operator_login"], "example-operator")
+        self.assertEqual(published["backends"], {"trust": v.backend("trust"), "tailnet": v.backend("tailnet"),
+                                                 "host-" + TARGET: v.backend("host")})
+        for key, change in (("tailnet", {"storage_account_name": "examplestate"}), ("trust", {"subscription_id": v.guid(30)}),
+                            ("host", {"container_name": "other"}), ("tailnet", {"access_key": "x"})):
+            with self.subTest(key=key, change=change):
+                receipt = v.move_receipt()
+                receipt["states"][key]["backend"].update(change)
+                self.commit("config/receipts/vault-move.json", receipt)
+                result, files = self.push()
+                self.refused(result, "vault-move-receipt-invalid")
+                self.assertIsNone(files)
+        with self.subTest("no published bootstrap.json refuses"):
+            self.moved()
+            self.files.pop("bootstrap.json")
+            result, files = self.push()
+            self.refused(result, "vault-move-receipt-invalid")
             self.assertIsNone(files)
 
 

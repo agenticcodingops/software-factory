@@ -64,8 +64,17 @@ def verify_manifest(target=TARGET, **changes):
     return value
 
 
+def backend(key, account="destinationstate", subscription=None):
+    return {"storage_account_name": account, "resource_group_name": "rg-destination", "subscription_id": subscription or guid(20),
+            "tenant_id": VAULT_TENANT, "key": key + ".tfstate"}
+
+
+# The published bootstrap.json (plan.init and deploy._init read backends there) before the switch: the source state.
+SOURCE_BACKENDS = {key: backend(key, "examplestate", guid(30)) for key in ("trust", "host-" + TARGET, "tailnet")}
+
+
 def move_receipt():
-    states = {key: {"status": "verified", "lineage": "fixture", "serial": 1} for key in ("trust", "host", "tailnet")}
+    states = {key: {"status": "verified", "lineage": "fixture", "serial": 1, "backend": backend(key)} for key in ("trust", "host", "tailnet")}
     return {"states": states, "keys": {}, "blobs": {json.dumps([ARCHIVE, "archive-version"]): {"name": MIGRATED, "version": rw.VERSION_ID,
                                                                                                 "sha256": CIPHERTEXT_SHA256}},
             "barrier": {"stage": "complete", "barrier_at": BARRIER_AT, "writer_absent": [],
@@ -126,6 +135,7 @@ class VaultWorld(rw.RestoreWorld):
     def moved(self):
         self.commit("config/receipts/vault-move.json", move_receipt())
         self.commit("config/migration/map.json", migration_map())
+        self.commit("bootstrap.json", {"operator_login": "example-operator", "backends": copy.deepcopy(SOURCE_BACKENDS)})
 
     def config_load(self, path):
         if path in self.files:
