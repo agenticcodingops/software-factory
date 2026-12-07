@@ -380,18 +380,34 @@ class ResolveTests(MoveTestCase):
     def entry(phase):
         return {"restore": "restore_phase", "release-source": "release_source"}.get(phase, phase)
 
-    def test_resolve_cli_unchanged(self):
-        """F.2 (guard): resolve --target and --target --push as before; no arguments still fails closed."""
+    def test_resolve_cli_move_refusals(self):
+        """resolve with neither --target nor --move, and --move with --target or --push, refuse and write nothing."""
         cli = load_cli()
         output = Path(os.environ["GITHUB_OUTPUT"])
-        for argv, code, text in ((["resolve", "--target", "demo"], 0, "target=demo\n"),
-                                 (["resolve", "--target", "demo", "--push"], 0, "target=demo\n"),
-                                 (["resolve"], 1, ""), (["resolve", "--move", "--target", "demo"], 1, "")):
+        for argv in (["resolve"], ["resolve", "--move", "--target", "demo"], ["resolve", "--move", "--push"]):
             with self.subTest(argv=argv):
                 output.write_text("")
                 with contextlib.redirect_stderr(io.StringIO()):
-                    self.assertEqual(cli.main(argv), code)
-                self.assertEqual(output.read_text(), text)
+                    self.assertEqual(cli.main(argv), 1)
+                self.assertEqual(output.read_text(), "")
+
+
+class ResolveGuardTests(rw.RestoreWorld, unittest.TestCase):
+    """F.2 (guard; green on the base too): needs only the restore fixture, never sfwf.move."""
+
+    def setUp(self):
+        self.setup_world()
+
+    def test_resolve_cli_unchanged(self):
+        """resolve --target and resolve --target --push behave as before."""
+        cli = load_cli()
+        output = Path(os.environ["GITHUB_OUTPUT"])
+        for argv in (["resolve", "--target", "demo"], ["resolve", "--target", "demo", "--push"]):
+            with self.subTest(argv=argv):
+                output.write_text("")
+                with contextlib.redirect_stderr(io.StringIO()):
+                    self.assertEqual(cli.main(argv), 0)
+                self.assertEqual(output.read_text(), "target=demo\n")
 
 
 class PhaseSweepTests(MoveTestCase):
@@ -472,8 +488,11 @@ class PhaseSweepTests(MoveTestCase):
         next_steps = dict(prepare=move.dispatch("prepare", move.read_inputs("authorize")), pending="", deferred="")
         self.assertTrue(any(form.fullmatch(next_steps["prepare"]) for form in FORMS))
         bootstrap = load_bootstrap()
-        for path in (ROOT / "hosting/paperclip-hermes/bootstrap/README.md", TOOLS / "README.md"):
-            for match in re.finditer(r"sf-bootstrap\.sh (target --drill [^`\n]*)", path.read_text()):
+        bootstrap_readme = (ROOT / "hosting/paperclip-hermes/bootstrap/README.md").read_text()
+        self.assertIn("`sf-bootstrap.sh target --drill drill --apply`", bootstrap_readme)
+        # Rule 20: every sf-bootstrap.sh command the changed READMEs show parses with bootstrap.parser().
+        for text in (bootstrap_readme, (TOOLS / "README.md").read_text()):
+            for match in re.finditer(r"`sf-bootstrap\.sh ([^`]+)`", text):
                 with self.subTest(readme=match[0]):
                     bootstrap.parser().parse_args(match[1].split())
 
