@@ -470,6 +470,25 @@ class DestroyTests(TeardownTestCase):
                 self.assertTrue(self.data_disk_present)
                 self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
 
+    def test_destroy_freshness_rechecked_before_each_apply(self):
+        """Rule 18: the 24 h freshness is re-checked after each plan, immediately before its apply."""
+        def late():
+            self.now += timedelta(hours=25)
+        for hook, applied in (("plan-prep", False), ("plan-destroy", True)):
+            with self.subTest(hook):
+                self.fresh()
+                self.destroy_inputs()
+                self.hooks[hook] = late
+                error = self.run_teardown()
+                self.assertEqual(self.reason(error), "backup-receipt-invalid", self.stdout)
+                self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"], self.log)
+                self.assertEqual(bool([e for e in self.log if e[0] == "apply" and e[-1] == "prep"]), applied, self.log)
+                text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+                self.assertEqual(text, "destroy interrupted; protection restored" if applied else
+                                 "destroy stopped before any change; protection unchanged")
+                self.assertTrue(self.data_disk_present)
+                self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+
     def test_destroy_order(self):
         for initial in ("running", "deallocated"):
             with self.subTest(initial=initial):

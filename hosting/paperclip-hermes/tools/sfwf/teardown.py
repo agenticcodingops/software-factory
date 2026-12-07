@@ -645,6 +645,7 @@ def window(job, kit, vm, disk, variables, data, authorization, run, progress):
                                    working_dir=rendered, variables=dict(variables, parked=vm is None), custom_data=data)
         try:
             inspect_preparatory(prep.data)
+            fresh(kit)  # rule 18: immediately before the preparatory apply
             progress["applied"] = True
             terraform.tf(rendered, "apply", "-input=false", str(prep.path), target=t, identity="deploy")
             destroy_variables = dict(prep.variables, allow_disk_destroy=True)
@@ -660,6 +661,7 @@ def window(job, kit, vm, disk, variables, data, authorization, run, progress):
                      target=t, identity="deploy")
         inspect_destroy(json.loads(terraform.tf(rendered, "show", "-json", str(path), target=t, identity="deploy")), disk)
         # Step 8.
+        fresh(kit)  # rule 18: immediately before the destroy apply
         terraform.tf(rendered, "apply", "-input=false", str(path), target=t, identity="deploy")
         job.line("destroy applied")
         # Step 10.
