@@ -259,6 +259,45 @@ class RebuildTests(RestoreTestCase):
                 self.assertFalse(self.has_command("sf-host-agent", "fetch"))
                 self.assertNotIn("join-key-output", self.names())
 
+    def test_rebuild_rechecks(self):
+        """6.3 steps 5, 6 and 11 (rule 18): parked tfvars, the post-apply vmId, and the pin right before the delivery."""
+        with self.subTest("tag made STALE during the join-key mint"):
+            self.fresh()
+            self.rebuild_ready()
+            self.hooks["encrypt"] = lambda: self.tags.update({"sf-delivery-recipient": w.OTHER_RECIPIENT + ";vm=" + w.GUID})
+            error = self.run_deploy(restore.rebuild)
+            self.assertEqual(self.reason(error), "recipient-mismatch")
+            self.assertIn("join-key-output", self.names())
+            self.assertFalse(self.has_command("sfctl", "join-tailnet"))
+        with self.subTest("post-apply vmId differs from the apply's"):
+            self.fresh()
+            self.rebuild_ready()
+            real, after = azure.vm_show, []
+
+            def show(target):
+                value = real(target)
+                if value is not None and [e for e in self.log if e[0] == "apply" and e[1] == "host"]:
+                    after.append(value)
+                    if len(after) == 2:
+                        value = dict(value, vmId=rw.guid(99))
+                return value
+            self.patch(mock.patch.object(azure, "vm_show", show))
+            error = self.run_deploy(restore.rebuild)
+            self.assertEqual(self.reason(error), "post-apply VM identity mismatch")
+            self.assertEqual(len(after), 2)
+            self.assertNotIn("pin", self.names())
+            self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+            self.assertNotIn("join-key-output", self.names())
+        with self.subTest("parked configuration"):
+            self.fresh()
+            self.rebuild_ready()
+            load = restore.config.load
+            self.patch(mock.patch.object(restore.config, "load", lambda path: dict(load(path), parked=True)
+                                         if path == "config/host-" + w.TARGET + ".tfvars.json" else load(path)))
+            error = self.run_deploy(restore.rebuild)
+            self.assertEqual(self.reason(error), "parked configuration")
+            self.assertFalse([e for e in self.log if e[0] in ("apply", "plan", "tags", "command")], self.log)
+
     def test_rebuild_exception_after_prepare_runs_no_power_restore(self):
         self.interrupted("ABSENT")
         self.power = "deallocated"
@@ -346,6 +385,9 @@ class RestorePhaseTests(RestoreTestCase):
             "malformed metadata": (lambda: self.blob_props["metadata"].update(kit_commit="not-a-sha"), "blob-metadata-invalid"),
             "wrong target in metadata": (lambda: self.blob_props["metadata"].update(target="other"), "blob-metadata-invalid"),
             "missing version": (lambda: self.blob_props.pop("versionId"), "blob-metadata-invalid"),
+            "contentLength zero": (lambda: self.blob_props["properties"].update(contentLength=0), "blob-metadata-invalid"),
+            "contentLength a string": (lambda: self.blob_props["properties"].update(contentLength=str(len(rw.CIPHERTEXT))),
+                                       "blob-metadata-invalid"),
             "bad blob name": (lambda: self.inputs.update(blob="backups/other.tar.age"), "invalid-input"),
         }
         for name, (change, expected) in cases.items():
@@ -359,6 +401,36 @@ class RestorePhaseTests(RestoreTestCase):
                 self.assertNotIn("sas", self.names())
                 if expected in ("rebuild-required", "invalid-input"):
                     self.assertEqual(self.maintenance_writes(), [])
+
+    def test_restore_phase_fail_closed(self):
+        """6.4 steps 6, 7 and 12: the kit re-read after the fetch, the ephemeral key's one-line output, the recorded restore."""
+        def stay_on_job_sha():
+            self.hooks["agent-status"] = lambda: setattr(self, "agent_current", w.NEW)
+
+        def not_recorded():
+            self.hooks["status"] = lambda: self.kit.update({"last-op": None})
+        cases = (("the agent stays on the job SHA after the fetch", lambda: self.hooks.update({"agent-fetch": stay_on_job_sha}),
+                  "kit-checkout-failed", "sfctl", "restore-key-ephemeral"),
+                 ("the ephemeral key prints two lines", lambda: setattr(self, "ephemeral_out", rw.EPHEMERAL + "\n" + rw.EPHEMERAL + "\n"),
+                  "restore-failed", "staging-list", None),
+                 ("the ephemeral key prints a non-recipient", lambda: setattr(self, "ephemeral_out", "not-a-recipient\n"),
+                  "restore-failed", "staging-list", None),
+                 ("restore.sh exits 0 without recording the restore", lambda: self.hooks.update({"restore": not_recorded}),
+                  "restore-failed", "sfctl", "messaging"))
+        for name, change, expected, *forbidden in cases:
+            with self.subTest(name):
+                self.fresh()
+                self.restore_ready()
+                change()
+                error = self.run_deploy(restore.restore)
+                self.assertEqual(self.reason(error), expected, self.stdout)
+                if forbidden[0] == "staging-list":
+                    self.assertFalse([e for e in self.log if e[0] in ("staging-list", "sas", "encrypt", "deliver")], self.log)
+                else:
+                    self.assertFalse(self.has_command(*forbidden))
+                self.assertNotIn("restore-pending", self.alert_kinds())
+                self.assertNotIn("restore complete", self.stdout)
+        self.assertEqual(error.guidance, "restore not recorded")
 
     def test_operator_custody_polls_staging(self):
         with self.subTest("printed line"):
