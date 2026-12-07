@@ -602,8 +602,10 @@ it touches. Workflows never push: prepare, fence and cutover print manifests
 **Never do:** do not run a live fence, or any real-move phase after prepare, until
 issue 83's join-receipt writer and staged fetch and a Tailscale device helper
 have landed, and a prepare has completed and its manifest is committed. The fence
-enforces this (`move-prerequisites-unavailable`), so at this release only the
-drill runs end to end, and a real move stops at prepare.
+enforces this (`move-prerequisites-unavailable`). At this release no move runs
+end to end: a real move stops at prepare, and a drill stops at prepare's
+join-receipt refusal and at restore's staged-fetch refusal until issue 83's
+writer and staged fetch land.
 
 Prerequisites: an instance `ph-move.yml` caller pinned at the release to
 authorize; its workflow refs (mint: production; deploy: production and restore;
@@ -669,7 +671,10 @@ foreign tenant.
    `Standard_B2as_v2`) and `backends.host-drill`.
 3. `dispatch ph-move phase=prepare from_target=OLD drill=true drill_target=drill`,
    then `phase=restore` with `blob=BLOB` and `phase=authorize`, with the same
-   inputs. Prepare refuses when the drill's cost headroom cannot be read.
+   inputs. Prepare refuses when the drill's cost headroom cannot be read. Until
+   issue 83's writer and staged fetch land, prepare stops at the join-receipt
+   refusal (`tailnet-join-receipt-unavailable`) and restore at the staged-fetch
+   refusal (`restore-fetch-unavailable`).
 4. `sf-bootstrap.sh target --drill drill --apply` again, to stage the drill's ops
    callers, and merge them. ph-ops then runs there and stops the drill host after
    3 h of uptime.
