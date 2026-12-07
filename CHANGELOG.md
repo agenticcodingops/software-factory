@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/agenticcodingops/software-factory/compare/v0.1.0...v0.2.0) (2026-12-07)
+
+
+### Features
+
+* **bootstrap:** decision-2 code-owner carve-out, mechanical machine-user approval (sf-approve.py) and Actions approval settings ([#81](https://github.com/agenticcodingops/software-factory/issues/81)) ([32adc13](https://github.com/agenticcodingops/software-factory/commit/32adc134bf2ecb2c2af7f01e9288dd84d522ca2c))
+
 ## 0.1.0 (2026-12-06)
 
 
