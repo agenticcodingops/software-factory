@@ -194,34 +194,68 @@ class BootstrapSecurityTests(unittest.TestCase):
         self.app.remove_tf_tree.assert_called_once()
 
     def test_generated_codeowners_has_no_unowned_overrides(self):
-        self.app.config['reviewer'] = 'first'
-        self.app.a.probe_run = '1'
-        files = {}
-        def gh(path, method='GET', body=None, **kwargs):
-            if path == 'orgs/sample':
-                return {'plan': {'name': 'enterprise'}}
-            if path.endswith('actions/permissions'):
-                return {'enabled_repositories': 'all', 'allowed_actions': 'all'}
-            if path.startswith('users/'):
-                return {'id': 1}
-            if path.startswith('orgs/sample/repos'):
-                return [{'name': 'instance'}]
-            if path == 'repos/sample/instance':
-                return {'private': True, 'default_branch': 'main'}
-            if path.endswith('deployment-branch-policies'):
-                return {'branch_policies': [{'name': 'main', 'type': 'branch'}]}
-            if '/environments/' in path:
-                return {}
-            if path.endswith('pending_deployments'):
-                return [{'environment': {'name': e}, 'reviewers': [{'id': 1}]} for e in ('production', 'restore')]
-            if path.endswith('/rulesets'):
-                return []
-            self.fail(path)
-        with patch.object(self.app, 'gh', side_effect=gh), patch.object(self.app, 'put_file', side_effect=lambda p, c, **kw: files.update({p: c})), patch.object(self.app, 'publish_files', create=True), patch.object(self.app, 'setting'), patch.object(self.app, 'check_environments'), patch.object(self.app, 'probe_metadata', return_value={'id': 1}):
-            self.app.init()
-        for line in files['.github/CODEOWNERS'].splitlines():
-            self.assertGreaterEqual(len(line.split()), 2, line)
-        self.assertEqual(files['.github/CODEOWNERS'].splitlines()[-1], '.github/workflows/ph-*.yml @first')
+        for mode in ('operator-only', 'required-workflow'):
+            with self.subTest(mode=mode):
+                self.app.config['reviewer'] = 'first'
+                self.app.a.probe_run = '1'
+                self.app.a.machine_user = 'example-machine-user' if mode == 'required-workflow' else None
+                self.app.config['release_team'] = 'example-release-team'
+                files = {}
+                receipt = {'gate_sha': 'a' * 40, 'source_repository_id': 9,
+                           'rulesets': {'org-merge-gate': 1, 'public-release-tags': 2, 'instance-repo': 3}}
+                private = self.home / 'config/receipts/rulesets.json'
+                if mode == 'required-workflow':
+                    self.app.save('config/receipts/rulesets.json', receipt)
+                else:
+                    private.unlink(missing_ok=True)
+                def gh(path, method='GET', body=None, **kwargs):
+                    if path == 'orgs/sample':
+                        return {'plan': {'name': 'enterprise'}}
+                    if path.endswith('actions/permissions'):
+                        return {'enabled_repositories': 'all', 'allowed_actions': 'all'}
+                    if path.startswith('users/'):
+                        return {'id': 1}
+                    if path.startswith('orgs/sample/repos'):
+                        return [{'name': 'instance'}]
+                    if path == 'repos/sample/instance':
+                        return {'private': True, 'default_branch': 'main'}
+                    if path == 'repos/example-org/example-instance':
+                        return {'id': 9}
+                    if path == 'orgs/example-org/teams/example-release-team':
+                        return {'id': 4}
+                    if path.endswith('/permission'):
+                        return {'role_name': 'write'}
+                    if '/rules/branches/main?' in path:
+                        return [{'type': 'workflows', 'ruleset_source_type': 'Organization', 'ruleset_id': 1,
+                                 'parameters': {'workflows': [{'path': b.gate.GATE_PATH, 'repository_id': 9, 'sha': 'a'*40}]}}]
+                    for stem, endpoint in (('org-merge-gate', 'orgs/sample/rulesets/1'),
+                                           ('public-release-tags', 'repos/example-org/example-instance/rulesets/2'),
+                                           ('instance-repo', 'repos/sample/instance/rulesets/3')):
+                        if path == endpoint:
+                            return dict(self.app.ruleset_body(stem, 9, 'a'*40, 'example-release-team'), id=receipt['rulesets'][stem])
+                    if path.endswith('actions/variables?per_page=100'):
+                        return {'total_count': 1, 'variables': [{'name': b.gate.CLEARANCE_VARIABLE, 'value': 'existing'}]}
+                    if path.endswith('deployment-branch-policies'):
+                        return {'branch_policies': [{'name': 'main', 'type': 'branch'}]}
+                    if '/environments/' in path:
+                        return {}
+                    if path.endswith('pending_deployments'):
+                        return [{'environment': {'name': e}, 'reviewers': [{'id': 1}]} for e in ('production', 'restore')]
+                    self.fail(path)
+                with patch.object(self.app, 'gh', side_effect=gh), patch.object(self.app, 'put_file', side_effect=lambda p, c, **kw: files.update({p: c})), patch.object(self.app, 'publish_files'), patch.object(self.app, 'setting'), patch.object(self.app, 'check_environments'), patch.object(self.app, 'probe_metadata', return_value={'id': 1}):
+                    self.app.init()
+                text = files['.github/CODEOWNERS']
+                if mode == 'operator-only':
+                    self.assertEqual(text, '.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml @first\n')
+                    self.assertTrue(all(len(line.split()) == 2 for line in text.splitlines()))
+                    self.assertNotIn('config/receipts/rulesets.json', files)
+                else:
+                    self.assertEqual(text.splitlines(), ['.github/** @first', 'config/** @first', '.github/workflows/ph-*.yml'])
+                    self.assertEqual(b.gate.codeowners_mode(text), 'carve-out')
+                    self.assertEqual(files['config/receipts/rulesets.json'].encode(), private.read_bytes())
+        for mode in ('invalid', '', None):
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                b.codeowners_text('@first', mode)
 
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
         files, branches, prs = {}, {}, []

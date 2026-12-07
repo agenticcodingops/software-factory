@@ -65,10 +65,22 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    One reviewer permits self-review; two distinct reviewers prevent it. `plan`
    has no branch restrictions; the other environments allow only `main` branches.
    Admin bypass is explicitly disabled and read back for production, restore and ops.
-   CODEOWNERS assigns the operator to every generated pattern, including callers.
-   The future automatic ref-bump carve-out remains disabled until separately reviewed.
-   Organization workflow enforcement is separate: caller merges stay operator-only
-   until `rulesets` successfully installs and verifies the pinned required workflow.
+   Operator-only mode keeps every CODEOWNERS pattern owned, including callers.
+   Required-workflow mode ends with the owner-less `.github/workflows/ph-*.yml`
+   line only when the stem-keyed receipt, source ID, full org/tag/instance ruleset
+   readbacks, active branch rule and machine-user role all verify. Supply
+   `--machine-user LOGIN`; its role must be below maintain and it must differ from
+   the operator and every reviewer. The login is saved in private bootstrap.json.
+   [CODEOWNERS uses the last matching pattern, including an empty owner list](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
+   Init first sets [Actions workflow permissions](https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository)
+   to read and can_approve_pull_request_reviews false and verifies the readback;
+   an organization/enterprise policy blocking it must be fixed by the operator.
+   In either mode it stages a valid private rulesets receipt with CODEOWNERS in
+   one bootstrap PR. Without a receipt logins still refuse (issue 57).
+   After merge it writes the first canonical clearance only if absent and never
+   initialized before; an existing, deleted or mismatched clearance needs gate-clear.
+   It prints the machine-user token notice: fine-grained, Variables read-only,
+   no Variables, Environments or Administration write; confirm with live probe P23.
 2. Approve the harmless run yourself. `oidc-probe --probe-run RUN --apply`
    collects the real claims from its GitHub logs. It checks the dispatch commit,
    referenced reusable workflows, nonce, issuer, audience, environment, immutable
@@ -155,8 +167,16 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    stem-keyed config/receipts/rulesets.json saved with gate_sha,
    source_repository_id and rulesets IDs. The release_team slug is then stored in
    bootstrap.json so subsequent runs need no flag. Dry-run writes nothing.
-   `NOTICE org-merge-gate re-pinned` asks the operator to refresh clearance through
-   PR5; this command accesses no clearance, statuses or variables.
+   `NOTICE org-merge-gate re-pinned from <old> to <new>` identifies the re-pin.
+   After saving the receipt, apply refreshes an outdated carve-out clearance only
+   when CODEOWNERS is still carved out, both anchors have no latch status, and
+   gate_runs_cover proves complete old-pin coverage from the old anchor to head.
+   Missing coverage or a latch requires the Owner's gate-clear; malformed clearance
+   also produces that notice. Operator-only, absent and already-current clearances
+   are untouched. Dry-run and --check never access or write clearance.
+   Apply notices when the published receipt differs: repeat init to publish it.
+   Until that bootstrap PR merges the monitor may latch the anchor, requiring
+   gate-clear afterwards.
    `rulesets --check` reuses resolution and reads only: each target reports match,
    disabled, drift, unreadable, or tags skipped without a team. It exits 0 only
    for five matches and otherwise 1 after every status. It changes neither
@@ -193,6 +213,41 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    INT/TERM/HUP are blocked during token, lock, assignment and working-tree cleanup.
    Failed cleanup retains the ledger and blocks subsequent operations. SIGKILL or
    power loss cannot run handlers; the next invocation requires ledger cleanup.
+
+10. `gate-clear [--confirm SHA] [--apply]` is the Owner's clearance recovery command.
+    It requires an instance admin using their own gh login, a distinct configured
+    machine user below maintain, a valid published receipt, and an active matching
+    gate in carve-out mode. It refuses environment-variable shadows. Review its
+    deduplicated commit list, all five old latch-status fields and the reminder
+    that the API cannot identify who last wrote the old variable. Dry-run prints
+    the current head to confirm. Apply requires that exact head without latch
+    statuses; it POSTs/PATCHes the canonical value and verifies the readback, then
+    records clearance_initialized. Deleted variables are restored only here.
+
+## Instance approvals and gate-window recovery
+
+Agents approve only through `tools/sf-approve.py`, which defaults to dry-run.
+Every other `.github/**` PR needs CODEOWNER approval of the current head followed
+by a gate re-run; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
+Under last-push approval the pushing account cannot approve: either the machine
+user pushes and the Owner approves, or the Owner pushes and the machine user
+approves through sf-approve.py (live probe P10). Refresh the gate before merge;
+after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
+
+ph-plan's merge-gate-missing failure is advisory: instance-repo.json has no required status check, because a same-named job could satisfy one. While the owner-less caller line is present and the org rule is inactive (repository renamed, disabled, evaluate mode or re-pinned), every workflow login except ops refuses and ops only deallocates. A credential-free latch job in ph-plan and the monitor appends a latch status no workflow token can remove. Logins stay latched after restoration until the Owner runs `sf-bootstrap.sh gate-clear`; closing, editing or deleting the merge-gate-missing issue changes nothing. Caller changes merged during the window stay on main and the open alert lists them; deleting a caller is detected but not undone.
+
+Recovery is operator-only, in this order: review and revert the listed commits; restore the rule or re-run `sf-bootstrap.sh init --apply` (which restages operator-only CODEOWNERS unless every carve-out condition verifies again); run `sf-bootstrap.sh gate-clear --confirm <head> --apply` last. A window shorter than the 15-minute monitor cadence with no ph-plan run inside it refuses live while open but is not latched afterwards; decision 11's history check still refuses uncovered caller commits. An org-level variable of the same name applies only after an admin deletes the repository variable. The machine user must have no Variables or Environments write credential; until P23 passes, treat the latch as advisory against that user. Humans can still approve during the window; the monitor detects it on its 15-minute check. sf-approve.py trusts only a ruleset run bound to the source repository and gate_sha, with the newest such run deciding (P15).
+
+The operator reviews and merges PR5 through the OrganizationAdmin PR bypass:
+the release-notes gate flags its rulesets docs and adds needs-operator. The label
+is no authorization. Cut a draft then immutable published release containing PR5
+only when every included change should ship. The release-please credential and
+the release team's sole membership belong to the operator account. Follow the
+[rulesets rollout](../rulesets/README.md#rollout), including P27 before enforcement,
+P2/P12/P15 scratch PR evidence, P8, P10 and live acceptance (h), token rotation
+and P23's two 403 checks, receipt PR merge, repeat init, and gate-clear after a
+latch, mode mismatch or unrefreshable re-pin. From then on the machine user
+approves only through sf-approve.py; it does not merge or hold Azure credentials.
 
 ## Vault migration
 
@@ -285,6 +340,9 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 
 | Requirement | Bats test name (in `tests/bootstrap.bats`) |
 | --- | --- |
+| Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
+| Actions settings and issue 57 fallback | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and notices issue 57 without a rulesets receipt` |
+| Clearance once, Owner recovery, guarded re-pin | `init writes the first clearance only when absent`, `gate-clear refuses unsafe operators, windows, shadows and anchors`, `gate-clear writes the exact clearance and reads it back`, `rulesets apply rewrites the clearance after a re-pin only at a clean anchor` |
 | All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |
 | Plan before writes, notes pin and readback safeguards | `rulesets notes gate refuses a blob mismatch and a non-ancestor commit`, `rulesets notes gate renders the resolved commit, source ID and selector union`, `rulesets port the by-hand apply safeguards` |
 | Read-only rulesets health | `rulesets check is read-only and reports match, drift, disabled and unreadable` |

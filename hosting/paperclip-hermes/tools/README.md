@@ -684,7 +684,7 @@ Existing latch statuses are reused without a POST; posted=true means a latch
 status is present. Exit 1 means the POST failed; exit 2 means evaluation or output
 failed, with the SF_GATE_LATCH line still printed. Invalid clearance already
 latches, so it exits 0 without posting. No workflow operation
-clears a latch; the Owner's gate-clear is PR5's responsibility.
+clears a latch; the Owner uses `sf-bootstrap.sh gate-clear` (see the bootstrap README).
 
 ### Cross-PR open items
 
@@ -694,15 +694,19 @@ permissions refuse non-ops logins in carve-out mode. PR6 latch jobs must retain
 rule r's exact contents-read/statuses-write permissions and use gate-latch; the
 monitor must never interpret its latched=false as permission to log in. PR6 must
 report exit 2 as an evidence/runner error, reserving latch-write-failed for exit 1.
-PR5 must recheck refuses_login immediately before machine approval and refresh
-ops evidence before merging; a green gate from before a latch is stale.
+`sf-approve.py` verifies mechanical bumps, the exact source/pin's newest successful
+completed run, gate job and verdict, files/uses context, current head and live
+refuses_login immediately before machine approval; dry-run is default. A green
+gate from before a latch is stale. The merger refreshes ops evidence before
+merging; after an ops handoff or other ops evidence change, start a fresh
+pull_request event (close and reopen the PR, or push), because a re-run keeps
+the original event's base SHA.
 
 The canonical ops caller stanza in callers.parse grants no actions or PR reads;
 the bootstrap stanza also lacks statuses read. Ops gate_window_open therefore
 fails closed into permanent deallocate-only mode in carve-out mode until PR2 or
 PR7 grants actions, pull-requests and statuses read in callers. PR3 does not edit
-callers.py. Bootstrap's older if/permission stanza is noncanonical and takes the
-CODEOWNER path until PR5/PR7 reconcile it.
+callers.py. Bootstrap's if/permission/with stanza is canonical and reparsed with callers.parse.
 
 PR13 must remove the monitor from the Renovate production group; until then
 grouped monitor bumps require CODEOWNER approval.

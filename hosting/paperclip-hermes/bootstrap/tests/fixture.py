@@ -163,7 +163,52 @@ if exe == 'gh':
         pin = json.loads((Path(__file__).resolve().parents[2] / 'rulesets/org-release-notes-gate.pin.json').read_text())
         out({'sha': state.get('notes_blob', pin['blob_sha'])})
     if path == 'repos/sample/source': out({'id': 9})
-    if path == 'repos/sample/instance': out({'private': True, 'default_branch': 'main', 'id': 8, 'name': 'instance', 'owner': {'login': 'sample', 'id': 7}})
+    if path == 'repos/sample/instance': out({'private': True, 'default_branch': 'main', 'id': 8, 'name': 'instance', 'owner': {'login': 'sample', 'id': 7}, 'permissions': {'admin': state.get('instance_admin', True)}})
+    if path == 'repos/sample/instance/actions/permissions/workflow':
+        if method == 'PUT':
+            if state.get('actions_workflow_put_fails'): sys.exit(1)
+            state['actions_workflow'] = value
+        out(dict(state.get('actions_workflow', {'default_workflow_permissions': 'write', 'can_approve_pull_request_reviews': True}), **state.get('actions_workflow_override', {})))
+    if path.startswith('repos/sample/instance/rules/branches/main'):
+        rules = []
+        for r in state['rulesets'].get('orgs/sample/rulesets', {}).values():
+            if r['name'] == 'software-factory-instance-merge-gate' and r['enforcement'] == 'active':
+                rules.append({'type': 'workflows', 'ruleset_source_type': 'Organization', 'ruleset_id': r['id'], 'parameters': {'workflows': [r['rules'][0]['parameters']['workflows'][0]]}})
+        out(state.get('branch_rules', rules))
+    if path.startswith('repos/sample/instance/collaborators/') and path.endswith('/permission'):
+        if state.get('no_collaborator'): sys.exit(4)
+        role = state.get('roles', {}).get(path.split('/')[-2], 'write')
+        out({'permission': 'write' if role == 'maintain' else role, 'role_name': role})
+    if re.fullmatch(r'repos/sample/instance/commits/[^/]+/statuses.*', path):
+        sha = path.split('/commits/')[1].split('/')[0]
+        if state.get('status_sequence', {}).get(sha):
+            state.setdefault('statuses', {})[sha] = state['status_sequence'][sha].pop(0)
+        out(state.get('statuses', {}).get(sha, []))
+    if method == 'POST' and re.fullmatch(r'repos/sample/instance/statuses/[0-9a-f]{40}', path) and state.get('accept_status_posts'):
+        state.setdefault('statuses', {}).setdefault(path.rsplit('/', 1)[1], []).append(value)
+        out({})
+    if path.startswith('repos/sample/instance/commits?sha=main&path='):
+        name = path.split('&path=')[1].split('&')[0]
+        entries = state.get('history', {}).get(name, [])
+        page = int(path.split('&page=')[1]) if '&page=' in path else 1
+        out([{'sha': sha} for sha in entries[(page-1)*100:page*100]])
+    if path.startswith('repos/sample/instance/compare/') and 'instance_compare' in state:
+        key = path.split('/compare/')[1].split('?')[0]
+        out(state['instance_compare'][key])
+    if re.fullmatch(r'repos/sample/instance/commits/[^/?]+/pulls.*', path) and 'commit_pulls' in state:
+        out(state['commit_pulls'][path.split('/commits/')[1].split('/')[0]])
+    if re.fullmatch(r'repos/sample/instance/commits/[^/?]+(?:\?.*)?', path) and 'commit_files' in state:
+        out({'files': state['commit_files'][path.split('/commits/')[1].split('?')[0]]})
+    if path.startswith('repos/sample/instance/actions/runs?head_sha=') and 'pr_runs' in state:
+        out(state['pr_runs'][path.split('head_sha=')[1].split('&')[0]])
+    if re.fullmatch(r'repos/sample/instance/actions/runs/[0-9]+/jobs.*', path) and 'run_jobs' in state:
+        out({'jobs': state['run_jobs'][path.split('/runs/')[1].split('/')[0]]})
+    if path.startswith('repos/sample/instance/environments?'):
+        out({'total_count': len(state['envs']), 'environments': [{'name': e} for e in state['envs']]})
+    if re.fullmatch(r'repos/sample/instance/environments/[^/]+/variables.*', path):
+        env = path.split('/environments/')[1].split('/')[0]
+        variables = state.get('env_variables', {}).get(env, [])
+        out({'total_count': len(variables), 'variables': variables})
     if 'oidc/customization/sub' in path:
         if method == 'PUT': state['template'] = value
         result = dict(state['template'])
@@ -184,7 +229,11 @@ if exe == 'gh':
             state.setdefault('pulls', []).append(value)
             out({'number': len(state['pulls']), 'html_url': 'https://example.test/pull/1'})
         out([dict(p, number=n) for n, p in enumerate(state.get('pulls', []), 1) if p.get('head') in path])
-    if '/git/ref/heads/main' in path: out({'object': {'sha': SHA}})
+    if '/git/ref/heads/main' in path: out({'object': {'sha': state.get('main_sha', SHA)}})
+    if method == 'GET' and path.startswith('repos/sample/instance/contents/') and re.search(r'\?ref=[0-9a-f]{40}$', path):
+        name, ref = path.split('/contents/')[1].split('?ref=')
+        if ref != state.get('main_sha', SHA) or name not in state['files']: sys.exit(4)
+        out({'sha': 'file-sha', 'content': state['files'][name]})
     if '/contents/' in path:
         name = path.split('/contents/')[1].split('?')[0]
         if 'sf-merge-gate.yml' in name: out({'content': base64.b64encode(b'implemented gate').decode()})

@@ -25,6 +25,7 @@ import sys
 import time
 import tempfile
 import uuid
+import urllib.parse
 import zipfile
 import xml.etree.ElementTree as ET
 
@@ -175,6 +176,18 @@ def subset(expected, actual):
             remaining.pop(found)
         return True
     return expected == actual
+
+
+LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
+
+
+def codeowners_text(owners, mode):
+    # Last matching pattern, including an empty owner list:
+    # https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
+    if mode not in ("carve-out", "operator-only"):
+        raise ValueError("invalid CODEOWNERS mode")
+    return (f".github/** {owners}\nconfig/** {owners}\n" + gate.CARVE_OUT_LINE
+            + ("" if mode == "carve-out" else " " + owners) + "\n")
 
 
 class Bootstrap:
@@ -447,7 +460,290 @@ class Bootstrap:
             else:
                 require(not review, "plan/ops must remain unattended")
 
+    def machine_user(self, required=False):
+        machine = self.cfg("machine_user") if required else self.a.machine_user or self.config.get("machine_user")
+        if machine is not None:
+            require(isinstance(machine, str) and LOGIN.fullmatch(machine), "Invalid machine user login")
+            owners = [self.cfg("operator_login"), *(self.a.reviewer or self.config.get("reviewer", "")).split(",")]
+            require(machine.casefold() not in {u.casefold() for u in owners},
+                    "Machine user must not be the operator or a reviewer")
+        return machine
+
+    def machine_role(self, machine):
+        # Legacy permission maps maintain to write; use role_name (probe P23).
+        # https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user
+        try:
+            return self.gh(f"repos/{self.repo()}/collaborators/{machine}/permission").get("role_name") in ("read", "triage", "write")
+        except Exception:
+            return False
+
+    def ruleset_body(self, stem, source_id, sha, team):
+        """Share the security-sensitive payload construction with rulesets apply."""
+        body = json.loads((HERE.parent / "rulesets" / (stem + ".json")).read_text())
+        body["enforcement"] = "active"
+        if stem == "org-merge-gate":
+            body["conditions"]["repository_name"]["include"] = [self.cfg("instance_repo")]
+            body["rules"][0]["parameters"]["workflows"][0].update(repository_id=source_id, sha=sha)
+        if stem == "public-release-tags":
+            require(isinstance(team, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", team), "Invalid release team slug")
+            owner = self.cfg("source_repo").split("/")[0]
+            # https://docs.github.com/en/rest/teams/teams#get-a-team-by-name
+            try:
+                team_id = self.gh(f"orgs/{owner}/teams/{team}").get("id")
+            except Refusal:
+                raise Refusal(f"release team {team} lookup failed") from None
+            require(type(team_id) is int and team_id > 0, f"release team {team} is unresolved")
+            for actor in body["bypass_actors"]:
+                if actor["actor_type"] == "Team":
+                    actor["actor_id"] = team_id
+        return body
+
+    def merge_mode(self, machine):
+        reason = "no rulesets receipt"
+        try:
+            if not (self.home / "config/receipts/rulesets.json").exists():
+                return "operator-only", reason
+            reason = "rulesets receipt invalid"
+            receipt = gate.load_receipt(self.load("config/receipts/rulesets.json"))
+            rules = receipt.get("rulesets", {})
+            for stem in ("org-merge-gate", "public-release-tags"):
+                reason = "receipt lacks " + stem
+                require(stem in rules, reason)
+            reason = "source repository ID differs"
+            source = self.cfg("source_repo")
+            source_id = self.gh(f"repos/{source}").get("id")
+            require(gate.positive(source_id) and source_id == receipt["source_repository_id"], reason)
+            reason = "org merge-gate ruleset readback mismatch"
+            actual = self.gh(f"orgs/{self.cfg('org')}/rulesets/{rules['org-merge-gate']}")
+            expected = self.ruleset_body("org-merge-gate", source_id, receipt["gate_sha"], None)
+            conditions = actual["conditions"]
+            selector = conditions["repository_name"]
+            expected.pop("conditions")
+            ref_condition = json.loads((HERE.parent / "rulesets/org-merge-gate.json").read_text())["conditions"]["ref_name"]
+            require(type(actual.get("id")) is int and actual["id"] == rules["org-merge-gate"]
+                    and subset(expected, actual) and actual.get("bypass_actors") == []
+                    and conditions.get("ref_name") == ref_condition and selector.get("protected") is False
+                    and isinstance(selector["include"], list) and isinstance(selector["exclude"], list)
+                    and self.cfg("instance_repo") in selector["include"] and self.cfg("instance_repo") not in selector["exclude"], reason)
+            reason = "branch rules do not list the receipt's gate rule"
+            require(gate.rule_active(self.repo(), receipt, lambda path: self.gh(path.lstrip("/"))), reason)
+            reason = "public-release-tags ruleset inactive"
+            actual = self.gh(f"repos/{source}/rulesets/{rules['public-release-tags']}")
+            require(type(actual.get("id")) is int and actual["id"] == rules["public-release-tags"]
+                    and actual.get("enforcement") == "active" and actual.get("target") == "tag", reason)
+            reason = "public-release-tags ruleset readback mismatch"
+            expected = self.ruleset_body("public-release-tags", source_id, receipt["gate_sha"], self.config.get("release_team"))
+            require(subset(expected, actual), reason)
+            reason = "instance ruleset readback mismatch"
+            require("instance-repo" in rules, reason)
+            actual = self.gh(f"repos/{self.repo()}/rulesets/{rules['instance-repo']}")
+            require(type(actual.get("id")) is int and actual["id"] == rules["instance-repo"]
+                    and subset(self.ruleset_body("instance-repo", source_id, receipt["gate_sha"], None), actual), reason)
+            reason = "no machine user configured"
+            require(machine is not None, reason)
+            reason = "machine user role is not below maintain"
+            require(self.machine_role(machine), reason)
+            return "required-workflow", None
+        except Exception:
+            return "operator-only", reason
+
+    def head_sha(self):
+        # https://docs.github.com/en/rest/git/refs#get-a-reference
+        head = self.gh(f"repos/{self.repo()}/git/ref/heads/main")["object"]["sha"]
+        require(gate.valid_sha(head), "clearance value invalid")
+        return head
+
+    def head_file(self, head, path):
+        # SHA-pinned contents reads avoid the fixture's intentionally minimal trees.
+        # https://docs.github.com/en/rest/repos/contents#get-repository-content
+        value = self.gh(f"repos/{self.repo()}/contents/{path}?ref={head}")
+        return base64.b64decode(value["content"].replace("\n", ""), validate=True).decode("utf-8")
+
+    def clearance_variables(self):
+        # https://docs.github.com/en/rest/actions/variables
+        return self.bounded_inventory(f"repos/{self.repo()}/actions/variables", "variables", "Variable inventory needs pagination")
+
+    def bounded_inventory(self, path, key, message):
+        value = self.gh(path + "?per_page=100")
+        items, total = value.get(key), value.get("total_count")
+        require(type(total) is int and 0 <= total < 100 and isinstance(items, list) and len(items) == total
+                and all(isinstance(v, dict) and isinstance(v.get("name"), str) for v in items)
+                and len({v["name"].casefold() for v in items}) == total, message)
+        return items
+
+    def no_clearance_shadow(self):
+        # Environment variables take precedence over repository variables (probe P23).
+        # https://docs.github.com/en/rest/deployments/environments#list-environments
+        # https://docs.github.com/en/actions/reference/workflows-and-actions/variables
+        envs = self.bounded_inventory(f"repos/{self.repo()}/environments", "environments", "Environment inventory needs pagination")
+        for env in envs:
+            name = urllib.parse.quote(env["name"], safe="")
+            values = self.bounded_inventory(f"repos/{self.repo()}/environments/{name}/variables", "variables", "Environment variable inventory needs pagination")
+            require(not any(v["name"].casefold() == gate.CLEARANCE_VARIABLE.casefold() for v in values),
+                    "an environment defines SF_MERGE_GATE_CLEARANCE")
+
+    def clearance_value(self, mode, head, receipt):
+        try:
+            rule = gate.gate_rule(self.repo(), "main", lambda path: self.gh(path.lstrip("/"))) if mode == "carve-out" else None
+            if mode == "carve-out":
+                require(rule is not None and rule["ruleset_id"] == receipt["rulesets"]["org-merge-gate"]
+                        and rule["sha"] == receipt["gate_sha"] and rule["repository_id"] == receipt["source_repository_id"],
+                        "clearance value invalid")
+            return gate.format_clearance(mode=mode, anchor=head, ruleset_id=rule["ruleset_id"] if rule else None,
+                gate_sha=rule["sha"] if rule else None, cleared_at=_utcnow().strftime("%Y-%m-%dT%H:%M:%SZ"))
+        except Exception:
+            raise Refusal("clearance value invalid") from None
+
+    def write_clearance(self, text):
+        self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": text})
+        self.config["clearance_initialized"] = True
+        self.save("bootstrap.json", self.config)
+
+    def first_clearance(self, mode, receipt):
+        old = next((v for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), None)
+        if old is not None:
+            progress("NOTICE SF_MERGE_GATE_CLEARANCE exists; replace it only with sf-bootstrap.sh gate-clear")
+            parsed = gate.parse_clearance(old.get("value"))
+            if parsed is None or parsed["mode"] != mode:
+                progress("NOTICE clearance mode differs from CODEOWNERS mode or is not canonical: logins refuse until sf-bootstrap.sh gate-clear")
+            return
+        if self.config.get("clearance_initialized") is True:
+            progress("NOTICE SF_MERGE_GATE_CLEARANCE missing; restore it only with sf-bootstrap.sh gate-clear")
+            return
+        self.no_clearance_shadow()
+        head = self.head_sha()
+        require(not gate.latch_statuses(self.repo(), head, lambda path: self.gh(path.lstrip("/"))),
+                "the new anchor carries a latch status; wait for the next commit")
+        text = self.clearance_value(mode, head, receipt)
+        self.write_clearance(text)
+        progress("CLEARANCE written " + text)
+
+    def gate_clear(self):
+        # https://docs.github.com/en/rest/users/users#get-the-authenticated-user
+        # https://docs.github.com/en/rest/repos/repos#get-a-repository
+        login = self.gh("user").get("login")
+        repo = self.repo()
+        require(isinstance(login, str) and LOGIN.fullmatch(login)
+                and self.gh(f"repos/{repo}").get("permissions", {}).get("admin") is True,
+                "gate-clear requires an instance admin login")
+        machine = self.cfg("machine_user")
+        require(isinstance(machine, str) and LOGIN.fullmatch(machine), "Invalid machine user login")
+        require(machine.casefold() != login.casefold(), "gate-clear must not run as the machine user")
+        self.machine_user(required=True)
+        head = self.head_sha()
+        require(self.machine_role(machine), "machine user role must be below maintain (decision 12)")
+        try:
+            codeowners = self.head_file(head, ".github/CODEOWNERS")
+            receipt = gate.load_receipt(json.loads(self.head_file(head, "config/receipts/rulesets.json")))
+            mode = gate.codeowners_mode(codeowners)
+            if mode == "carve-out":
+                require({"org-merge-gate", "public-release-tags"} <= receipt.get("rulesets", {}).keys(), "invalid")
+        except Exception:
+            raise Refusal("rulesets receipt missing or invalid in the instance repository") from None
+        get = lambda path: self.gh(path.lstrip("/"))
+        require(mode != "carve-out" or gate.rule_active(repo, receipt, get),
+                "merge gate window is open; restore the rule or re-run init --apply first")
+        old = next((v for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), {})
+        previous = gate.parse_clearance(old.get("value"))
+        self.no_clearance_shadow()
+        # Path-filtered lists are newest first; merge by committer date when provided.
+        # https://docs.github.com/en/rest/commits/commits#list-commits
+        commits = {}
+        for path in (".github/workflows", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
+            for number in range(1, gate.PAGE_CAP + 1):
+                batch = self.gh(f"repos/{repo}/commits?sha=main&path={path}&per_page=100&page={number}")
+                require(isinstance(batch, list) and len(batch) <= 100, "Commit review listing incomplete")
+                stop = False
+                for commit in batch:
+                    sha = commit.get("sha")
+                    require(gate.valid_sha(sha), "Commit review listing invalid")
+                    if previous and sha == previous["anchor"]:
+                        stop = True
+                        break
+                    commits.setdefault(sha, commit.get("commit", {}).get("committer", {}).get("date", ""))
+                if stop or len(batch) < 100:
+                    break
+            else:
+                raise Refusal("Commit review listing incomplete")
+        for sha in sorted(commits, key=lambda sha: commits[sha], reverse=True):
+            progress("REVIEW commit " + sha)
+        if previous:
+            for status in gate.latch_statuses(repo, previous["anchor"], get):
+                creator = status.get("creator")
+                fields = [(creator.get("login") if isinstance(creator, dict) else None, LOGIN.pattern),
+                    (status.get("created_at"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"),
+                    (status.get("state"), r"error|failure|pending|success"),
+                    (status.get("target_url"), r"https://github\.com/" + re.escape(repo) + r"/actions/runs/[0-9]+"),
+                    (status.get("description"), r"[A-Za-z0-9 .,:;()_/-]{0,140}")]
+                values = [value if isinstance(value, str) and re.fullmatch(pattern, value) else
+                          "<none>" if i == 3 and value is None else "<unprintable>"
+                          for i, (value, pattern) in enumerate(fields)]
+                progress("REVIEW latch " + " ".join(values))
+        progress("REVIEW the API does not show who last wrote SF_MERGE_GATE_CLEARANCE; confirm you wrote the old value")
+        if not self.a.apply:
+            progress(f"DRY-RUN: confirm with --confirm {head} --apply")
+            return
+        require(self.a.confirm, "--apply requires --confirm")
+        require(self.a.confirm == head, f"--confirm must equal the default-branch head {head}")
+        require(not gate.latch_statuses(repo, head, get), "the new anchor carries a latch status; wait for the next commit")
+        text = self.clearance_value(mode, head, receipt)
+        self.write_clearance(text)
+        progress("CLEARANCE " + text)
+        progress("NEXT: the monitor resolves the merge-gate-missing alert on its next clean run")
+
+    def refresh_clearance(self, receipt):
+        old = next((v for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), None)
+        if old is not None:
+            previous = gate.parse_clearance(old.get("value"))
+            if previous is None:
+                progress("NOTICE merge-gate clearance is not canonical; run sf-bootstrap.sh gate-clear")
+            elif previous["mode"] == "carve-out" and (previous["ruleset_id"], previous["gate_sha"]) != (receipt["rulesets"]["org-merge-gate"], receipt["gate_sha"]):
+                try:
+                    import gate_history
+                    require(self.gh(f"repos/{self.repo()}").get("default_branch") == "main", "unsafe clearance refresh")
+                    head = self.head_sha()
+                    get = lambda path: self.gh(path.lstrip("/"))
+                    require(gate.codeowners_mode(self.head_file(head, ".github/CODEOWNERS")) == "carve-out"
+                            and not gate.latch_statuses(self.repo(), previous["anchor"], get)
+                            and not gate.latch_statuses(self.repo(), head, get)
+                            and gate_history.gate_runs_cover(self.repo(), previous["anchor"], head, previous["gate_sha"], get) is True,
+                            "unsafe clearance refresh")
+                    text = self.clearance_value("carve-out", head, receipt)
+                except Exception:
+                    progress("NOTICE org-merge-gate re-pinned: the clearance was not refreshed; run sf-bootstrap.sh gate-clear")
+                else:
+                    self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": text})
+                    # A latch job holding the old clearance may post between the check and the write.
+                    try:
+                        clean = (not gate.latch_statuses(self.repo(), previous["anchor"], get)
+                                 and not gate.latch_statuses(self.repo(), head, get))
+                    except Exception:
+                        clean = False
+                    if clean:
+                        progress("CLEARANCE refreshed " + text)
+                    else:
+                        posted = gate.mark_latched(self.repo(), text, None,
+                                                   lambda path, body: self.gh(path.lstrip("/"), "POST", body))
+                        if not posted:
+                            # The new clearance must not stay effective: restore the previous value, whose
+                            # gate_sha no longer matches the re-pinned rule, so logins refuse until gate-clear.
+                            try:
+                                self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": old["value"]})
+                                restored = True
+                            except Exception:
+                                restored = False
+                            require(restored, "latch status could not be posted and the previous clearance could not be restored; logins may accept the new clearance; run sf-bootstrap.sh gate-clear now")
+                        progress("NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear")
+                        require(posted, "latch status could not be posted at the new anchor; the previous clearance was restored; run sf-bootstrap.sh gate-clear")
+        try:
+            published = gate.load_receipt(json.loads(self.head_file(self.head_sha(), "config/receipts/rulesets.json")))
+        except Exception:
+            published = None
+        if published != receipt:
+            progress("NOTICE re-run init --apply to publish the rulesets receipt; instance logins refuse until its bootstrap PR merges")
+
     def init(self):
+        machine = self.machine_user()
         org = self.cfg("org")
         organization = self.gh(f"orgs/{org}")
         require(organization.get("plan", {}).get("name") == "enterprise", "Verified GitHub Enterprise required; Free/Pro/Team/unknown refused")
@@ -492,9 +788,33 @@ class Bootstrap:
                     self.put_file(str(path.relative_to(ROOT / "templates/instance")), path.read_text(), create_only=True)
             if self.load("config/instance.tfvars.json") is None:
                 self.save("config/instance.tfvars.json", json.loads((ROOT / "templates/instance/config/instance.tfvars.json").read_text()))
+        # https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository
+        try:
+            self.setting(f"repos/{self.repo()}/actions/permissions/workflow",
+                         {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False})
+        except Refusal:
+            raise Refusal("Actions workflow permissions readback mismatch: set default_workflow_permissions read and can_approve_pull_request_reviews false (an organization or enterprise policy may prevent it)") from None
+        merge_mode, reason = self.merge_mode(machine)
+        progress("MERGE MODE " + merge_mode + (": " + reason if reason else ""))
+        if self.a.apply:
+            if machine is not None:
+                self.config["machine_user"] = machine
+            self.config["reviewer"] = self.cfg("reviewer")
+            self.save("bootstrap.json", self.config)
+            try:
+                receipt = gate.load_receipt(self.load("config/receipts/rulesets.json"))
+            except Exception:
+                receipt = None
+            if receipt is not None:
+                self.put_file("config/receipts/rulesets.json", pack(receipt).decode() + "\n")
+            else:
+                progress("NOTICE no valid rulesets receipt: instance Azure logins refuse with merge-gate-missing until rulesets --apply and init --apply publish one (issue 57)")
+            mode = "carve-out" if merge_mode == "required-workflow" else "operator-only"
             owners = " ".join("@" + u for u in self.cfg("reviewer").split(","))
-            self.put_file(".github/CODEOWNERS", f".github/** {owners}\nconfig/** {owners}\n.github/workflows/ph-*.yml {owners}\n")
+            self.put_file(".github/CODEOWNERS", codeowners_text(owners, mode))
             self.publish_files()
+            self.first_clearance(mode, receipt)
+            progress("MACHINE USER TOKEN: use a fine-grained token with Variables read-only and no Variables, Environments or Administration write; the operator confirms this with live probe P23")
         self.setting(f"repos/{self.repo()}/actions/oidc/customization/sub",
                      {"use_default": False, "include_claim_keys": CLAIMS, "use_immutable_subject": True})
         for env in sorted(set(ENV.values())):
@@ -515,19 +835,10 @@ class Bootstrap:
             progress("DRY-RUN: verify environment readbacks, reviewer wait probe, then completed OIDC probes; no receipt")
             return
         self.check_environments(reviewers)
-        # Required workflows are a separate capability from environment reviewers.
-        try:
-            self.gh(f"orgs/{org}/rulesets")
-            # Listing rulesets does not prove required-workflow capability. Only
-            # a successful pinned workflow ruleset readback can enable it.
-            verified = self.load("config/receipts/rulesets.json", {})
-            merge_mode = "required-workflow" if verified.get("gate_sha") else "operator-only"
-        except Refusal:
-            merge_mode = "operator-only"
         self.save("config/receipts/setup.json", {"reviewers": reviewers, "merge_mode": merge_mode})
         if not self.a.probe_run:
             self.dispatch_probe(initial=True)
-            self.save("config/receipts/bootstrap.json", {"gates_verified": False})
+            self.save("config/receipts/bootstrap.json", {"gates_verified": False, "merge_mode": merge_mode})
             raise Refusal("Setup incomplete: rerun init --probe-run RUN after both production and restore are waiting for review")
         run = self.probe_metadata(self.a.probe_run)
         pending = self.gh(f"repos/{self.repo()}/actions/runs/{run['id']}/pending_deployments")
@@ -1578,12 +1889,7 @@ class Bootstrap:
                 else:
                     progress("SKIPPED public-release-tags: no release team configured (pass --release-team SLUG once the dedicated release team exists; see rulesets/README.md)")
                 continue
-            body = json.loads((HERE.parent / "rulesets" / (template + ".json")).read_text())
-            body["enforcement"] = "active"
-            if template == "org-merge-gate":
-                body["conditions"]["repository_name"]["include"] = [self.cfg("instance_repo")]
-                workflow = body["rules"][0]["parameters"]["workflows"][0]
-                workflow.update(repository_id=source_id, sha=sha)
+            body = self.ruleset_body(template, source_id, sha, team)
             if template == "org-release-notes-gate":
                 workflow = body["rules"][0]["parameters"]["workflows"][0]
                 pin = json.loads((HERE.parent / "rulesets/org-release-notes-gate.pin.json").read_text())
@@ -1603,16 +1909,6 @@ class Bootstrap:
                         "release-notes workflow commit is not contained in the release")
                 workflow.update(repository_id=source_id, sha=commit)
                 body["conditions"]["repository_name"].update(include=[source_name], exclude=[])
-            if template == "public-release-tags":
-                # https://docs.github.com/en/rest/teams/teams#get-a-team-by-name
-                try:
-                    team_id = self.gh(f"orgs/{owner}/teams/{team}").get("id")
-                except Refusal:
-                    raise Refusal(f"release team {team} lookup failed") from None
-                require(type(team_id) is int and team_id > 0, f"release team {team} is unresolved")
-                for actor in body["bypass_actors"]:
-                    if actor["actor_type"] == "Team":
-                        actor["actor_id"] = team_id
             # List and full-object GET contracts; repository lists exclude inherited rulesets:
             # https://docs.github.com/en/rest/orgs/rules
             # https://docs.github.com/en/rest/repos/rules
@@ -1638,7 +1934,8 @@ class Bootstrap:
                     selector["exclude"] = sorted(set(selector["exclude"]) | {source_name})
                     old = existing["rules"][0]["parameters"]["workflows"][0]["sha"] if existing else sha
                     if old != sha:
-                        progress(f"NOTICE org-merge-gate re-pinned from {old} to {sha}: refresh the merge-gate clearance (decision 10; not done by this command)")
+                        require(gate.valid_sha(old), "Existing gate pin invalid")
+                        progress(f"NOTICE org-merge-gate re-pinned from {old} to {sha}")
                 else:
                     require(source_name not in selector["exclude"], "release-notes source repository is excluded")
             if self.a.check:
@@ -1670,6 +1967,7 @@ class Bootstrap:
             if team is not None:
                 self.config["release_team"] = team
                 self.save("bootstrap.json", self.config)
+            self.refresh_clearance(receipt)
 
     def blob_token(self, subscription):
         return self.az("account", "get-access-token", "--subscription", subscription,
@@ -1947,12 +2245,12 @@ class Bootstrap:
 
 def parser():
     p = argparse.ArgumentParser(description="Operator bootstrap; dry-run unless --apply. Private config stays outside this checkout.")
-    p.add_argument("mode", nargs="?", choices=["init", "trust", "age-key", "vault-move", "tailscale", "rulesets", "restore-assist", "oidc-probe", "cleanup"])
+    p.add_argument("mode", nargs="?", choices=["init", "trust", "age-key", "vault-move", "tailscale", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup"])
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--dry-run", action="store_true")
     p.add_argument("--instance-dir", default=os.environ.get("SF_INSTANCE_DIR", "../sf-instance-private"))
-    for name in ("org", "operator-login", "instance-repo", "reviewer", "source-repo", "release-sha", "release-team", "vault-subscription", "subscription", "target", "role-home-target", "resource-group", "location", "escrow-cmd", "probe-run", "gate-run", "key-cmd", "blob", "version", "backup-account", "staging-account", "staging-blob", "ephemeral-recipient"):
+    for name in ("org", "operator-login", "instance-repo", "reviewer", "source-repo", "release-sha", "release-team", "machine-user", "confirm", "vault-subscription", "subscription", "target", "role-home-target", "resource-group", "location", "escrow-cmd", "probe-run", "gate-run", "key-cmd", "blob", "version", "backup-account", "staging-account", "staging-blob", "ephemeral-recipient"):
         p.add_argument("--" + name)
     p.add_argument("--vault-mode", choices=["separate-subscription", "same-subscription"])
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
@@ -2023,7 +2321,7 @@ def main():
 def cli():
     try:
         main()
-    except (Refusal, KeyError, ValueError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
+    except (Refusal, KeyError, ValueError, TypeError, AttributeError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:
         # Never interpolate SDK responses or arbitrary exception text.
         progress("REFUSED: " + (str(error) if isinstance(error, Refusal) else "Invalid configuration or tool response; no secret diagnostics emitted"), file=sys.stderr)
         sys.exit(1)

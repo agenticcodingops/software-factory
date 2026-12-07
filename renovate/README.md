@@ -111,6 +111,14 @@ allowed, including `ph-move.yml`, `ph-rotate-age.yml`, `ph-selftest.yml` and
 `ph-host-monitor.yml`, and grouped into one PR per update stream (major and non-major stay separate). All `ph-ops*`, `ph-power*`, `ph-cost-guard*` and
 `ph-backup-verify*` callers are disabled by file name, across both managers and every target suffix.
 New caller filenames require review of the allowlist. Ops refs advance only in the approved handoff.
+Agents approve Renovate caller bumps only through `tools/sf-approve.py` and merge
+only after a fresh successful gate run. Every other `.github/**` PR needs
+CODEOWNER approval of the head followed by a gate re-run; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
+Under last-push approval the pushing account cannot approve: either the machine
+user pushes and the Owner approves, or the Owner pushes and the machine user
+approves through sf-approve.py (live probe P10). After a target's ops handoff
+merges, a re-run is not enough: start a fresh pull_request event (close and reopen
+the PR, or push), because a re-run keeps the original event's base SHA.
 
 The [release-notes gate](../.github/workflows/release-notes-gate.yml) reads upstream Paperclip/Hermes
 release bodies for every stable tag between the current default-branch version and PR head,

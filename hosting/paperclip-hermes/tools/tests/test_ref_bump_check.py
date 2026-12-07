@@ -148,6 +148,23 @@ class BumpFixture(GateFixture):
 
 
 class RefBumpTests(BumpFixture, unittest.TestCase):
+    def generated_codeowners(self):
+        spec = importlib.util.spec_from_file_location("carveout_bootstrap", TOOLS.parent / "bootstrap/bootstrap.py")
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        self.put(BASE, ".github/CODEOWNERS", bootstrap.codeowners_text("@owner", "carve-out"))
+
+    def test_carveout_codeowners_still_requires_github_owner_for_non_bump(self):
+        self.generated_codeowners()
+        self.reset_files()
+        self.add_file("ph-plan.yml", new=plain("ph-plan.yml").replace("target: demo", "target: other"))
+        self.needs_owner()
+
+    def test_carveout_bump_needs_no_codeowner_verdict(self):
+        self.generated_codeowners()
+        self.assertEqual(self.reviews, [])
+        self.assertEqual(self.verdict().kind, "bump-verified")
+
     def test_fixtures_match_canonical_headers_and_stanzas(self):
         stanzas = (TOOLS / "tests/fixtures/policy/ops-caller-stanza.yml").read_text()
         for caller in callers.CALLERS:

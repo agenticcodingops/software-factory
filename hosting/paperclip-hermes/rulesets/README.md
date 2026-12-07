@@ -18,7 +18,7 @@ reopen or new commit for re-evaluation. See the [required-workflow event rules](
 
 `public-release-tags.json` is a **disabled template** protecting `refs/tags/v*` against creation, update and deletion. Replace the Team `actor_id: 0` with a dedicated organization's release-actor team ID whose sole member is the machine user owning `RELEASE_PLEASE_TOKEN`, then set enforcement to `active`. Release Please creates tags with that token in `.github/workflows/release.yml`; the asset-upload `GITHUB_TOKEN` is not the tag actor. The only other bypass is the operator's OrganizationAdmin role, using `always` because tags have no PR path. Do not grant the shared Actions app (15368), Renovate, general write roles or agent accounts a bypass. Restrict release-token use to the reviewed release workflow. The release actor and operator must create version tags only at reviewed main commits; these rules restrict actors, not tag ancestry. Activate this tag protection before instances consume `github-tags` updates. Actions and instance-ref majors are labelled `needs-operator`. Action refs receive `agent-merge` only for digest, pinDigest, patch and minor updates; in this repository the gate permits only verified version-advancing pin bumps within one major. Runtime inputs, runners, workflow images and other workflow edits need the operator. The [Renovate README](../../../renovate/README.md) describes the exact conditions and limits.
 
-`instance-repo.json` and `org-merge-gate.json` are also **disabled templates**. Bootstrap `hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh rulesets [--apply]` resolves and applies these two templates. It keeps instance callers under operator CODEOWNERS until required-workflow mode is explicitly enabled, merges selectors across instances, excludes the source repo and adds no instance bypass actor. Keep these templates disabled until the operator configures the instance and gate. Do not activate the instance branch template by itself: ADR 0001 excludes `ph-*.yml` callers from instance CODEOWNERS, so the org-required gate must protect them, or the operator must merge every caller change.
+`instance-repo.json` and `org-merge-gate.json` are also **disabled templates**. Bootstrap `hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh rulesets [--apply]` resolves and applies these two templates. In operator-only mode callers stay under operator CODEOWNERS. Init enables the owner-less carve-out only after verifying the stem-keyed receipt, source ID, full org/tag/instance rulesets, active branch rule and separate machine user below maintain. Bootstrap merges selectors across instances, excludes the source repo and adds no instance bypass actor. Keep these templates disabled until the operator configures the instance and gate. Do not activate the instance branch template by itself: ADR 0001 excludes `ph-*.yml` callers from instance CODEOWNERS, so the org-required gate must protect them, or the operator must merge every caller change.
 
 Before enabling `org-merge-gate.json`, replace `repository_id: 0` with the public source repository's numeric ID, the all-zero SHA with a **tagged release commit containing the implemented instance gate**, and the `sf-instance-*` selector with the intended instance names. Keep the source repo outside that selector. The `workflows` rule binds workflow path, source repository and SHA; a same-named check in a PR cannot satisfy it. Never substitute a mutable ref or a status named `sf-merge-gate`.
 
@@ -217,16 +217,27 @@ PRs containing only verified mechanical caller bumps, `codeowner-approved` for
 other changes with CODEOWNER approval of the current head, or `blocked`.
 CODEOWNERS is read at the event base, never the PR merge commit. The last matching
 line with owners decides; teams, e-mail owners and unsupported patterns fail
-closed. After approving, re-run the job, or close and reopen the PR. The machine
-user's approval mechanism belongs to PR5; one approval remains required.
+closed. After human approval, re-run the gate or close and reopen the PR;
+after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
+The machine user approves only through `tools/sf-approve.py` (dry-run default,
+`--apply` to approve). It refuses Actions and classic tokens, roles at or above
+maintain, invalid receipts/source/rules/mode, suspect or pending runs, a newest
+unsuccessful run, missing gate job, ambiguous verdicts, another head/PR/pin,
+non-mechanical files or uses contexts, shadows, latches or uncovered history.
+It rechecks head, runs, jobs and login predicate, then approves only that commit.
+One approval remains required.
 Approving owners must still have write, maintain or admin permission; failed
 permission reads do not count as approval. CODEOWNERS is decoded as UTF-8.
 
 A green gate from before a latch must not be relied on. Re-run the gate after
-latch, clearance, ruleset or ops evidence changes before merging.
+latch, clearance or ruleset changes before merging; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
 PR5's sf-approve must re-evaluate refuses_login immediately before approving
 and refresh the ops checks before merging a mechanical bump. Required-workflow
 verdicts are point-in-time evidence; PR3 does not dispatch open-PR reruns.
+The implemented sf-approve.py re-evaluates this predicate and prints the
+before-merge reminder; refreshing ops evidence is the merger's step, using a
+fresh pull_request event after any ops evidence change because a re-run keeps
+the original event's base SHA.
 
 Ordinary caller bumps require published, non-draft, non-prerelease version tags
 that peel to the new SHA and are reachable from source main, resolved through
@@ -262,8 +273,10 @@ keys in this order: `v` (integer 1), `mode` (`carve-out` or `operator-only`),
 `anchor` (40 lowercase hex), `ruleset_id`, `gate_sha`, `cleared_at`
 (`YYYY-MM-DDTHH:MM:SSZ`). In carve-out mode the rule ID is positive and gate SHA
 is 40 lowercase hex; in operator-only mode both are null. Empty or noncanonical
-clearance refuses logins. Only the Owner writes a new clearance through PR5's
-`sf-bootstrap.sh gate-clear` at a reachable, clean anchor.
+clearance refuses logins. Init writes the first clearance once after its PR merges and records
+clearance_initialized privately; it never replaces an existing or deleted value.
+The Owner's `sf-bootstrap.sh gate-clear` reviews commits and statuses, checks
+admin login, machine role, rule and shadows, and requires --confirm at a clean head.
 
 A credential-free latch job appends a failure status with context
 `sf/merge-gate-latch` on that anchor only after successful reads positively show
@@ -274,16 +287,28 @@ that context latches, regardless of creator or state. The
 [statuses API](https://docs.github.com/en/rest/commits/statuses) offers create and
 read operations, with no update or delete. Restoring the rule or closing or
 deleting the `merge-gate-missing` issue changes nothing. A re-pin or recreation of
-the org merge gate re-latches until gate-clear, or PR5's `rulesets --apply` rewrites
-the clearance at a clean anchor. PR5 uses the shared `format_clearance`,
-`parse_clearance` and `latch_statuses` APIs.
+the org merge gate re-latches until gate-clear, or `rulesets --apply` refreshes
+the clearance at head after verifying carve-out CODEOWNERS, no latch at either
+anchor and complete old-pin gate_runs_cover history. An uncovered caller commit
+or unreachable anchor requires the Owner's review. Noncanonical clearance needs
+gate-clear; absent/operator-only/current clearances are untouched. Bootstrap uses
+shared format_clearance, parse_clearance and latch_statuses. Publish the changed
+receipt through init's bootstrap PR promptly; until it merges the monitor may
+latch the anchor, and the Owner then needs gate-clear.
 
 GITHUB_TOKEN cannot write variables: its
 [permissions table](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)
 has no variables scope, and
 [repository variable writes](https://docs.github.com/en/rest/actions/variables#create-a-repository-variable)
 need a separate Variables write or classic repo credential. No workflow credential
-may have that permission. PR5 verifies the machine-user restriction (P23).
+may have that permission. Bootstrap verifies a separate machine user below maintain;
+sf-approve also checks role_name and rejects X-OAuth-Scopes. These are client-side
+checks: fine-grained Variables read-only and no Variables, Environments or
+Administration write, plus the operator's P23 denial probe, form the boundary.
+
+ph-plan's merge-gate-missing failure is advisory: instance-repo.json has no required status check, because a same-named job could satisfy one. While the owner-less caller line is present and the org rule is inactive (repository renamed, disabled, evaluate mode or re-pinned), every workflow login except ops refuses and ops only deallocates. A credential-free latch job in ph-plan and the monitor appends a latch status no workflow token can remove. Logins stay latched after restoration until the Owner runs `sf-bootstrap.sh gate-clear`; closing, editing or deleting the merge-gate-missing issue changes nothing. Caller changes merged during the window stay on main and the open alert lists them; deleting a caller is detected but not undone.
+
+Recovery is operator-only, in this order: review and revert the listed commits; restore the rule or re-run `sf-bootstrap.sh init --apply` (which restages operator-only CODEOWNERS unless every carve-out condition verifies again); run `sf-bootstrap.sh gate-clear --confirm <head> --apply` last. A window shorter than the 15-minute monitor cadence with no ph-plan run inside it refuses live while open but is not latched afterwards; decision 11's history check still refuses uncovered caller commits. An org-level variable of the same name applies only after an admin deletes the repository variable. The machine user must have no Variables or Environments write credential; until P23 passes, treat the latch as advisory against that user. Humans can still approve during the window; the monitor detects it on its 15-minute check. sf-approve.py trusts only a ruleset run bound to the source repository and gate_sha, with the newest such run deciding (P15).
 
 Decision 11 also requires evidence for every post-anchor squash commit changing a
 ph caller or any CODEOWNERS location. Each must have one merged associated PR and
@@ -326,8 +351,7 @@ No live probe was performed in local tests.
   referenced_workflows[].sha and the run metadata's event, or token claims, by
   hand. Self SHA comes from rules readback; federation binds the receipt-pinned
   ref. Failed plan login sends ops bumps to a CODEOWNER.
-- P7: re-running after current-head approval satisfies the ruleset. Fallback:
-  close and reopen the PR.
+- P7: re-running after current-head approval satisfies the ruleset; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA. Fallback: close and reopen the PR.
 - P8: [branch rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
   include the organization workflows rule's source type, ID, path, repository ID
   and SHA with GITHUB_TOKEN contents read. Read errors refuse trust.
@@ -341,8 +365,11 @@ No live probe was performed in local tests.
 - P15: [workflow runs](https://docs.github.com/en/rest/actions/workflow-runs) expose
   path, head_sha, conclusion and referenced_workflows. The collector accepts the
   exact source workflow path followed by the receipt's gate SHA in path, or in
-  exactly one referenced_workflows entry (whose sha, if present, must match).
-  Every other shape refuses naming P15; the
+  a referenced_workflows entry with both the exact path and matching sha.
+  sf-approve requires event pull_request and head_sha equal to the PR head in
+  both forms. Every gate run must be completed; the highest positive run ID
+  decides, older failures are permitted, and every gate-named look-alike refuses
+  as suspect. Recheck the listing and jobs before approval. The
   [jobs API](https://docs.github.com/en/rest/actions/workflow-jobs) names the
   successful job `gate`. Decision 11 refuses until this evidence matches.
 - P16: [vars](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
@@ -351,7 +378,10 @@ No live probe was performed in local tests.
 - P17: statuses write can append to an older default-branch anchor, and listing
   returns every status, across pages, for the latch context.
 - P23: the machine-user token receives 403 for repository-variable PATCH and
-  environment-variable creation. PR5 implements the token checks.
+  environment-variable creation. Bootstrap checks the separate machine-user role
+  below maintain; sf-approve rejects X-OAuth-Scopes and checks role_name. These
+  checks do not prove token permissions: the operator performs both denial probes
+  and treats the latch as advisory against that user until they pass.
 - P24 (new in PR3): [commit-to-PR reads](https://docs.github.com/en/rest/commits/commits#list-pull-requests-associated-with-a-commit)
   return the squash PR with merge_commit_sha equal to the commit using
   pull-requests read. Missing or ambiguous evidence refuses login.
@@ -379,15 +409,32 @@ No live probe was performed in local tests.
   though pull_request_target stays on line 5. The scoped file:line entry must
   silence that finding under the full strict offline collection.
 
+- PR5 source lookup: [GET /repositories/{id}](https://docs.github.com/en/rest/repos/repos#get-a-repository)
+  returns full_name equal to the gate source; otherwise sf-approve refuses.
+- PR5 role_name is read/triage/write for allowed roles and maintain/admin for
+  privileged roles; the legacy permission field maps maintain to write.
+- PR5 fine-grained [GET /user](https://docs.github.com/en/rest/users/users#get-the-authenticated-user)
+  has no [X-OAuth-Scopes](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps)
+  header, while classic tokens do; sf-approve refuses any presence.
+- PR5 [Actions workflow-permissions PUT](https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository)
+  blocked by org/enterprise policy fails or differs on readback; init refuses.
+- PR5 [environment-variable precedence](https://docs.github.com/en/actions/reference/workflows-and-actions/variables):
+  environment values shadow repository values; clearance writers and sf-approve
+  enumerate every environment and refuse case-insensitive shadows.
+- P10: under last-push approval the pushing account cannot approve. Either the
+  machine user pushes and the Owner approves, or the Owner pushes and the machine
+  user approves through sf-approve.py. Verify the pairing on a scratch PR;
+  after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
+
 ## Rollout
 
 Every step is an operator action. CI and agents never run these live settings,
 release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
 
 1. Create the dedicated release team in the source owner's organization. Verify
-   its sole member is the machine user owning RELEASE_PLEASE_TOKEN. Until it
+   its sole member is the operator account owning RELEASE_PLEASE_TOKEN. Until it
    exists, the tag ruleset is skipped and instances must not consume github-tags.
-2. Review E2 in this PR and merge PR3 and PR4 through the OrganizationAdmin
+2. Review E2 and merge PR3, PR4 and PR5 through the OrganizationAdmin
    pull-request bypass. The notes gate flags changes to its workflow and rulesets
    and adds its own needs-operator label; use the admin bypass for this PR.
    E2 moves the inline ignore to scoped configuration and changes the workflow
@@ -395,7 +442,7 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
    working until the operator re-applies. The exception is documented by
    [zizmor ignore configuration](https://docs.zizmor.sh/configuration/#rules-id-ignore)
    and [dangerous-triggers](https://docs.zizmor.sh/audits/#dangerous-triggers).
-3. Cut and merge the first release containing sf-merge-gate.yml and the E2 pin
+3. Cut the release containing PR5, sf-merge-gate.yml and the E2 pin
    change, only when every included change is intended for that version.
    Releases are immutable from v0.1.0, using draft then publish.
 4. Confirm Enterprise required-workflow enforcement. Before making the gate
@@ -410,8 +457,11 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
    Verify config/receipts/rulesets.json has gate_sha, source_repository_id and all
    five payload stems. The team slug is saved for subsequent runs.
    Run `sf-bootstrap.sh rulesets --check` and expect five match statuses.
-   A `NOTICE org-merge-gate re-pinned` means refresh the merge-gate clearance with
-   PR5 tooling (decision 10); this command only prints the notice.
+   A `NOTICE org-merge-gate re-pinned from <old> to <new>` identifies a re-pin.
+   Apply refreshes an outdated carve-out clearance only with clean old/head
+   anchors, carved-out CODEOWNERS and complete old-pin history. Otherwise it
+   names gate-clear. Republish the receipt in step 8; until then the monitor may
+   latch the anchor and require the Owner's gate-clear afterwards.
 6. Perform the endpoint-table acceptance checks: verify team membership; deny
    agent create/replace/delete of v* tags while the release actor can create a tag
    at a reviewed main commit; test forged release-notes-gate success after a real
@@ -429,8 +479,24 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
    Add the gate ref, run oidc-probe, approve, and collect with
    `oidc-probe --probe-run RUN --apply`. If a shape differs, stop; ops bumps need
    a CODEOWNER under the P2 fallback. Then run `trust --apply`.
-8. Re-run `init --apply` once the receipt exists. PR5 owns publishing the private
-   rulesets receipt into the instance repository and enabling carve-out mode.
+8. Re-run `init --apply --machine-user LOGIN` once the receipt exists. It sets
+   Actions workflow permissions read without PR approval and publishes the private
+   rulesets receipt with the verified mode's CODEOWNERS in one bootstrap PR.
+   The operator reviews and merges it, then repeats `init --apply`; this writes
+   the first clearance once, or names gate-clear for an existing/deleted value.
    Until a valid config/receipts/rulesets.json reaches that repository tree,
    instance Azure logins refuse with merge-gate-missing even in operator-only
-   mode (issue #57). This command does not publish it.
+   mode (issue 57 remains open for the no-receipt gate case).
+9. Give the separate machine user a fine-grained token with Variables read-only,
+   no Variables, Environments or Administration write and a role below maintain.
+   Rotate any classic token and run P23: repository-variable PATCH and environment
+   variable POST must both return 403. Until then treat its latch as advisory.
+10. After a latch, mode mismatch or unrefreshable re-pin, run
+    `sf-bootstrap.sh gate-clear` in dry-run, review commits and latch fields,
+    then `--confirm <head> --apply` at the clean reviewed head.
+11. Run live acceptance (h)'s four gate tests, P8 and P10 on a private scratch PR.
+    Use `tools/sf-approve.py --dry-run` after P2/P12/P15 and federation, then
+    `--apply` as the machine user on a gate-verified bump. Record P15's exact run
+    form; if neither accepted form appears, approval refuses and a CODEOWNER
+    handles ops bumps. From then on agents approve only through sf-approve.py.
+    Refresh ops evidence before merging; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
