@@ -357,6 +357,13 @@
       "prBodyNotes": [
         "Raise reusable-module provider compatibility bounds in this PR if the new major exceeds them; regenerate stack locks."
       ]
+    },
+    {
+      "description": "Template placeholders are substituted by bootstrap init; Renovate never bumps them.",
+      "matchFileNames": [
+        "templates/**"
+      ],
+      "enabled": false
     }
   ],
   "customDatasources": {

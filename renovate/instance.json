@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Instance workflow callers: only ten non-ops release refs are proposed by Renovate.",
+  "description": "Instance workflow callers: only nine non-ops release refs are proposed by Renovate; the monitor and ops entries advance only through the deploy handoff.",
   "extends": [
     "./default"
   ],
@@ -44,8 +44,7 @@
         ".github/workflows/ph-tailnet-import.yml",
         ".github/workflows/ph-move.yml",
         ".github/workflows/ph-rotate-age.yml",
-        ".github/workflows/ph-selftest.yml",
-        ".github/workflows/ph-host-monitor.yml"
+        ".github/workflows/ph-selftest.yml"
       ],
       "enabled": true,
       "groupName": "software-factory production workflows",
@@ -53,7 +52,18 @@
       "pinDigests": true,
       "semanticCommitType": "chore",
       "commitMessageTopic": "software-factory production workflows",
-      "description": "Explicitly allow the ten non-ops caller files; new filenames require review."
+      "description": "Explicitly allow the nine non-ops caller files; new filenames require review."
+    },
+    {
+      "description": "The monitor ref advances only through sf-handoff.py monitor to a handed-off ops SHA (ref-bump-check, wp6/merge-gate).",
+      "matchManagers": [
+        "github-actions",
+        "custom.regex"
+      ],
+      "matchFileNames": [
+        ".github/workflows/ph-host-monitor.yml"
+      ],
+      "enabled": false
     },
     {
       "description": "All targets ops entries advance only through the approved deploy handoff.",
