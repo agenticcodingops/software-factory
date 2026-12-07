@@ -342,12 +342,13 @@ No ph-* or gate decision reads an issue, label or comment as input. Closing,
 editing or deleting an alert grants nothing. Only alerts.py and status.py call
 the issues API; public notification functions return None. Alert markers are
 `<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
-Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`; each
-uses that same marker format and deduplication, reopening and resolution rules. All matching issues
+Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`, and the
+ph-deploy and ph-selftest kinds are `push-target-ambiguous`, `deploy-failed`,
+`port-scan-open` and `selftest-failed`; each uses that same marker format and deduplication, reopening and resolution rules. All matching issues
 are listed state=all, the lowest number is updated and reopened before duplicates
 are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 32 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 36 protocol
 notification kinds, including display-only merge-gate-missing.
 
 Status has one issue, re-pinned on every update with
