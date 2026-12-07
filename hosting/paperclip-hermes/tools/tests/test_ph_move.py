@@ -668,6 +668,10 @@ class FenceTests(MoveTestCase):
         self.assertIn("next: dispatch ph-move phase=restore from_target=demo to_target=sample blob=" + manifest["backup"]["blob"], self.stdout)
         for name, setup, reason in (("messaging off fails", lambda: self.failing.add("messaging"), "fence-failed"),
                                     ("pre-stop backup fails", lambda: self.hooks.update(backup=lambda: self.failing.add("backup")), "fence-backup-failed"),
+                                    ("pre-stop backup is another stop's", lambda: self.hooks.update(backup=self.stale_backup), "fence-backup-failed"),
+                                    ("pre-stop backup names another VM",
+                                     lambda: self.hooks.update(backup=lambda: self.stale_backup(vm_id=w.vm_id("other"))),
+                                     "fence-backup-failed"),
                                     ("VM identity changes", lambda: self.hooks.update({"agent-status": None, "health": lambda: self.vm.update(vmId=w.NEW_GUID)}),
                                      "vm-identity-changed")):
             with self.subTest(name):
@@ -679,6 +683,31 @@ class FenceTests(MoveTestCase):
                 self.refused(self.run_phase("fence"), reason)
                 self.assertNotIn("FENCE MANIFEST", self.stdout)
                 self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
+                self.assertEqual(self.power, "deallocated")
+
+    def stale_backup(self, **changes):
+        """backup.sh exits 0, but the kit's next last-backup is an earlier successful backup (or names another VM)."""
+        def status():
+            last = self.kit.get("last-backup") or {}
+            if last.get("stop_operation_id") == KEY:
+                earlier = dict(self.backup(w.NOW - timedelta(hours=1), vm=self.vm["id"]), stop_operation_id="1-1")
+                self.kit["last-backup"] = dict(last, **changes) if changes else earlier
+        self.hooks["status"] = status
+
+    def test_fence_refuses_source_without_approved_sha(self):
+        for name, change in (("tag missing", lambda: self.tags.pop("sf-approved-sha")),
+                             ("tag malformed", lambda: self.tags.update({"sf-approved-sha": S[:39] + "G"}))):
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                self.power = "deallocated"
+                change()
+                self.refused(self.run_phase("fence"), "source-unauthorized")
+                self.assertFalse(self.tag_writes(), self.log)
+                self.assertFalse([e for e in self.log if e[0] in ("start", "command", "sas", "deallocate")], self.log)
+                self.assertFalse([e for e in self.writes() if e.startswith(("move-fence-", "stop-", "backup-"))])
+                self.assertNotIn("FENCE MANIFEST", self.stdout)
                 self.assertEqual(self.power, "deallocated")
 
     def test_fence_skipped_typed_subscription_states(self):
@@ -846,6 +875,30 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertFalse(self.has("sfctl", "upgrade"))
         self.assertFalse(self.protocol_writes())
         self.assertNotIn("SF_HANDOFF_MANIFEST=", self.stdout)
+
+    def test_authorize_upgrade_journal_guards(self):
+        with self.subTest("unresolved earlier upgrade"):
+            self.ready_authorize()
+            self.kit["last-backup"] = self.backup(w.NOW, vm=self.vm["id"])
+            self.kit["last-op"] = w.journal("installing", candidate=w.OTHER, previous=None)
+            self.refused(self.run_phase("authorize"), "previous-upgrade-unresolved")
+            self.assertFalse(self.has("sfctl", "set-backup-credential") or self.has("backup.sh") or self.has("sfctl", "upgrade"))
+            self.assertNotIn("sas", self.names())
+            self.assertFalse(self.protocol_writes())
+            self.assertNotIn("SF_HANDOFF_MANIFEST=", self.stdout)
+        for name, journal in (("another phase", lambda: w.journal("complete", candidate=S, previous=None)),
+                              ("another candidate", lambda: w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=None)),
+                              ("another operation", lambda: w.journal("healthy-awaiting-handoff", candidate=S, previous=None,
+                                                                      operation="restore"))):
+            with self.subTest(after_upgrade=name):
+                self.setup_world()
+                self.ready_authorize()
+                self.hooks["nmap"] = lambda journal=journal: self.kit.update({"last-op": journal()})
+                self.refused(self.run_phase("authorize"), "deploy-failed")
+                self.assertTrue(self.has("sfctl", "upgrade", S))
+                self.assertFalse(self.protocol_writes())
+                self.assertNotIn(("owner-trust-step", "demo", S), self.alerts)
+                self.assertNotIn("SF_HANDOFF_MANIFEST=", self.stdout)
 
     def test_authorize_source_sha_and_resume(self):
         with self.subTest("read at main's head"):
@@ -1063,6 +1116,21 @@ class ReleaseCutoverTests(MoveTestCase):
         self.assertIn("CUTOVER MANIFEST config/receipts/move-cutover-demo.json", self.stdout)
         self.assertIn('NEXT set "default_target": "demo" in config/instance.tfvars.json in the same review', self.stdout)
         self.assertFalse(self.github_writes)
+        renamed = (("rename not shown", lambda: [("n2", mw.HOSTNAME + "-next", "demo")]),
+                   ("another owner holds the hostname", lambda: [("n2", mw.HOSTNAME, "demo"), ("n9", mw.HOSTNAME, "primary")]),
+                   ("empty device list", lambda: []))
+        for name, after in renamed:
+            with self.subTest(magicdns=name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_cutover()
+                self.holders = lambda after=after: after() if self.renamed else [("n2", mw.HOSTNAME + "-next", "demo")]
+                self.refused(self.run_phase("cutover"), "deploy-failed")
+                self.assertTrue(self.has("sfctl", "set-hostname"))
+                self.assertFalse(self.has("sfctl", "messaging", "on"))
+                self.assertNotIn(("restore-pending", "demo", "move-cutover-" + KEY), self.alerts)
+                self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+                self.assertNotIn("MagicDNS:", self.stdout)
         for name, change, reason in (("no destination tag", lambda: self.tags.pop("sf-approved-sha"), "destination-unauthorized"),
                                      ("a caller differs", lambda: self.main_entries["demo"].update({"ph-power.yml": w.OTHER}), "destination-unauthorized"),
                                      ("skipped fence", lambda: self.commit(move.fence_path("primary"), mw.skipped_manifest()), "secret-rotation-unavailable")):
