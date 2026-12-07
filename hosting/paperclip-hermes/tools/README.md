@@ -329,6 +329,90 @@ reject missing/unknown values, and delete the plan. It is never applied or
 passed to plan-guard. Python never reimplements Terraform's templatefile or
 base64gzip.
 
+### Restore and teardown
+
+`ph-restore` is two separately dispatched and separately approved runs.
+`phase=rebuild` (job `rebuild`, environment `production`, identity deploy, no
+mint) applies the host stack in restore mode, pins the delivery recipient with
+the merged pin protocol, fetches the job's own verified workflow SHA through the
+host agent before any sfctl call (P-H: the backup's kit commit is checked out by
+the restore phase), and rejoins the tailnet with a production join key.
+`phase=restore` (job `restore`, environment `restore`, identities deploy and
+restore) sets maintenance, starts a deallocated VM, reads the backup blob's
+metadata, re-checks the pin, checks out the backup's `kit_commit`, generates an
+ephemeral key, stages the re-encrypted backup under the instance's custody,
+encrypts a 1 h read SAS to the pinned recipient only, runs
+`restore.sh --fenced`, and checks health with messaging off. Messaging comes on
+only with `unfence=true` and a healthy host.
+
+A rebuild creates a VM only when none exists or resumes a VM its own
+interrupted run created: the merged plan-guard refuses a VM replacement even
+with `--override-replace` (P-B). To replace a damaged VM, park it first:
+`ph-teardown target=<t> mode=park confirm=<rg>`, then
+`ph-restore phase=rebuild target=<t> blob=<blob>`, then
+`ph-restore phase=restore target=<t> blob=<blob>`. A rebuild that finds a
+CURRENT pin and a finished host refuses `phase-finished` with that guidance.
+
+Nothing time-bounds the gap between the two runs. op.lock exists only during an
+upgrade, backup or restore, maintenance expires after at most 2 h, and approval
+of the restore run has no deadline. The rebuilt host has no kit checkout and no
+post-timeCreated backup, so ops.host_state classifies it as uninitialized, and
+the ph-ops, ph-power, ph-cost-guard, ph-deploy, ph-rotate-age, ph-selftest and
+fence jobs refuse credential, backup and test duties on it. Approve the restore
+run promptly.
+
+Custody. Under `custody=operator` the run prints
+`sf restore-assist --backup-account ACCOUNT --staging-account STAGING --blob <blob> --version <version> --staging-blob restore/<t>-<run>-<attempt> --ephemeral-recipient <recipient> --key-cmd EXECUTABLE --apply`
+(every value filled in except `EXECUTABLE`, the operator's own key command) and
+polls `restore-staging` for up to 60 minutes. Under `custody=vault` it
+re-encrypts on the runner only with `accept_runner_exposure=true`, reading the
+identity from Key Vault into a kernel pipe and checking it through `age` (no
+`age-keygen`). The staging blob is bound to the run (`<target>-<run>-<attempt>`).
+
+`ph-teardown` holds `sf-host-<target>` and runs one host job (`host`,
+`production`, identities deploy and mint). `mode=park`: final backup through
+the kit credential when the host is initialized (skipped with a line when it is
+not), deallocate on failure after a backup, apply a plan that only deletes the
+VM, OS disk, NIC, NSG, network and public IP, verify that the protected data
+disk is the only disk left, and write a park receipt. `mode=destroy`: typed
+`confirm_destroy=DESTROY <t>`, a fresh (under 24 h) final backup or the park's
+`backup_receipt` whose blob hash is re-verified, an authorization record, an
+open `disk-unprotected` marker, a zero-delete preparatory apply of the merged
+render-host tree (`allow_disk_destroy=true`), the destroy plan and apply, the
+tailnet cleanup, and the resolved marker. A destroy stopped before any change
+resolves the marker; one interrupted later re-applies protection, and when that
+fails the urgent `disk-unprotected` alert stays open: ordinary operations must
+not run for that target until an approved ph-teardown re-applies protection or
+resumes the destroy (the block is alert-only; no workflow reads the alert).
+
+The destroy receipt is printed as a manifest the operator commits as
+`config/receipts/destroy-<t>.json` through review (P-C: workflow_policy rules d
+and i allow no push job after a host job). The summary then prints
+`sf-bootstrap.sh trust --vault-subscription VAULT --target <t> --subscription TARGET --resource-group RG --location REGION --remove-target --role-home-target HOME --apply`.
+
+Follow-ups, each a named fail-closed refusal or alert in this release:
+
+- P-F: the rebuild refuses `tailnet-join-receipt-unavailable` before minting a
+  join key until a host writer for the join-tailnet policy receipt lands.
+- P-S: the restore refuses `restore-fetch-unavailable` before the ephemeral key
+  until a kit command and runcmd entry fetch the staged blob with an encrypted
+  read SAS.
+- P-T: a restored VM carries no `sf-approved-sha`; the run raises
+  `restore-pending`, and the upgrade (ADR step 6) is deferred to ph-deploy after
+  the first ph-ops backup.
+- P-U: no Tailscale device-delete helper exists under the production
+  federation; the destroy reports the device as `operator-pending` and raises
+  `teardown-failed`.
+- P-B: VM replacement is park then rebuild until plan-guard allows a
+  single-run replacement.
+- `run_destroy_protocol` refuses `destroy-path-unavailable` under ph-move until
+  `terraform.host_plan` accepts the ph-move decommission job (PR12).
+
+Live acceptance (release-blocking, operator): teardown park and destroy with
+injected failures between the preparatory apply and the destroy and during
+partial destruction; key-rotation restore and restore with rebuild (blocked on
+P-F and P-S); P19; L-pin; P3.
+
 ### Residual risks
 
 1. Out-of-model principals with VM or tag write can write a CURRENT tag directly; no check here stops it.
@@ -344,11 +428,13 @@ the issues API; public notification functions return None. Alert markers are
 `<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
 Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`, and the
 ph-deploy and ph-selftest kinds are `push-target-ambiguous`, `deploy-failed`,
-`port-scan-open` and `selftest-failed`; each uses that same marker format and deduplication, reopening and resolution rules. All matching issues
+`port-scan-open` and `selftest-failed`, and the ph-restore and ph-teardown kinds
+are `restore-failed`, `restore-pending`, `teardown-failed` and
+`disk-unprotected`; each uses that same marker format and deduplication, reopening and resolution rules. All matching issues
 are listed state=all, the lowest number is updated and reopened before duplicates
 are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 36 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 40 protocol
 notification kinds, including display-only merge-gate-missing.
 
 Status has one issue, re-pinned on every update with
