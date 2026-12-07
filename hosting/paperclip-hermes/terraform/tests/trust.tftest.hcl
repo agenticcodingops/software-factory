@@ -773,6 +773,9 @@ override_resource {
 }
 run "backup_writers_disabled_for_vault_move_barrier" {
   command = plan
+  # A fresh state: the earlier runs applied other targets and tenants.
+  # https://developer.hashicorp.com/terraform/language/tests#state-key
+  state_key = "vault_move_barrier"
   variables {
     backup_writers_enabled = false
   }
@@ -784,12 +787,15 @@ run "backup_writers_disabled_for_vault_move_barrier" {
       output.authorization.vault.mint.backup_read.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-vault/providers/Microsoft.Storage/storageAccounts/${var.prefix}backups/blobServices/default/containers/backups" &&
       endswith(output.authorization.vault.ops.drill_host_operator.role_definition_id_or_name, "/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}") &&
       toset(keys(output.authorization.vault.restore)) == toset(["backup_read", "staging_write", "delegation", "drill_host_operator"]) &&
-      endswith(output.authorization.vault.restore.delegation.scope, "/storageAccounts/${var.prefix}staging"))
+    endswith(output.authorization.vault.restore.delegation.scope, "/storageAccounts/${var.prefix}staging"))
     error_message = "backup_writers_enabled = false removes exactly the ops and mint writer and delegation grants; backup_read, drill_host_operator and restore stay."
   }
 }
 run "backup_writers_enabled_by_default" {
   command = plan
+  # A fresh state: the earlier runs applied other targets and tenants.
+  # https://developer.hashicorp.com/terraform/language/tests#state-key
+  state_key = "vault_move_barrier"
   assert {
     condition = (toset(keys(output.authorization.vault.ops)) == toset(["backup_write", "backup_read", "delegation", "drill_host_operator"]) &&
     toset(keys(output.authorization.vault.mint)) == toset(["backup_write", "backup_read", "delegation"]))
