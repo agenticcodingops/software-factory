@@ -771,3 +771,28 @@ override_resource {
   values          = { id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}", role_definition_id = uuidv5("dns", "drill-host-operator.example.test"), role_definition_resource_id = "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}" }
   override_during = plan
 }
+run "backup_writers_disabled_for_vault_move_barrier" {
+  command = plan
+  variables {
+    backup_writers_enabled = false
+  }
+  assert {
+    condition = (toset(keys(output.authorization.vault.ops)) == toset(["backup_read", "drill_host_operator"]) &&
+      toset(keys(output.authorization.vault.mint)) == toset(["backup_read"]) &&
+      output.authorization.vault.ops.backup_read.role_definition_id_or_name == "Storage Blob Data Reader" &&
+      output.authorization.vault.mint.backup_read.role_definition_id_or_name == "Storage Blob Data Reader" &&
+      output.authorization.vault.mint.backup_read.scope == "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-vault/providers/Microsoft.Storage/storageAccounts/${var.prefix}backups/blobServices/default/containers/backups" &&
+      endswith(output.authorization.vault.ops.drill_host_operator.role_definition_id_or_name, "/roleDefinitions/${uuidv5("dns", "drill-host-operator.example.test")}") &&
+      toset(keys(output.authorization.vault.restore)) == toset(["backup_read", "staging_write", "delegation", "drill_host_operator"]) &&
+      endswith(output.authorization.vault.restore.delegation.scope, "/storageAccounts/${var.prefix}staging"))
+    error_message = "backup_writers_enabled = false removes exactly the ops and mint writer and delegation grants; backup_read, drill_host_operator and restore stay."
+  }
+}
+run "backup_writers_enabled_by_default" {
+  command = plan
+  assert {
+    condition = (toset(keys(output.authorization.vault.ops)) == toset(["backup_write", "backup_read", "delegation", "drill_host_operator"]) &&
+    toset(keys(output.authorization.vault.mint)) == toset(["backup_write", "backup_read", "delegation"]))
+    error_message = "The default keeps every ops and mint backup grant."
+  }
+}

@@ -16,6 +16,7 @@ module "trust" {
   custody                      = var.custody
   pilot_end_date               = var.pilot_end_date
   container_retention_fallback = var.container_retention_fallback
+  backup_writers_enabled       = var.backup_writers_enabled
 }
 
 # Adopt the bootstrap state account and its parent RG, container and lock.
