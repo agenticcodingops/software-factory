@@ -1,0 +1,18 @@
+# ph-tailnet-import: thin caller of the software-factory reusable workflow ph-tailnet-import.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-tailnet-import
+run-name: ph-tailnet-import all run
+on:
+  workflow_dispatch:
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+      statuses: read
+    uses: agenticcodingops/software-factory/.github/workflows/ph-tailnet-import.yml@0000000000000000000000000000000000000000 # v0.0.0

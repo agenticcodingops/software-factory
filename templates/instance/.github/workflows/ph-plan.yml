@@ -1,0 +1,23 @@
+# ph-plan: thin caller of the software-factory reusable workflow ph-plan.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-plan
+run-name: ph-plan all run
+on:
+  pull_request:
+    paths:
+      - 'config/**'
+      - '.github/**'
+  schedule:
+    - cron: '0 6 * * *'
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+      statuses: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-plan.yml@0000000000000000000000000000000000000000 # v0.0.0

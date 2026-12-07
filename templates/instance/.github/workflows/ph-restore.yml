@@ -1,0 +1,45 @@
+# ph-restore: thin caller of the software-factory reusable workflow ph-restore.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-restore
+run-name: ph-restore ${{ inputs.target }} run
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        required: false
+        type: string
+      phase:
+        required: true
+        type: choice
+        options:
+          - rebuild
+          - restore
+      blob:
+        required: false
+        type: string
+      unfence:
+        required: false
+        type: boolean
+        default: false
+      accept_runner_exposure:
+        required: false
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+      statuses: read
+    uses: agenticcodingops/software-factory/.github/workflows/ph-restore.yml@0000000000000000000000000000000000000000 # v0.0.0
+    with:
+      target: ${{ inputs.target }}
+      phase: ${{ inputs.phase }}
+      blob: ${{ inputs.blob }}
+      unfence: ${{ inputs.unfence == true }}
+      accept_runner_exposure: ${{ inputs.accept_runner_exposure == true }}

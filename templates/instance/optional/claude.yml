@@ -1,0 +1,81 @@
+name: Claude Code
+
+# Optional bot review. Inactive here: copy it to .github/workflows/claude.yml through a
+# CODEOWNER-reviewed pull request to enable it. It names no account; the repository
+# variables SF_CLAUDE_ACTORS and SF_CLAUDE_COMMENT_ACTORS (JSON arrays of logins) decide.
+# https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
+
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  issues:
+    # Not `assigned`: re-assigning an issue whose body still holds an old trigger phrase
+    # would start a new run with no new instruction. Runs are started by the phrase.
+    types: [opened]
+  pull_request_review:
+    types: [submitted]
+
+permissions: {}
+
+jobs:
+  claude:
+    # Run only on issues and PRs that a listed account opened. Anyone who can open an issue
+    # or PR could otherwise put text into a run. The action adds the issue or PR body to the
+    # run's context without checking its author, so the comment filter below cannot keep
+    # another author's body out; this condition does. It names accounts rather than trusting
+    # an author association: MEMBER or COLLABORATOR does not imply write access. The event's
+    # actor must be listed too, so another user's comment on such a thread starts nothing.
+    # SF_CLAUDE_ACTORS must be a JSON array: the startsWith guard refuses a JSON string,
+    # for which contains() would be a substring test. Unset, the job never runs.
+    # https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#contains
+    if: |
+      startsWith(vars.SF_CLAUDE_ACTORS, '[') &&
+      contains(fromJSON(vars.SF_CLAUDE_ACTORS || '[]'), github.actor) &&
+      contains(fromJSON(vars.SF_CLAUDE_ACTORS || '[]'), github.event.issue.user.login || github.event.pull_request.user.login) && (
+        (github.event_name == 'issue_comment' && contains(github.event.comment.body, '/claude')) ||
+        (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '/claude')) ||
+        (github.event_name == 'pull_request_review' && contains(github.event.review.body, '/claude')) ||
+        (github.event_name == 'issues' && (contains(github.event.issue.body, '/claude') || contains(github.event.issue.title, '/claude')))
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+      actions: read # Required for Claude to read CI results on PRs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Run Claude Code
+        id: claude
+        uses: anthropics/claude-code-action@f3b070c88125d33dbae5653df5f143101d4ea9dc # v1.0.276
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+          # The documented trigger_phrase input; the if: condition above tests the same phrase.
+          trigger_phrase: /claude
+
+          # Only these accounts' comments reach the run's context: SF_CLAUDE_COMMENT_ACTORS
+          # when set (for example the listed accounts plus review bots in the "[bot]" form
+          # the action matches against), otherwise SF_CLAUDE_ACTORS. A bot listed only here
+          # can add comments to the context but cannot start a run.
+          # https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#join
+          include_comments_by_actor: ${{ join(fromJSON(vars.SF_CLAUDE_COMMENT_ACTORS || vars.SF_CLAUDE_ACTORS || '[]'), ',') }}
+
+          # This is an optional setting that allows Claude to read CI results on PRs
+          additional_permissions: |
+            actions: read
+
+          # From v1.0.276 trigger-phrase runs start in auto mode, where a classifier approves
+          # calls no allow rule covers and the action's own tool list stops being the limit.
+          # acceptEdits keeps the earlier behaviour: file edits run, any other unlisted call
+          # is denied.
+          claude_args: --permission-mode acceptEdits

@@ -1,0 +1,19 @@
+# ph-host-monitor: thin caller of the software-factory reusable workflow ph-host-monitor.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-host-monitor
+run-name: ph-host-monitor all run
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: write
+      contents: read
+      id-token: write
+      issues: write
+      statuses: write
+    uses: agenticcodingops/software-factory/.github/workflows/ph-host-monitor.yml@0000000000000000000000000000000000000000 # v0.0.0
