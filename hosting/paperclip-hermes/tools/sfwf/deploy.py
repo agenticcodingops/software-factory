@@ -1150,6 +1150,8 @@ def main():
         with host_stack(job.target) as directory:
             vm = azure.vm_show(job.target)
             path, names = select_path(job, vm, directory)
+            if path != "upgrade" and opts["finalize_handoff"]:
+                raise refused("handoff-unresolved", "finalize_handoff needs an approved installation")
             if path != "upgrade" and opts["stacks"] != STACKS:
                 raise refused("invalid-input", "first install requires stacks=tailnet,host")
             guard_plan(job, opts, vm, names, directory, variables, path)

@@ -918,6 +918,24 @@ class FirstInstallTests(DeployTestCase):
         for command in self.commands():
             self.assertFalse(any(word in " ".join(command) for word in ("mkfs", "format", "wipefs")), command)
 
+    def test_finalize_handoff_without_approved_installation_refused(self):
+        for path in ("fresh", "resume"):
+            with self.subTest(path=path):
+                self.fresh()
+                self.first_install_world()
+                if path == "resume":
+                    self.interrupt_on("applied-host")
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_deploy()
+                    self.resume_world()
+                start = len(self.log)
+                self.inputs["finalize_handoff"] = True
+                self.refused(self.run_deploy(), "handoff-unresolved")
+                second = self.log[start:]
+                for kind in ("plan", "apply", "pin", "sas", "encrypt"):
+                    self.assertEqual([e for e in second if e[0] == kind], [], (kind, second))
+                self.assertFalse(any(e[0] == "command" and e[1][:2] == ("sfctl", "set-backup-credential") for e in second))
+
     def test_render_record_written_before_apply(self):
         self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
         render = self.index(lambda e: e[0] == "write" and e[1].startswith("render-200-1"))
