@@ -366,8 +366,8 @@ it with `delegation_probe=true`).
    main must be selector-capable, the main `ph-backup-verify` caller must declare
    the `delegation_probe` input, and the main `ph-vault-move` caller must have
    exactly one `uses` line. Merge the staged `vault_move.state = "fencing"`.
-3. For each active target, approve `ph-vault-move phase=fence target=<t>` promptly.
-   The run prints a `FENCE MANIFEST` line and the canonical JSON; commit it as
+3. For each active target, approve `ph-vault-move phase=fence target=<t>` promptly,
+   adding `drill=true` when `<t>` is the configured drill target. The run prints a `FENCE MANIFEST` line and the canonical JSON; commit it as
    `config/receipts/vault-fence-<t>.json`, exactly as printed, through review the
    same day. Until then ph-ops defers that target's re-mint once its SAS has less
    than 72 h left and raises `backup-failed` with the expiry time. A host awaiting
@@ -375,7 +375,7 @@ it with `delegation_probe=true`).
 4. `sf-bootstrap.sh vault-move --phase state --apply` under the pause, as before.
 5. Barrier. Run `sf-bootstrap.sh vault-move --phase barrier` (dry run) and continue
    only when it prints `PRECONDITIONS PASSED; ...`. Set `backup_writers_enabled`
-   to `false` in `config/instance.tfvars.json` through review and rerun the
+   to the JSON boolean `false` (a string refuses) in `config/instance.tfvars.json` through review and rerun the
    ordinary full source `trust` command with `--apply`: it re-runs the same
    preconditions and refuses before Terraform if one fails. Then repeat
    `sf-bootstrap.sh vault-move --phase barrier --apply`, approving the
@@ -388,9 +388,13 @@ it with `delegation_probe=true`).
    through review.
 7. Dispatch `ph-vault-move phase=switch target=<any active target>` and approve it.
    Review and merge the `sf/vault-switch` branch it pushes, then set the
-   repository variable `SF_RECEIPT_ACCOUNT` to the destination account.
+   repository variable `SF_RECEIPT_ACCOUNT` to the destination account. The pushed
+   `config/instance.tfvars.json` drops `backup_writers_enabled`, so the destination
+   trust keeps its ops and mint writer grants; never set it to `false` again after
+   the switch (`trust` refuses it outside the barrier).
 8. Dispatch `ph-vault-move phase=verify target=<t> blob=backups/migrated/<64 hex>.age`
-   (add `accept_runner_exposure=true` under vault custody) onto a rebuilt or drill
+   (add `drill=true` when `<t>` is the configured drill target, and
+   `accept_runner_exposure=true` under vault custody) onto a rebuilt or drill
    target; verify never restores over an initialized host. It prints a
    `VERIFY MANIFEST` line; commit it as `config/receipts/vault-move-verify-<t>.json`
    through review. Live verify is blocked until issue 83's restore gaps land.
