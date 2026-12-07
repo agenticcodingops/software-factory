@@ -2,8 +2,8 @@
 
 The SHA check limits this release's own writes; it cannot constrain arbitrary
 code already holding actions:write. Ref handoff review and the merge gate remain
-separate controls. Renovate's monitor exclusion is pending PR13; until then a
-grouped monitor bump needs CODEOWNER approval (tools/README.md:707-708).
+separate controls. Renovate no longer groups the monitor (renovate/instance.json
+excludes it); a monitor ref change outside the handoff needs CODEOWNER approval.
 
 Runs/jobs metadata only, never executable observed content:
 https://docs.github.com/en/rest/actions/workflow-runs

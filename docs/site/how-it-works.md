@@ -9,7 +9,7 @@ This page separates what exists on `main` from what [ADR 0001](../adr/0001-azure
 ## Two repositories
 
 - A public repository (this one) holds the modules, stacks, kit, reusable workflows, bootstrap, Renovate preset, merge gate and docs ([ADR 0001, decision 1](../adr/0001-azure-deployment.md#decisions)).
-- Each adopter creates a private instance repository from `templates/instance/`. It holds settings, the tailnet policy and thin caller workflows ([ADR 0001, decision 1](../adr/0001-azure-deployment.md#decisions)). The template is a seed today: a README and one settings file ([templates/instance/](../../templates/instance/README.md); [issue 9](https://github.com/agenticcodingops/software-factory/issues/9)).
+- Each adopter creates a private instance repository from `templates/instance/`. It holds settings, the tailnet policy and thin caller workflows ([ADR 0001, decision 1](../adr/0001-azure-deployment.md#decisions)). The template holds a README, one settings file, the ten non-ops caller workflows, `renovate.json` and an inactive optional bot-review workflow; bootstrap substitutes the verified release into the callers and stages the ops callers per target ([templates/instance/](../../templates/instance/README.md); [issue 9](https://github.com/agenticcodingops/software-factory/issues/9)).
 
 ## Three failure boundaries
 

@@ -82,6 +82,44 @@ boolean inputs. See [expression operators](https://docs.github.com/en/actions/re
 and [inputs context](https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#inputs-context).
 The monitor caller is deliberately excluded; PR3 checks its line diff.
 
+### Instance template callers
+
+`templates/instance/.github/workflows/` holds the ten non-ops callers (PR13); bootstrap stages the
+four ops callers per target with `ops_stanza`, the text `ops_callers` built before. Each template
+caller has top-level `permissions: {}` and one job `run` whose permissions are the union of the
+reusable workflow's job permissions (rule C6), and it pins
+`agenticcodingops/software-factory/.github/workflows/<same basename>` at the all-zero SHA with a
+placeholder tag; `bootstrap.render_template` replaces both with the verified release, and
+`renovate/default.json` keeps this repository's Renovate off `templates/**`.
+
+| Caller | Triggers (cron in UTC) | Required dispatch inputs | Extra permissions beyond the common set |
+|---|---|---|---|
+| ph-deploy | push to main on `config/**` (not `config/receipts/**`) and the caller; dispatch | none | none |
+| ph-restore | dispatch | phase (`restore.PHASES`) | none |
+| ph-vault-move | dispatch | phase (fence, barrier-check, switch, verify) | `contents: write` |
+| ph-teardown | dispatch | mode (`teardown.MODES`) | none |
+| ph-plan | pull_request on `config/**`, `.github/**`; `0 6 * * *` | none | `statuses: write` |
+| ph-tailnet-import | dispatch | none | none |
+| ph-move | dispatch | phase (`move.PHASES`) | none |
+| ph-rotate-age | dispatch | target, fingerprint | none |
+| ph-selftest | dispatch | target | `contents: write` |
+| ph-host-monitor | `*/15 * * * *`; dispatch | none | `actions: write`, `statuses: write`; no `pull-requests` |
+
+The common set is `actions: read`, `contents: read`, `id-token: write`, `issues: write`,
+`pull-requests: read` and `statuses: read`. Dispatch inputs reach the runtime through the event
+(`ops.event_input`), not only through `with:`, so every caller dispatch input carries the reusable
+input's exact name and `with:` passes it as `${{ inputs.<name> }}` (booleans as
+`${{ inputs.<name> == true }}`); `ops.park_dispatch` and bootstrap's ph-rotate-age and ph-vault-move
+dispatch bodies send only those names. Run names follow rule C1: `ph-<op> ${{ inputs.target }} run`
+for callers with a target input, otherwise `ph-<op> all run`. A push ph-deploy run renders an empty
+target, which `monitor.NAME` cannot parse; the monitor maps such a run to every target (fail-safe).
+The monitor runs every 15 minutes and on dispatch instead of on `workflow_run` (PR6 deviation P-E):
+the trusted-context table accepts only schedule, dispatch and push for it.
+
+`templates/instance/optional/claude.yml` repeats the pinned `uses:` lines of this repository's
+`.github/workflows/claude.yml`; `test_instance_fixture.py` ties them, so a Renovate bump of the root
+file fails CI until the template copy is updated by hand in the same PR.
+
 ## Assumptions for live probes
 
 - P12: hosted reusable jobs expose all four `toJSON(job)` workflow fields. The
@@ -136,8 +174,12 @@ queue. Offline actionlint 1.7.7 confirms path scoping and accepts both self-step
 env expressions (P5b). See [configuration](https://github.com/rhysd/actionlint/blob/main/docs/config.md),
 [issue 657](https://github.com/rhysd/actionlint/issues/657) and
 [issue 705](https://github.com/rhysd/actionlint/issues/705).
-The existing artipacked exception remains the only zizmor exception; see
-[zizmor configuration](https://docs.zizmor.sh/configuration/).
+zizmor has two exceptions in `zizmor.yml`: the artipacked entry `claude.yml:41` and E2
+(`release-notes-gate.yml:3`, dangerous-triggers). P6 (PR13, zizmor 1.16.3): the CI command
+`zizmor --offline --strict-collection .` collects the ten template callers and reports nothing on
+them, so E3 is absent. A scratch `workflow_run` on the template monitor or `pull_request_target`
+on the template ph-plan is reported as dangerous-triggers, so either needs a trusted-context
+change and a P6 re-run. See [zizmor configuration](https://docs.zizmor.sh/configuration/).
 Renovate's additive [managerFilePatterns](https://docs.renovatebot.com/configuration-options/)
 covers the fragment; its bare list has two-space indentation so Renovate 45.1.0
 can extract the checkout line. Rule n preserves those bytes and adds only the
@@ -861,8 +903,10 @@ fails closed into permanent deallocate-only mode in carve-out mode until PR2 or
 PR7 grants actions, pull-requests and statuses read in callers. PR3 does not edit
 callers.py. Bootstrap's if/permission/with stanza is canonical and reparsed with callers.parse.
 
-PR13 must remove the monitor from the Renovate production group; until then
-grouped monitor bumps require CODEOWNER approval.
+Renovate no longer groups the monitor: `renovate/instance.json` disables `ph-host-monitor.yml`
+like the ops entries (PR13), so the monitor ref advances only through the handoff's monitor
+follow-up, which the gate verifies only at a handed-off ops SHA; any other monitor ref change
+requires CODEOWNER approval.
 
 ### Merge-gate live assumptions
 

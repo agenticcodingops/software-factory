@@ -45,11 +45,25 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
 
 1. `init --operator-login LOGIN --org ORG --instance-repo REPO --reviewer LOGIN[,LOGIN] --source-repo SOURCE --release-sha SHA --apply`
    requires a verifiable Enterprise organization and an Actions policy allowing
-   the pinned reusable workflows. It creates a private repository, copies missing
-   files from `templates/instance/`, writes CODEOWNERS, configures immutable OIDC
+   the pinned reusable workflows. It refuses before any write unless `--source-repo`
+   and `--release-sha` name a published, non-prerelease `vX.Y.Z` release of the source
+   repository, and it resolves that tag again immediately before staging, refusing if it
+   changed. It creates a private repository, copies missing
+   files from `templates/instance/` with the release SHA, its verified tag and the source
+   substituted into the ten callers and `renovate.json` (existing files are never
+   overwritten), writes CODEOWNERS, configures immutable OIDC
    claims and environment gates, then dispatches a harmless probe on `main`.
    Template, CODEOWNERS and probe changes are committed to a deterministic branch
-   and opened as a PR. Merge it with the required reviews, then rerun the same
+   and opened as a PR, for example from
+   `sf-bootstrap.sh init --operator-login <login> --org <org> --instance-repo <repo> --reviewer <login> --source-repo agenticcodingops/software-factory --release-sha <sha> --apply`.
+   Merging that PR starts a push ph-deploy run (the template's push filter includes the
+   caller): on a fresh instance it refuses `default-target-missing` and raises one
+   `push-target-ambiguous` alert; where a `default_target` already exists, it is a
+   production deploy of that target at the staged release awaiting `production`
+   approval, to be rejected unless intended. A fork as `--source-repo` fails closed:
+   the merge gate, the monitor's write gate, the caller parser and the Renovate
+   instance preset recognise only this repository, so bumps need CODEOWNERs and the
+   monitor only reports. Merge it with the required reviews, then rerun the same
    command; bootstrap never adds a bypass actor or writes files directly to main.
    Once rulesets are active, another listed CODEOWNER must approve the operator's PR;
    configure enough reviewers for that approval to be possible.
@@ -307,8 +321,8 @@ Operator actions this release depends on (never run by agents):
   account (ph-deploy, ph-rotate-age and ph-selftest read it); `sf-bootstrap.sh trust
   --apply` for the production-plane refs (mint and deploy for the three workflows,
   plan for ph-selftest); add the production entries to `config/tailnet/federation.json`
-  for ph-deploy and ph-selftest. Caller templates for the three workflows belong to
-  a later package.
+  for ph-deploy and ph-selftest. The callers for the three workflows are in
+  [templates/instance/](../../../templates/instance/README.md).
 - Approve each production run promptly: the reaper cancels a run that waits past
   `approval_hold_minutes`. ph-selftest needs two production approvals per run.
 - After `age-key --rotate`, merge the configuration first, then dispatch
@@ -764,6 +778,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | RG grants, account delegation, ops cost reader/twins, ABAC write/delete constraint | WP4 `trust.tftest.hcl` mock assertions and `test_terraform_contract.py`, also run by `check.sh`; bootstrap passes these exact stacks and preserves all targets |
 | Secrets never in argv/output/disk | `age-key vault custody...`, `operator custody...`, `restore-assist streams...`, `vault keys copy...`, `tailscale federates...` and injected-failure tests |
 | One/two reviewers | `single reviewer disables...`, `two distinct reviewers enable...` |
+| Instance template substituted from a verified release | `init substitutes the release SHA, tag and source into the template callers and renovate.json`, `init refuses without a tagged release before any write`, `init re-verifies the release tag immediately before staging the template`, `init keeps existing instance callers and still stages CODEOWNERS` |
 | Unsupported/unknown capability and invalid Actions policy | `init refuses Free Pro Team...`, `init reports only the wrong...` |
 | Protection-rule readback and reviewer wait | `init refuses failed protection...`, `single reviewer disables...` |
 | Spending-limited same-subscription refusal | `spending-limited same-subscription vault...` |
