@@ -1,0 +1,1424 @@
+"""ph-deploy: guards, upgrade, resume, rollback, finalize and first install (brief 7.A).
+
+The world (fixtures/deploy/world.py) fakes Azure, GitHub, the Terraform CLI, run
+command, nmap and the clock; the real sfwf code runs above it, including the
+merged plan-guard.py on every saved plan. Nothing leaves the process.
+"""
+
+import ast
+import contextlib
+from datetime import datetime, timedelta
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+TOOLS = Path(__file__).resolve().parents[1]
+ROOT = TOOLS.parents[2]
+FIXTURES = TOOLS / "tests" / "fixtures" / "deploy"
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(FIXTURES))
+
+from sfwf import alerts, config, context  # noqa: E402
+import workflow_policy as policy  # noqa: E402
+
+# The base has no deploy module. Guarded so each named test reports its own failure there and
+# the plan-guard regression guard (A.20) still runs; after this PR the imports always succeed.
+try:
+    from sfwf import deploy, handoff  # noqa: E402
+    import world as w  # noqa: E402
+    World = w.DeployWorld
+except ImportError:
+    deploy = handoff = w = None
+
+    class World:
+        def setup_world(self):
+            raise ImportError("sfwf.deploy is not on this tree")
+
+WORKFLOW = ROOT / ".github" / "workflows" / "ph-deploy.yml"
+IP = "203.0.113.10"  # world.IP
+SCAN_TOP = ("/usr/bin/nmap", "-Pn", "-sT", "--top-ports", "1000", "-oX", "-", IP)
+SCAN_LISTED = ("/usr/bin/nmap", "-Pn", "-sT", "-p", "22,443,9443", "-oX", "-", IP)
+
+
+def load_cli():
+    spec = importlib.util.spec_from_file_location("ph_deploy_cli", TOOLS / "sf-workflow.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def workflow():
+    return yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+
+
+class DeployTestCase(World, unittest.TestCase):
+    def setUp(self):
+        self.setup_world()
+        self.addCleanup(self.check_notifications)
+
+    def check_notifications(self):
+        self.assertNotIn("alert-invalid", self.names())
+
+    def fresh(self):
+        """A new world inside one test (for subTests)."""
+        self.setup_world()
+
+    def first_install_world(self):
+        self.vm_present, self.in_state, self.tags, self.records = False, False, {}, {}
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        self.agent_current, self.data_disk = None, "formatted"
+
+    def refused(self, error, reason):
+        self.assertIsInstance(error, context.WorkflowError, self.log)
+        self.assertEqual(deploy.reason_of(error), reason, (str(error), self.log))
+
+    def ok(self, error):
+        self.assertIsNone(error, (str(error), self.log))
+
+    def at(self, kind, *prefix, start=0):
+        """Index of the first log entry of kind whose fields start with prefix."""
+        def match(entry):
+            if entry[0] != kind:
+                return False
+            if kind == "command":
+                return entry[1][:len(prefix)] == prefix
+            return tuple(entry[1:1 + len(prefix)]) == prefix
+        position = self.index(match, start)
+        self.assertNotEqual(position, -1, (kind, prefix, self.log))
+        return position
+
+    def absent(self, kind, *prefix):
+        def match(entry):
+            if entry[0] != kind:
+                return False
+            if kind == "command":
+                return entry[1][:len(prefix)] == prefix
+            return tuple(entry[1:1 + len(prefix)]) == prefix
+        self.assertEqual(self.index(match), -1, (kind, prefix, self.log))
+
+    def approved_writes(self):
+        return [values for values in self.protocol_writes() if "sf-approved-sha" in values]
+
+    def manifests(self):
+        return [line.split("=", 1)[1] for line in self.stdout.splitlines() if line.startswith("SF_HANDOFF_MANIFEST=")]
+
+    def maintenance_cleared(self):
+        self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
+        self.assertIn("sf-maintenance-until", self.tag_writes()[-1])
+        self.assert_lapse()
+
+    def new_run(self, run="201"):
+        os.environ["GITHUB_RUN_ID"] = run
+        self.hooks.clear()
+        self.failing.clear()
+
+    def interrupt_on(self, name):
+        def stop():
+            self.hooks.pop(name, None)
+            raise KeyboardInterrupt()
+        self.hooks[name] = stop
+
+    def pending(self, **tags):
+        self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.NEW, previous=w.OLD)
+        self.tags.update(tags)
+
+    def until(self, hours):
+        return (self.now + timedelta(hours=hours)).isoformat()
+
+
+class GuardTests(DeployTestCase):
+    def delete_plan(self, actions=("delete",)):
+        data = json.loads((FIXTURES / "plan-resume-existing-vm.json").read_text())
+        change = data["resource_changes"][0]["change"]
+        change["actions"] = list(actions)
+        if actions == ("delete",):
+            change["after"] = None
+        return data
+
+    def tag_change_plan(self):
+        data = json.loads((FIXTURES / "plan-resume-existing-vm.json").read_text())
+        change = data["resource_changes"][0]["change"]
+        change["actions"] = ["update"]
+        change["after"]["tags"] = {"sf-approved-sha": w.OTHER}
+        return data
+
+    def other_sha_plan(self):
+        return json.loads((FIXTURES / "plan-resume-other-sha.json").read_text())
+
+    def test_guards_refuse_before_any_change(self):
+        cases = {
+            "not-before": lambda: self.values.update(not_before=self.until(24)),
+            "headroom": lambda: setattr(self, "forecast", 950.0),
+            "cost-authz": lambda: setattr(self, "cost_error", "authz"),
+            "shutdown-window": lambda: self.values.update(shutdown_time="1300"),
+            "policy-lint-failed": lambda: self.failing.add("policy-lint"),
+            "prerequisites-failed": lambda: setattr(self, "prereq_rc", 1),
+        }
+        for reason, change in cases.items():
+            with self.subTest(reason=reason):
+                self.fresh()
+                change()
+                self.refused(self.run_deploy(), reason)
+                self.assert_untouched()
+        plans = {
+            "delete without override_replace": (self.delete_plan, False),
+            "replace without override_replace": (lambda: self.delete_plan(("delete", "create")), False),
+            "protocol tag change with override_replace": (self.tag_change_plan, True),
+            "custom_data change with override_replace": (self.other_sha_plan, True),
+        }
+        for name, (make, override) in plans.items():
+            with self.subTest(plan=name):
+                self.fresh()
+                self.plan_override = make()
+                self.inputs["override_replace"] = override
+                self.refused(self.run_deploy(), "plan-refused")
+                self.assert_untouched()
+        inputs = {
+            "malformed boolean": {"allow_stale_backup": "yes"},
+            "empty stacks": {"stacks": ""},
+            "unknown stack": {"stacks": "tailnet,dns"},
+            "duplicate stack": {"stacks": "host,host"},
+        }
+        for name, extra in inputs.items():
+            with self.subTest(inputs=name):
+                self.fresh()
+                self.inputs.update(extra)
+                self.refused(self.run_deploy(), "invalid-input")
+                self.assert_untouched()
+        with self.subTest(inputs="first install with stacks=host"):
+            self.fresh()
+            self.first_install_world()
+            self.inputs["stacks"] = "host"
+            self.refused(self.run_deploy(), "invalid-input")
+            self.assert_untouched()
+        with self.subTest(event="push: every input None, defaults apply"):
+            self.fresh()
+            self.event_name = "push"
+            self.inputs = {"allow_stale_backup": "yes", "stacks": "dns"}  # ignored: not a dispatch
+            self.ok(self.run_deploy())
+            self.at("apply", "tailnet")
+            self.at("apply", "host")
+        with self.subTest(event="dispatch with string booleans"):
+            self.fresh()
+            self.inputs.update(allow_stale_backup="false", override_replace="false", override_cost="true", finalize_handoff="false")
+            self.forecast = 950.0  # below the headroom: override_cost "true" skips only that guard
+            self.ok(self.run_deploy())
+
+    def test_override_cost_skips_only_headroom(self):
+        for change in ("headroom", "cost-authz", "cost-read"):
+            with self.subTest(skipped=change):
+                self.fresh()
+                self.inputs["override_cost"] = True
+                if change == "headroom":
+                    self.forecast = 950.0
+                else:
+                    self.cost_error = "authz" if change == "cost-authz" else "read"
+                self.ok(self.run_deploy())
+                self.assertIn("unavailable" if change != "headroom" else "headroom 50.00", self.stdout)
+        others = {
+            "shutdown-window": lambda: self.values.update(shutdown_time="1300"),
+            "not-before": lambda: self.values.update(not_before=self.until(24)),
+            "policy-lint-failed": lambda: self.failing.add("policy-lint"),
+            "plan-refused": lambda: setattr(self, "plan_override", self.delete_plan()),
+        }
+        for reason, change in others.items():
+            with self.subTest(still_refused=reason):
+                self.fresh()
+                self.inputs["override_cost"] = True
+                change()
+                self.refused(self.run_deploy(), reason)
+                self.assert_untouched()
+
+    def test_override_replace_allows_only_delete_replace(self):
+        with self.subTest("VM delete passes plan-guard with override_replace"):
+            self.plan_override = [self.delete_plan()]  # the guard-5 plan only
+            self.inputs["override_replace"] = True
+            self.ok(self.run_deploy())
+            self.assertIn("host plan: plan-guard passed", self.stdout)
+        refusals = {
+            "replace": lambda: self.delete_plan(("delete", "create")),
+            "protocol tag": self.tag_change_plan,
+            "custom_data": self.other_sha_plan,
+        }
+        for name, make in refusals.items():
+            with self.subTest(refused=name):
+                self.fresh()
+                self.plan_override = make()
+                self.inputs["override_replace"] = True
+                self.refused(self.run_deploy(), "plan-refused")
+                self.assert_untouched()
+
+    def test_policy_lint_and_prerequisites_precede_host_plan(self):
+        self.ok(self.run_deploy())
+        lint, prerequisites, plan = self.at("policy-lint", "enforcing"), self.at("prerequisites"), self.at("plan", "host")
+        self.assertLess(lint, prerequisites)
+        self.assertLess(prerequisites, plan)
+        self.assertLess(lint, self.at("cost", "query"))
+        self.assertEqual(self.names()[:4], ["policy-lint", "cost", "cost", "host-stack"])
+
+
+class PushResolutionTestCase(unittest.TestCase):
+    """sf-workflow.py resolve --push and deploy-push-check over a fake compare response."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name)
+        self.cli = load_cli()
+        self.instance = {"default_target": "demo"}
+        self.statuses = {"demo": "active", "beta": "active", "gamma": "active", "parked": "parked"}
+        self.compare = None
+        self.requests, self.opened, self.resolved = [], [], []
+        patcher = mock.patch.dict(os.environ, GITHUB_EVENT_NAME="push", GITHUB_EVENT_PATH=str(self.directory / "event.json"),
+                                  GITHUB_SHA=w.NEW, GITHUB_REPOSITORY=w.REPO, GITHUB_OUTPUT=str(self.directory / "output"),
+                                  SF_JOB_KIND="hostless")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        (self.directory / "event.json").write_text(json.dumps({"before": w.OLD, "after": w.NEW}))
+        for owner, name, value in ((context, "github", self.github), (config, "instance", lambda: dict(self.instance)),
+                                   (config, "target", self.target), (alerts, "open_or_update", self.open),
+                                   (alerts, "resolve", self.resolve)):
+            patcher = mock.patch.object(owner, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def github(self, path, *args, **kwargs):
+        self.requests.append(path)
+        if path != "/repos/" + w.REPO + "/compare/" + w.OLD + "..." + w.NEW:
+            raise AssertionError(path)
+        return self.compare
+
+    def target(self, name=None):
+        if name not in self.statuses:
+            raise config.ConfigError("missing target")
+        return {"status": self.statuses[name]}
+
+    def open(self, kind, target, key, title, text, *, reason=None):
+        self.assertNotIn("@", text)
+        self.opened.append((kind, target, key, text))
+
+    def resolve(self, kind, target, key, text=None):
+        self.resolved.append((kind, target, key))
+
+    def files(self, *paths, ahead=1, commits=1, previous=None):
+        previous = previous or {}
+        self.compare = {"status": "ahead", "ahead_by": ahead, "commits": [{}] * commits,
+                        "files": [dict({"filename": path}, **({"previous_filename": previous[path]} if path in previous else {}))
+                                  for path in paths]}
+
+    def run_cli(self, *argv):
+        output = Path(os.environ["GITHUB_OUTPUT"])
+        output.write_text("")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()) as stdout:
+            code = self.cli.main(list(argv))
+        return code, output.read_text(), stderr.getvalue() + stdout.getvalue()
+
+    def test_push_resolution(self):
+        resolved = {
+            "target file": (["config/targets/beta.json"], "beta"),
+            "host tfvars": (["config/host-beta.tfvars.json"], "beta"),
+            "instance tfvars": (["config/instance.tfvars.json"], "demo"),
+            "ph-deploy caller": ([".github/workflows/ph-deploy.yml"], "demo"),
+            "default target plus instance-wide": (["config/targets/demo.json", "config/instance.tfvars.json"], "demo"),
+        }
+        for name, (paths, expected) in resolved.items():
+            with self.subTest(name):
+                self.files(*paths)
+                self.assertEqual(self.run_cli("resolve", "--target", "", "--push"), (0, "target=" + expected + "\n", ""))
+        renames = {
+            "renamed within one target": ({"config/targets/beta.json": "config/host-beta.tfvars.json"}, 0, "target=beta\n", None),
+            "renamed across targets": ({"config/targets/beta.json": "config/targets/gamma.json"}, 1, "", "push-targets-ambiguous"),
+            "renamed from an instance-wide path": ({"config/targets/beta.json": "config/beta.json"}, 1, "", "push-targets-ambiguous"),
+        }
+        for name, (previous, code, output, message) in renames.items():
+            with self.subTest(name):
+                self.files(*previous, previous=previous)
+                result = self.run_cli("resolve", "--target", "", "--push")
+                self.assertEqual(result[:2], (code, output))
+                if message:
+                    self.assertIn(message, result[2])
+        with self.subTest("event after differs from GITHUB_SHA"):
+            self.files("config/targets/beta.json")
+            self.requests.clear()
+            with mock.patch.dict(os.environ, GITHUB_SHA=w.OTHER):
+                code, output, text = self.run_cli("resolve", "--target", "", "--push")
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("push-event-unreadable", text)
+            self.assertEqual(self.requests, [])
+        refused = {
+            "two targets": (["config/targets/beta.json", "config/host-gamma.tfvars.json"], "push-targets-ambiguous"),
+            "target plus instance-wide": (["config/targets/beta.json", "config/instance.tfvars.json"], "push-targets-ambiguous"),
+            "empty": ([], "push-files-incomplete"),
+            "unknown target": (["config/targets/zeta.json"], "workflow request failed"),
+            "inactive target": (["config/targets/parked.json"], "workflow request failed"),
+        }
+        for name, (paths, message) in refused.items():
+            with self.subTest(name):
+                self.files(*paths)
+                code, output, text = self.run_cli("resolve", "--target", "", "--push")
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn(message, text)
+        with self.subTest("default_target missing"):
+            self.instance = {}
+            self.files("config/instance.tfvars.json")
+            code, output, text = self.run_cli("resolve", "--target", "", "--push")
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("default-target-missing", text)
+            self.instance = {"default_target": "demo"}
+        for name, change in (("300 files", lambda: self.files(*["docs/f%03d.md" % n for n in range(300)])),
+                             ("ahead_by mismatch", lambda: self.files("config/targets/beta.json", ahead=2, commits=1)),
+                             ("not ahead", lambda: (self.files("config/targets/beta.json"), self.compare.update(status="diverged")))):
+            with self.subTest(name):
+                change()
+                code, output, text = self.run_cli("resolve", "--target", "", "--push")
+                self.assertEqual((code, output), (1, ""))
+                self.assertIn("push-files-incomplete", text)
+        with self.subTest("--target with a push event resolves the given name"):
+            self.requests.clear()
+            self.assertEqual(self.run_cli("resolve", "--target", "gamma", "--push"), (0, "target=gamma\n", ""))
+            self.assertEqual(self.requests, [])
+        with self.subTest("an empty target outside a push refuses"):
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+            code, output, text = self.run_cli("resolve", "--target", "", "--push")
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("target-required", text)
+
+    def test_push_check_alerts_on_two_targets(self):
+        self.files("config/targets/beta.json", "config/host-gamma.tfvars.json")
+        code, output, text = self.run_cli("deploy-push-check")
+        self.assertEqual(code, 1)
+        self.assertEqual(len(self.opened), 1)
+        kind, target, key, body = self.opened[0]
+        self.assertEqual((kind, target, key), ("push-target-ambiguous", "all", w.NEW))
+        self.assertIn("beta, gamma", body)
+        self.assertIn("dispatch ph-deploy once per target", body)
+        self.assertEqual(self.resolved, [])
+        self.files("config/targets/beta.json")
+        self.assertEqual(self.run_cli("deploy-push-check")[0], 0)
+        self.assertEqual(self.resolved, [("push-target-ambiguous", "all", w.NEW)])
+        self.assertEqual(len(self.opened), 1)
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        code, _, text = self.run_cli("deploy-push-check")
+        self.assertEqual(code, 0)
+        self.assertIn("push-check: not a push", text)
+
+    def test_resolve_without_push_flag_unchanged(self):
+        os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
+        self.assertEqual(self.run_cli("resolve", "--target", "beta"), (0, "target=beta\n", ""))
+        for event in ("workflow_dispatch", "push"):
+            with self.subTest(event=event):
+                os.environ["GITHUB_EVENT_NAME"] = event
+                self.files("config/targets/beta.json")
+                self.assertEqual(self.run_cli("resolve", "--target", ""), (1, "", "workflow request failed\n"))
+                self.assertEqual(self.run_cli("resolve", "--target", "parked")[:2], (1, ""))
+        self.assertEqual(self.requests, [])
+
+
+class UpgradeTests(DeployTestCase):
+    def test_upgrade_sequence_order(self):
+        self.power = "deallocated"
+        self.ok(self.run_deploy())
+        guard_plan = self.at("plan", "host")
+        maintenance = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1], guard_plan)
+        steps = [
+            ("power", self.at("power_state", start=guard_plan)),
+            ("1 maintenance", maintenance),
+            ("1 start", self.at("start")),
+            ("6.7 status", self.at("command", "sfctl", "status")),
+            ("6.7 health", self.at("command", "sfctl", "health")),
+            ("2 mint", self.at("sas", "cw", "mint")),
+            ("3 agent recipient", self.at("command", "sf-host-agent", "recipient")),
+            ("3 check_recipient", self.at("check_recipient")),
+            ("3 encrypt", self.at("encrypt", "sas")),
+            ("3 deliver", self.at("command", "sfctl", "set-backup-credential")),
+            ("3 sas receipt", self.at("write", "sas-200-1.json", "mint")),
+            ("4 backup", self.at("command", "backup.sh", "--reason", "pre-upgrade", "--target", w.TARGET, "--vm-id", w.vm_id())),
+            ("5 tailnet", self.at("apply", "tailnet", "deploy", "vault")),
+            ("5 host", self.at("apply", "host", "deploy", "target")),
+            ("6 upgrade", self.at("command", "sfctl", "upgrade", w.NEW, "--run-id", "200-1")),
+        ]
+        upgrade = steps[-1][1]
+        steps += [
+            ("7 health", self.at("command", "sfctl", "health", start=upgrade)),
+            ("8 public ip", self.at("ips")),
+            ("8 scan top", self.at("nmap", SCAN_TOP)),
+            ("8 scan listed", self.at("nmap", SCAN_LISTED)),
+            ("9 journal", self.at("command", "sfctl", "status", start=upgrade)),
+        ]
+        recovery = self.index(lambda e: e[0] == "tags" and "sf-recovery-sha" in e[1])
+        approved = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+        steps += [("10 recovery tags", recovery), ("10 approved tag", approved),
+                  ("11 owner-trust-step", self.at("alert", "owner-trust-step", w.NEW))]
+        lapse = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1], steps[-1][1])
+        steps += [("12 maintenance lapse", lapse),
+                  ("13 pre-stop backup", self.at("command", "backup.sh", "--reason", "pre-stop", start=lapse)),
+                  ("13 deallocate", self.at("deallocate"))]
+        positions = [position for _, position in steps]
+        self.assertEqual(positions, sorted(positions), steps)
+        self.assertNotIn(-1, positions)
+        # The refresh within the 2 h cap precedes the upgrade (step 6).
+        refresh = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1], steps[13][1])
+        self.assertLess(refresh, upgrade)
+        self.assertEqual(self.protocol_writes(), [{"sf-recovery-sha": w.OLD, "sf-recovery-until": self.protocol_writes()[0]["sf-recovery-until"]},
+                                                  {"sf-approved-sha": w.NEW}])
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+        self.assertEqual(len(self.manifests()), 1)
+        self.assertEqual(self.manifests()[0].encode() + b"\n", handoff.manifest(w.TARGET, w.NEW, "v0.2.0", w.SOURCE))
+        self.maintenance_cleared()
+        self.assertEqual(self.power, "deallocated")
+        self.assertNotIn(w.SAS_SECRET, self.stdout)
+
+    def test_retry_is_idempotent(self):
+        self.ok(self.run_deploy())
+        first = self.manifests()
+        writes = len(self.protocol_writes())
+        self.new_run()
+        self.ok(self.run_deploy())
+        self.assertEqual(len(self.protocol_writes()), writes)
+        self.assertIn("tags already published", self.stdout)
+        self.assertEqual(self.manifests(), first * 2)
+        self.assertEqual(list(self.alerts), [("owner-trust-step", w.TARGET, w.NEW)])
+        self.assertEqual(self.alerts[("owner-trust-step", w.TARGET, w.NEW)]["count"], 2)
+        self.assertEqual(len([c for c in self.commands() if c[:2] == ("sfctl", "upgrade")]), 1)
+
+    def failure_cases(self):
+        def hook(name, action):
+            return lambda: self.hooks.__setitem__(name, action)
+        return {
+            "backup fails": (lambda: self.failing.add("backup"), "deploy-failed", "deploy-failed"),
+            "tailnet apply fails": (lambda: self.failing.add("tailnet-apply"), "deploy-failed", "deploy-failed"),
+            "host apply fails": (lambda: self.failing.add("host-apply"), "deploy-failed", "deploy-failed"),
+            "upgrade fails": (lambda: setattr(self, "upgrade_exit", 1), "deploy-failed", "deploy-failed"),
+            "health fails": (hook("upgrade", lambda: self.health.update(healthy=False)), "deploy-failed", "deploy-failed"),
+            "port open": (lambda: self.open_ports.append(8080), "port-scan-open", "port-scan-open"),
+            "zero hosts": (lambda: setattr(self, "scan_mode", "zero-hosts"), "port-scan-incomplete", "deploy-failed"),
+            "short port count": (lambda: setattr(self, "scan_mode", "short-count"), "port-scan-incomplete", "deploy-failed"),
+            "nmap exit non-zero": (lambda: setattr(self, "scan_mode", "exit"), "port-scan-incomplete", "deploy-failed"),
+            "two hosts": (lambda: setattr(self, "scan_mode", "two-hosts"), "port-scan-incomplete", "deploy-failed"),
+            "host reported down": (lambda: setattr(self, "scan_mode", "host-down"), "port-scan-incomplete", "deploy-failed"),
+            "XML for another address": (lambda: setattr(self, "scan_mode", "other-address"), "port-scan-incomplete", "deploy-failed"),
+            "scaninfo numservices differs": (lambda: setattr(self, "scan_mode", "numservices"), "port-scan-incomplete", "deploy-failed"),
+            "no public IP": (lambda: setattr(self, "ips", []), "public-ip-unavailable", "deploy-failed"),
+            "two public IPs": (lambda: setattr(self, "ips", [w.IP, "203.0.113.11"]), "public-ip-unavailable", "deploy-failed"),
+            "journal not healthy-awaiting-handoff": (
+                hook("nmap", lambda: self.kit["last-op"].update(phase="installing")), "deploy-failed", "deploy-failed"),
+            "journal awaiting handoff for another candidate": (
+                hook("nmap", lambda: self.kit["last-op"].update(candidate_sha=w.OTHER)), "deploy-failed", "deploy-failed"),
+            "recovery readback mismatch": (
+                lambda: setattr(self, "tag_filter", lambda tags: dict(tags, **{"sf-recovery-until": "2026-11-30T13:00:00+00:00"})
+                                if "sf-recovery-sha" in tags else tags), "deploy-failed", "deploy-failed"),
+            "transport error at status": (lambda: self.failing.add("status-transport"), "run-command-transport", "deploy-failed"),
+        }
+
+    def test_failures_never_advance_approved_sha(self):
+        for name, (change, reason, kind) in self.failure_cases().items():
+            with self.subTest(name):
+                self.fresh()
+                self.power = "deallocated"
+                change()
+                self.refused(self.run_deploy(), reason)
+                self.assertEqual(self.approved_writes(), [])
+                self.assertEqual(self.tags["sf-approved-sha"], w.OLD)
+                self.maintenance_cleared()
+                self.assertEqual(self.power, "deallocated")
+                self.at("deallocate")
+                self.assertIn(kind, self.alert_kinds())
+                self.assertEqual(self.manifests(), [])
+
+    def test_publication_readback_and_last_deadline_check(self):
+        with self.subTest("approved readback mismatch stops before the manifest"):
+            self.tag_filter = lambda tags: dict(tags, **{"sf-approved-sha": w.OLD}) if tags.get("sf-approved-sha") == w.NEW else tags
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.NEW}])
+            self.assertEqual(self.manifests(), [])
+            self.assertIn("deploy-failed", self.alert_kinds())
+            self.maintenance_cleared()
+        with self.subTest("recovery deadline lapses just before the approved write"):
+            self.fresh()
+            real, calls = deploy.caller_entries, []
+
+            def entries(target, source):
+                calls.append(1)
+                if len(calls) == 3:  # existing(), then publish_tags' first and second reads
+                    self.now += timedelta(hours=25)
+                return real(target, source)
+            with mock.patch.object(deploy, "caller_entries", entries):
+                self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(self.approved_writes(), [])
+            self.assertEqual(self.manifests(), [])
+
+    def test_rollback_failed_raises_alert(self):
+        self.upgrade_exit, self.rollback_fails = 1, True
+        self.refused(self.run_deploy(), "rollback-failed")
+        self.assertIn("rollback-failed", self.alert_kinds())
+        self.assertEqual(self.approved_writes(), [])
+        self.maintenance_cleared()
+
+    def test_cancelled_midway_is_recoverable(self):
+        self.power = "deallocated"
+        self.interrupt_on("nmap")  # after sfctl upgrade returned, before step 10
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        self.at("command", "sfctl", "upgrade")
+        self.maintenance_cleared()
+        self.at("alert", "host-run-cancelled", "200-1")
+        self.absent("deallocate")
+        self.absent("command", "backup.sh", "--reason", "pre-stop")
+        self.assertEqual(self.protocol_writes(), [])
+        self.assertIn("ph-ops", self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"])
+        start = len(self.log)
+        self.new_run()
+        self.ok(self.run_deploy())
+        second = self.log[start:]
+        self.assertIn("mode: resume", self.stdout)
+        commands = [entry[1] for entry in second if entry[0] == "command"]
+        self.assertNotIn(("sfctl", "set-backup-credential"), commands)
+        self.assertFalse([c for c in commands if c[:2] == ("sfctl", "upgrade") or c[:1] == ("backup.sh",) and "pre-upgrade" in c])
+        self.assertNotIn("sas", [entry[0] for entry in second])
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+        self.assertEqual(len(self.manifests()), 1)
+
+    def test_resume_cases(self):
+        with self.subTest("(ii) between the recovery-tag and approved-tag writes"):
+            deadline = self.until(10)
+            self.pending(**{"sf-recovery-sha": w.OLD, "sf-recovery-until": deadline})
+            self.ok(self.run_deploy())
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.NEW}])
+            self.assertEqual(self.tags["sf-recovery-until"], deadline)
+            self.absent("command", "sfctl", "upgrade")
+            self.absent("sas")
+            self.assertEqual(self.manifests()[0].encode() + b"\n", handoff.manifest(w.TARGET, w.NEW, "v0.2.0", w.SOURCE))
+        with self.subTest("(iii) after publication"):
+            self.fresh()
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.ok(self.run_deploy())
+            self.assertEqual(self.protocol_writes(), [])
+            self.assertEqual(self.manifests()[0].encode() + b"\n", handoff.manifest(w.TARGET, w.NEW, "v0.2.0", w.SOURCE))
+            self.absent("command", "sfctl", "upgrade")
+        with self.subTest("(ii) with an expired deadline"):
+            self.fresh()
+            self.pending(**{"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(-1)})
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual(self.protocol_writes(), [])
+            self.absent("sas")
+        with self.subTest("journal awaiting handoff for another candidate"):
+            self.fresh()
+            self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=w.OLD)
+            error = self.run_deploy()
+            self.assertIn(deploy.reason_of(error), ("previous-upgrade-unresolved", "handoff-unresolved"))
+            self.absent("sas")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+
+    def test_sigterm_runs_cleanup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "result.json"
+            process = subprocess.Popen([sys.executable, str(FIXTURES / "sigterm_harness.py"), str(out)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                line = process.stdout.readline()
+                self.assertEqual(line, "upgrade-started\n", process.stderr.read() if not line else line)
+                process.send_signal(signal.SIGTERM)
+                process.wait(timeout=60)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                process.stdout.close()
+                process.stderr.close()
+            result = json.loads(out.read_text())
+        self.assertEqual(result["exit"], 128 + signal.SIGTERM)
+        log = result["log"]
+        upgrade = next(i for i, e in enumerate(log) if e[0] == "command" and e[1][:2] == ["sfctl", "upgrade"])
+        after = log[upgrade:]
+        lapses = [e for e in after if e[0] == "tags" and set(e[1]) == {"sf-maintenance-until"}
+                  and datetime.fromisoformat(e[1]["sf-maintenance-until"]) == datetime.fromisoformat(e[2]) + timedelta(seconds=60)]
+        self.assertEqual(len(lapses), 1, after)
+        self.assertIn(["alert", "host-run-cancelled", "200-1"], after)
+        self.assertNotIn(["deallocate"], log)
+        self.assertFalse([e for e in log if e[0] == "tags" and "sf-approved-sha" in e[1]])
+
+    def test_nmap_installed_once_before_deploy_step(self):
+        steps = workflow()["jobs"]["deploy"]["steps"]
+        runs = [step.get("run", "") for step in steps]
+        installs = [i for i, run in enumerate(runs) if run == policy.CLI + "install nmap"]
+        self.assertEqual(len(installs), 1)
+        self.assertEqual(runs.count(policy.CLI + "deploy"), 1)
+        self.assertLess(installs[0], runs.index(policy.CLI + "deploy"))
+        for job in workflow()["jobs"].values():
+            for step in job["steps"]:
+                for word in ("apt-get", "curl", "install-tools.sh", "install-host-tools.sh"):
+                    self.assertNotIn(word, step.get("run", ""))
+        self.assertEqual(deploy.NMAP, "/usr/bin/nmap")
+        self.assertEqual([list(args) for args, _ in deploy.SCANS],
+                         [["-Pn", "-sT", "--top-ports", "1000", "-oX", "-"], ["-Pn", "-sT", "-p", "22,443,9443", "-oX", "-"]])
+        self.assertEqual([expected for _, expected in deploy.SCANS], [1000, 3])
+        self.ok(self.run_deploy())
+        self.assertEqual([entry[1] for entry in self.log if entry[0] == "nmap"], [SCAN_TOP, SCAN_LISTED])
+
+    def test_unresolved_handoff_ignores_issue_state(self):
+        stale = {"sf-recovery-sha": w.OTHER, "sf-recovery-until": self.until(-1)}
+        with self.subTest("upgrade to another SHA refused"):
+            self.tags.update(stale)
+            self.entries = {caller: w.OTHER for caller in self.entries}
+            self.refused(self.run_deploy(), "handoff-unresolved")
+            self.absent("sas")
+            self.assertEqual(self.protocol_writes(), [])
+            self.assertFalse([e for e in self.log if e[0] == "github" and "/issues" in e[1]])
+        with self.subTest("stale entries alone refuse"):
+            self.fresh()
+            self.entries["ph-power.yml"] = w.OTHER
+            self.refused(self.run_deploy(), "handoff-unresolved")
+        with self.subTest("finalize allowed"):
+            self.fresh()
+            self.sha = w.OLD
+            self.tags.update(stale)
+            self.inputs["finalize_handoff"] = True
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.assertIn("finalize_handoff: callers and host verified", self.stdout)
+        with self.subTest("resume allowed"):
+            self.fresh()
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.ok(self.run_deploy())
+            self.assertIn("mode: resume", self.stdout)
+        with self.subTest("rollback allowed"):
+            self.fresh()
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.assertIn("mode: rollback", self.stdout)
+        for entry in self.log:
+            if entry[0] == "github":
+                self.assertNotIn("/issues", entry[1])
+
+    def test_first_install_not_blocked(self):
+        self.first_install_world()
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.assertNotIn("handoff-unresolved", self.stdout)
+        self.at("pin")
+        self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only")
+
+    def test_rebuilt_host_awaiting_restore_refused(self):
+        for event in ("push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.fresh()
+                self.event_name, self.power = event, "deallocated"
+                self.vm = dict(self.vm, vmId=w.NEW_GUID, timeCreated=(self.now - timedelta(hours=2)).isoformat())
+                self.tags["sf-delivery-recipient"] = w.RECIPIENT + ";vm=" + w.NEW_GUID
+                self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+                self.refused(self.run_deploy(), "host-uninitialized")
+                begin = self.index(lambda e: e[0] == "plan" and e[1] == "host")
+                touched = [e[0] if e[0] != "command" else e[1][:2] for e in self.log[begin + 1:]
+                           if e[0] in ("start", "tags", "sas", "command", "pin", "encrypt", "write", "apply", "deallocate")]
+                self.assertEqual(touched[:4], ["tags", "start", ("sfctl", "status"), ("sfctl", "health")], self.log)
+                self.assertEqual(touched[4:], ["tags", "deallocate", "write"])  # lapse write, power restore, stop record
+                self.assertEqual(self.protocol_writes(), [])
+                self.absent("sas")
+                self.absent("command", "backup.sh")
+                self.assertIn("host-uninitialized", self.alert_kinds())
+
+    def test_unhealthy_initialized_host_still_deploys(self):
+        self.health = {"healthy": False, "checks": {"compose": False}}
+        self.hooks["upgrade"] = lambda: self.health.update(healthy=True, checks={"compose": True})
+        self.ok(self.run_deploy())
+        self.at("command", "sfctl", "upgrade", w.NEW)
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+
+    def restored(self):
+        self.kit = {"last-op": {"operation": "restore", "phase": "complete", "completed_at": self.until(-1)},
+                    "last-backup": None, "service-op": None}
+
+    def test_restored_host_takes_backup_before_upgrade(self):
+        with self.subTest("backup with --vm-id precedes the upgrade"):
+            self.restored()
+            self.ok(self.run_deploy())
+            backup = self.at("command", "backup.sh", "--reason", "pre-upgrade", "--target", w.TARGET, "--vm-id", w.vm_id())
+            self.assertLess(backup, self.at("command", "sfctl", "upgrade"))
+            delivery = self.log[self.at("command", "sfctl", "set-backup-credential")]
+            self.assertFalse(delivery[2]["canary"])
+        with self.subTest("allow_stale_backup refused"):
+            self.fresh()
+            self.restored()
+            self.inputs["allow_stale_backup"] = True
+            self.refused(self.run_deploy(), "invalid-input")
+            self.absent("sas")
+        with self.subTest("a failed backup stops before the upgrade"):
+            self.fresh()
+            self.restored()
+            self.failing.add("backup")
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a backup the re-read status does not show stops before the upgrade"):
+            self.fresh()
+            self.restored()
+            self.hooks["backup"] = lambda: self.hooks.__setitem__("status", lambda: self.kit.update({"last-backup": None}))
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.at("command", "backup.sh", "--reason", "pre-upgrade")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+
+    def test_allow_stale_backup_needs_recent_offsite_backup(self):
+        cases = {"no off-site backup receipt": (None, "deploy-failed"),
+                 "off-site backup older than 24 h": (timedelta(hours=25), "deploy-failed"),
+                 "off-site backup younger than 24 h": (timedelta(hours=1), None)}
+        for name, (age, reason) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.inputs["allow_stale_backup"] = True
+                self.failing.add("backup")
+                if age is not None:
+                    record = self.backup(self.now - age)
+                    self.records[record["backup_id"] + ".json"] = record
+                error = self.run_deploy()
+                if reason:
+                    self.refused(error, reason)
+                    self.absent("command", "sfctl", "upgrade")
+                    self.assertEqual(self.protocol_writes(), [])
+                else:
+                    self.ok(error)
+                    self.assertIn("allow_stale_backup with an off-site backup younger than 24 h", self.stdout)
+                    self.at("command", "sfctl", "upgrade", w.NEW)
+
+    def test_previous_upgrade_unresolved_refused_before_mint(self):
+        self.kit["last-op"] = w.journal("installing", candidate=w.OTHER, previous=w.OLD)
+        self.refused(self.run_deploy(), "previous-upgrade-unresolved")
+        self.absent("sas")
+        self.absent("encrypt")
+        self.absent("command", "sfctl", "set-backup-credential")
+        self.maintenance_cleared()
+
+
+class FirstInstallTests(DeployTestCase):
+    def setUp(self):
+        super().setUp()
+        self.first_install_world()
+
+    def resume_world(self, run="201"):
+        """Run 2 of an interrupted first install: same SHA re-renders the same bytes."""
+        self.new_run(run)
+        self.resume_render = self.fresh_render
+        self.data_disk = "mounted-existing"
+
+    def test_first_install_pins_after_create_before_delivery(self):
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        create, pin = self.at("apply", "host"), self.at("pin")
+        self.assertLess(create, pin)
+        self.assertLess(pin, self.at("command", "sf-host-agent", "fetch"))
+        self.assertLess(pin, self.at("sas"))
+        self.assertLess(pin, self.at("encrypt", "join-key"))
+        self.assertIn("recipient pin: pinned-new", self.stdout)
+        self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
+        self.assertEqual(self.tags["sf-delivery-recipient"], w.RECIPIENT + ";vm=" + w.NEW_GUID)
+        with self.subTest("retry-later is polled at most 5 times"):
+            self.fresh()
+            self.first_install_world()
+            self.pin_modes = ["retry-later"] * 6
+            self.refused(self.run_deploy(), "retry-later")
+            self.assertEqual(self.names().count("pin"), 5)
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 4)
+            self.absent("sas")
+            self.absent("command", "sf-host-agent", "fetch")
+
+    def test_cloud_init_running_is_polled_like_pin_retry(self):
+        def status_reads():
+            return [e for e in self.log if e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")]
+        with self.subTest("cloud-init finishes on the third read"):
+            self.cloud_init_modes = ["running", "running"]
+            self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 2)
+            self.assertEqual(self.names().count("pin"), 1)
+            self.assertLess(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")), self.at("pin"))
+            self.assertGreaterEqual(len(status_reads()), 3)
+        with self.subTest("cloud-init still running after 5 reads"):
+            self.fresh()
+            self.first_install_world()
+            self.cloud_init_modes = ["running"] * 6
+            error = self.run_deploy()
+            self.refused(error, "retry-later")
+            self.assertIn("install is resumable", str(error))
+            self.assertEqual(len(status_reads()), 5)
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 4)
+            self.absent("pin")
+            self.absent("sas")
+            self.absent("command", "sf-host-agent", "fetch")
+
+    def test_delivery_without_pin_refused(self):
+        for name, tag in (("absent tag", None), ("stale vm=", w.RECIPIENT + ";vm=" + str(w.uuid.UUID(int=9)))):
+            with self.subTest(name):
+                self.fresh()
+                if tag is None:
+                    del self.tags["sf-delivery-recipient"]
+                else:
+                    self.tags["sf-delivery-recipient"] = tag
+                self.refused(self.run_deploy(), "recipient-mismatch")
+                self.absent("encrypt")
+                self.absent("command", "sfctl", "set-backup-credential")
+                self.assertIn("recipient-mismatch", self.alert_kinds())
+                self.maintenance_cleared()
+
+    def test_first_install_order_through_agent(self):
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        order = [self.at("apply", "host"), self.at("write", "install-" + w.NEW_GUID + ".json"),
+                 self.at("command", "sf-host-agent", "status"), self.at("command", "sf-host-agent", "recipient"),
+                 self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only"), self.at("sas"),
+                 self.at("command", "sfctl", "set-backup-credential"), self.at("encrypt", "join-key")]
+        self.assertEqual(order, sorted(order), self.log)
+        self.assertFalse([e for e in self.log[:order[4]] if e[0] == "command" and e[1][0] == "sfctl"])
+        self.absent("command", "sfctl", "join-tailnet")
+        self.maintenance_cleared()
+        self.absent("deallocate")
+        self.assertEqual(self.power, "running")
+
+    def test_first_install_without_agent_refuses(self):
+        self.agent_present = False
+        self.refused(self.run_deploy(), "agent-unavailable")
+        self.assertIn("agent-unavailable", self.alert_kinds())
+        self.absent("sas")
+        self.absent("encrypt")
+        self.absent("pin")
+        self.absent("command", "sfctl")
+
+    def test_first_install_interrupted_after_create_resumes(self):
+        self.interrupt_on("applied-host")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        self.absent("write", "install-" + w.NEW_GUID + ".json")
+        self.at("alert", "host-run-cancelled", "200-1")
+        start = len(self.log)
+        self.resume_world()
+        self.state_custom_data = False  # AVM state omits the write-only value
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        second = self.log[start:]
+        self.assertIn("guard 5: no recorded custom_data", self.stdout)
+        plans = [e for e in second if e[0] == "plan" and e[1] == "host"]
+        self.assertIn(("plan", "host", "fresh", False, False, "deploy", "target"), plans)
+        self.assertIn("recipient pin: pinned-resume", self.stdout)
+        receipt = self.records["install-" + w.NEW_GUID + ".json"]
+        self.assertEqual((receipt["custom_data"], receipt["source"]), (w.CUSTOM_FRESH, "resume-render"))
+        apply_host = self.at("apply", "host", start=start)
+        pin, record = self.at("pin", start=start), self.at("write", "install-" + w.NEW_GUID + ".json", start=start)
+        fetch = self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only", start=start)
+        self.assertEqual([apply_host, record, pin, fetch, self.at("sas", start=start)],
+                         sorted([apply_host, record, pin, fetch, self.at("sas", start=start)]))
+        self.assertEqual(self.created, 1)
+        self.assertEqual(self.agent_status()["data_disk"], "mounted-existing")
+        for command in self.commands():
+            self.assertFalse(any(word in " ".join(command) for word in ("mkfs", "format", "wipefs")), command)
+
+    def test_finalize_handoff_without_approved_installation_refused(self):
+        for path in ("fresh", "resume"):
+            with self.subTest(path=path):
+                self.fresh()
+                self.first_install_world()
+                if path == "resume":
+                    self.interrupt_on("applied-host")
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_deploy()
+                    self.resume_world()
+                start = len(self.log)
+                self.inputs["finalize_handoff"] = True
+                self.refused(self.run_deploy(), "handoff-unresolved")
+                second = self.log[start:]
+                for kind in ("plan", "apply", "pin", "sas", "encrypt"):
+                    self.assertEqual([e for e in second if e[0] == kind], [], (kind, second))
+                self.assertFalse(any(e[0] == "command" and e[1][:2] == ("sfctl", "set-backup-credential") for e in second))
+
+    def test_render_record_written_before_apply(self):
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        render = self.index(lambda e: e[0] == "write" and e[1].startswith("render-200-1"))
+        self.assertNotEqual(render, -1)
+        self.assertLess(render, self.at("apply", "host"))
+        self.assertEqual(self.records["render-200-1.json"]["custom_data"], w.CUSTOM_FRESH)
+
+    def test_first_install_interrupted_after_pin_keeps_pin(self):
+        self.interrupt_on("pinned")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        self.maintenance_cleared()
+        start = len(self.log)
+        self.resume_world()
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        second = self.log[start:]
+        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) != {"sf-maintenance-until"}])
+        self.assertIn("recipient pin: kept", self.stdout)
+        self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
+        self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only", start=start)
+        self.at("command", "sfctl", "set-backup-credential", start=start)
+
+    def test_first_install_interrupted_after_fetch_resumes(self):
+        self.interrupt_on("sas")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        self.assertIn("install-phase-" + w.NEW_GUID + "-fetched.json", self.records)
+        start = len(self.log)
+        self.resume_world()
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        second = self.log[start:]
+        self.assertIn("recipient pin: kept", self.stdout)
+        self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
+        self.assertFalse([e for e in second if e[0] == "tags" and "sf-delivery-recipient" in e[1]])
+        self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] == ("sf-host-agent", "fetch")])
+        self.at("command", "sf-host-agent", "status", start=start)
+        self.at("command", "sfctl", "set-backup-credential", start=start)
+        self.assertNotIn("sf-approved-sha", self.tags)
+
+    def test_first_install_resume_consistency_checks(self):
+        phase = "install-phase-" + w.NEW_GUID + "-"
+        with self.subTest("phase records from another SHA"):
+            self.interrupt_on("sas")
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+            self.records[phase + "pinned.json"]["sha"] = w.OTHER
+            start = len(self.log)
+            self.resume_world()
+            self.refused(self.run_deploy(), "install-sha-changed")
+            self.assertFalse([e for e in self.log[start:] if e[0] in ("sas", "encrypt")])
+        with self.subTest("fetched recorded while the host is at another SHA"):
+            self.fresh()
+            self.first_install_world()
+            self.interrupt_on("sas")
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+            self.assertIn(phase + "fetched.json", self.records)
+            start = len(self.log)
+            self.resume_world()
+            self.agent_current = w.OTHER
+            self.refused(self.run_deploy(), "install-records-disagree")
+            self.assertFalse([e for e in self.log[start:] if e[0] in ("sas", "encrypt")])
+        with self.subTest("fetch --prepare-only that did not prepare"):
+            self.fresh()
+            self.first_install_world()
+            self.prepared = False
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.assertNotIn(phase + "fetched.json", self.records)
+            self.absent("sas")
+        with self.subTest("post-apply VM identity differs from the apply result"):
+            self.fresh()
+            self.first_install_world()
+            real = deploy.completed_installation
+
+            def swapped(target):  # host_apply's last read; the VM is replaced before deploy's own vm_show
+                self.vm = dict(self.vm, vmId=str(w.uuid.UUID(int=99)))
+                return real(target)
+            with mock.patch.object(deploy, "completed_installation", swapped):
+                error = self.run_deploy()
+            self.assertIsInstance(error, context.WorkflowError)
+            self.assertEqual((error.outcome, error.reason), ("invalid-state", "post-apply VM identity mismatch"))
+            self.absent("pin")
+            self.assertFalse([name for name in self.writes() if name.startswith("install-")])
+        with self.subTest("protocol tags appearing before the approved write"):
+            self.fresh()
+            self.first_install_world()
+            self.hooks["backup"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER})
+            with mock.patch.object(deploy, "join_receipt", lambda target: "/var/lib/software-factory/join-policy.json"):
+                self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+            self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+            self.assertEqual(self.manifests(), [])
+
+    def test_first_install_resume_unproven_refuses(self):
+        self.interrupt_on("applied-host")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        start = len(self.log)
+        self.resume_world()
+        self.pin_modes = ["unproven"]
+        self.refused(self.run_deploy(), "recipient-unproven")
+        second = self.log[start:]
+        self.assertFalse([e for e in second if e[0] in ("sas", "encrypt")])
+        self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] == ("sf-host-agent", "fetch")])
+        self.assertFalse([e for e in second if e[0] == "output" or e == ("join-key-output",)])
+        self.assertIn("recipient-unproven", self.alert_kinds())
+
+    def test_first_install_confirms_no_vm_and_renders_for_new_vm(self):
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        show, state, disks = self.at("vm_show"), self.at("state-list"), self.at("disk-list")
+        guard = self.at("plan", "host")
+        self.assertLess(max(show, state, disks), guard)
+        self.assertEqual(self.log[guard], ("plan", "host", None, True, False, "deploy", "target"))
+        receipt = self.records["install-" + w.NEW_GUID + ".json"]
+        self.assertEqual(receipt["custom_data"], w.CUSTOM_FRESH)
+        self.assertEqual(receipt["agent_sha256"], w.azure.agent_digest(w.CUSTOM_FRESH))
+        self.assertEqual(receipt["source"], "fresh-render")
+
+    def test_recipient_checked_before_every_envelope(self):
+        with self.subTest("SAS envelope (upgrade)"):
+            self.fresh()
+            self.agent_recipient = w.OTHER_RECIPIENT
+            self.refused(self.run_deploy(), "recipient-mismatch")
+            self.absent("encrypt")
+            self.absent("command", "sfctl", "set-backup-credential")
+        with self.subTest("join-key envelope (first install)"):
+            self.fresh()
+            self.first_install_world()
+            calls = []
+
+            def recipient():
+                calls.append(1)
+                if len(calls) == 3:  # pin, SAS delivery, then the join-key check
+                    self.agent_recipient = w.OTHER_RECIPIENT
+            self.hooks["agent-recipient"] = recipient
+            self.refused(self.run_deploy(), "recipient-mismatch")
+            self.at("encrypt", "sas")
+            self.absent("encrypt", "join-key")
+            self.absent("join-key-output")
+
+    def test_join_key_encrypt_failure_retry_is_safe(self):
+        self.failing.add("join-key-encrypt")
+        self.refused(self.run_deploy(), "join-key-encrypt-failed")
+        self.assertIn("deploy-failed", self.alert_kinds())
+        start = len(self.log)
+        self.resume_world()
+        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.at("join-key-output", start=start)
+        self.at("encrypt", "join-key", start=start)
+        self.assertFalse([e for e in self.log[start:] if e[0] == "sas"])  # delivered once, in run 1
+        summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        for text in (self.stdout, summary):
+            self.assertNotIn("tskey-auth-fixture-secret", text)
+
+    def test_first_install_selection(self):
+        cases = {
+            "parked target with a retained data disk": (lambda: (setattr(self, "target_status", "parked"),
+                                                                  self.state_addresses.append("module.host.azurerm_managed_disk.data[0]")),
+                                                         "restore-required"),
+            "active target with the data disk only in state": (
+                lambda: self.state_addresses.append("module.host.azurerm_managed_disk.data[0]"), "restore-required"),
+            "parked target with clean state": (lambda: setattr(self, "target_status", "parked"), "restore-required"),
+            "managed disk in the host resource group": (lambda: self.disks.append({"name": "example-data"}), "restore-required"),
+            "prior backup receipt": (lambda: self.records.update({"backup-200-" + "a" * 32 + ".json": {}}), "restore-required"),
+            "prior kit backup receipt": (lambda: self.records.update({"a" * 32 + ".json": self.backup(self.now - timedelta(days=3))}),
+                                         "restore-required"),
+            "prior ph-ops SAS receipt": (lambda: self.records.update({"sas-100-1.json": {}}), "restore-required"),
+            "prior ph-ops start receipt": (lambda: self.records.update({"start-100-1.json": {}}), "restore-required"),
+            "prior stop receipt": (lambda: self.records.update({"stop-100-1.json": {}}), "restore-required"),
+            "VM with a render record and a backup-* receipt but no backed-up phase": (
+                lambda: (setattr(self, "vm_present", True),
+                         self.records.update({"render-100-1.json": {}, "backup-100-1-" + "a" * 32 + ".json": {}})),
+                "restore-required"),
+            "VM with a render record and a kit backup receipt but no backed-up phase": (
+                lambda: (setattr(self, "vm_present", True),
+                         self.records.update({"render-100-1.json": {}, "a" * 32 + ".json": self.backup(self.now - timedelta(days=3))})),
+                "restore-required"),
+            "install-complete receipt": (lambda: self.records.update({"install-complete-" + w.GUID + ".json": {"sha": w.OLD}}),
+                                         "restore-required"),
+            "VM without sf-approved-sha and no records": (lambda: setattr(self, "vm_present", True), "restore-required"),
+            "receipt listing error": (lambda: self.failing.add("list"), "install-state-unreadable"),
+        }
+        for name, (change, reason) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                change()
+                self.refused(self.run_deploy(), reason)
+                self.assert_untouched()
+                self.absent("plan", "host")
+        with self.subTest("completed_installation never returns False for a read error"):
+            self.fresh()
+            self.first_install_world()
+            self.assertIs(deploy.completed_installation(w.TARGET), False)
+            self.records["install-complete-" + w.GUID + ".json"] = {"sha": w.OLD}
+            self.assertIs(deploy.completed_installation(w.TARGET), True)
+            self.failing.add("list")
+            with self.assertRaises(context.WorkflowError) as caught:
+                deploy.completed_installation(w.TARGET)
+            self.assertEqual(caught.exception.reason, "install-state-unreadable")
+
+    def test_install_records(self):
+        receipt = "install-" + w.NEW_GUID + ".json"
+        with self.subTest("fresh apply, phases after effects, install-complete after the readback"):
+            with mock.patch.object(deploy, "join_receipt", lambda target: "/var/lib/software-factory/join-policy.json"):
+                self.ok(self.run_deploy())
+            self.assertLess(self.at("apply", "host"), self.at("write", receipt))
+            phase = "install-phase-" + w.NEW_GUID + "-"
+            effects = {"pinned": self.at("pin"), "fetched": self.at("command", "sf-host-agent", "fetch"),
+                       "delivered": self.at("write", "sas-200-1.json"), "joined": self.at("command", "sfctl", "join-tailnet"),
+                       "initialized": self.at("command", "bash"), "backed-up": self.at("command", "backup.sh", "--reason", "nightly")}
+            for name, effect in effects.items():
+                self.assertLess(effect, self.at("write", phase + name + ".json"), name)
+            approved = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+            self.assertLess(approved, self.at("write", "install-complete-" + w.NEW_GUID + ".json"))
+            self.assertEqual(self.records["install-complete-" + w.NEW_GUID + ".json"]["sha"], w.NEW)
+            self.assertEqual(len(self.manifests()), 1)
+            self.assertEqual(self.records[receipt]["agent_sha256"], w.azure.agent_digest(w.CUSTOM_FRESH))
+        with self.subTest("an equal record makes no write; a resume apply records the accepted bytes"):
+            self.fresh()
+            self.first_install_world()
+            self.interrupt_on("pinned")
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+            start = len(self.log)
+            self.resume_world()
+            self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.assertFalse([e for e in self.log[start:] if e[:2] == ("write", receipt)])
+            self.assertEqual(self.records[receipt]["custom_data"], w.CUSTOM_FRESH)
+        with self.subTest("a differing record stops"):
+            self.fresh()
+            self.first_install_world()
+            self.interrupt_on("pinned")
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+            self.records[receipt]["agent_sha256"] = "0" * 64
+            self.resume_world()
+            self.refused(self.run_deploy(), "install-records-disagree")
+            self.absent("command", "sf-host-agent", "fetch")
+        with self.subTest("guard 5 of an existing VM passes the receipt bytes"):
+            self.fresh()
+            self.ok(self.run_deploy())
+            self.assertEqual(self.log[self.at("plan", "host")], ("plan", "host", "installed", False, False, "deploy", "target"))
+
+
+class PlanGuardFixturesTestCase(unittest.TestCase):
+    """A.20 regression guard: merged plan-guard.py on the copied resume fixtures (green on the base too)."""
+
+    def test_resume_plan_passes_merged_plan_guard(self):
+        def guard(name):
+            return subprocess.run([sys.executable, "-I", str(TOOLS / "plan-guard.py"), str(FIXTURES / name)],
+                                  capture_output=True, text=True)
+        passed = guard("plan-resume-existing-vm.json")
+        self.assertEqual(passed.returncode, 0, passed.stdout + passed.stderr)
+        failed = guard("plan-resume-other-sha.json")
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("AVM custom_data fingerprint changed/unknown", failed.stdout)
+
+
+class HandoffStateTests(DeployTestCase):
+    def test_owner_trust_step_alert_and_summary(self):
+        self.ok(self.run_deploy())
+        text = self.alerts[("owner-trust-step", w.TARGET, w.NEW)]["text"]
+        summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        deadline = self.protocol_writes()[0]["sf-recovery-until"]
+        self.assertIn(text, summary)
+        for body in (text,):
+            for caller in ("ph-ops.yml", "ph-power.yml", "ph-cost-guard.yml", "ph-backup-verify.yml"):
+                self.assertIn(w.SOURCE + "/.github/workflows/" + caller + "` at `" + w.NEW, body)
+            for phrase in (deadline, "python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo " + w.REPO + " --run-id 200 --apply",
+                           "sf-handoff.py monitor --repo " + w.REPO + " --target " + w.TARGET + " --apply", "sf-approve.py",
+                           "fresh pull_request event", "close and reopen", "finalize_handoff=true", "sf-bootstrap.sh trust"):
+                self.assertIn(phrase, body)
+            self.assertNotIn("@", body)
+        self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
+        self.assertIn(self.manifests()[0], summary)
+        # The only at-signs in the job summary are the manifest's pinned `uses:` lines.
+        self.assertNotIn("@", summary.replace(self.manifests()[0], ""))
+
+    def test_tag_write_rechecks_predicate_immediately_before(self):
+        def moved_entry():
+            self.entries["ph-ops.yml"] = w.NEW
+
+        def changed_tag():
+            self.tags["sf-approved-sha"] = w.OTHER
+
+        def between():
+            if "sf-recovery-sha" in self.pending_tags:
+                self.entries["ph-power.yml"] = w.NEW
+        for name, hook, recovery_written in (("caller moved before step 10", ("nmap", moved_entry), False),
+                                             ("tags changed before step 10", ("nmap", changed_tag), False),
+                                             ("caller moved between the two writes", ("tags", between), True)):
+            with self.subTest(name):
+                self.fresh()
+                self.hooks[hook[0]] = hook[1]
+                self.refused(self.run_deploy(), "tags-changed")
+                self.assertEqual(self.approved_writes(), [])
+                self.assertEqual(bool(self.protocol_writes()), recovery_written)
+                self.assertEqual(self.manifests(), [])
+                self.assertIn("deploy-failed", self.alert_kinds())
+
+    def finalizable(self):
+        self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        self.entries = {caller: w.NEW for caller in self.entries}
+        self.inputs["finalize_handoff"] = True
+
+    def test_finalize_handoff(self):
+        with self.subTest("merged and healthy"):
+            self.finalizable()
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            resolved = [e[1:] for e in self.log if e[0] == "resolve"]
+            self.assertIn(("owner-trust-step", w.NEW), resolved)
+            for kind in ("handoff-pending", "handoff-expiring", "handoff-expired"):
+                self.assertIn((kind, "ops"), resolved)
+            self.assertIn(deploy.NOTICE_PE.format(target=w.TARGET), self.stdout)
+            self.assertIn(deploy.NOTICE_PL.format(target=w.TARGET), self.stdout)
+            self.at("alert", "deploy-failed", "recovery-tags-" + w.NEW)
+            self.assertEqual(self.protocol_writes(), [])
+            self.absent("sas")
+            self.absent("command", "sfctl", "upgrade")
+            self.maintenance_cleared()
+        with self.subTest("an entry still old"):
+            self.fresh()
+            self.finalizable()
+            self.entries["ph-cost-guard.yml"] = w.OLD
+            self.refused(self.run_deploy(), "handoff-unresolved")
+            self.assertEqual(self.protocol_writes(), [])
+            self.absent("resolve")
+        with self.subTest("unhealthy"):
+            self.fresh()
+            self.finalizable()
+            self.health = {"healthy": False, "checks": {"compose": False}}
+            self.refused(self.run_deploy(), "finalize-unverified")
+            self.absent("resolve")
+        with self.subTest("not at sf-approved-sha"):
+            self.fresh()
+            self.finalizable()
+            self.sha = w.OTHER
+            self.refused(self.run_deploy(), "handoff-unresolved")
+        with self.subTest("journal candidate is not the approved SHA"):
+            self.fresh()
+            self.finalizable()
+            self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=w.OLD)
+            self.refused(self.run_deploy(), "finalize-unverified")
+            self.absent("resolve")
+
+    def rollback_world(self, approved=None, entries=None, hours=10):
+        approved, entries = approved or w.NEW, entries or w.OLD
+        self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+        self.pending(**{"sf-approved-sha": approved, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(hours)})
+        self.entries = {caller: entries for caller in self.entries}
+
+    def test_rollback_to_recovery_sha(self):
+        with self.subTest("handoff not merged"):
+            self.rollback_world()
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            rollback, health = self.at("command", "sfctl", "rollback"), None
+            health = self.at("command", "sfctl", "health", start=rollback)
+            self.assertLess(health, self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1]))
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertEqual(self.manifests(), [])
+            self.assertIn(deploy.NOTICE_PL.format(target=w.TARGET), self.stdout)
+        with self.subTest("handoff already merged"):
+            self.fresh()
+            self.rollback_world(entries=w.NEW)
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertEqual([m.encode() + b"\n" for m in self.manifests()], [handoff.manifest(w.TARGET, w.OLD, "v0.1.0", w.SOURCE)])
+            self.at("alert", "owner-trust-step", w.OLD)
+        with self.subTest("crash between the approved restore and the P-L stop"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.NEW)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)  # the kit rollback ran
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.assertEqual(self.protocol_writes(), [])
+            self.absent("command", "sfctl", "rollback")
+            self.assertEqual(len(self.manifests()), 1)
+        with self.subTest("stopped between the recovery-tag and approved-tag writes: the host still runs the candidate"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD)  # journal: healthy-awaiting-handoff for NEW
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            rollback = self.at("command", "sfctl", "rollback")
+            self.at("command", "sfctl", "health", start=rollback)
+            self.assertEqual(self.kit["last-op"]["phase"], "rolled-back")
+            self.assertEqual(self.protocol_writes(), [])  # approved already the recovery SHA: no second write
+            self.assertNotIn("already restored", self.stdout)
+            self.assertEqual(self.manifests(), [])
+        with self.subTest("sf-recovery-until expired"):
+            self.fresh()
+            self.rollback_world(hours=-1)
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assert_untouched()
+
+    def test_rollback_guards_before_and_after_the_write(self):
+        with self.subTest("unhealthy after sfctl rollback"):
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: self.health.update(healthy=False)
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.at("command", "sfctl", "rollback")
+            self.assertEqual(self.approved_writes(), [])
+            self.assertIn("rollback-failed", self.alert_kinds())
+            self.maintenance_cleared()
+        with self.subTest("a caller entry moves between the rollback and the write"):
+            self.fresh()
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: self.entries.update({"ph-ops.yml": w.OTHER})
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("the recovery tag changes between the rollback and the write"):
+            self.fresh()
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER})
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("approved-tag readback mismatch"):
+            self.fresh()
+            self.rollback_world()
+            self.tag_filter = lambda tags: dict(tags, **{"sf-approved-sha": w.NEW})
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertEqual(self.manifests(), [])
+            self.absent("alert", "owner-trust-step")
+
+    def test_rollback_alert_names_the_saved_manifest_not_the_run(self):
+        self.rollback_world(entries=w.NEW)
+        self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+        body = self.alerts[("owner-trust-step", w.TARGET, w.OLD)]["text"]
+        summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        for text in (body, summary):
+            self.assertNotIn("--run-id", text)
+            self.assertIn("sf-handoff.py handoff --repo " + w.REPO + " --manifest FILE --apply", text)
+        self.assertIn(body, summary)
+
+    def test_workflow_shape(self):
+        data = workflow()
+        self.assertEqual(policy.check(WORKFLOW), [])
+        text = WORKFLOW.read_text()
+        for word in ("sf-handoff", "sf-approve", "gh pr", "/pulls"):
+            self.assertNotIn(word, text)
+        self.assertEqual(data["permissions"], {})
+        inputs = data["on"]["workflow_call"]["inputs"]
+        self.assertEqual(list(inputs), ["environment", "nonce", "probe_only", "target", "stacks", "allow_stale_backup",
+                                        "override_replace", "override_cost", "finalize_handoff"])
+        self.assertEqual((inputs["target"]["type"], inputs["target"]["default"]), ("string", ""))
+        self.assertEqual((inputs["stacks"]["type"], inputs["stacks"]["default"]), ("string", "tailnet,host"))
+        for name in ("allow_stale_backup", "override_replace", "override_cost", "finalize_handoff"):
+            self.assertEqual((inputs[name]["type"], inputs[name]["default"]), ("boolean", "false"))
+        jobs = data["jobs"]
+        self.assertEqual(list(jobs), ["probe", "resolve", "push-check", "deploy"])
+        self.assertEqual(jobs["probe"]["env"]["SF_IDENTITIES"], "deploy mint")
+        self.assertEqual(jobs["resolve"]["env"]["SF_TARGET"], "${{ inputs.target }}")
+        self.assertEqual(jobs["resolve"]["steps"][-1], {"id": "target", "run": policy.CLI + 'resolve --target "$SF_TARGET" --push'})
+        check = jobs["push-check"]
+        self.assertEqual(check["permissions"], {"contents": "read", "issues": "write"})
+        self.assertEqual(check["env"], {"SF_JOB_KIND": "hostless", "SF_IDENTITIES": "", "SF_WORKFLOW": "ph-deploy.yml",
+                                        "GITHUB_TOKEN": "${{ github.token }}"})
+        self.assertNotIn("needs", check)
+        self.assertEqual(check["steps"][-1]["run"], policy.CLI + "deploy-push-check")
+        host = jobs["deploy"]
+        self.assertEqual(host["env"], {"SF_JOB_KIND": "host", "SF_IDENTITIES": "deploy mint", "SF_WORKFLOW": "ph-deploy.yml",
+                                       "GITHUB_TOKEN": "${{ github.token }}", "SF_TARGET": "${{ needs.resolve.outputs.target }}",
+                                       "SF_RECEIPT_ACCOUNT": "${{ vars.SF_RECEIPT_ACCOUNT }}"})
+        self.assertEqual(host["permissions"], {"actions": "read", "contents": "read", "id-token": "write", "issues": "write",
+                                               "pull-requests": "read", "statuses": "read"})
+        self.assertEqual((host["needs"], host["environment"]), ("resolve", "production"))
+        self.assertEqual(host["concurrency"], policy.HOST_GROUP)
+        self.assertGreaterEqual(int(host["timeout-minutes"]), 240)
+        commands = [step["run"].split("sf-workflow.py ")[-1] for step in host["steps"][2:]]
+        self.assertEqual(commands, ["self-verify", "login deploy --side target", "login mint --side vault", "login deploy --side vault",
+                                    "install age", "install terraform", "install nmap", "deploy"])
+
+    def test_tags_only_through_public_writers(self):
+        for name in ("deploy.py", "selftest.py", "handoff.py", "pushresolve.py"):
+            tree = ast.parse((TOOLS / "sfwf" / name).read_text())
+            for node in ast.walk(tree):
+                with self.subTest(file=name, line=getattr(node, "lineno", 0)):
+                    self.assertFalse(isinstance(node, ast.Attribute) and node.attr == "_write_tags")
+                    self.assertFalse(isinstance(node, ast.Name) and node.id == "_write_tags")
+                    if isinstance(node, ast.Call):
+                        function = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                        first = node.args[0] if node.args else None
+                        self.assertFalse(function == "az" and isinstance(first, ast.Constant) and first.value == "tag")
+
+
+if __name__ == "__main__":
+    unittest.main()

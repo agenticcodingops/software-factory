@@ -75,6 +75,8 @@ class OpsTests(Fixture, unittest.TestCase):
         commands=self.commands()
         self.assertEqual(commands[0][1], ["sfctl","set-backup-credential"])
         self.assertFalse(commands[0][2]["canary"])
+        sas=[data for name,data in self.writes if name.rsplit("/",1)[-1].startswith("sas-")]
+        self.assertEqual([(d.get("writer"),d.get("canary")) for d in sas], [("ph-ops",False)])  # delivery-only: no canary evidence
         self.assertEqual(commands[1][1], ["backup.sh","--reason","nightly","--target","primary","--vm-id",RESOURCE])
         self.assertEqual(ops.host_state(self.kit,self.health,RESOURCE,self.vm["timeCreated"])[1], "backup")
         self.log.clear(); self.run_ops()
@@ -150,6 +152,9 @@ class OpsTests(Fixture, unittest.TestCase):
                         self.assertIsInstance(self.commands()[0][2]["protected"],envelope.Ciphertext)
                         self.assertEqual(self.plain[0], ("BACKUP_AGE_RECIPIENT="+RECIPIENT+"\nBACKUP_CONTAINER_SAS_URL=https://examplebackups.blob.core.windows.net/backups?fixture-sas\n").encode())
                         self.assertNotIn("fixture-sas",repr(self.log))
+                        self.assertTrue(self.commands()[0][2]["canary"])
+                        sas=[data for name,data in self.writes if name.rsplit("/",1)[-1].startswith("sas-")]
+                        self.assertEqual([(d.get("writer"),d.get("canary")) for d in sas], [("ph-ops",True)])
         self.records=[];self.log.clear()
         with mock.patch.object(envelope,"check_recipient",side_effect=envelope.RecipientMismatch):
             self.run_ops()

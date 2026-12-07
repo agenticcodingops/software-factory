@@ -105,9 +105,31 @@ jobs:
       - name: Scan dependencies and images
         run: bash ci/check.sh --vulnerabilities
 
+  journal-compat:
+    name: Journal compatibility with the previous release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # fetch-depth 0 fetches all history and tags: https://github.com/actions/checkout
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11.18'
+      - name: Fetch release tags
+        run: git fetch --tags --force origin
+      - name: Read new upgrade journals with the previous release's kit
+        env:
+          SF_REQUIRE_TAGS: '1'
+        run: python3 -m unittest discover -s hosting/paperclip-hermes/tools/tests -p test_journal_compat.py -v
+
   checks:
     name: checks
-    needs: [repository, vulnerability-scope, vulnerabilities]
+    needs: [repository, vulnerability-scope, vulnerabilities, journal-compat]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -127,6 +149,8 @@ jobs:
           VULNERABILITIES_REQUIRED: ${{ needs.vulnerability-scope.outputs.required }}
           VULNERABILITY_CHECK_RESULTS: '1'
           VULNERABILITIES_RESULT: ${{ needs.vulnerabilities.result }}
+          JOURNAL_COMPAT_RESULT: ${{ needs.journal-compat.result }}
         run: |
+          test "$JOURNAL_COMPAT_RESULT" = success || { echo "journal-compat: $JOURNAL_COMPAT_RESULT"; exit 1; }
           printf 'Repository checks: %s\nVulnerability scans: %s\n' "$REPOSITORY_RESULT" "$VULNERABILITIES_RESULT"
           bash ci/check.sh --vulnerability-scope

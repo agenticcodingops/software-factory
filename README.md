@@ -31,7 +31,8 @@ Status as of v0.1.0 (2026-12-06). The four labels mean:
 | Reusable ops workflows (`ph-plan`, `ph-ops`, `ph-power`, `ph-backup-verify`, `ph-cost-guard`, `ph-host-monitor`, `ph-tailnet-import`) and the instance merge gate | Pilot: unit-tested; live token-exchange and controller acceptance outstanding | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
 | Ruleset payloads | Pilot: the public payload is ready to apply; the others are disabled templates | [hosting/paperclip-hermes/rulesets/](hosting/paperclip-hermes/rulesets/README.md) |
 | Private instance repository template | Pilot | [templates/instance/](templates/instance/README.md) |
-| Deployment and day-2 workflows: `ph-deploy`, `ph-restore`, `ph-teardown`, `ph-move`, `ph-vault-move`, `ph-selftest`, `ph-rotate-age` | Proposed | [ADR 0001](docs/adr/0001-azure-deployment.md) |
+| Deployment workflows `ph-deploy`, `ph-selftest` and `ph-rotate-age` | Pilot: unit-tested offline against a fake Azure and GitHub; a first install and a second upgrade stop with named refusals until the kit commands in issue #83 exist | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
+| Day-2 workflows: `ph-restore`, `ph-teardown`, `ph-move`, `ph-vault-move` | Proposed | [ADR 0001](docs/adr/0001-azure-deployment.md) |
 | Components other than the Paperclip and Hermes deployment | Not started | — |
 
 ## Roadmap (proposed, not implemented)

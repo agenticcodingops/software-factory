@@ -536,14 +536,17 @@ def remint(run, *, force=False):
     plain = ("BACKUP_AGE_RECIPIENT=" + config.instance()["age_recipient"] + "\n"
              "BACKUP_CONTAINER_SAS_URL=https://" + account() + ".blob.core.windows.net/backups?" + sas + "\n").encode()
     ciphertext = envelope.encrypt(plain, recipient, binary=str(Path(os.environ["RUNNER_TEMP"]) / "sf-bin/age"))
-    result = run.long("sf-set-backup-credential", ["sfctl", "set-backup-credential"], protected=ciphertext, canary=run.proof != "restore")
+    canary = run.proof != "restore"
+    result = run.long("sf-set-backup-credential", ["sfctl", "set-backup-credential"], protected=ciphertext, canary=canary)
     if result is None or result.exit_code:
         run.failed = True
         run.lines.append("re-mint: credential delivery failed or deferred")
         return False
     run.duty("SAS receipt", lambda: run.save_receipt("sas", operation(), dict(target=run.target,
         expires_at=expires.isoformat(), minted_at=now.isoformat(), vm_id=run.vm["id"], vm_guid=run.vm["vmId"],
-        recipient_fp=envelope.fingerprint(recipient), run=context.stamp()[0], attempt=context.stamp()[1])))
+        recipient_fp=envelope.fingerprint(recipient), run=context.stamp()[0], attempt=context.stamp()[1],
+        # The delivery script runs backup.sh --canary after set-backup-credential under set -e: exit 0 proves the canary.
+        writer="ph-ops", canary=canary)))
     # A delivered credential remains delivered when its bookkeeping upload fails.
     return True
 

@@ -125,6 +125,11 @@ def envs_for(identity, ref):
     return envs
 
 
+# Schema-valid placeholders for reusable workflows whose required inputs the probe caller must still pass;
+# with probe_only only the probe job runs, and it reads none of them.
+PROBE_INPUTS = {"ph-rotate-age.yml": {"target": "probe", "fingerprint": "0" * 64}, "ph-selftest.yml": {"target": "probe"}}
+
+
 def credential_entries(refs, probe=False):
     for identity, entries in refs.items():
         require(identity in ENV, f"Unknown identity {identity}")
@@ -915,7 +920,10 @@ class Bootstrap:
             job_id = f"{identity}-{key}"
             require(job_id not in job_ids, "Credential keys collide after environment expansion; use distinct workflow_refs keys")
             job_ids.add(job_id)
-            jobs.append(f"  {identity}-{key}:\n    permissions:\n      contents: read\n      id-token: write\n    uses: {ref} # v1.0.0\n    with:\n      environment: {env}\n      probe_only: true\n      nonce: {nonce}\n")
+            extra = "".join(f"      {name}: '{value}'\n" for name, value in PROBE_INPUTS.get(workflow_file(ref), {}).items())
+            # The caller grants every permission the ph-* probe jobs request; a called workflow cannot raise them.
+            jobs.append(f"  {identity}-{key}:\n    permissions:\n      contents: read\n      id-token: write\n      statuses: read\n    uses: {ref} # v1.0.0\n"
+                        f"    with:\n      environment: {env}\n      probe_only: true\n      nonce: {nonce}\n" + extra)
         require(jobs, "No reusable refs to probe; collect sf-merge-gate with oidc-probe --gate-run")
         text = "name: Bootstrap OIDC probe\non: workflow_dispatch\npermissions: {}\njobs:\n" + "".join(jobs)
         self.put_file(".github/workflows/sf-bootstrap-probe.yml", text)
@@ -1722,7 +1730,17 @@ class Bootstrap:
         for name, value in (("AGE_RECIPIENT", recipient), ("AGE_FINGERPRINT", fingerprint)):
             self.setting(f"repos/{self.repo()}/actions/variables/{name}", {"name": name, "value": value})
         if rotate:
-            self.gh(f"repos/{self.repo()}/actions/workflows/ph-rotate-age.yml/dispatches", "POST", {"ref": "main"})
+            # One dispatch per active target (the trust-validation loop's rule: status active or absent).
+            targets = self.load("config/instance.tfvars.json", {}).get("targets", {})
+            active = sorted(key for key in targets
+                            if self.load(f"config/targets/{key}.json", {}).get("status", "active") == "active")
+            for target in active:
+                self.gh(f"repos/{self.repo()}/actions/workflows/ph-rotate-age.yml/dispatches", "POST",
+                        {"ref": "main", "inputs": {"target": target, "fingerprint": fingerprint}})
+            if active:
+                progress("NOTICE ph-rotate-age refuses until the instance configuration carrying this recipient is on main; dispatch it again after merging")
+            else:
+                progress("NOTICE no active targets: no ph-rotate-age dispatch")
         if self.a.apply:
             (self.home / "config/age-pending.json").unlink(missing_ok=True)
         progress("Public recipient: " + recipient + "; fingerprint: " + fingerprint)

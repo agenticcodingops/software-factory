@@ -20,6 +20,7 @@ def main(argv=None):
         commands.add_parser(name)
     resolve = commands.add_parser("resolve")
     resolve.add_argument("--target", required=True)
+    resolve.add_argument("--push", action="store_true")
     login = commands.add_parser("login")
     login.add_argument("identity", choices=("plan", "ops", "deploy", "restore", "mint"))
     login.add_argument("--side", choices=("vault", "target"), required=True)
@@ -35,6 +36,11 @@ def main(argv=None):
         commands.add_parser(name)
     for name in ("plan", "tailnet-import", "monitor"):
         commands.add_parser(name)
+    for name in ("deploy-push-check", "deploy", "rotate-age", "selftest-host", "selftest-production",
+                 "selftest-plan", "selftest-push", "selftest-fail"):
+        commands.add_parser(name)
+    flip = commands.add_parser("selftest-flip")
+    flip.add_argument("--test", type=int, choices=range(1, 10), required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "gate-latch":
@@ -104,8 +110,30 @@ def main(argv=None):
             from sfwf.claims import print_claims
             print_claims()
         elif args.command == "resolve":
-            from sfwf.resolve import resolve
-            resolve(args.target)
+            import os
+            from sfwf import resolve
+            if not args.push:
+                resolve.resolve(args.target)
+            elif args.target:
+                resolve.resolve(args.target)
+            elif os.environ.get("GITHUB_EVENT_NAME") == "push":
+                import sfwf.pushresolve  # noqa: F401 - registers the push resolver at import
+                resolve.resolve(resolve.push())
+            else:
+                from sfwf.context import WorkflowError
+                raise WorkflowError("refused", "target-required", "dispatch with a target, or push to the default branch")
+        elif args.command == "deploy-push-check":
+            from sfwf import pushresolve
+            pushresolve.check()
+        elif args.command in ("deploy", "rotate-age"):
+            from sfwf import deploy
+            (deploy.main if args.command == "deploy" else deploy.rotate_age)()
+        elif args.command.startswith("selftest-"):
+            from sfwf import selftest
+            if args.command == "selftest-flip":
+                selftest.flip(args.test)
+            else:
+                getattr(selftest, args.command[len("selftest-"):])()
         elif args.command == "login":
             from sfwf.azure import login
             login(args.identity, args.side)

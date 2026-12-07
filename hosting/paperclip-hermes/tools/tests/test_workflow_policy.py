@@ -283,6 +283,18 @@ class WorkflowPolicyTests(unittest.TestCase):
         self.fragment.write_text(FRAGMENT.replace(" # v7.0.1", " # checkout v7.0.1"))
         self.assert_rule("s")
 
+    def test_ph_deploy_host_job_is_deploy(self):
+        """P-B: ph-deploy's single host job is `deploy` (azure.PIN_JOBS); rule c refuses `host` there."""
+        def renamed(workflow, job_id):
+            value = model(workflow)
+            value["jobs"] = {(job_id if key == "host" else key): job for key, job in value["jobs"].items()}
+            return value
+        self.assertEqual(self.check(renamed("ph-deploy.yml", "deploy"), name="ph-deploy.yml"), [])
+        self.assert_rule("c", renamed("ph-deploy.yml", "host"), name="ph-deploy.yml")
+        for workflow in ("ph-ops.yml", "ph-restore.yml"):
+            with self.subTest(workflow=workflow):
+                self.assert_rule("c", renamed(workflow, "deploy"), name=workflow)
+
     def test_rule_q_commands(self):
         for command in ("az", "terraform", "curl", "gh", "wget", "bash"):
             with self.subTest(command=command):

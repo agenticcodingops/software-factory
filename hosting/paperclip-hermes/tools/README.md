@@ -148,6 +148,7 @@ fragment with identical new versions and digests; gate streams stay separate.
 
 | Files | Host jobs |
 |---|---|
+| ph-deploy | `deploy` |
 | ph-ops, ph-power, ph-cost-guard, and every other single-host-job file | `host` |
 | ph-restore | `rebuild`, `restore` |
 | ph-vault-move | `fence`, `verify` (barrier-check and switch are hostless) |
@@ -155,9 +156,8 @@ fragment with identical new versions and digests; gate streams stay separate.
 | ph-backup-verify, ph-plan, ph-tailnet-import, ph-host-monitor | none (hostless) |
 
 A phase-conditioned host job's ID is the phase; every other host job is `host`
-and has no name key. Section 6's higher-priority pinning contract names
-ph-deploy's pinning job `deploy`. Its later workflow owner must reconcile that
-with the single-host-job table; PR2 adds no ph-deploy workflow.
+and has no name key. ph-deploy's single host job is `deploy`, matching
+`azure.PIN_JOBS`; workflow-policy rule c enforces it.
 
 ## Host command and initialization contract
 
@@ -342,12 +342,13 @@ No ph-* or gate decision reads an issue, label or comment as input. Closing,
 editing or deleting an alert grants nothing. Only alerts.py and status.py call
 the issues API; public notification functions return None. Alert markers are
 `<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
-Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`; each
-uses that same marker format and deduplication, reopening and resolution rules. All matching issues
+Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`, and the
+ph-deploy and ph-selftest kinds are `push-target-ambiguous`, `deploy-failed`,
+`port-scan-open` and `selftest-failed`; each uses that same marker format and deduplication, reopening and resolution rules. All matching issues
 are listed state=all, the lowest number is updated and reopened before duplicates
 are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 32 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 36 protocol
 notification kinds, including display-only merge-gate-missing.
 
 Status has one issue, re-pinned on every update with
@@ -475,7 +476,8 @@ Follow-ups outside WP6: orphan import needs a plan-guard change; agent status
 needs to distinguish absent last.json from unreadable; bootstrap README step 1
 must distinguish fresh from speculative resume rendering, and step 3's receipt
 digest is superseded for pinning by digest extraction from accepted bytes.
-ADR lines 98, 445-447 and 672 remain for PR8 in the fixed edit order.
+PR8 made those ADR edits: decision 9's recipient line (98), First deployment steps 2-4
+(about 463-466) and the sfctl list (about 690), in the fixed edit order.
 
 Installer pin audit: age archive SHA-256 is
 `7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50`;
@@ -688,7 +690,7 @@ clears a latch; the Owner uses `sf-bootstrap.sh gate-clear` (see the bootstrap R
 
 ### Cross-PR open items
 
-Every login job in PR6, PR7, PR8 and later needs `contents: read`, `statuses: read`,
+Every login job in PR6, PR7, PR8 (ph-deploy, ph-rotate-age and ph-selftest) and later needs `contents: read`, `statuses: read`,
 `actions: read` and `pull-requests: read` for the full latch predicate. Missing
 permissions refuse non-ops logins in carve-out mode. PR6 latch jobs must retain
 rule r's exact contents-read/statuses-write permissions and use gate-latch; the
