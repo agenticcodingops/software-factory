@@ -24,8 +24,8 @@ from . import alerts, azure, config, context, cost, gate, selfref, squat, status
 SOURCE_TREE = Path(__file__).resolve().parents[2] / "terraform"
 PRICES_ENDPOINT = "https://prices.azure.com/api/retail/prices"
 PROTECTED = frozenset("subscription_resource_id subscription_id resource_group_name tenant tenant_id target_tenant_id client_ids target_client_id deallocator_role_id vault_subscription_id vault_tenant_id prefix state_account_name backends workflow_refs role_home_target".split())
-TRUST_KEYS = frozenset("prefix location vault_subscription_id vault_tenant_id target_tenant_id targets role_home_target target_client_id operator_object_id state_account_name sub_claim_prefix workflow_refs custody pilot_end_date container_retention_fallback".split())
-TRUST_REQUIRED = TRUST_KEYS - {"target_client_id", "workflow_refs", "custody", "container_retention_fallback"}
+TRUST_KEYS = frozenset("prefix location vault_subscription_id vault_tenant_id target_tenant_id targets role_home_target target_client_id operator_object_id state_account_name sub_claim_prefix workflow_refs custody pilot_end_date container_retention_fallback backup_writers_enabled".split())
+TRUST_REQUIRED = TRUST_KEYS - {"target_client_id", "workflow_refs", "custody", "container_retention_fallback", "backup_writers_enabled"}
 ADVISORY = "This failure is advisory: no required status check exists, by design. Logins stay refused until the Owner runs `sf-bootstrap.sh gate-clear`."
 
 

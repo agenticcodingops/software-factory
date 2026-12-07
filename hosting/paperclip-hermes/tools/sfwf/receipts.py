@@ -24,9 +24,39 @@ def pin_name(target, vm_id):
 
 def _write(target, name, record):
     from . import azure
-    # The caller chooses the mint session; receipts grant no host authority.
-    account = os.environ["SF_RECEIPT_ACCOUNT"]
-    azure.blob_write(target, account, "backups", name, record)
+    # The caller chooses the mint session; receipts grant no host authority. The vault-move selector names the
+    # account; SF_RECEIPT_ACCOUNT only has to agree with the receipt account of this state (source until switched).
+    vault = config.vault_for(target, purpose="backups")
+    configured = os.environ.get("SF_RECEIPT_ACCOUNT")
+    if configured and configured != vault["receipt_account"]:
+        raise context.WorkflowError("invalid-state", "receipt-account-mismatch",
+                                    "set SF_RECEIPT_ACCOUNT to " + vault["receipt_account"])
+    azure.blob_write(target, vault["account"], vault["container"], name, record)
+
+
+MAP_PATH = "config/migration/map.json"
+
+
+def migration_map(target):
+    """The committed migration map's entries after a vault switch, else None (6.2 item 7).
+
+    A missing or malformed map while switched refuses: a migrated name must never fall back to the source.
+    """
+    block = config.vault_move()
+    if block is None or block["state"] != "switched":
+        return None
+    try:
+        value = config.load(MAP_PATH)
+        entries = value["entries"]
+        if not isinstance(entries, dict) or not entries:
+            raise ValueError()
+        for name, destination in entries.items():
+            resolve(name)
+            if resolve(destination) != destination or not (destination.startswith("backups/migrated/") or destination == name):
+                raise ValueError()
+    except (config.ConfigError, KeyError, TypeError, ValueError):
+        raise context.WorkflowError("refused", "vault-move-map-invalid", "commit a valid " + MAP_PATH) from None
+    return entries
 
 
 def write_render(target, record):

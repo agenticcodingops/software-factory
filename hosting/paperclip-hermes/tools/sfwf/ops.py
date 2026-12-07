@@ -104,8 +104,19 @@ def host_initialized(state):
     return state != "uninitialized"
 
 
-def account():
-    return config.instance()["prefix"] + "backups"
+def account(target=None):
+    """The backups account this job writes and reads: the vault-move selector (config.vault_for purpose backups)."""
+    return config.vault_for(target or os.environ["SF_TARGET"], purpose="backups")["account"]
+
+
+def fence_pending(target):
+    """6.3: while fencing, a target still selecting the source must not receive a fresh source SAS."""
+    block = config.vault_move()
+    return block is not None and block["state"] == "fencing" and config.vault_for(target, purpose="backups")["side"] == "source"
+
+
+def fence_pending_guidance(target):
+    return "commit config/receipts/vault-fence-" + target + ".json"
 
 
 @contextmanager
@@ -145,7 +156,7 @@ def operation():
 
 
 def write_receipt(target, kind, key, record):
-    return azure.blob_write(target, account(), "backups", receipts.naming(target, kind, key), record, identity="ops")
+    return azure.blob_write(target, account(target), "backups", receipts.naming(target, kind, key), record, identity="ops")
 
 
 def read_receipts(target, *, now=None, days=47):
@@ -158,9 +169,11 @@ def read_receipts(target, *, now=None, days=47):
     now = timeguard.instant(now or _utcnow())
     prefix = f"receipts/{target}/"
     result = []
+    # After a vault switch, names resolve through the committed migration map (6.2 item 7); a bad map refuses here.
+    mapping = receipts.migration_map(target)
     with vault_session(target):
         # Trusted configuration is fixed for the run; load the account once.
-        storage_account = account()
+        storage_account = account(target)
         for item in azure.blob_list(target, storage_account, "backups", prefix, identity="ops"):
             name = item.get("name", "")
             if not isinstance(name, str) or not name.startswith(prefix):
@@ -169,7 +182,7 @@ def read_receipts(target, *, now=None, days=47):
             if not re.fullmatch(r"(?:[0-9a-f]{32}|(?:sas|start|stop|backup)-[A-Za-z0-9_-]+)\.json", short):
                 continue
             try:
-                receipts.resolve(name)
+                stored = receipts.resolve(name, mapping)
                 props = item["properties"]
                 created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
                 if created < now - timedelta(days=7 if short.startswith("sas-") else days):
@@ -180,7 +193,7 @@ def read_receipts(target, *, now=None, days=47):
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory) / "receipt.json"
                     azure.az("storage", "blob", "download", "--account-name", storage_account,
-                             "--container-name", "backups", "--name", name, "--file", str(path),
+                             "--container-name", "backups", "--name", stored, "--file", str(path),
                              "--auth-mode", "login", target=target, identity="ops", side="vault")
                     if path.stat().st_size > 65536:
                         raise ValueError("oversized receipt")
@@ -515,6 +528,9 @@ def remint(run, *, force=False):
                 invalid_receipt = True
     if invalid_receipt:
         run.lines.append("SAS receipt unparseable: re-mint required")
+    pending = fence_pending(run.target)
+    if not pending:
+        run.clear("backup-failed", "vault-fence-pending")
     if newest and not force and not invalid_receipt:
         try:
             value = max(newest, key=lambda pair: pair[0])[1]
@@ -523,9 +539,20 @@ def remint(run, *, force=False):
                 return True
         except (KeyError, ValueError, TypeError):
             pass
+    if pending:
+        # A fresh source SAS would undo a fence that already ran; stops keep the current credential until it expires.
+        try:
+            expiry = timeguard.instant(max(newest, key=lambda pair: pair[0])[1]["expires_at"]).isoformat() if newest else "unknown"
+        except (KeyError, ValueError, TypeError):
+            expiry = "unknown"
+        guidance = fence_pending_guidance(run.target)
+        run.lines.append("re-mint: deferred: vault fence pending for " + run.target + "; " + guidance)
+        run.finding("backup-failed", "vault fence pending; SAS expires " + expiry + "; NEXT " + guidance, "vault-fence-pending")
+        return False
     now = run.now()
     expires = now + timedelta(days=7)
-    sas = azure.user_delegation_sas(run.target, account(), "backups", expires=expires, now=now, permissions="cw", identity="ops")
+    storage_account = account(run.target)
+    sas = azure.user_delegation_sas(run.target, storage_account, "backups", expires=expires, now=now, permissions="cw", identity="ops")
     recipient = runcmd.agent(run.target, "recipient")
     try:
         envelope.check_recipient(run.vm["tags"].get("sf-delivery-recipient"), run.vm["vmId"], recipient)
@@ -534,7 +561,7 @@ def remint(run, *, force=False):
         run.failed = True
         return False
     plain = ("BACKUP_AGE_RECIPIENT=" + config.instance()["age_recipient"] + "\n"
-             "BACKUP_CONTAINER_SAS_URL=https://" + account() + ".blob.core.windows.net/backups?" + sas + "\n").encode()
+             "BACKUP_CONTAINER_SAS_URL=https://" + storage_account + ".blob.core.windows.net/backups?" + sas + "\n").encode()
     ciphertext = envelope.encrypt(plain, recipient, binary=str(Path(os.environ["RUNNER_TEMP"]) / "sf-bin/age"))
     canary = run.proof != "restore"
     result = run.long("sf-set-backup-credential", ["sfctl", "set-backup-credential"], protected=ciphertext, canary=canary)
@@ -706,6 +733,11 @@ def dead_man(run):
         run.lines.append("dead-man: current VM identity unavailable; no receipt trusted")
         return None
     backups, starts, stops = run.groups()
+    # After a vault switch the evidence is the destination's (the selector); archive names resolve through the map.
+    mapping = receipts.migration_map(run.target)
+    if mapping is not None:
+        backups = [dict(b, blob=receipts.resolve(b["blob"], mapping)) if isinstance(b.get("blob"), str) and _resolvable(b["blob"]) else b
+                   for b in backups]
     now = run.now()
     if run.power == "deallocated" and starts and (not stops or max(timeguard.instant(v["started_at"]) for v in starts) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
         observed = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id="observed-" + operation(),
@@ -737,6 +769,14 @@ def dead_man(run):
                     run.lines.append("dead-man history: older unmatched stops superseded")
             run.clear("dead-man", key)
     return result
+
+
+def _resolvable(name):
+    try:
+        receipts.resolve(name)
+        return True
+    except ValueError:
+        return False
 
 
 def duty_window(run):
@@ -879,6 +919,25 @@ def worm(run):
         run.clear("worm-unlocked")
 
 
+def old_trust(run):
+    """6.10: old-trust-destroy only after switch, a valid verify manifest and the 30-day retention after barrier_at."""
+    block = config.vault_move()
+    if block is None or block["state"] != "switched":
+        return
+    if block.get("old_trust_destroyed") is True:
+        run.clear("old-trust-destroy", "vault-move")
+        run.lines.append("old trust: destroyed")
+        return
+    from . import vaultmove
+    line = vaultmove.old_trust_status(block, run.now())
+    if line is not None:
+        run.lines.append(line)
+        return
+    run.finding("old-trust-destroy", "Restore verification and the backups retention allow retiring the source vault. "
+                "Run the post-switch source check, then destroy the old trust, as PH/bootstrap/README.md section "
+                "\"Vault migration\" describes; then set vault_move.old_trust_destroyed to true through review.", "vault-move")
+
+
 def handoff(run):
     tags = run.vm["tags"]
     # Contents is authoritative for handoff; issue state is never an input.
@@ -952,7 +1011,7 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.lines.append("disk usage: not reported by the kit")
         else:
             run.duty("dead-man", lambda: dead_man(run))
-        for name, callback in (("token expiry", token_expiry), ("expires", expires), ("WORM", worm), ("handoff", handoff)):
+        for name, callback in (("token expiry", token_expiry), ("expires", expires), ("WORM", worm), ("old trust", old_trust), ("handoff", handoff)):
             run.duty(name, lambda callback=callback: callback(run))
     except Exception as exc:
         if isinstance(exc, runcmd.RunCommandTransportError):

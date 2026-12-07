@@ -99,6 +99,73 @@ def out(value=None, raw=False):
     sys.exit(0)
 
 
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(',', ':'))
+
+
+def caller_text(file):
+    """A caller file on main (the fake's contents store holds base64 text)."""
+    value = state['files'].get('.github/workflows/' + file)
+    return base64.b64decode(value).decode() if value else ''
+
+
+def barrier_run(run_id):
+    """Vault-move barrier runs created by the fake dispatch route; metadata and records follow env switches."""
+    run = state['barrier_runs'][run_id]
+    refs = re.findall(r'uses: (\S+@[0-9a-f]{40})', caller_text(run['file']))
+    if run['file'] == 'ph-vault-move.yml':
+        refs = [r for r in refs if '/ph-vault-move.yml@' in r]
+    meta = {'id': int(run_id), 'run_attempt': run['attempt'], 'event': 'workflow_dispatch',
+            'head_branch': os.environ.get('RUN_BRANCH', 'main'), 'head_sha': os.environ.get('RUN_SHA', run['head_sha']),
+            'path': '.github/workflows/' + run['file'], 'status': 'completed', 'conclusion': 'success',
+            'referenced_workflows': [{'path': r, 'sha': r.rsplit('@', 1)[1]} for r in sorted(set(refs))]}
+    if os.environ.get('RUN_SHAPE') == 'bad':
+        meta['referenced_workflows'] = sorted(set(refs))
+    return meta, refs
+
+
+def probe_lines(run_id):
+    run = state['barrier_runs'][run_id]
+    meta, refs = barrier_run(run_id)
+    migration = json.loads((HOME / 'migration.json').read_text())
+    variables = json.loads((HOME / 'config/instance.tfvars.json').read_text())
+    identity = 'mint' if run['file'] == 'ph-vault-move.yml' else 'ops'
+    targets = [run['inputs'].get('target')] if identity == 'mint' else re.findall(r'(?m)^      target: ([a-z0-9-]+)$', caller_text(run['file']))
+    mode = os.environ.get('PROBE_MODE', '')
+    lines = []
+    for target in targets:
+        path = HOME / ('config/targets/' + target + '.json')
+        client = json.loads(path.read_text()).get('client_ids', {}).get('vault', {}).get(identity, '') if path.exists() else ''
+        if mode == 'destination-client':
+            client = variables['vault_move']['destination']['client_ids'][identity]
+        if mode == 'other-client':
+            client = str(uuid.UUID(int=99))
+        record = {'account': migration['source']['backup_account'], 'at': '2026-11-30T12:00:00+00:00',
+                  'attempt': str(run['attempt'] + (1 if mode == 'wrong-attempt' else 0)), 'client_id': client, 'identity': identity,
+                  'result': os.environ.get('PROBE_RESULT', 'denied'), 'run_id': run_id, 'target': target,
+                  'workflow_sha': refs[0].rsplit('@', 1)[1] if refs else SHA}
+        if mode in ('missing', 'echoed'):
+            continue
+        lines.append('2026-11-30T12:00:00.0Z SF_BARRIER_PROBE=' + canonical(record))
+        if mode == 'two-records':
+            lines.append('2026-11-30T12:00:01.0Z SF_BARRIER_PROBE=' + canonical(dict(record, at='2026-11-30T12:00:01+00:00')))
+        if mode == 'extra-allowed' and identity == 'ops':
+            lines.append('SF_BARRIER_PROBE=' + canonical(dict(record, target='retired', result='allowed')))
+    lines.append('    print("SF_BARRIER_PROBE=" + canonical(record))')  # an echoed script line is never evidence
+    return lines
+
+
+def source_objects():
+    """The source backups container: the retained archive plus injected receipts and archives (server times, ETags)."""
+    retained = {'name': 'backups/retained.age', 'versionId': 'historical-version',
+                'properties': {'creationTime': '2026-11-01T00:00:00+00:00', 'lastModified': '2026-11-01T00:00:00+00:00', 'etag': '"0x1"'}}
+    objects = [retained] + [dict(item, properties=dict(item['properties'])) for item in state.get('source_extra', [])]
+    for item in objects:
+        if item['name'] == os.environ.get('OVERWRITE_ETAG'):
+            item['properties']['etag'] = '"0xoverwritten"'
+    return objects
+
+
 def option(name, default=None):
     return args[args.index(name) + 1] if name in args else default
 
@@ -214,6 +281,33 @@ if exe == 'gh':
         result = dict(state['template'])
         if os.environ.get('BAD_TEMPLATE'): result['include_claim_keys'] = ['repo']
         out(result)
+    if '/contents/hosting/paperclip-hermes/tools/sfwf/vaultmove.py?ref=' in path:
+        if path.rsplit('=', 1)[1] in state.get('non_capable', []): sys.exit(4)  # GitHub 404: not selector-capable
+        out({'sha': 'file-sha'})
+    if re.search(r'/actions/workflows/ph-(?:vault-move|backup-verify)\.yml/dispatches$', path):
+        file = path.split('/actions/workflows/')[1].split('/')[0]
+        if os.environ.get('REJECT_DISPATCH') == file: sys.exit(1)  # GitHub 422: undeclared input
+        for _ in range(2 if os.environ.get('DOUBLE_RUN') == file else 1):
+            run_id = str(500 + len(state.setdefault('barrier_runs', {})))
+            state['barrier_runs'][run_id] = {'file': file, 'attempt': 1, 'head_sha': state.get('main_sha', SHA), 'inputs': value['inputs'],
+                                             'created_at': os.environ.get('SF_FAKE_NOW', '2026-11-30T12:00:00+00:00')}
+        out({})
+    if re.search(r'/actions/workflows/ph-(?:vault-move|backup-verify)\.yml/runs\?', path):
+        file = path.split('/actions/workflows/')[1].split('/')[0]
+        from datetime import datetime
+        from urllib.parse import parse_qs, urlsplit
+        since = datetime.fromisoformat(parse_qs(urlsplit(path).query)['created'][0].removeprefix('>=').replace('Z', '+00:00'))
+        runs = [dict(barrier_run(i)[0]) for i, r in state.get('barrier_runs', {}).items() if r['file'] == file
+                and datetime.fromisoformat(r['created_at'].replace('Z', '+00:00')) >= since and i not in state.get('hidden_runs', [])]
+        out({'total_count': len(runs), 'workflow_runs': runs})
+    if '/actions/runs/' in path and path.split('/actions/runs/')[1].split('/')[0] in state.get('barrier_runs', {}):
+        run_id = path.split('/actions/runs/')[1].split('/')[0]
+        if '/logs' in path:
+            data = io.BytesIO()
+            with zipfile.ZipFile(data, 'w') as archive:
+                archive.writestr('1_job.txt', '\n'.join(probe_lines(run_id)))
+            out(data.getvalue(), raw=True)
+        out(barrier_run(run_id)[0])
     if '/git/matching-refs/' in path:
         branch = path.split('/heads/')[1]
         out([{'ref': 'refs/heads/' + branch}] if branch in state.get('branches', {}) else [])
@@ -368,6 +462,8 @@ if exe == 'az':
             if not os.environ.get('STICKY_ROLE'):
                 state['assignments'] = [r for r in state['assignments'] if r['id'] != option('--ids')]
             out({})
+        if '--include-inherited' in args and 'storageAccounts' in (option('--scope') or '') and state.get('writer_grants'):
+            out([{'roleDefinitionName': 'Owner'}, {'roleDefinitionName': 'example SF Backup Writer'}, {'roleDefinitionName': 'example SF Delegation Key'}])
         if option('--include-inherited', '') is not None and '--include-inherited' in args:
             out([] if os.environ.get('NO_OWNER') else [{'roleDefinitionName': 'Owner'}])
         out([dict(r, scope='wrong') for r in state['assignments']] if os.environ.get('BAD_ROLE') else state['assignments'])
@@ -423,18 +519,24 @@ if exe == 'az':
         out({'id': uri, 'enabled': True})
     if args[:3] == ['keyvault', 'secret', 'show']:
         out({'value': SECRET, 'attributes': {'enabled': not bool(os.environ.get('DISABLED_KEY'))}})
+    if args[:3] == ['storage', 'account', 'revoke-delegation-keys']:
+        state.setdefault('revocations', []).append(option('--name'))
+        out({})
     if args[:3] == ['storage', 'blob', 'list']:
         if option('--account-name') == 'destinationbackups':
             from urllib.parse import urlsplit, unquote
             out([{'name': unquote(urlsplit(url).path.split('/backups/',1)[1])} for url in state['blob_copies'] if 'destinationbackups' in url])
         if '--include' in args:
-            blob = {'name': 'backups/retained.age', 'versionId': 'historical-version', 'properties': {}}
-            if 'm' in option('--include') and not os.environ.get('MISSING_METADATA'): blob['metadata'] = {'recipient_fp': FP}
-            if 'i' in option('--include'): blob['properties']['immutabilityPolicy'] = {'policyMode': 'Locked', 'expiryTime': '2099-01-01T00:00:00Z'}
-            out([blob])
+            blobs = source_objects()
+            for blob in blobs:
+                if blob['name'].startswith('backups/') and 'm' in option('--include') and not os.environ.get('MISSING_METADATA'): blob['metadata'] = {'recipient_fp': FP}
+                if 'i' in option('--include'): blob['properties']['immutabilityPolicy'] = {'policyMode': 'Locked', 'expiryTime': '2099-01-01T00:00:00Z'}
+            if os.environ.get('DUPLICATE_VERSION'): blobs.append(dict(blobs[-1], versionId='second-version'))
+            out(blobs)
         out([])
     if args[:4] == ['storage', 'blob', 'lease', 'renew']: out({'leaseId': option('--lease-id')})
     if args[:3] == ['storage', 'blob', 'show']:
+        if os.environ.get('NO_FENCE_BLOB') and '/vault-fence-' in option('--name'): sys.exit(3)
         if option('--name') == 'migration.lock': out({'properties': {'lease': {'status': 'unlocked' if os.environ.get('NO_LEASE') else 'locked'}}})
         out({'metadata': {'recipient_fp': 'unknown' if os.environ.get('UNKNOWN_FP') else FP}, 'versionId': 'copied-version',
              'properties': {'immutabilityPolicy': {} if os.environ.get('NO_WORM') else {'policyMode': 'Locked', 'expiryTime': '2099-01-01T00:00:00Z'}}})
@@ -474,6 +576,13 @@ if exe == 'terraform':
         state.setdefault('tfvars_by_stack', {})[Path(args[0].split('=', 1)[1]).name] = values
         if '-target=module.host.module.workload_rg[0]' in command_args: state['host_rg'] = True
         if command_args[0] == 'plan' and os.environ.get('TF_DRIFT'): sys.exit(2)
+        if (command_args[0] == 'apply' and values.get('backup_writers_enabled') is False and state.get('writer_grants')
+                and not any(a.startswith('-target=') for a in command_args)):
+            # The barrier apply deletes the ops/mint writer assignments on the backup account and its backups
+            # container; Azure rejects that beneath the account's CanNotDelete lock (ScopeLocked).
+            locks = state.get('storage_locks', {}).get(VAULT_SUB)
+            if locks is None or any('/storageAccounts/examplebackups/' in lock['id'] for lock in locks): sys.exit(96)
+            state['writer_grants'] = False
         if command_args[0] == 'destroy':
             # Azure rejects RBAC deletion beneath an account deletion lock.
             if any(state.get('storage_locks', {}).values()): sys.exit(96)

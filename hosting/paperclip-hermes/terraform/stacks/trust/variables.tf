@@ -120,6 +120,13 @@ variable "container_retention_fallback" {
   default     = false
 }
 
+variable "backup_writers_enabled" {
+  type        = bool
+  description = "Keep the ops and mint backup writer and delegation-key grants. Set false only for the vault-move barrier (ADR Moving the vault)."
+  default     = true
+  nullable    = false
+}
+
 variable "role_home_target" {
   type        = string
   description = "Immutable registered target that anchors target roles and tenant twins."

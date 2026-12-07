@@ -55,6 +55,10 @@ locals {
       }
     }
   ]...) }
+  backup_writer_grants = var.backup_writers_enabled ? {
+    backup_write = { role_definition_id_or_name = azurerm_role_definition.vault["backup_writer"].role_definition_resource_id, scope = local.backups_scope }
+    delegation   = { role_definition_id_or_name = azurerm_role_definition.vault["delegation"].role_definition_resource_id, scope = local.backup_account_id }
+  } : {}
   vault_grants = {
     plan = {
       authorization_read = { role_definition_id_or_name = azurerm_role_definition.vault["vault_authorization_reader"].role_definition_resource_id, scope = "/subscriptions/${var.vault_subscription_id}" }
@@ -66,18 +70,18 @@ locals {
       state_write = { role_definition_id_or_name = "Storage Blob Data Contributor", scope = local.state_scope }
       drill       = { role_definition_id_or_name = "Contributor", scope = azurerm_resource_group.drill.id }
     }
-    ops = {
-      backup_write = { role_definition_id_or_name = azurerm_role_definition.vault["backup_writer"].role_definition_resource_id, scope = local.backups_scope }
-      backup_read  = { role_definition_id_or_name = "Storage Blob Data Reader", scope = local.backups_scope }
-      delegation   = { role_definition_id_or_name = azurerm_role_definition.vault["delegation"].role_definition_resource_id, scope = local.backup_account_id }
+    # backup_writers_enabled = false is the vault-move barrier (ADR "Moving the vault"): it removes exactly the
+    # writer and delegation-key grants of ops and mint. The conditional merge keeps every map key, so the kept
+    # grants' resource addresses do not change.
+    # https://developer.hashicorp.com/terraform/language/meta-arguments/for_each
+    ops = merge({
+      backup_read = { role_definition_id_or_name = "Storage Blob Data Reader", scope = local.backups_scope }
 
       drill_host_operator = { role_definition_id_or_name = azurerm_role_definition.vault["drill_host_operator"].role_definition_resource_id, scope = azurerm_resource_group.drill.id }
-    }
-    mint = {
-      backup_write = { role_definition_id_or_name = azurerm_role_definition.vault["backup_writer"].role_definition_resource_id, scope = local.backups_scope }
-      backup_read  = { role_definition_id_or_name = "Storage Blob Data Reader", scope = local.backups_scope }
-      delegation   = { role_definition_id_or_name = azurerm_role_definition.vault["delegation"].role_definition_resource_id, scope = local.backup_account_id }
-    }
+    }, local.backup_writer_grants)
+    mint = merge({
+      backup_read = { role_definition_id_or_name = "Storage Blob Data Reader", scope = local.backups_scope }
+    }, local.backup_writer_grants)
     restore = merge({
       backup_read   = { role_definition_id_or_name = "Storage Blob Data Reader", scope = local.backups_scope }
       staging_write = { role_definition_id_or_name = "Storage Blob Data Contributor", scope = local.staging_scope }

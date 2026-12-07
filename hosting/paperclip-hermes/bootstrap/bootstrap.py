@@ -37,7 +37,7 @@ ISSUER = "https://token.actions.githubusercontent.com"
 AUD = "api://AzureADTokenExchange"
 CLAIMS = ["repo", "context", "job_workflow_ref"]
 REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_-]+\.ya?ml@[a-f0-9]{40}")
-TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_id", "target_tenant_id", "targets", "role_home_target", "target_client_id", "operator_object_id", "state_account_name", "sub_claim_prefix", "workflow_refs", "custody", "pilot_end_date", "container_retention_fallback"}
+TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_id", "target_tenant_id", "targets", "role_home_target", "target_client_id", "operator_object_id", "state_account_name", "sub_claim_prefix", "workflow_refs", "custody", "pilot_end_date", "container_retention_fallback", "backup_writers_enabled"}
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
 OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
@@ -62,6 +62,13 @@ OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
                   'issues': 'write',
                   'pull-requests': 'read',
                   'statuses': 'read'}}
+VAULT_PLANE_CALLERS = ("ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml")
+VAULT_RECOVERY = ("sf-bootstrap.sh vault-move --phase barrier --apply", "sf-bootstrap.sh vault-move --phase backups --apply")
+# ph-selftest test 2 writes selftest/<target>-<run>-<attempt>.bin in the backups container (sfwf/selftest.py); no lifecycle
+# rule deletes it and WORM keeps it. It is no backup or receipt: the vault move neither copies nor requires it.
+SELFTEST_OBJECT = re.compile(r"selftest/[a-z0-9][a-z0-9-]{0,30}-[1-9][0-9]{0,19}-[1-9][0-9]{0,19}\.bin")
+ZERO_GUID = "00000000-0000-0000-0000-000000000000"
+GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 PROVIDERS = ("Microsoft.Compute", "Microsoft.Network", "Microsoft.Logic", "Microsoft.Insights", "Microsoft.Consumption", "Microsoft.DevTestLab", "Microsoft.ManagedIdentity", "Microsoft.Storage", "Microsoft.KeyVault")
 INTERRUPTS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "AZURE_CONFIG_DIR"}
@@ -104,6 +111,17 @@ class Refusal(Exception):
 def require(test, message):
     if not test:
         raise Refusal(message)
+
+
+def selftest_object(item):
+    return isinstance(item, dict) and isinstance(item.get("name"), str) and SELFTEST_OBJECT.fullmatch(item["name"]) is not None
+
+
+def backup_writers_enabled(variables):
+    """6.11: absent or a JSON boolean. Terraform would read the string "false" as false, so any other value refuses."""
+    value = variables.get("backup_writers_enabled", True)
+    require(type(value) is bool, "backup_writers_enabled must be the JSON boolean true or false")
+    return value
 
 
 def workflow_file(ref):
@@ -1223,6 +1241,14 @@ class Bootstrap:
                        "-lockfile=readonly", "-backend-config=/dev/stdin", data=hcl.encode(), change=True)
 
     def trust(self):
+        private = self.load("config/instance.tfvars.json", {})
+        if not backup_writers_enabled(private):
+            # 6.11 (amendment 1): fail closed before any grant goes; the barrier preconditions run first.
+            migration = self.load("migration.json", {})
+            require((private.get("vault_move") or {}).get("state") == "fencing", "backup_writers_enabled=false only during a vault move barrier")
+            require(self.cfg("vault_subscription") == migration.get("source", {}).get("subscription"),
+                    "backup_writers_enabled=false applies to the source trust only")
+            self.vault_preconditions(migration, private)
         oidc, variables = self.federation()
         target = self.cfg("target")
         require(re.fullmatch(r"[a-z][a-z0-9-]*", target), "Invalid target name")
@@ -1359,7 +1385,25 @@ class Bootstrap:
                 if self.a.apply:
                     require(self.az("group", "show", "--name", self.cfg("resource_group"), "--subscription", sub).get("name") == self.cfg("resource_group"),
                             "Host RG creation readback failed")
-        self.tf("trust", "apply", "-input=false", "-auto-approve", variables=tfvars, change=True)
+        # The barrier apply deletes the ops/mint writer grants on the backup account and its backups container. The
+        # account's CanNotDelete lock blocks deleting those RBAC assignments, so lift it for this apply only, with
+        # locks.json as the recovery ledger, and restore and read it back even if the apply fails.
+        writer_scopes = []
+        if not backup_writers_enabled(tfvars):
+            backup_account = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{prefix}backups"
+            writer_scopes = [backup_account, backup_account + "/blobServices/default/containers/backups"]
+            if self.a.apply:
+                self.unlock_role_scopes(writer_scopes)
+            else:
+                progress("DRY-RUN: lift the backup account CanNotDelete lock for the writer-grant delete, then restore and read it back")
+        # Without refresh, Terraform keeps the lifted lock in state and cannot plan to recreate it before the
+        # writer-grant deletes run; restore_locks puts back the same lock ID, and the refresh plan below reads it back.
+        refresh = ["-refresh=false"] if writer_scopes else []
+        try:
+            self.tf("trust", "apply", "-input=false", "-auto-approve", *refresh, variables=tfvars, change=True)
+        finally:
+            if writer_scopes and self.a.apply:
+                self.restore_locks()
         if self.a.apply:
             # A no-diff refresh plan reads all settings back through the providers.
             self.tf("trust", "plan", "-input=false", "-detailed-exitcode", variables=tfvars)
@@ -2069,9 +2113,11 @@ class Bootstrap:
 
     def vault_move(self):
         migration = self.load("migration.json", {})
-        require(migration.get("paused") is True, "Pause state-changing workflows and acquire migration lock first")
         phase = self.cfg("phase")
+        # 6.15: the pause applies only to state and keys; prepare, barrier and backups run while workflows run.
+        require(phase not in ("state", "keys") or migration.get("paused") is True, "Pause state-changing workflows and acquire migration lock first")
         receipt = self.load("config/receipts/vault-move.json", {"states": {}, "blobs": {}, "keys": {}})
+        variables = self.load("config/instance.tfvars.json", {})
         src, dst = migration.get("source", {}), migration.get("destination", {})
         require(src and dst and src != dst, "Distinct migration endpoints required")
         for side in (src, dst):
@@ -2093,6 +2139,10 @@ class Bootstrap:
         require(lock.get("properties", {}).get("lease", {}).get("status") == "locked", "Remote migration lock is not held")
         self.az("storage", "blob", "lease", "renew", "--account-name", src["state_account"], "--container-name", "tfstate",
                 "--blob-name", "migration.lock", "--lease-id", migration["lock_id"], "--auth-mode", "login", "--subscription", src["subscription"], change=True)
+        if phase == "prepare":
+            return self.prepare(migration, variables)
+        if phase == "barrier":
+            return self.barrier(migration, variables, receipt)
         if phase == "state":
             self.storage_grant(dst["state_scope"], "Storage Blob Data Contributor", dst["subscription"])
             keys = set(src["backends"])
@@ -2138,6 +2188,8 @@ class Bootstrap:
                     receipt["states"][state_key] = dict(summary, status="verified")
                     self.save("config/receipts/vault-move.json", receipt)
         elif phase == "backups":
+            if (variables.get("vault_move") or {}).get("state") == "switched" and not self.a.apply:
+                return self.backups_switched_check(src, receipt)
             self.storage_grant(src["backups_scope"], "Storage Blob Data Reader", src["subscription"])
             self.storage_grant(dst["backups_scope"], dst["prefix"] + " SF Backup Migration Writer", dst["subscription"])
             for side in (src, dst):
@@ -2147,13 +2199,36 @@ class Bootstrap:
             if not self.a.apply:
                 progress("DRY-RUN: copy every retained blob/version; compare both ciphertext hashes and destination WORM; preserve metadata and source")
                 return
+            selftest = {blob["name"] for blob in blobs if selftest_object(blob)}
+            blobs = [blob for blob in blobs if not selftest_object(blob)]
             source_token, destination_token = self.blob_token(src["subscription"]), self.blob_token(dst["subscription"])
             destination_inventory = self.az("storage", "blob", "list", "--account-name", dst["backup_account"], "--container-name", "backups", "--num-results", "*", "--auth-mode", "login", "--subscription", dst["subscription"])
             existing_names = {blob["name"] for blob in destination_inventory}
+            mapping = self.load("config/migration/map.json", {"barrier_at": None, "entries": {}, "source_etags": {}})
+            barrier_at = (receipt.get("barrier") or {}).get("barrier_at")
+            mapping["barrier_at"] = barrier_at
+            counts = {}
             for blob in blobs:
-                require(blob.get("metadata", {}).get("recipient_fp"), "Retained backup version is missing recipient_fp metadata")
+                counts[blob.get("name")] = counts.get(blob.get("name"), 0) + 1
+            for blob in blobs:
                 name, version = blob["name"], blob.get("versionId")
+                require(counts[name] == 1, f"Ambiguous source versions for {name}")
+                _, etag = self.server_time(blob)
                 source_key = pack([name, version]).decode()
+                if re.fullmatch(r"receipts/[a-z0-9][a-z0-9-]{0,30}/[A-Za-z0-9_.-]+", name):
+                    # 6.14: receipts keep their name; an existing destination object must hash equal.
+                    content = self.blob(src["backup_account"], "backups", name, source_token, version=version)
+                    if name not in existing_names and source_key not in receipt["blobs"]:
+                        self.blob(dst["backup_account"], "backups", name, destination_token, content, blob.get("metadata", {}))
+                    copied = self.blob(dst["backup_account"], "backups", name, destination_token)
+                    require(digest(content) == digest(copied), f"Receipt name collision: {name}")
+                    receipt["blobs"][source_key] = {"name": name, "sha256": digest(copied)}
+                    mapping["entries"][name], mapping["source_etags"][name] = name, etag
+                    self.save("config/receipts/vault-move.json", receipt)
+                    self.save("config/migration/map.json", mapping)
+                    continue
+                require(name.startswith("backups/"), f"Unexpected source object {name}")
+                require(blob.get("metadata", {}).get("recipient_fp"), "Retained backup version is missing recipient_fp metadata")
                 destination = "backups/migrated/" + digest(source_key.encode()) + ".age"
                 # Delta copies re-verify existing receipts, never overwrite WORM.
                 content = self.blob(src["backup_account"], "backups", name, source_token, version=version)
@@ -2177,7 +2252,28 @@ class Bootstrap:
                 if end and datetime.fromisoformat(end.replace("Z", "+00:00")) <= _utcnow():
                     require(policy["policyMode"] == "Locked", "Destination WORM must be Locked after pilot end")
                 receipt["blobs"][source_key] = {"name": destination, "sha256": digest(copied), "version": result.get("versionId"), "retention": policy}
+                mapping["entries"][name], mapping["source_etags"][name] = destination, etag
                 self.save("config/receipts/vault-move.json", receipt)
+                self.save("config/migration/map.json", mapping)
+            # 6.14 item 4: completeness against a fresh listing.
+            again = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups", "--include", "vmi", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
+            require(isinstance(again, list), "Source listing failed")
+            selftest |= {blob["name"] for blob in again if selftest_object(blob)}
+            again = [blob for blob in again if not selftest_object(blob)]
+            post = []
+            for blob in again:
+                require(blob.get("name") in mapping["entries"], f"Source object {blob.get('name')} not copied; rerun backups")
+                when, _ = self.server_time(blob)
+                if barrier_at and when > self.iso(barrier_at):
+                    post.append({"name": blob["name"], "server_time": when.isoformat()})
+            receipt["backups"] = {"completed_at": _utcnow().isoformat(), "complete": True, "objects": len(again), "post_barrier": post,
+                                  "selftest": sorted(selftest)}
+            self.save("config/receipts/vault-move.json", receipt)
+            for item in post:
+                progress(f"POST-BARRIER {item['name']} {item['server_time']}")
+            if post:
+                for line in (*VAULT_RECOVERY, "dispatch ph-vault-move phase=switch target=" + next(iter(sorted(variables.get("targets", {}))), "<t>")):
+                    progress(line)
         elif phase == "keys":
             require(self.load("config/instance.tfvars.json", {}).get("custody") == "vault", "Key migration requires vault custody")
             keys = self.load("config/age-keys.json", {})
@@ -2208,6 +2304,417 @@ class Bootstrap:
         if self.a.apply:
             receipt.update(destination=dst, lock_id=migration["lock_id"], last_phase=phase, source_authoritative=True)
             self.save("config/receipts/vault-move.json", receipt)
+
+    # ---------------------------------------------------------------- vault move (ADR "Moving the vault")
+
+    def callers_module(self):
+        # Load the shared grammar by path, as for tool(); register dataclass metadata.
+        spec = importlib.util.spec_from_file_location("sf_ops_callers", HERE.parent / "tools/sfwf/callers.py")
+        callers = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = callers
+        spec.loader.exec_module(callers)
+        return callers
+
+    @staticmethod
+    def server_time(item):
+        """max(creationTime, lastModified) and the ETag of a listed blob (server-side values only, never content)."""
+        from datetime import datetime
+        props = item.get("properties") if isinstance(item, dict) else None
+        require(isinstance(props, dict), "Source listing lacks blob properties")
+        times = [datetime.fromisoformat(props[key].replace("Z", "+00:00")) for key in ("creationTime", "lastModified")
+                 if isinstance(props.get(key), str)]
+        require(times and all(t.tzinfo for t in times) and isinstance(props.get("etag"), str) and props["etag"],
+                "Source listing lacks server times or ETags")
+        return max(times), props["etag"]
+
+    @staticmethod
+    def iso(value):
+        from datetime import datetime
+        require(isinstance(value, str), "Timestamp required")
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        require(parsed.tzinfo is not None, "Timezone-aware timestamp required")
+        return parsed
+
+    def vault_block(self, variables, *states):
+        block = variables.get("vault_move")
+        require(isinstance(block, dict) and isinstance(block.get("destination"), dict),
+                "config/instance.tfvars.json needs the vault_move block")
+        require(block.get("state") in states, "vault_move.state must be " + " or ".join(states))
+        return block
+
+    def fence_valid(self, name, block):
+        from sfwf import config as sfconfig
+        manifest = self.load(f"config/receipts/vault-fence-{name}.json")
+        return sfconfig.fence_manifest_valid(name, manifest, block["destination"].get("account")), manifest
+
+    def vault_preconditions(self, migration, variables, *, fences=True):
+        """6.13 step 1, shared by prepare, trust with backup_writers_enabled=false and every barrier invocation."""
+        from datetime import datetime
+        block = variables.get("vault_move") or {}
+        source = self.cfg("source_repo")
+        callers = self.callers_module()
+        now = _utcnow()
+        capable = {}
+
+        def selector_capable(file, entry, sha):
+            # https://docs.github.com/en/rest/repos/contents#get-repository-content (404 refuses as not capable)
+            if sha not in capable:
+                try:
+                    self.gh(f"repos/{source}/contents/hosting/paperclip-hermes/tools/sfwf/vaultmove.py?ref={sha}")
+                    capable[sha] = True
+                except Refusal:
+                    capable[sha] = False
+            require(capable[sha], f"Barrier refused: {file} entry {entry} SHA {sha} is not selector-capable")
+
+        tree = self.gh(f"repos/{self.repo()}/git/trees/main?recursive=1")
+        require(isinstance(tree, dict) and not tree.get("truncated"), "Caller inventory is truncated")
+        paths = {entry["path"] for entry in tree["tree"]}
+        texts = {}
+        for file in callers.CALLERS + VAULT_PLANE_CALLERS:
+            path = f".github/workflows/{file}"
+            if path in paths:
+                texts[file] = base64.b64decode(self.gh(f"repos/{self.repo()}/contents/{path}?ref=main")["content"]).decode("ascii")
+        text = texts.get("ph-backup-verify.yml")
+        probe_ok = text is not None and text.startswith(callers.header("ph-backup-verify.yml"))
+        entries = {}
+        for file in callers.CALLERS:
+            try:
+                entries[file] = callers.parse(texts[file], file, source=source) if file in texts else []
+            except ValueError:
+                require(file != "ph-backup-verify.yml", "Barrier refused: ph-backup-verify caller on main lacks the delegation_probe input")
+                raise Refusal(f"Barrier refused: {file} caller on main is malformed") from None
+        require(probe_ok, "Barrier refused: ph-backup-verify caller on main lacks the delegation_probe input")
+        pattern = re.compile(r"uses: (" + re.escape(source) + r"/\.github/workflows/(ph-[a-z-]+\.yml))@([0-9a-f]{40})")
+        vault_refs = [m for m in pattern.finditer(texts.get("ph-vault-move.yml", "")) if m[2] == "ph-vault-move.yml"]
+        require(len(vault_refs) == 1, "Barrier refused: ph-vault-move caller on main needs exactly one ph-vault-move.yml uses line")
+        for file in VAULT_PLANE_CALLERS:
+            for match in pattern.finditer(texts.get(file, "")):
+                selector_capable(file, "main", match[3])
+        for file in callers.CALLERS:
+            for entry in entries[file]:
+                selector_capable(file, entry.target, entry.uses.rsplit("@", 1)[1])
+        active, absent, tags_by = [], [], {}
+        for name in sorted(variables.get("targets", {})):
+            require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name), "Invalid target name")
+            if self.load(f"config/targets/{name}.json", {}).get("status", "active") == "decommissioned":
+                continue
+            active.append(name)
+            tags = self.live_target_tags(variables["targets"][name])
+            tags_by[name] = tags
+            if tags is None:
+                absent.append(name)  # no VM: writer-absent, no fence needed
+                continue
+            recovery = tags.get("sf-recovery-sha")
+            if recovery:
+                try:
+                    deadline = datetime.fromisoformat(tags.get("sf-recovery-until", "").replace("Z", "+00:00"))
+                    unexpired = deadline > now
+                except (ValueError, TypeError):
+                    unexpired = True
+                if unexpired:
+                    require(re.fullmatch(r"[a-f0-9]{40}", recovery), f"Barrier refused: handoff unresolved for {name}")
+                    selector_capable("sf-recovery-sha", name, recovery)
+            unresolved = bool(recovery)
+            for file in callers.CALLERS:
+                entry = next((e for e in entries[file] if e.target == name), None)
+                unresolved |= entry is None or entry.uses.rsplit("@", 1)[1] != tags.get("sf-approved-sha")
+            require(not unresolved, f"Barrier refused: handoff unresolved for {name}")
+        if fences:
+            dst = migration["destination"]
+            fenced = [name for name in active if tags_by[name] is not None]
+            manifests = {}
+            for name in fenced:
+                valid, manifests[name] = self.fence_valid(name, block)
+                require(valid, f"Barrier refused: active target {name} has no fence receipt")
+            if fenced:
+                # A temporary destination reader, removed by the ledger cleanup.
+                self.storage_grant(dst["backups_scope"], "Storage Blob Data Reader", dst["subscription"])
+            for name in fenced:
+                manifest = manifests[name]
+                try:
+                    self.az("storage", "blob", "show", "--account-name", dst["backup_account"], "--container-name", "backups",
+                            "--name", manifest["blob"], "--auth-mode", "login", "--subscription", dst["subscription"])
+                except Refusal:
+                    raise Refusal(f"Barrier refused: active target {name} has no fence receipt") from None
+        mints = {json.dumps(self.load(f"config/targets/{name}.json", {}).get("client_ids", {}).get("vault", {}).get("mint")) for name in active}
+        require(len(mints) <= 1 and "null" not in mints, "Barrier refused: active targets disagree on the vault mint client")
+        return {"active": active, "writer_absent": absent, "vault_ref": vault_refs[0][1] + "@" + vault_refs[0][3],
+                "ops_refs": {entry.uses for entry in entries["ph-backup-verify.yml"]}}
+
+    def writer_grants_present(self, src):
+        """6.13 step 2: ARM readback under the operator's login; never removes grants itself."""
+        account_id = src["backups_scope"].split("/blobServices/", 1)[0]
+        found = False
+        for scope, role in ((src["backups_scope"], f"{src['prefix']} SF Backup Writer"), (account_id, f"{src['prefix']} SF Delegation Key")):
+            # https://learn.microsoft.com/en-us/cli/azure/role/assignment#az-role-assignment-list
+            roles = self.az("role", "assignment", "list", "--scope", scope, "--include-inherited", "--subscription", src["subscription"])
+            require(isinstance(roles, list), "Role assignment readback failed")
+            found |= any(isinstance(r, dict) and r.get("roleDefinitionName") == role for r in roles)
+        return found
+
+    def prepare(self, migration, variables):
+        dst = migration["destination"]
+        block = self.vault_block(variables, "none", "fencing")
+        destination = block["destination"]
+        require(destination.get("account") == dst["backup_account"] and destination.get("subscription_id") == dst["subscription"]
+                and destination.get("state_account_name") == dst["state_account"],
+                "vault_move destination differs from migration.json destination")
+        require(destination.get("tenant_id") == variables.get("vault_tenant_id"), "vault move across tenants needs a login change (follow-up)")
+        clients = destination.get("client_ids") or {}
+        require(set(clients) == {"plan", "ops", "deploy", "restore", "mint"} and all(isinstance(v, str) and GUID.fullmatch(v) for v in clients.values()),
+                "vault_move destination client IDs are invalid")
+        require(ZERO_GUID not in clients.values(), "vault_move destination client IDs are placeholders; apply trust on the destination and fill them first")
+        self.vault_preconditions(migration, variables, fences=False)
+        if block["state"] == "none":
+            staged = dict(variables, vault_move=dict(block, state="fencing"))
+            if self.a.apply:
+                self.save("config/instance.tfvars.json", staged)
+            else:
+                progress("DRY-RUN: stage vault_move.state=fencing for review")
+        progress("NEXT review and merge config/instance.tfvars.json; then approve ph-vault-move phase=fence for each active target")
+
+    def barrier(self, migration, variables, receipt):
+        from datetime import timedelta
+        src, dst = migration["source"], migration["destination"]
+        block = self.vault_block(variables, "fencing")
+        pre = self.vault_preconditions(migration, variables)
+        self.revocation_target(src, block)  # fail closed before any round is evaluated or saved
+        present = self.writer_grants_present(src)
+        disabled = not backup_writers_enabled(variables)
+        if not self.a.apply and (present or not disabled):
+            progress("PRECONDITIONS PASSED; source writer grants still present: the Owner applies the source trust with backup_writers_enabled=false next")
+            return
+        require(not present, "Barrier refused: source writer grants still present")
+        require(disabled, "Barrier refused: config/instance.tfvars.json must carry backup_writers_enabled: false")
+        now = _utcnow()
+        barrier = receipt.get("barrier")
+        history = receipt.setdefault("barrier_history", [])
+        if barrier and barrier.get("stage") == "complete":
+            history.append(barrier)
+            barrier = None
+        if barrier is None:
+            limit = block.get("barrier_probe_limit_hours", 24)
+            require(type(limit) is int and 1 <= limit <= 24, "vault_move barrier_probe_limit_hours must be 1-24")
+            barrier = {"started_at": now.isoformat(), "limit_at": (now + timedelta(hours=limit)).isoformat(), "stage": "probe-before-revoke",
+                       "rounds": [], "revocations": [], "barrier_at": None, "evidence": [], "writer_absent": pre["writer_absent"]}
+        if now >= self.iso(barrier["limit_at"]):
+            if self.a.apply:
+                history.append(dict(barrier, expired=True))
+                receipt["barrier"] = None
+                self.save("config/receipts/vault-move.json", receipt)
+            raise Refusal("Barrier evidence limit reached; rerun sf-bootstrap.sh vault-move --phase barrier --apply for a fresh 24 h limit")
+        barrier["writer_absent"] = pre["writer_absent"]
+        receipt["barrier"] = barrier
+        if not self.a.apply:
+            progress(f"DRY-RUN: barrier stage {barrier['stage']}: dispatch or evaluate one probe round, revoke delegation keys when denied")
+            return
+        rounds = barrier["rounds"]
+        if rounds and rounds[-1].get("verdict") is None:
+            verdict = self.barrier_round(rounds[-1], migration, variables, pre)
+            if verdict is None:
+                self.save("config/receipts/vault-move.json", receipt)
+                return
+            barrier["evidence"].append({"round": len(rounds), "kind": rounds[-1]["kind"], "verdict": verdict, "runs": rounds[-1]["evidence"]})
+            allowed = rounds[-1].get("allowed", False)
+            if verdict != "denied" and barrier["stage"] == "probe-after-revoke" and allowed:
+                barrier["stage"] = "revoke"  # a key was issued in between; saved with the verdict so a restart revokes
+            self.save("config/receipts/vault-move.json", receipt)
+            if verdict != "denied" and barrier["stage"] != "revoke":
+                progress("NEXT rerun sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round")
+                return
+            elif barrier["stage"] == "probe-before-revoke":
+                barrier["stage"] = "revoke"
+                self.save("config/receipts/vault-move.json", receipt)
+            elif barrier["stage"] == "probe-after-revoke":
+                last = self.iso(barrier["revocations"][-1]["revoked_at"])
+                self.storage_grant(src["backups_scope"], "Storage Blob Data Reader", src["subscription"])
+                items = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups",
+                                "--include", "v", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
+                require(isinstance(items, list), "Source listing failed")
+                for item in items:
+                    when, _ = self.server_time(item)
+                    if when >= last:
+                        barrier["stage"] = "revoke"  # amendment 3 (c): the rerun revokes again for a later barrier_at
+                        self.save("config/receipts/vault-move.json", receipt)
+                        raise Refusal(f"Source object {item.get('name')} created at {when.isoformat()} after the final revocation; rerun the barrier")
+                barrier["barrier_at"] = barrier["revocations"][-1]["revoked_at"]
+                barrier["stage"] = "complete"
+                self.save("config/receipts/vault-move.json", receipt)
+                progress(f"BARRIER COMPLETE barrier_at={barrier['barrier_at']}")
+                for entry in barrier["evidence"]:
+                    for run in entry["runs"]:
+                        progress(f"EVIDENCE {run['workflow']} run {run['run_id']} attempt {run['run_attempt']} {entry['verdict']}")
+                return
+        if barrier["stage"] == "revoke":
+            self.revoke_keys(migration, block, barrier, receipt)
+        self.dispatch_round(barrier, receipt, pre)
+
+    @staticmethod
+    def revocation_target(src, block, barrier=None):
+        """The source backup account only: never the destination, never an account a probe record did not name."""
+        name, rg, subscription = src["backup_account"], f"rg-{src['prefix']}-vault", src["subscription"]
+        accounts = {record["account"] for entry in (barrier or {}).get("rounds", []) for record in entry.get("records", [])}
+        require(name == src["prefix"] + "backups" and name != block["destination"].get("account") and accounts <= {name}
+                and src["backups_scope"].startswith(f"/subscriptions/{subscription}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{name}/"),
+                "Barrier refused: revocation target is not the source backup account")
+        return name, rg, subscription
+
+    def revoke_keys(self, migration, block, barrier, receipt):
+        name, rg, subscription = self.revocation_target(migration["source"], block, barrier)
+        barrier["revocations"].append({"revoking_at": _utcnow().isoformat()})
+        self.save("config/receipts/vault-move.json", receipt)
+        # https://learn.microsoft.com/en-us/cli/azure/storage/account#az-storage-account-revoke-delegation-keys
+        self.az("storage", "account", "revoke-delegation-keys", "--name", name, "--resource-group", rg, "--subscription", subscription, change=True)
+        barrier["revocations"][-1]["revoked_at"] = _utcnow().isoformat()
+        barrier["stage"] = "probe-after-revoke"
+        self.save("config/receipts/vault-move.json", receipt)
+        progress(f"Delegation keys revoked on {name}")
+
+    def dispatch_round(self, barrier, receipt, pre):
+        # https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event
+        caller = self.gh(f"repos/{self.repo()}/git/ref/heads/main")["object"]["sha"]
+        require(re.fullmatch(r"[0-9a-f]{40}", caller), "Main SHA unreadable")
+        first = pre["active"][0] if pre["active"] else ""
+        current = {"kind": barrier["stage"], "dispatched_at": _utcnow().isoformat(), "caller_sha": caller, "target": first,
+                   "expected": {"ph-vault-move.yml": [pre["vault_ref"]], "ph-backup-verify.yml": sorted(pre["ops_refs"])},
+                   "active": pre["active"], "runs": {}, "verdict": None}
+        barrier["rounds"].append(current)
+        self.save("config/receipts/vault-move.json", receipt)  # rule 18: the round before the dispatch
+        bodies = (("ph-vault-move.yml", {"ref": "main", "inputs": {"phase": "barrier-check", "target": first}}),
+                  ("ph-backup-verify.yml", {"ref": "main", "inputs": {"target": "", "delegation_probe": "true"}}))
+        for workflow, body in bodies:
+            try:
+                self.gh(f"repos/{self.repo()}/actions/workflows/{workflow}/dispatches", "POST", body)
+            except Refusal:
+                current["runs"][workflow] = {"status": "dispatch-rejected"}
+        self.save("config/receipts/vault-move.json", receipt)
+        progress("NEXT approve the ph-vault-move barrier-check run and the ph-backup-verify run, then rerun sf-bootstrap.sh vault-move --phase barrier --apply")
+
+    def barrier_round(self, current, migration, variables, pre):
+        """Evaluate an open round; None while a run is pending, else "denied" or "not-denied" (P-L, rule 19)."""
+        src = migration["source"]
+        destination_clients = set((variables["vault_move"]["destination"].get("client_ids") or {}).values())
+        source = self.cfg("source_repo")
+        reasons, evidence, records_all, pending = [], [], [], False
+
+        def not_denied(workflow, run, attempt, identity, target, reason):
+            reasons.append(reason)
+            progress(f"NOT DENIED {workflow} run {run} attempt {attempt} {identity} {target}: {reason}")
+
+        for workflow in ("ph-vault-move.yml", "ph-backup-verify.yml"):
+            if current["runs"].get(workflow, {}).get("status") == "dispatch-rejected":
+                not_denied(workflow, "-", "-", "-", "-", "dispatch rejected")
+                continue
+            query = urllib.parse.urlencode({"event": "workflow_dispatch", "branch": "main", "created": ">=" + current["dispatched_at"], "per_page": 100})
+            listing = self.gh(f"repos/{self.repo()}/actions/workflows/{workflow}/runs?{query}")
+            runs = listing.get("workflow_runs") if isinstance(listing, dict) else None
+            if not isinstance(runs, list):
+                not_denied(workflow, "-", "-", "-", "-", "untrusted run metadata (live probe P15)")
+                continue
+            matches = [r for r in runs if isinstance(r, dict) and r.get("head_sha") == current["caller_sha"]]
+            if not matches:
+                pending = True
+                progress(f"NOT DENIED {workflow} run - attempt - - -: pending")
+                continue
+            if len(matches) > 1:
+                not_denied(workflow, "-", "-", "-", "-", "ambiguous runs")
+                continue
+            run_id = matches[0].get("id")
+            if type(run_id) is not int:
+                not_denied(workflow, "-", "-", "-", "-", "untrusted run metadata (live probe P15)")
+                continue
+            run = self.gh(f"repos/{self.repo()}/actions/runs/{run_id}")
+            attempt = run.get("run_attempt") if isinstance(run, dict) else None
+            references = run.get("referenced_workflows") if isinstance(run, dict) else None
+            ref_shape = re.compile(re.escape(source) + r"/\.github/workflows/ph-[a-z-]+\.yml@([0-9a-f]{40})")
+            if (not isinstance(run, dict) or type(attempt) is not int or attempt < 1 or not isinstance(references, list)
+                    or not all(isinstance(r, dict) and isinstance(r.get("path"), str) and ref_shape.fullmatch(r["path"])
+                               and ("sha" not in r or r["sha"] == r["path"].rsplit("@", 1)[1]) for r in references)):
+                not_denied(workflow, run_id, attempt if type(attempt) is int else "-", "-", "-", "untrusted run metadata (live probe P15)")
+                continue
+            if run.get("status") != "completed":
+                pending = True
+                progress(f"NOT DENIED {workflow} run {run_id} attempt {attempt} - -: pending")
+                continue
+            paths = {r["path"] for r in references}
+            if (str(run.get("id")) != str(run_id) or run.get("event") != "workflow_dispatch" or run.get("head_branch") != "main"
+                    or run.get("path") != f".github/workflows/{workflow}" or run.get("head_sha") != current["caller_sha"]
+                    or paths != set(current["expected"][workflow]) or run.get("conclusion") != "success"):
+                not_denied(workflow, run_id, attempt, "-", "-", "run checks failed")
+                continue
+            evidence.append({"workflow": workflow, "run_id": run_id, "run_attempt": attempt, "head_sha": run["head_sha"],
+                             "ref_sha": sorted(p.rsplit("@", 1)[1] for p in paths)})
+            archive = self.gh(f"repos/{self.repo()}/actions/runs/{run_id}/attempts/{attempt}/logs", raw=True)
+            records = []
+            with zipfile.ZipFile(io.BytesIO(archive)) as logs:
+                for name in logs.namelist():
+                    for line in logs.read(name).decode().splitlines():
+                        marker = "SF_BARRIER_PROBE="
+                        if marker not in line:
+                            continue
+                        payload = line.split(marker, 1)[1].rstrip()
+                        # Echoed scripts contain the marker too; keep only whole JSON objects (collect_claims).
+                        if not payload.startswith("{"):
+                            continue
+                        try:
+                            value = json.loads(payload)
+                        except ValueError:
+                            continue
+                        if isinstance(value, dict) and value not in records:
+                            records.append(value)
+            identity = "mint" if workflow == "ph-vault-move.yml" else "ops"
+            expected_targets = [current["target"]] if identity == "mint" else current["active"]
+            shas = {p.rsplit("@", 1)[1] for p in paths}
+            for record in records:
+                target = record.get("target")
+                clients = self.load(f"config/targets/{target}.json", {}).get("client_ids", {}).get("vault", {}) if isinstance(target, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", target) else {}
+                valid = (set(record) == {"account", "at", "attempt", "client_id", "identity", "result", "run_id", "target", "workflow_sha"}
+                         and record["identity"] == identity and record["account"] == src["backup_account"]
+                         and record["run_id"] == str(run_id) and record["attempt"] == str(attempt)
+                         and record["result"] in ("denied", "allowed") and record["workflow_sha"] in shas
+                         and isinstance(record["client_id"], str) and record["client_id"] == clients.get(identity)
+                         and record["client_id"] not in destination_clients)
+                if not valid:
+                    not_denied(workflow, run_id, attempt, identity, target if isinstance(target, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", target) else "-", "invalid probe record")
+                elif record["result"] == "allowed":
+                    current["allowed"] = True
+                    not_denied(workflow, run_id, attempt, identity, target, "delegation key allowed")
+                else:
+                    records_all.append(record)
+            for target in expected_targets:
+                found = [r for r in records if r.get("identity") == identity and r.get("target") == target]
+                if len(found) != 1:
+                    not_denied(workflow, run_id, attempt, identity, target, "missing probe record" if not found else "more than one probe record")
+        if pending and not reasons:
+            return None
+        current["records"] = records_all
+        current["evidence"] = evidence
+        current["verdict"] = "not-denied" if reasons or pending else "denied"
+        return current["verdict"]
+
+    def backups_switched_check(self, src, receipt):
+        """6.14 item 7: dry-run post-switch source check; no copy, no save."""
+        mapping = self.load("config/migration/map.json")
+        require(isinstance(mapping, dict) and isinstance(mapping.get("entries"), dict) and isinstance(mapping.get("source_etags"), dict),
+                "config/migration/map.json missing or malformed")
+        barrier_at = self.iso(mapping.get("barrier_at"))
+        self.storage_grant(src["backups_scope"], "Storage Blob Data Reader", src["subscription"])
+        items = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups",
+                        "--include", "v", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
+        require(isinstance(items, list), "Source listing failed")
+        items = [item for item in items if not selftest_object(item)]
+        findings = []
+        for item in items:
+            when, etag = self.server_time(item)
+            name = item.get("name")
+            if when > barrier_at or (name in mapping["source_etags"] and mapping["source_etags"][name] != etag):
+                findings.append(f"POST-BARRIER {name} {when.isoformat()}")
+            elif name not in mapping["entries"]:
+                findings.append(f"UNCOPIED {name} {when.isoformat()}")
+        for line in findings:
+            progress(line)
+        require(not findings, "Source objects after the barrier or not copied; see the lines above")
+        progress(f"SOURCE QUIESCENT barrier_at={mapping['barrier_at']} objects={len(items)}")
 
     def revoke(self):
         # Select ONLY actual leaf authorization addresses from state. Never target
@@ -2273,7 +2780,7 @@ def parser():
     p.add_argument("--vault-mode", choices=["separate-subscription", "same-subscription"])
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
     p.add_argument("--custody", choices=["operator", "vault"])
-    p.add_argument("--phase", choices=["state", "backups", "keys"])
+    p.add_argument("--phase", choices=["prepare", "state", "barrier", "backups", "keys"])
     for name in ("accept-vault-risk", "remove-target", "rotate", "token-stdin", "print-subject", "revoke", "close-pilot", "check"):
         p.add_argument("--" + name, action="store_true")
     p.add_argument("--attempts", type=int, default=6)

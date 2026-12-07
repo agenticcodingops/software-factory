@@ -2914,3 +2914,598 @@ PY
     fi
   done
 }
+
+# ---------------------------------------------------------------- vault move: prepare, barrier and backups (ADR 0001 "Moving the vault")
+
+# A fencing-ready world: migration endpoints that agree with the private vault_move block, selector-capable callers on
+# main, per-target vault client IDs and a valid fence manifest for each named target.
+vault_world() {
+  python3 - "${1:-fencing}" "${2:-primary}" <<'PYVW'
+import base64, importlib.util, json, os, sys, uuid
+from pathlib import Path
+home = Path(os.environ['SF_INSTANCE_DIR']); db = Path(os.environ['FAKE_DB'])
+g = lambda n: str(uuid.UUID(int=n))
+names = sys.argv[2].split()
+m = json.loads((home / 'migration.json').read_text())
+m['source'] = json.loads(json.dumps(m['source']).replace('source-placeholder', os.environ['VAULT_SUB']).replace('sourcebackups', 'examplebackups'))
+m['destination'] = json.loads(json.dumps(m['destination']).replace('destination-placeholder', g(40)))
+(home / 'migration.json').write_text(json.dumps(m))
+v = json.loads((home / 'config/instance.tfvars.json').read_text())
+v['vault_tenant_id'] = g(21)
+v['vault_move'] = {'state': sys.argv[1], 'barrier_probe_limit_hours': 24, 'destination': {
+    'subscription_id': g(40), 'tenant_id': g(21), 'account': 'destinationbackups', 'container': 'backups',
+    'state_account_name': 'destinationstate', 'staging_account': 'destinationstaging',
+    'client_ids': {k: g(n) for k, n in (('plan', 22), ('ops', 23), ('deploy', 24), ('restore', 25), ('mint', 26))}}}
+v['backup_writers_enabled'] = False
+(home / 'config/targets').mkdir(parents=True, exist_ok=True)
+for n, name in enumerate(names):
+    v['targets'].setdefault(name, {'subscription_resource_id': '/subscriptions/' + os.environ['TARGET_SUB'], 'resource_group_name': 'rg-' + name,
+                                   'location': 'example-region', 'rg_managed_by': 'trust'})
+    (home / f'config/targets/{name}.json').write_text(json.dumps({'status': 'active', 'client_ids': {'vault': {
+        k: g(i) for k, i in (('plan', 3), ('ops', 4), ('deploy', 5), ('restore', 6), ('mint', 7))}}}))
+    (home / f'config/receipts/vault-fence-{name}.json').write_text(json.dumps({
+        'target': name, 'destination_account': 'destinationbackups', 'blob': f'receipts/{name}/vault-fence-30{n}-1.json',
+        'fenced_at': '2026-11-30T10:00:00+00:00', 'run_id': f'30{n}', 'attempt': '1', 'workflow_sha': 'b' * 40,
+        'vm_id': f'/subscriptions/{g(1)}/resourceGroups/rg-{name}/providers/Microsoft.Compute/virtualMachines/example'}))
+(home / 'config/instance.tfvars.json').write_text(json.dumps(v))
+here = Path(os.environ['WP6_CALLER_TOOLS'])
+spec = importlib.util.spec_from_file_location('vw_callers', here / 'sfwf/callers.py')
+callers = importlib.util.module_from_spec(spec); sys.modules[spec.name] = callers; spec.loader.exec_module(callers)
+spec = importlib.util.spec_from_file_location('vw_bootstrap', here.parent / 'bootstrap/bootstrap.py')
+boot = importlib.util.module_from_spec(spec); spec.loader.exec_module(boot)
+source = 'example-org/example-instance'
+cloud = json.loads(db.read_text())
+def stanza(caller, target):
+    return (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n"
+            + "".join(f"      {k}: {level}\n" for k, level in sorted(boot.OPS_CALLER_PERMISSIONS[caller].items()))
+            + f"    uses: {source}/.github/workflows/{caller}@{'a' * 40} # v1.0.0\n    with:\n      target: {target}\n"
+            + "".join(f"      {k}: {value}\n" for k, value in callers.WITH[caller]))
+for caller in callers.CALLERS:
+    text = callers.header(caller) + ''.join(stanza(caller, t) for t in names)
+    assert len(callers.parse(text, caller, source=source)) == len(names)
+    cloud['files']['.github/workflows/' + caller] = base64.b64encode(text.encode()).decode()
+plane = (f"name: ph-vault-move\non: workflow_dispatch\npermissions: {{}}\njobs:\n  move:\n"
+         f"    uses: {source}/.github/workflows/ph-vault-move.yml@{'c' * 40} # v1.0.0\n")
+cloud['files']['.github/workflows/ph-vault-move.yml'] = base64.b64encode(plane.encode()).decode()
+db.write_text(json.dumps(cloud))
+PYVW
+}
+# Run Python statements against the private instance directory (home) and the fake cloud (cloud), then save the cloud.
+vault_edit() {
+  python3 - "$1" <<'PYVE'
+import base64, json, os, sys, uuid
+from pathlib import Path
+home = Path(os.environ['SF_INSTANCE_DIR']); db = Path(os.environ['FAKE_DB'])
+def load(p): return json.loads((home / p).read_text())
+def save(p, v): (home / p).parent.mkdir(parents=True, exist_ok=True); (home / p).write_text(json.dumps(v))
+g = lambda n: str(uuid.UUID(int=n))
+cloud = json.loads(db.read_text())
+exec(sys.argv[1])
+db.write_text(json.dumps(cloud))
+PYVE
+}
+vault_assert() {
+  python3 - "$1" <<'PYVA'
+import base64, json, os, sys
+from pathlib import Path
+sys.path.insert(0, os.environ['WP6_CALLER_TOOLS'])
+home = Path(os.environ['SF_INSTANCE_DIR'])
+def load(p): return json.loads((home / p).read_text())
+cloud = json.loads(Path(os.environ['FAKE_DB']).read_text())
+exec(sys.argv[1])
+PYVA
+}
+vault_state() {
+  vault_edit "v = load('config/instance.tfvars.json'); v['vault_move']['state'] = '$1'; save('config/instance.tfvars.json', v)"
+}
+barrier() { boot vault-move --phase barrier "$@"; }
+assert_nothing_barrier() {
+  refute_match '/dispatches|revoke-delegation-keys' "$CALLS"
+  vault_assert "r = home / 'config/receipts/vault-move.json'; assert not r.exists() or not json.loads(r.read_text()).get('barrier'), r.read_text()"
+}
+# The destination dead-man input: the source name resolves through the committed map to an object in the destination.
+assert_destination_resolves() {
+  vault_assert "
+from sfwf import receipts
+entries = load('config/migration/map.json')['entries']
+copies = {url.split('.blob.core.windows.net/backups/', 1)[1] for url in cloud['blob_copies'] if url.startswith('https://destinationbackups.')}
+resolved = receipts.resolve('$1', entries)
+assert resolved in copies, (resolved, sorted(copies))
+assert resolved.startswith('backups/migrated/') if '$1'.startswith('backups/') else resolved == '$1'
+vm = '/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example/providers/Microsoft.Compute/virtualMachines/example'
+backup = {'target': 'primary', 'vm_id': vm, 'stop_operation_id': 'op-1', 'success': True, 'data_backup': True, 'pre_stop': 'true',
+          'completed_at': '2026-11-30T10:55:00+00:00', 'blob': resolved}
+stop = {'target': 'primary', 'vm_id': vm, 'stop_operation_id': 'op-1', 'stopped_at': '2026-11-30T11:00:00+00:00'}
+result = receipts.dead_man([backup], [stop], [])
+assert result['unmatched_stops'] == [] and result['invalid_backups'] == [] and not result['runtime_exceeded'], result"
+}
+# Every emitted recovery line is one of the fixed strings; the bootstrap lines parse with bootstrap.parser().
+assert_recovery_lines() {
+  python3 - "$output" <<'PYRL'
+import importlib.util, os, re, shlex, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location('rl_bootstrap', Path(os.environ['WP6_CALLER_TOOLS']).parent / 'bootstrap/bootstrap.py')
+boot = importlib.util.module_from_spec(spec); spec.loader.exec_module(boot)
+lines = [l for l in sys.argv[1].splitlines() if l.startswith(('sf-bootstrap.sh vault-move', 'dispatch ph-vault-move'))]
+assert len(lines) == 3, lines
+for line in lines:
+    assert (line in ('sf-bootstrap.sh vault-move --phase barrier --apply', 'sf-bootstrap.sh vault-move --phase backups --apply')
+            or re.fullmatch(r'dispatch ph-vault-move phase=switch target=[a-z0-9][a-z0-9-]{0,30}', line)), line
+    if line.startswith('sf-bootstrap.sh'):
+        boot.parser().parse_args(shlex.split(line)[1:])
+PYRL
+}
+# One evidence-backed barrier: round 1 dispatched at $1, denied and revoked at $2 (round 2 dispatched), complete at $3.
+barrier_sequence() {
+  SF_FAKE_NOW="$1" run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  SF_FAKE_NOW="$2" run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  SF_FAKE_NOW="$3" run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"BARRIER COMPLETE barrier_at=${2%Z}+00:00"* ]]
+}
+
+@test 'prepare and barrier refuse non-selector recovery, handoff and caller SHAs' {
+  vault_world fencing
+  recovery=$(printf 'd%.0s' {1..40}); ops=$(printf 'a%.0s' {1..40}); plane=$(printf 'c%.0s' {1..40})
+  for case in "recovery|cloud['target_tags'] = {'sf-approved-sha': 'a' * 40, 'sf-recovery-sha': 'd' * 40, 'sf-recovery-until': '2026-12-01T00:00:00Z'}; cloud['non_capable'] = ['d' * 40]|sf-recovery-sha entry primary SHA $recovery is not selector-capable" \
+              "handoff|cloud['target_tags'] = {'sf-approved-sha': 'e' * 40}|handoff unresolved for primary" \
+              "ops|cloud['non_capable'] = ['a' * 40]|ph-ops.yml entry primary SHA $ops is not selector-capable" \
+              "plane|cloud['non_capable'] = ['c' * 40]|ph-vault-move.yml entry main SHA $plane is not selector-capable"; do
+    IFS='|' read -r name statement message <<<"$case"
+    vault_edit "cloud.pop('target_tags', None); cloud.pop('non_capable', None); $statement"
+    for phase in prepare barrier; do
+      run boot vault-move --phase "$phase" --apply
+      [ "$status" -eq 1 ] || { echo "$name $phase: $output"; false; }
+      [[ "$output" == *"Barrier refused: $message"* ]] || { echo "$name $phase: $output"; false; }
+    done
+  done
+  vault_assert "assert load('config/instance.tfvars.json')['vault_move']['state'] == 'fencing'"
+  assert_nothing_barrier
+}
+
+@test 'barrier refuses an active target without a fence receipt' {
+  vault_world fencing "primary second"
+  vault_edit "(home / 'config/receipts/vault-fence-second.json').unlink()"
+  run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier refused: active target second has no fence receipt'* ]]
+  # A decommissioning target whose VM still runs needs its fence too.
+  vault_edit "t = load('config/targets/second.json'); t['status'] = 'decommissioning'; save('config/targets/second.json', t)"
+  run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier refused: active target second has no fence receipt'* ]]
+  assert_nothing_barrier
+  # A decommissioned target is ignored.
+  vault_edit "t = load('config/targets/second.json'); t['status'] = 'decommissioned'; save('config/targets/second.json', t)"
+  run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # A parked target (no VM) is writer-absent and needs no fence.
+  vault_edit "cloud['empty_vm_rgs'] = ['rg-example']; (home / 'config/receipts/vault-fence-primary.json').unlink()"
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['writer_absent'] == ['primary'], b"
+  # The fence manifest alone is not enough: its blob must exist in the destination.
+  vault_edit "cloud.pop('empty_vm_rgs')"
+  vault_world fencing
+  export NO_FENCE_BLOB=1
+  run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier refused: active target primary has no fence receipt'* ]]
+}
+
+@test "prepare, trust and barrier refuse before any grant removal when main's ph-backup-verify caller lacks the input" {
+  vault_world none
+  vault_edit "p = '.github/workflows/ph-backup-verify.yml'; t = base64.b64decode(cloud['files'][p]).decode().replace('      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n', ''); cloud['files'][p] = base64.b64encode(t.encode()).decode()"
+  run boot vault-move --phase prepare --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier refused: ph-backup-verify caller on main lacks the delegation_probe input'* ]]
+  vault_assert "assert load('config/instance.tfvars.json')['vault_move']['state'] == 'none'"
+  vault_state fencing
+  : > "$CALLS"
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier refused: ph-backup-verify caller on main lacks the delegation_probe input'* ]]
+  refute_match '^terraform' "$CALLS"
+  run barrier
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'lacks the delegation_probe input'* ]]
+  run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'lacks the delegation_probe input'* ]]
+  assert_nothing_barrier
+  vault_world fencing
+  vault_edit "cloud['writer_grants'] = True"
+  run barrier
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'PRECONDITIONS PASSED; source writer grants still present: the Owner applies the source trust with backup_writers_enabled=false next'* ]]
+  destination=$(python3 -c 'import uuid; print(uuid.UUID(int=40))')
+  : > "$CALLS"
+  run boot trust --target primary --vault-subscription "$destination" --subscription "$TARGET_SUB" --resource-group rg-example --location example-region --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'backup_writers_enabled=false applies to the source trust only'* ]]
+  refute_match '^terraform' "$CALLS"
+  assert_nothing_barrier
+}
+
+@test 'source barrier trust lifts only the backup account lock around the writer delete and restores it' {
+  vault_world fencing
+  vault_edit "cloud['writer_grants'] = True"
+  export FAIL='apply -input=false -auto-approve'
+  run trust --apply
+  [ "$status" -eq 1 ]
+  assert_locks_restored
+  assert_clean
+  vault_assert "assert cloud['writer_grants'] is True"
+  unset FAIL
+  : > "$CALLS"
+  run trust --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  assert_locks_restored
+  assert_clean
+  vault_assert "assert cloud['writer_grants'] is False"
+  python3 - <<'PY'
+import os
+from pathlib import Path
+lines=Path(os.environ['CALLS']).read_text().splitlines()
+deletes=[i for i,l in enumerate(lines) if l.startswith('az lock delete ')]
+restores=[i for i,l in enumerate(lines) if l.startswith('az rest --method put ')]
+apply=[i for i,l in enumerate(lines) if l.startswith('terraform ') and ' apply ' in l]
+assert len(deletes)==len(restores)==1 and len(apply)==1, (deletes, restores, apply)
+assert '/storageAccounts/examplebackups/providers/Microsoft.Authorization/locks/' in lines[deletes[0]], lines[deletes[0]]
+assert deletes[0]<apply[0]<restores[0]
+assert lines[apply[0]].endswith(' -refresh=false') or ' -refresh=false ' in lines[apply[0]], lines[apply[0]]
+PY
+}
+
+@test 'trust and barrier refuse a backup_writers_enabled that is not a JSON boolean' {
+  vault_world fencing
+  vault_edit "p = '.github/workflows/ph-backup-verify.yml'; t = base64.b64decode(cloud['files'][p]).decode().replace('      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n', ''); cloud['files'][p] = base64.b64encode(t.encode()).decode()"
+  vault_edit "v = load('config/instance.tfvars.json'); v['backup_writers_enabled'] = 'false'; save('config/instance.tfvars.json', v)"
+  : > "$CALLS"
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'backup_writers_enabled must be the JSON boolean true or false'* ]]
+  refute_match '^terraform' "$CALLS"
+  vault_world fencing
+  vault_edit "cloud['writer_grants'] = True"
+  vault_edit "v = load('config/instance.tfvars.json'); v['backup_writers_enabled'] = 'false'; save('config/instance.tfvars.json', v)"
+  run barrier
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'backup_writers_enabled must be the JSON boolean true or false'* ]]
+  [[ "$output" != *'PRECONDITIONS PASSED'* ]]
+  assert_nothing_barrier
+}
+
+@test 'barrier refuses while source writer grants are still present' {
+  vault_world fencing
+  vault_edit "cloud['writer_grants'] = True"
+  run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier refused: source writer grants still present'* ]]
+  grep -E 'role assignment list --scope /subscriptions/.*/storageAccounts/examplebackups/blobServices/default/containers/backups --include-inherited' "$CALLS"
+  assert_nothing_barrier
+}
+
+@test 'barrier evidence accepts only denied runs from main at the expected SHA' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NEXT approve the ph-vault-move barrier-check run and the ph-backup-verify run, then rerun sf-bootstrap.sh vault-move --phase barrier --apply'* ]]
+  grep -F 'GH_BODY {"inputs": {"phase": "barrier-check", "target": "primary"}, "ref": "main"}' "$CALLS"
+  grep -F 'GH_BODY {"inputs": {"delegation_probe": "true", "target": ""}, "ref": "main"}' "$CALLS"
+  refute_match 'revoke-delegation-keys' "$CALLS"
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'storage account revoke-delegation-keys --name examplebackups --resource-group rg-example-vault' "$CALLS")" -eq 1 ]
+  SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'BARRIER COMPLETE barrier_at=2026-11-30T13:00:00+00:00'* ]]
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 1 ]
+  vault_assert "
+b = load('config/receipts/vault-move.json')['barrier']
+assert b['stage'] == 'complete' and b['barrier_at'] == b['revocations'][-1]['revoked_at'] == '2026-11-30T13:00:00+00:00', b
+runs = [(r['workflow'], r['run_id'], r['run_attempt']) for e in b['evidence'] for r in e['runs']]
+assert runs == [('ph-vault-move.yml', 500, 1), ('ph-backup-verify.yml', 501, 1), ('ph-vault-move.yml', 502, 1), ('ph-backup-verify.yml', 503, 1)], runs
+assert [e['verdict'] for e in b['evidence']] == ['denied', 'denied'], b['evidence']"
+}
+
+@test 'barrier repeats probing while a run reports allowed and fails at 24 h' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  export PROBE_RESULT=allowed
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run 500 attempt 1 mint primary: delegation key allowed'* ]]
+  SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'NOT DENIED ph-vault-move.yml run 502 attempt 1 mint primary: delegation key allowed'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['stage'] == 'probe-before-revoke' and len(b['rounds']) == 2 and not b['revocations'], b"
+  SF_FAKE_NOW=2026-12-01T12:00:00Z run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier evidence limit reached; rerun sf-bootstrap.sh vault-move --phase barrier --apply for a fresh 24 h limit'* ]]
+  refute_match 'revoke-delegation-keys' "$CALLS"
+}
+
+@test 'a key issued after revocation triggers another revocation' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  PROBE_RESULT=allowed SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ]
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'BARRIER COMPLETE barrier_at=2026-11-30T14:00:00+00:00'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert [r['revoked_at'] for r in b['revocations']] == ['2026-11-30T13:00:00+00:00', '2026-11-30T14:00:00+00:00'], b"
+}
+
+@test 'an allowed post-revoke verdict is saved with the revoke stage, so a restart revokes again' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  # SIGTERM right after the save that records the allowed verdict: the process stops before any later save.
+  crash=$(cat <<'PYCRASH'
+import importlib.util, os, signal, sys
+from datetime import datetime
+from unittest.mock import patch
+script = sys.argv.pop(1); sys.argv[0] = script
+spec = importlib.util.spec_from_file_location('crash_bootstrap', script)
+boot = importlib.util.module_from_spec(spec); spec.loader.exec_module(boot)
+save = boot.Bootstrap.save
+def crashing(self, name, value, plain=False):
+    save(self, name, value, plain)
+    rounds = (value.get('barrier') or {}).get('rounds', []) if name == 'config/receipts/vault-move.json' else []
+    if rounds and rounds[-1].get('verdict') == 'not-denied':
+        os.kill(os.getpid(), signal.SIGTERM)
+now = datetime.fromisoformat(os.environ['SF_FAKE_NOW'].replace('Z', '+00:00'))
+with patch.object(boot, '_utcnow', return_value=now), patch.object(boot.Bootstrap, 'save', crashing):
+    boot.cli()
+PYCRASH
+)
+  PROBE_RESULT=allowed SF_FAKE_NOW=2026-11-30T14:00:00Z run python3 -c "$crash" "$BATS_TEST_DIRNAME/../bootstrap.py"     vault-move --phase barrier --apply --attempts 1 --retry-delay 0
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'Interrupted by signal'* ]] || { echo "$output"; false; }
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 1 ]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['rounds'][-1]['verdict'] == 'not-denied' and b['stage'] == 'revoke', b"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ]
+}
+
+@test 'a source object newer than the last revocation sends the rerun back to revoke for a later barrier_at' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  vault_edit "cloud['source_extra'] = [
+  {'name': 'backups/late.age', 'versionId': 'late-version', 'properties': {'creationTime': '2026-11-30T13:30:00+00:00', 'etag': '\"0x4\"'}}]"
+  SF_FAKE_NOW=2026-11-30T14:00:00Z run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Source object backups/late.age created at 2026-11-30T13:30:00+00:00 after the final revocation; rerun the barrier'* ]]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['stage'] == 'revoke' and b['barrier_at'] is None, b"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ]
+  SF_FAKE_NOW=2026-11-30T16:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'BARRIER COMPLETE barrier_at=2026-11-30T15:00:00+00:00'* ]]
+}
+
+@test 'stub probe runs that are not evidence are rejected as not denied' {
+  for mode in PROBE_MODE=missing PROBE_MODE=two-records PROBE_MODE=echoed PROBE_MODE=wrong-attempt RUN_BRANCH=other \
+              RUN_SHA=ffffffffffffffffffffffffffffffffffffffff DISPATCH:REJECT_DISPATCH=ph-backup-verify.yml DISPATCH:DOUBLE_RUN=ph-vault-move.yml \
+              PROBE_MODE=destination-client PROBE_MODE=other-client PROBE_MODE=extra-allowed RUN_SHAPE=bad; do
+    rm -rf "$SF_INSTANCE_DIR"
+    python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    vault_world fencing
+    setting=${mode#DISPATCH:}
+    if [[ "$mode" == DISPATCH:* ]]; then export "${setting?}"; fi
+    SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$mode: $output"; false; }
+    export "${setting?}"
+    SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+    [ "$status" -eq 0 ] || { echo "$mode: $output"; false; }
+    [[ "$output" == *'NOT DENIED '* ]] || { echo "$mode: $output"; false; }
+    if [ "$mode" = RUN_SHAPE=bad ]; then [[ "$output" == *'untrusted run metadata (live probe P15)'* ]]; fi
+    vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['stage'] == 'probe-before-revoke' and not b['revocations'], b"
+    unset "${setting%%=*}"
+  done
+  refute_match 'revoke-delegation-keys' "$CALLS"
+}
+
+@test 'revoke refuses a revocation target other than the source backup account' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  vault_edit "
+m = load('migration.json')
+m['source']['backup_account'] = 'destinationbackups'
+m['source']['backups_scope'] = m['source']['backups_scope'].replace('/storageAccounts/examplebackups/', '/storageAccounts/destinationbackups/')
+save('migration.json', m)"
+  before=$(cat "$SF_INSTANCE_DIR/config/receipts/vault-move.json")
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Barrier refused: revocation target is not the source backup account'* ]]
+  refute_match 'revoke-delegation-keys' "$CALLS"
+  [ "$(cat "$SF_INSTANCE_DIR/config/receipts/vault-move.json")" = "$before" ]
+}
+
+@test 'race: a pre-stop backup injected before the barrier appears in the destination' {
+  vault_world fencing
+  run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  receipt="receipts/primary/backup-90-1-$(printf 'f%.0s' {1..32}).json"
+  vault_edit "cloud['source_extra'] = [
+  {'name': 'backups/prestop.age', 'versionId': 'prestop-version', 'properties': {'creationTime': '2026-11-30T11:00:00+00:00', 'etag': '\"0x2\"'}},
+  {'name': '$receipt', 'versionId': 'receipt-version', 'properties': {'creationTime': '2026-11-30T11:00:00+00:00', 'etag': '\"0x3\"'}}]"
+  barrier_sequence 2026-11-30T12:00:00Z 2026-11-30T13:00:00Z 2026-11-30T14:00:00Z
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -E 'HTTP PUT https://destinationbackups.blob.core.windows.net/backups/backups/migrated/[0-9a-f]{64}.age' "$CALLS"
+  grep -F "HTTP PUT https://destinationbackups.blob.core.windows.net/backups/$receipt" "$CALLS"
+  vault_assert "
+m = load('config/migration/map.json'); r = load('config/receipts/vault-move.json')
+assert m['barrier_at'] == r['barrier']['barrier_at'] == '2026-11-30T13:00:00+00:00', (m, r['barrier'])
+assert set(m['entries']) == set(m['source_etags']) == {'backups/retained.age', 'backups/prestop.age', '$receipt'}, m
+assert r['backups']['complete'] is True and r['backups']['post_barrier'] == [] and r['backups']['objects'] == 3, r['backups']"
+  assert_destination_resolves backups/prestop.age
+  assert_destination_resolves "$receipt"
+  assert_clean
+}
+
+@test 'backups copies receipts and records post-barrier writes' {
+  vault_world fencing
+  barrier_sequence 2026-11-30T12:00:00Z 2026-11-30T13:00:00Z 2026-11-30T14:00:00Z
+  vault_edit "cloud['source_extra'] = [{'name': 'receipts/primary/stop-91-1.json', 'versionId': 'late-version', 'properties': {'creationTime': '2026-11-30T13:30:00+00:00', 'lastModified': '2026-11-30T13:30:00+00:00', 'etag': '\"0x4\"'}}]"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'POST-BARRIER receipts/primary/stop-91-1.json 2026-11-30T13:30:00+00:00'* ]]
+  assert_recovery_lines
+  [[ "$output" == *'dispatch ph-vault-move phase=switch target=primary'* ]]
+  grep -F 'HTTP PUT https://destinationbackups.blob.core.windows.net/backups/receipts/primary/stop-91-1.json' "$CALLS"
+  vault_assert "
+r = load('config/receipts/vault-move.json')
+assert r['backups']['post_barrier'] == [{'name': 'receipts/primary/stop-91-1.json', 'server_time': '2026-11-30T13:30:00+00:00'}], r['backups']
+assert load('config/migration/map.json')['entries']['receipts/primary/stop-91-1.json'] == 'receipts/primary/stop-91-1.json'"
+}
+
+@test 'barrier rerun after post-barrier write' {
+  vault_world fencing
+  barrier_sequence 2026-11-30T12:00:00Z 2026-11-30T13:00:00Z 2026-11-30T14:00:00Z
+  vault_edit "cloud['source_extra'] = [{'name': 'receipts/primary/stop-92-1.json', 'versionId': 'late-version', 'properties': {'creationTime': '2026-11-30T13:30:00+00:00', 'etag': '\"0x5\"'}}]"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'POST-BARRIER receipts/primary/stop-92-1.json 2026-11-30T13:30:00+00:00'* ]]
+  # The re-list check refuses while a write after barrier_at stands.
+  vault_state switched
+  SF_FAKE_NOW=2026-11-30T15:30:00Z run boot vault-move --phase backups
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'POST-BARRIER receipts/primary/stop-92-1.json'* ]]
+  vault_state fencing
+  # The rerun re-evaluates every precondition: an injected non-selector caller SHA refuses, then is removed.
+  vault_edit "cloud['non_capable'] = ['c' * 40]"
+  SF_FAKE_NOW=2026-11-30T16:00:00Z run barrier --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'is not selector-capable'* ]]
+  vault_edit "cloud['non_capable'] = []"
+  barrier_sequence 2026-11-30T16:00:00Z 2026-11-30T17:00:00Z 2026-11-30T18:00:00Z
+  SF_FAKE_NOW=2026-11-30T19:00:00Z run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" != *'POST-BARRIER'* ]]
+  vault_assert "
+r = load('config/receipts/vault-move.json'); m = load('config/migration/map.json')
+assert r['barrier']['barrier_at'] == '2026-11-30T17:00:00+00:00' and r['barrier_history'][0]['barrier_at'] == '2026-11-30T13:00:00+00:00', r
+assert r['barrier_history'][0]['evidence'] and r['barrier']['evidence']
+assert r['backups']['post_barrier'] == [] and m['barrier_at'] == '2026-11-30T17:00:00+00:00' and 'receipts/primary/stop-92-1.json' in m['entries'], (r, m)"
+  assert_destination_resolves receipts/primary/stop-92-1.json
+  vault_state switched
+  SF_FAKE_NOW=2026-11-30T20:00:00Z run boot vault-move --phase backups
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'SOURCE QUIESCENT barrier_at=2026-11-30T17:00:00+00:00 objects=2'* ]]
+}
+
+@test 'pause applies only to state and keys' {
+  vault_world none
+  vault_edit "m = load('migration.json'); m['paused'] = False; save('migration.json', m)"
+  for phase in state keys; do
+    run boot vault-move --phase "$phase"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Pause state-changing workflows and acquire migration lock first'* ]]
+  done
+  run boot vault-move --phase prepare
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'DRY-RUN: stage vault_move.state=fencing for review'* ]]
+  [[ "$output" == *'NEXT review and merge config/instance.tfvars.json; then approve ph-vault-move phase=fence for each active target'* ]]
+  vault_assert "assert load('config/instance.tfvars.json')['vault_move']['state'] == 'none'"
+  vault_state fencing
+  run barrier
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run boot vault-move --phase backups
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute_match 'GH_BODY|HTTP PUT|revoke-delegation-keys' "$CALLS"
+}
+
+@test 'backups refuses unexpected objects, receipt collisions and ambiguous versions' {
+  vault_world fencing
+  vault_edit "cloud['source_extra'] = [{'name': 'other/object.bin', 'versionId': 'v', 'properties': {'creationTime': '2026-11-01T00:00:00+00:00', 'etag': '\"0x6\"'}}]"
+  run boot vault-move --phase backups --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Unexpected source object other/object.bin'* ]]
+  assert_clean
+  vault_edit "cloud['source_extra'] = [{'name': 'receipts/primary/sas-1-1.json', 'versionId': 'v', 'properties': {'creationTime': '2026-11-01T00:00:00+00:00', 'etag': '\"0x7\"'}}]
+cloud['blob_copies']['https://destinationbackups.blob.core.windows.net/backups/receipts/primary/sas-1-1.json'] = base64.b64encode(b'different').decode()"
+  run boot vault-move --phase backups --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Receipt name collision: receipts/primary/sas-1-1.json'* ]]
+  refute_match 'HTTP PUT .*receipts/primary/sas-1-1.json' "$CALLS"
+  assert_clean
+  vault_edit "cloud['source_extra'] = []; cloud['blob_copies'] = {}"
+  DUPLICATE_VERSION=1 run boot vault-move --phase backups --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Ambiguous source versions for backups/retained.age'* ]]
+  assert_clean
+}
+
+@test 'backups and the post-switch check skip ph-selftest objects and still refuse other unknown names' {
+  vault_world fencing
+  vault_edit "cloud['source_extra'] = [{'name': 'selftest/primary-77-1.bin', 'versionId': 'v', 'properties': {'creationTime': '2026-11-01T00:00:00+00:00', 'etag': '\"0x6\"'}}]"
+  run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute_match 'HTTP PUT .*selftest/' "$CALLS"
+  vault_assert "
+m = load('config/migration/map.json'); r = load('config/receipts/vault-move.json')
+assert set(m['entries']) == set(m['source_etags']) == {'backups/retained.age'}, m
+assert r['backups']['complete'] is True and r['backups']['objects'] == 1 and r['backups']['selftest'] == ['selftest/primary-77-1.bin'], r['backups']"
+  vault_state switched
+  vault_edit "save('config/migration/map.json', {'barrier_at': '2026-11-30T10:00:00+00:00', 'entries': {'backups/retained.age': 'backups/migrated/' + '0' * 64 + '.age'}, 'source_etags': {'backups/retained.age': '\"0x1\"'}})"
+  run boot vault-move --phase backups
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'SOURCE QUIESCENT barrier_at=2026-11-30T10:00:00+00:00 objects=1'* ]]
+  vault_state fencing
+  vault_edit "cloud['source_extra'] = [{'name': 'selftest/other.bin', 'versionId': 'v', 'properties': {'creationTime': '2026-11-01T00:00:00+00:00', 'etag': '\"0x7\"'}}]"
+  run boot vault-move --phase backups --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Unexpected source object selftest/other.bin'* ]]
+}
+
+@test 'post-switch source check' {
+  vault_world switched
+  vault_edit "save('config/migration/map.json', {'barrier_at': '2026-11-30T10:00:00+00:00', 'entries': {'backups/retained.age': 'backups/migrated/' + '0' * 64 + '.age'}, 'source_etags': {'backups/retained.age': '\"0x1\"'}})"
+  run boot vault-move --phase backups
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'SOURCE QUIESCENT barrier_at=2026-11-30T10:00:00+00:00 objects=1'* ]]
+  vault_edit "cloud['source_extra'] = [{'name': 'receipts/primary/stop-93-1.json', 'versionId': 'v', 'properties': {'creationTime': '2026-11-30T11:00:00+00:00', 'etag': '\"0x8\"'}}]"
+  run boot vault-move --phase backups
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'POST-BARRIER receipts/primary/stop-93-1.json 2026-11-30T11:00:00+00:00'* ]]
+  vault_edit "cloud['source_extra'] = [{'name': 'receipts/primary/stop-94-1.json', 'versionId': 'v', 'properties': {'creationTime': '2026-11-30T09:00:00+00:00', 'etag': '\"0x9\"'}}]"
+  run boot vault-move --phase backups
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'UNCOPIED receipts/primary/stop-94-1.json 2026-11-30T09:00:00+00:00'* ]]
+  vault_edit "cloud['source_extra'] = []"
+  OVERWRITE_ETAG=backups/retained.age run boot vault-move --phase backups
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'POST-BARRIER backups/retained.age'* ]]
+  refute_match 'HTTP PUT' "$CALLS"
+  vault_assert "assert not (home / 'config/receipts/vault-move.json').exists()"
+}
+
+@test 'prepare refuses placeholder destination client IDs' {
+  vault_world none
+  vault_edit "v = load('config/instance.tfvars.json'); v['vault_move']['destination']['client_ids']['mint'] = '0' * 8 + '-0000-0000-0000-' + '0' * 12; save('config/instance.tfvars.json', v)"
+  run boot vault-move --phase prepare --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'vault_move destination client IDs are placeholders; apply trust on the destination and fill them first'* ]]
+  vault_assert "assert load('config/instance.tfvars.json')['vault_move']['state'] == 'none'"
+  vault_edit "v = load('config/instance.tfvars.json'); v['vault_move']['destination']['client_ids']['mint'] = g(26); save('config/instance.tfvars.json', v)"
+  run boot vault-move --phase prepare --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  vault_assert "assert load('config/instance.tfvars.json')['vault_move']['state'] == 'fencing'"
+}

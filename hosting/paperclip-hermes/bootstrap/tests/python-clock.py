@@ -1,5 +1,8 @@
 #!/usr/bin/python3
-"""Pin bootstrap's clock while retaining its shell entry point and CLI handling."""
+"""Pin bootstrap's clock while retaining its shell entry point and CLI handling.
+
+SF_FAKE_NOW (ISO 8601, UTC) replaces the frozen time; unset keeps 2026-11-30T12:00Z.
+"""
 import os
 from pathlib import Path
 import sys
@@ -17,6 +20,9 @@ spec = importlib.util.spec_from_file_location('clock_bootstrap', script)
 bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
 load_tool = bootstrap.tool
+fake_now = os.environ.get('SF_FAKE_NOW')
+now = (datetime.fromisoformat(fake_now.replace('Z', '+00:00')).astimezone(timezone.utc) if fake_now
+       else datetime(2026, 11, 30, 12, tzinfo=timezone.utc))
 
 
 def frozen_tool(name):
@@ -26,6 +32,6 @@ def frozen_tool(name):
     return module
 
 
-with patch.object(bootstrap, '_utcnow', return_value=datetime(2026, 11, 30, 12, tzinfo=timezone.utc)), \
+with patch.object(bootstrap, '_utcnow', return_value=now), \
      patch.object(bootstrap, 'tool', side_effect=frozen_tool):
     bootstrap.cli()

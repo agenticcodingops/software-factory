@@ -701,7 +701,7 @@ class MintBoundaryTests(unittest.TestCase):
                               inspector.inspect_plan({"resource_changes": [resource]}))
 
 class TrustInventoryTests(unittest.TestCase):
-    def test_all_28_real_trust_plans_have_allowlisted_resources(self):
+    def test_all_29_real_trust_plans_have_allowlisted_resources(self):
         self.assertTrue(getattr(inspector, "TRUST_RESOURCES", []), "Trust resource allowlist must be explicit and nonempty")
         with tempfile.TemporaryDirectory() as temporary:
             root = trust_renderer.render(BASE, Path(temporary) / "rendered", trust_targets())
@@ -713,7 +713,7 @@ class TrustInventoryTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             events = [json.loads(line) for line in result.stdout.splitlines()]
             plans = [event for event in events if event.get("type") == "test_plan"]
-            self.assertEqual(len(plans), 28, "Must audit every real rendered trust plan")
+            self.assertEqual(len(plans), 29, "Must audit every real rendered trust plan")
             # Expected-failure testruns can emit partial plans without identities.
             self.assertTrue(any(r["type"] == "azurerm_user_assigned_identity"
                                 for event in plans for r in event["test_plan"]["resource_changes"]))
@@ -736,7 +736,7 @@ class TrustInventoryTests(unittest.TestCase):
             audit = subprocess.run(["python3", str(BASE.parent / "tools/check-mock-plans.py"), str(log)],
                                    text=True, capture_output=True, check=False)
             self.assertEqual(audit.returncode, 0, audit.stdout + audit.stderr)
-            self.assertIn("28 plan(s), 0 finding(s)", audit.stdout)
+            self.assertIn("29 plan(s), 0 finding(s)", audit.stdout)
 
     def lock_action(self):
         return {"address": "module.trust.azapi_resource_action.lock_container_retention[0]", "type": "azapi_resource_action",

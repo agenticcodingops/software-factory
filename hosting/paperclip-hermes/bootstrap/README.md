@@ -317,7 +317,14 @@ approves only through sf-approve.py; it does not merge or hold Azure credentials
 
 ## Vault migration
 
-`vault-move --phase state|backups|keys --apply` uses private `migration.json`:
+`vault-move --phase prepare|state|barrier|backups|keys [--apply]` moves the backup
+vault in five phases (ADR 0001 "Moving the vault"). Every phase is dry-run unless
+`--apply` is given. `prepare` stages the fence, `barrier` proves that the source
+stopped accepting backup writers, `state`, `backups` and `keys` copy data, and
+the approval-gated `ph-vault-move` workflow fences, checks the barrier, switches
+and verifies. The pause applies only to `state` and `keys`.
+
+The data phases use private `migration.json`:
 `paused=true`, the active `lock_id`, and `source`/`destination` objects with
 `prefix`, `subscription`, `state_account`, `state_scope`, `backup_account`, `backups_scope`,
 `key_vault_id`, `key_vault_name`, and `backends` for `trust`, `host` (or a separate `host-NAME` for each target), and `tailnet`. Multiple registered targets require every named host backend. Each backend runs in an isolated private Terraform directory.
@@ -336,7 +343,140 @@ local processes also share an exclusive lock. Temporary source vault-RG Blob Dat
 
 All custom display names include the instance prefix. The destination no-delete copy role is defined by the Owner's trust stack and is
 never assigned to a workflow identity. Temporary roles grant no WORM or Shared Key
-management. Trust's normal ops writer remains unchanged.
+management. Trust's normal ops writer remains unchanged until the barrier.
+
+### Run order
+
+Prerequisites: an instance `ph-vault-move.yml` caller with workflow refs for it
+(mint: production; deploy: production and restore; restore: restore) applied with
+`sf-bootstrap.sh trust --apply`, and an Owner-authorized `ph-backup-verify` caller
+entry per target at a release that contains the vault move (the barrier dispatches
+it with `delegation_probe=true`).
+
+1. Rerun the ordinary full `trust` command with `--vault-subscription` naming the
+   destination subscription and `--apply`, so the destination vault exists with its
+   normal workflow roles. Fill `vault_move.destination` in
+   `config/instance.tfvars.json` (account, container `backups`, subscription,
+   tenant, state account, staging account and the real client IDs of `plan`, `ops`,
+   `deploy`, `restore` and `mint`) with `state` still `none`, through review. The
+   destination must be in the same tenant as the source and as every active
+   target: switch refuses `vault-move-target-tenant` for a target in another
+   tenant, whose target-side identities belong to the source trust (a follow-up).
+2. `sf-bootstrap.sh vault-move --phase prepare --apply`. It refuses while a
+   destination client ID is a placeholder, and runs the barrier preconditions
+   before any grant is removed: every recovery SHA, open handoff and caller SHA on
+   main must be selector-capable, the main `ph-backup-verify` caller must declare
+   the `delegation_probe` input, and the main `ph-vault-move` caller must have
+   exactly one `uses` line. Merge the staged `vault_move.state = "fencing"`.
+3. For each active target, approve `ph-vault-move phase=fence target=<t>` promptly,
+   adding `drill=true` when `<t>` is the configured drill target. The run prints a `FENCE MANIFEST` line and the canonical JSON; commit it as
+   `config/receipts/vault-fence-<t>.json`, exactly as printed, through review the
+   same day. Until then ph-ops defers that target's re-mint once its SAS has less
+   than 72 h left and raises `backup-failed` with the expiry time. A host awaiting
+   restore refuses `host-uninitialized` and gets no manifest.
+4. `sf-bootstrap.sh vault-move --phase state --apply` under the pause, as before.
+5. Barrier. Run `sf-bootstrap.sh vault-move --phase barrier` (dry run) and continue
+   only when it prints `PRECONDITIONS PASSED; ...`. Set `backup_writers_enabled`
+   to the JSON boolean `false` (a string refuses) in `config/instance.tfvars.json` through review and rerun the
+   ordinary full source `trust` command with `--apply`: it re-runs the same
+   preconditions and refuses before Terraform if one fails. Then repeat
+   `sf-bootstrap.sh vault-move --phase barrier --apply`, approving the
+   `ph-vault-move` barrier-check run and the `ph-backup-verify` run it dispatches,
+   until it prints `BARRIER COMPLETE barrier_at=<time>` and the `EVIDENCE` lines.
+   This can take hours.
+6. `sf-bootstrap.sh vault-move --phase backups --apply`, then
+   `sf-bootstrap.sh vault-move --phase keys --apply` (vault custody) under the
+   pause. Commit `config/receipts/vault-move.json` and `config/migration/map.json`
+   through review.
+7. Dispatch `ph-vault-move phase=switch target=<any active target>` and approve it.
+   Review and merge the `sf/vault-switch` branch it pushes, then set the
+   repository variable `SF_RECEIPT_ACCOUNT` to the destination account. The pushed
+   `config/instance.tfvars.json` drops `backup_writers_enabled`, so the destination
+   trust keeps its ops and mint writer grants; never set it to `false` again after
+   the switch (`trust` refuses it outside the barrier). The branch also moves each
+   active target's `client_ids.vault` and `client_ids.target` to the destination
+   identities: in the vault's tenant the source trust's identities are the
+   target-side logins too, and the old trust destroy deletes them.
+   It sets `bootstrap.json` `backends` to the destination backends the receipt
+   verified (`states.<key>.backend`); ph-plan and ph-deploy read them there.
+   Under vault custody it sets each `config/age-keys.json` `version_uri` to the
+   receipt's `destination_version_uri`; the receipt keeps the source versions
+   for rollback.
+8. Dispatch `ph-vault-move phase=verify target=<t> blob=backups/migrated/<64 hex>.age`
+   (add `drill=true` when `<t>` is the configured drill target, and
+   `accept_runner_exposure=true` under vault custody) onto a rebuilt or drill
+   target; verify never restores over an initialized host. It prints a
+   `VERIFY MANIFEST` line; commit it as `config/receipts/vault-move-verify-<t>.json`
+   through review. Live verify is blocked until issue 83's restore gaps land.
+9. Post-switch source check: `sf-bootstrap.sh vault-move --phase backups` (dry run
+   after the switch). Continue only on `SOURCE QUIESCENT`; a `POST-BARRIER` or
+   `UNCOPIED` line means a source object changed after the barrier.
+10. Old trust: ph-ops raises `old-trust-destroy` only after the switch, a valid
+    committed verify manifest and 30 days after `barrier_at`; until then it prints
+    `old trust retained: ...`. When the alert appears, run step 9 again, destroy the
+    old (source) trust stack under the Owner's login, then set
+    `vault_move.old_trust_destroyed` to `true` through review.
+
+### The barrier stage machine
+
+`--phase barrier --apply` is resumable; every step is saved to
+`config/receipts/vault-move.json` before it acts. The stages are
+`probe-before-revoke`, `revoke`, `probe-after-revoke` and `complete`.
+
+- Each probe round reads main's SHA, records the round, then dispatches
+  `ph-vault-move phase=barrier-check` (the mint identity) and `ph-backup-verify`
+  with `delegation_probe=true` (the ops identity, every active target). It prints
+  `NEXT approve the ph-vault-move barrier-check run and the ph-backup-verify run,
+  then rerun sf-bootstrap.sh vault-move --phase barrier --apply`.
+- The next run finds each run by event, branch `main`, creation time and the
+  recorded caller SHA. A run still pending leaves the round open. A round is denied
+  only when exactly one run of each file ran at the expected SHA and every
+  `SF_BARRIER_PROBE` record reads `denied` for a source client ID. A rejected
+  dispatch, two matching runs, a missing or invalid record, or an `allowed` record
+  make it not denied and print `NEXT rerun sf-bootstrap.sh vault-move --phase
+  barrier --apply for a new probe round`.
+- After a denied `probe-before-revoke` round it revokes the delegation keys of the
+  source backup account only, then probes again. If a key was issued in between
+  (an `allowed` record after revocation) it revokes again.
+- After a denied `probe-after-revoke` round it lists the source; no object may be
+  newer than the final revocation. It records that revocation time as
+  `barrier_at` and prints `BARRIER COMPLETE`.
+- Each barrier run has its own limit, `vault_move.barrier_probe_limit_hours`
+  (1-24; the template sets 24). Past it the run fails closed with "Barrier evidence limit
+  reached" and keeps the expired run in `barrier_history`.
+
+The evidence proves only that the source delegation keys are denied and revoked.
+Removing ops' direct receipt-writer role can take effect later (live probe P13),
+so the backups completeness check, the switch re-list and the destination
+dead-man check after the switch close that gap.
+
+### Backups, the map file and reruns
+
+Backups request versions, metadata and immutability policies together (`--include vmi`),
+require every version to carry `recipient_fp`, stream only ciphertext, preserve metadata,
+use unique destination names and compare both hashes and destination WORM expiry.
+Archives are copied to `backups/migrated/<sha256>.age`; receipts under
+`receipts/<target>/` keep their names. ph-selftest's test objects
+(`selftest/<target>-<run>-<attempt>.bin`) are not backups: backups, its
+completeness check and the post-switch source check skip them, and the receipt
+lists them under `backups.selftest`. Other unexpected objects, receipt-name
+collisions and ambiguous versions are refused. `config/migration/map.json` holds
+`barrier_at`, `entries` (source name to destination name) and `source_etags`. A
+fresh listing must be fully copied; objects with a server Creation-Time after
+`barrier_at` are recorded as `post_barrier` and printed as `POST-BARRIER` lines
+with the recovery commands. Source blobs are never overwritten or deleted.
+
+If switch refuses with `POST-BARRIER ...`, recover in this order:
+
+```text
+sf-bootstrap.sh vault-move --phase barrier --apply
+sf-bootstrap.sh vault-move --phase backups --apply
+dispatch ph-vault-move phase=switch target=<t>
+```
+
+Reruns are operator-driven. Each barrier rerun re-applies every precondition with
+no shortcut, has its own 24 h limit, writes a later `barrier_at` and appends to,
+never replaces, the earlier evidence. Switch keeps refusing until a rerun succeeds.
 
 State migration uses `terraform init -migrate-state` with Entra authentication.
 Because [`-force-copy` automatically confirms migration questions](https://developer.hashicorp.com/terraform/cli/commands/init#backend-initialization),
@@ -352,15 +492,25 @@ after the source still matches every recorded field. A nonempty mismatch or a
 changed source keeps workflows paused. Verified destinations are never migrated
 backwards. Dry-run describes these checks without running state pull/list.
 
-Backups request versions, metadata and immutability policies together (`--include vmi`),
-require every version to carry `recipient_fp`, stream only ciphertext, preserve metadata,
-use unique destination names and compare both hashes and destination WORM expiry.
-Source blobs are never overwritten or deleted. Repeat this phase for a final delta.
 Keys copy every mapped exact historical version in memory, write enabled destination
 versions through stdin and verify their recipients. The receipt retains both maps
 for rollback. No source version is disabled. Receipts never claim a switch succeeded:
-the later approval-gated `ph-vault-move verify/switch` must validate inventory, run a
-historical-key restore/drill and prove a destination canary before cutover.
+`ph-vault-move phase=switch` validates them and the source listing, and
+`phase=verify` runs the historical-key restore.
+
+### Fence and verify manifests
+
+Workflows never push to main, so the fence and verify jobs print manifests the
+operator commits through review:
+
+- `config/receipts/vault-fence-<t>.json`: `target`, `destination_account`, `blob`
+  (the fence receipt written in the destination), `fenced_at`, `run_id`,
+  `attempt`, `workflow_sha` and `vm_id`. While fencing, a target's jobs use the
+  destination only once this file is committed and names the destination account.
+- `config/receipts/vault-move-verify-<t>.json`: `target`, `blob` (a migrated name
+  from the map), `destination_account`, `verified_at`, `run_id`, `attempt` and
+  `workflow_sha`. ph-ops needs one valid verify manifest before it raises
+  `old-trust-destroy`.
 
 ## Plan identities and pilot closure
 
