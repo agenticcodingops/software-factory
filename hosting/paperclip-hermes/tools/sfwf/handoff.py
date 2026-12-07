@@ -148,11 +148,24 @@ def apply(files, target, sha, tag, source):
 
 
 def summary(manifest_bytes, deadline, *, repo="OWNER/NAME", run_id="RUN_ID"):
-    """Markdown for the job summary and the owner-trust-step alert (6.5 step 11)."""
+    """Markdown for the job summary and the owner-trust-step alert (6.5 step 11).
+
+    run_id None: the emitting run ends refused (a rollback stops at the recovery-tag
+    removal), and sf-handoff.py --run-id accepts only a successful run, so the text
+    names the saved manifest (--manifest FILE) instead.
+    """
     fields = load(manifest_bytes)
     target, tag = fields["target"], fields["tag"]
-    if not re.fullmatch(SOURCE, repo) and repo != "OWNER/NAME" or not re.fullmatch(r"[1-9][0-9]*", str(run_id)) and run_id != "RUN_ID":
+    if (not re.fullmatch(SOURCE, repo) and repo != "OWNER/NAME"
+            or run_id is not None and not re.fullmatch(r"[1-9][0-9]*", str(run_id)) and run_id != "RUN_ID"):
         raise ManifestError("invalid-field")
+    if run_id is None:
+        command = ("Save the manifest (this job's `SF_HANDOFF_MANIFEST=` value, or its job summary JSON block) as FILE: "
+                   "this run ends refused, and sf-handoff.py reads a run's manifest only from a successful run.\n\n"
+                   "`python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo " + repo + " --manifest FILE --apply`\n\n")
+    else:
+        command = ("`python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo " + repo + " --run-id " + str(run_id)
+                   + " --apply`\n\n")
     # Written as "<path> at <sha>": the text carries no at-sign, so it can never form a mention.
     refs = "\n".join("- `" + fields["source"] + "/.github/workflows/" + caller + "` at `" + fields["sha"] + "` (" + tag + ")"
                      for caller in callers.CALLERS)
@@ -162,7 +175,7 @@ def summary(manifest_bytes, deadline, *, repo="OWNER/NAME", run_id="RUN_ID"):
         "`sf-bootstrap.sh trust` (add them, run `sf-bootstrap.sh oidc-probe`, then `sf-bootstrap.sh trust --apply`):\n\n"
         + refs + "\n\n"
         "Then hand off the callers, outside Actions, with your own `gh` login:\n\n"
-        "`python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo " + repo + " --run-id " + str(run_id) + " --apply`\n\n"
+        + command +
         "Pairing: the machine user pushes the branch with `sf-handoff.py` and the Owner approves, or the Owner pushes "
         "and the machine user approves through `sf-approve.py`. After the handoff PR merges, start a fresh "
         "pull_request event on other open PRs (close and reopen, or push): a gate re-run keeps the original event's "

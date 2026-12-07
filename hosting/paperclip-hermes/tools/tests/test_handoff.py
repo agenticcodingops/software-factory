@@ -688,7 +688,8 @@ class RepositoryTests(unittest.TestCase):
     def test_doc_command_examples_parse(self):
         manifest = handoff.manifest("demo", NEW, "v0.2.0", SOURCE)
         sources = {"bootstrap README": README.read_text(), "ADR": ADR.read_text(),
-                   "alert text": handoff.summary(manifest, DEADLINE, repo=REPO, run_id=5)}
+                   "alert text": handoff.summary(manifest, DEADLINE, repo=REPO, run_id=5),
+                   "rollback alert text": handoff.summary(manifest, DEADLINE, repo=REPO, run_id=None)}
         substitutions = (("OWNER/NAME", REPO), ("<owner>/<name>", REPO), ("<repo>", REPO), ("RUN_ID", "5"), ("<run-id>", "5"),
                          ("<target>", "demo"), ("<t>", "demo"), ("FILE", "manifest.json"))
         found = {}

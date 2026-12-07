@@ -728,7 +728,8 @@ def tag_readback(target, expected):
     return tags
 
 
-def emit_manifest(job, sha, tag, source, deadline):
+def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True):
+    """run_bound False: this run ends refused, so the handoff reads the saved manifest (--run-id needs a successful run)."""
     manifest = handoff.manifest(job.target, sha, tag, source)
     text = manifest.decode("ascii").rstrip("\n")
     print("SF_HANDOFF_MANIFEST=" + text)
@@ -737,7 +738,7 @@ def emit_manifest(job, sha, tag, source, deadline):
         with open(summary, "a", encoding="ascii") as stream:
             stream.write("Handoff manifest:\n\n```json\n" + text + "\n```\n")
     run, _ = job.stamp()
-    body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run)
+    body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run if run_bound else None)
     if summary:
         with open(summary, "a", encoding="ascii") as stream:
             stream.write("\n" + body)
@@ -802,7 +803,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     if mode == "finalize":
         return finalize(job, entries, approved)
     if mode == "rollback":
-        return rollback(job, opts, vm, entries, source, tag)
+        return rollback(job, opts, vm, entries, source, tag, last)
     if mode in ("upgrade", "reapply"):
         facts = deliver(job, vm, canary=proof != "restore")
         sas_receipt(job, vm, facts)
@@ -943,11 +944,16 @@ def finalize(job, entries, approved):
         stop_at_recovery_removal(job, approved)
 
 
-def rollback(job, opts, vm, entries, source, tag):
+def rollback(job, opts, vm, entries, source, tag, last):
     t, sha = job.target, job.sha
     tags = azure.vm_tags(t)
     live_recovery_until(tags, rs=sha)
-    if tags.get("sf-approved-sha") != sha:
+    # The approved tag alone does not prove the kit rolled back: a stop between the
+    # recovery-tag and approved-tag writes leaves approved == recovery SHA while the
+    # host still runs the candidate (journal unresolved for another SHA).
+    on_candidate = (last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES
+                    and last.get("candidate_sha") != sha)
+    if tags.get("sf-approved-sha") != sha or on_candidate:
         result = _run(t, "sf-rollback", ["sfctl", "rollback"])
         alerts.from_kit_stderr(t, result.stderr, key=sha)
         health = runcmd.health(t)
@@ -957,14 +963,17 @@ def rollback(job, opts, vm, entries, source, tag):
         if tags.get("sf-recovery-sha") != sha or caller_entries(t, source) != entries:
             raise refused("tags-changed", "state changed before the approved-tag restore")
         live_recovery_until(tags, rs=sha)
-        azure.set_protocol_tags(t, {"sf-approved-sha": sha})
-        tag_readback(t, {"sf-approved-sha": sha})
-        job.line("rollback: sf-approved-sha restored to the recovery SHA")
+        if tags.get("sf-approved-sha") != sha:
+            azure.set_protocol_tags(t, {"sf-approved-sha": sha})
+            tag_readback(t, {"sf-approved-sha": sha})
+            job.line("rollback: sf-approved-sha restored to the recovery SHA")
+        else:
+            job.line("rollback: host rolled back; sf-approved-sha was already the recovery SHA (no second write)")
     else:
-        job.line("rollback: sf-approved-sha already restored; continuing at the manifest step")
+        job.line("rollback: the kit rollback and sf-approved-sha restore already ran; continuing at the manifest step")
     if any(value != sha for value in entries.values()):
         until = live_recovery_until(azure.vm_tags(t), rs=sha)
-        emit_manifest(job, sha, tag, source, until.isoformat())
+        emit_manifest(job, sha, tag, source, until.isoformat(), run_bound=False)
     stop_at_recovery_removal(job, sha)
 
 
@@ -982,11 +991,13 @@ def select_path(job, vm, directory):
         active = False
     names = record_names(t)
     complete = any(name.startswith("install-complete-") for name in names)
-    backups = any(name.startswith("backup-") for name in names)
+    # Backup evidence: ph-ops/ph-deploy backup-* receipts and the kit's own <backup_id>.json receipts
+    # (kit/backup-restore.py; the names ops.read_receipts reads).
+    backups = any(name.startswith("backup-") or re.fullmatch(r"[0-9a-f]{32}\.json", name) for name in names)
     if not active or complete:
         raise refused("restore-required", guidance)
     if vm is None:
-        if backups or any(name.startswith(("stop-", "install-")) for name in names):
+        if backups or any(name.startswith(("stop-", "start-", "sas-", "install-")) for name in names):
             raise refused("restore-required", guidance)
         addresses = terraform.tf(directory, "state", "list", target=t, identity="deploy", side="target").splitlines()
         if any("azurerm_managed_disk.data" in address for address in addresses):
@@ -1005,10 +1016,12 @@ def select_path(job, vm, directory):
     raise refused("restore-required", guidance)
 
 
-def pin(job, result):
+def pin(job, result, digest):
+    """require_agent then pin_recipient; retry-later from either (cloud-init still running, agent busy) is polled."""
     t = job.target
     for attempt in range(PIN_POLLS):
         try:
+            runcmd.require_agent(t, digest)
             return azure.pin_recipient(t, result, now=now())
         except context.WorkflowError as exc:
             if exc.outcome != "retry-later":
@@ -1056,8 +1069,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
                                          source=result.custom_data_source, run_id=run, attempt=attempt),
                  compare=("vm_id", "custom_data", "agent_sha256"))
     job.line("step-3 receipt recorded")
-    runcmd.require_agent(t, digest)
-    outcome = pin(job, result)
+    outcome = pin(job, result, digest)
     job.line("recipient pin: " + outcome["outcome"])
     names = record_names(t)
     done = phases_done(t, guid, sha, names)

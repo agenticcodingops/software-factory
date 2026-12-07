@@ -310,9 +310,11 @@ class PushResolutionTestCase(unittest.TestCase):
     def resolve(self, kind, target, key, text=None):
         self.resolved.append((kind, target, key))
 
-    def files(self, *paths, ahead=1, commits=1):
+    def files(self, *paths, ahead=1, commits=1, previous=None):
+        previous = previous or {}
         self.compare = {"status": "ahead", "ahead_by": ahead, "commits": [{}] * commits,
-                        "files": [{"filename": path} for path in paths]}
+                        "files": [dict({"filename": path}, **({"previous_filename": previous[path]} if path in previous else {}))
+                                  for path in paths]}
 
     def run_cli(self, *argv):
         output = Path(os.environ["GITHUB_OUTPUT"])
@@ -326,7 +328,6 @@ class PushResolutionTestCase(unittest.TestCase):
         resolved = {
             "target file": (["config/targets/beta.json"], "beta"),
             "host tfvars": (["config/host-beta.tfvars.json"], "beta"),
-            "renamed target file": (["config/host-beta.tfvars.json"], "beta"),
             "instance tfvars": (["config/instance.tfvars.json"], "demo"),
             "ph-deploy caller": ([".github/workflows/ph-deploy.yml"], "demo"),
             "default target plus instance-wide": (["config/targets/demo.json", "config/instance.tfvars.json"], "demo"),
@@ -335,6 +336,26 @@ class PushResolutionTestCase(unittest.TestCase):
             with self.subTest(name):
                 self.files(*paths)
                 self.assertEqual(self.run_cli("resolve", "--target", "", "--push"), (0, "target=" + expected + "\n", ""))
+        renames = {
+            "renamed within one target": ({"config/targets/beta.json": "config/host-beta.tfvars.json"}, 0, "target=beta\n", None),
+            "renamed across targets": ({"config/targets/beta.json": "config/targets/gamma.json"}, 1, "", "push-targets-ambiguous"),
+            "renamed from an instance-wide path": ({"config/targets/beta.json": "config/beta.json"}, 1, "", "push-targets-ambiguous"),
+        }
+        for name, (previous, code, output, message) in renames.items():
+            with self.subTest(name):
+                self.files(*previous, previous=previous)
+                result = self.run_cli("resolve", "--target", "", "--push")
+                self.assertEqual(result[:2], (code, output))
+                if message:
+                    self.assertIn(message, result[2])
+        with self.subTest("event after differs from GITHUB_SHA"):
+            self.files("config/targets/beta.json")
+            self.requests.clear()
+            with mock.patch.dict(os.environ, GITHUB_SHA=w.OTHER):
+                code, output, text = self.run_cli("resolve", "--target", "", "--push")
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("push-event-unreadable", text)
+            self.assertEqual(self.requests, [])
         refused = {
             "two targets": (["config/targets/beta.json", "config/host-gamma.tfvars.json"], "push-targets-ambiguous"),
             "target plus instance-wide": (["config/targets/beta.json", "config/instance.tfvars.json"], "push-targets-ambiguous"),
@@ -484,10 +505,16 @@ class UpgradeTests(DeployTestCase):
             "zero hosts": (lambda: setattr(self, "scan_mode", "zero-hosts"), "port-scan-incomplete", "deploy-failed"),
             "short port count": (lambda: setattr(self, "scan_mode", "short-count"), "port-scan-incomplete", "deploy-failed"),
             "nmap exit non-zero": (lambda: setattr(self, "scan_mode", "exit"), "port-scan-incomplete", "deploy-failed"),
+            "two hosts": (lambda: setattr(self, "scan_mode", "two-hosts"), "port-scan-incomplete", "deploy-failed"),
+            "host reported down": (lambda: setattr(self, "scan_mode", "host-down"), "port-scan-incomplete", "deploy-failed"),
+            "XML for another address": (lambda: setattr(self, "scan_mode", "other-address"), "port-scan-incomplete", "deploy-failed"),
+            "scaninfo numservices differs": (lambda: setattr(self, "scan_mode", "numservices"), "port-scan-incomplete", "deploy-failed"),
             "no public IP": (lambda: setattr(self, "ips", []), "public-ip-unavailable", "deploy-failed"),
             "two public IPs": (lambda: setattr(self, "ips", [w.IP, "203.0.113.11"]), "public-ip-unavailable", "deploy-failed"),
             "journal not healthy-awaiting-handoff": (
                 hook("nmap", lambda: self.kit["last-op"].update(phase="installing")), "deploy-failed", "deploy-failed"),
+            "journal awaiting handoff for another candidate": (
+                hook("nmap", lambda: self.kit["last-op"].update(candidate_sha=w.OTHER)), "deploy-failed", "deploy-failed"),
             "recovery readback mismatch": (
                 lambda: setattr(self, "tag_filter", lambda tags: dict(tags, **{"sf-recovery-until": "2026-11-30T13:00:00+00:00"})
                                 if "sf-recovery-sha" in tags else tags), "deploy-failed", "deploy-failed"),
@@ -508,6 +535,29 @@ class UpgradeTests(DeployTestCase):
                 self.at("deallocate")
                 self.assertIn(kind, self.alert_kinds())
                 self.assertEqual(self.manifests(), [])
+
+    def test_publication_readback_and_last_deadline_check(self):
+        with self.subTest("approved readback mismatch stops before the manifest"):
+            self.tag_filter = lambda tags: dict(tags, **{"sf-approved-sha": w.OLD}) if tags.get("sf-approved-sha") == w.NEW else tags
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.NEW}])
+            self.assertEqual(self.manifests(), [])
+            self.assertIn("deploy-failed", self.alert_kinds())
+            self.maintenance_cleared()
+        with self.subTest("recovery deadline lapses just before the approved write"):
+            self.fresh()
+            real, calls = deploy.caller_entries, []
+
+            def entries(target, source):
+                calls.append(1)
+                if len(calls) == 3:  # existing(), then publish_tags' first and second reads
+                    self.now += timedelta(hours=25)
+                return real(target, source)
+            with mock.patch.object(deploy, "caller_entries", entries):
+                self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(self.approved_writes(), [])
+            self.assertEqual(self.manifests(), [])
 
     def test_rollback_failed_raises_alert(self):
         self.upgrade_exit, self.rollback_fails = 1, True
@@ -711,6 +761,36 @@ class UpgradeTests(DeployTestCase):
             self.refused(self.run_deploy(), "deploy-failed")
             self.absent("command", "sfctl", "upgrade")
             self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a backup the re-read status does not show stops before the upgrade"):
+            self.fresh()
+            self.restored()
+            self.hooks["backup"] = lambda: self.hooks.__setitem__("status", lambda: self.kit.update({"last-backup": None}))
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.at("command", "backup.sh", "--reason", "pre-upgrade")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+
+    def test_allow_stale_backup_needs_recent_offsite_backup(self):
+        cases = {"no off-site backup receipt": (None, "deploy-failed"),
+                 "off-site backup older than 24 h": (timedelta(hours=25), "deploy-failed"),
+                 "off-site backup younger than 24 h": (timedelta(hours=1), None)}
+        for name, (age, reason) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.inputs["allow_stale_backup"] = True
+                self.failing.add("backup")
+                if age is not None:
+                    record = self.backup(self.now - age)
+                    self.records[record["backup_id"] + ".json"] = record
+                error = self.run_deploy()
+                if reason:
+                    self.refused(error, reason)
+                    self.absent("command", "sfctl", "upgrade")
+                    self.assertEqual(self.protocol_writes(), [])
+                else:
+                    self.ok(error)
+                    self.assertIn("allow_stale_backup with an off-site backup younger than 24 h", self.stdout)
+                    self.at("command", "sfctl", "upgrade", w.NEW)
 
     def test_previous_upgrade_unresolved_refused_before_mint(self):
         self.kit["last-op"] = w.journal("installing", candidate=w.OTHER, previous=w.OLD)
@@ -749,6 +829,29 @@ class FirstInstallTests(DeployTestCase):
             self.refused(self.run_deploy(), "retry-later")
             self.assertEqual(self.names().count("pin"), 5)
             self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 4)
+            self.absent("sas")
+            self.absent("command", "sf-host-agent", "fetch")
+
+    def test_cloud_init_running_is_polled_like_pin_retry(self):
+        def status_reads():
+            return [e for e in self.log if e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")]
+        with self.subTest("cloud-init finishes on the third read"):
+            self.cloud_init_modes = ["running", "running"]
+            self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 2)
+            self.assertEqual(self.names().count("pin"), 1)
+            self.assertLess(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")), self.at("pin"))
+            self.assertGreaterEqual(len(status_reads()), 3)
+        with self.subTest("cloud-init still running after 5 reads"):
+            self.fresh()
+            self.first_install_world()
+            self.cloud_init_modes = ["running"] * 6
+            error = self.run_deploy()
+            self.refused(error, "retry-later")
+            self.assertIn("install is resumable", str(error))
+            self.assertEqual(len(status_reads()), 5)
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 4)
+            self.absent("pin")
             self.absent("sas")
             self.absent("command", "sf-host-agent", "fetch")
 
@@ -854,6 +957,60 @@ class FirstInstallTests(DeployTestCase):
         self.at("command", "sfctl", "set-backup-credential", start=start)
         self.assertNotIn("sf-approved-sha", self.tags)
 
+    def test_first_install_resume_consistency_checks(self):
+        phase = "install-phase-" + w.NEW_GUID + "-"
+        with self.subTest("phase records from another SHA"):
+            self.interrupt_on("sas")
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+            self.records[phase + "pinned.json"]["sha"] = w.OTHER
+            start = len(self.log)
+            self.resume_world()
+            self.refused(self.run_deploy(), "install-sha-changed")
+            self.assertFalse([e for e in self.log[start:] if e[0] in ("sas", "encrypt")])
+        with self.subTest("fetched recorded while the host is at another SHA"):
+            self.fresh()
+            self.first_install_world()
+            self.interrupt_on("sas")
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+            self.assertIn(phase + "fetched.json", self.records)
+            start = len(self.log)
+            self.resume_world()
+            self.agent_current = w.OTHER
+            self.refused(self.run_deploy(), "install-records-disagree")
+            self.assertFalse([e for e in self.log[start:] if e[0] in ("sas", "encrypt")])
+        with self.subTest("fetch --prepare-only that did not prepare"):
+            self.fresh()
+            self.first_install_world()
+            self.prepared = False
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.assertNotIn(phase + "fetched.json", self.records)
+            self.absent("sas")
+        with self.subTest("post-apply VM identity differs from the apply result"):
+            self.fresh()
+            self.first_install_world()
+            real = deploy.completed_installation
+
+            def swapped(target):  # host_apply's last read; the VM is replaced before deploy's own vm_show
+                self.vm = dict(self.vm, vmId=str(w.uuid.UUID(int=99)))
+                return real(target)
+            with mock.patch.object(deploy, "completed_installation", swapped):
+                error = self.run_deploy()
+            self.assertIsInstance(error, context.WorkflowError)
+            self.assertEqual((error.outcome, error.reason), ("invalid-state", "post-apply VM identity mismatch"))
+            self.absent("pin")
+            self.assertFalse([name for name in self.writes() if name.startswith("install-")])
+        with self.subTest("protocol tags appearing before the approved write"):
+            self.fresh()
+            self.first_install_world()
+            self.hooks["backup"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER})
+            with mock.patch.object(deploy, "join_receipt", lambda target: "/var/lib/software-factory/join-policy.json"):
+                self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+            self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+            self.assertEqual(self.manifests(), [])
+
     def test_first_install_resume_unproven_refuses(self):
         self.interrupt_on("applied-host")
         with self.assertRaises(KeyboardInterrupt):
@@ -920,8 +1077,24 @@ class FirstInstallTests(DeployTestCase):
             "parked target with a retained data disk": (lambda: (setattr(self, "target_status", "parked"),
                                                                   self.state_addresses.append("module.host.azurerm_managed_disk.data[0]")),
                                                          "restore-required"),
+            "active target with the data disk only in state": (
+                lambda: self.state_addresses.append("module.host.azurerm_managed_disk.data[0]"), "restore-required"),
+            "parked target with clean state": (lambda: setattr(self, "target_status", "parked"), "restore-required"),
             "managed disk in the host resource group": (lambda: self.disks.append({"name": "example-data"}), "restore-required"),
             "prior backup receipt": (lambda: self.records.update({"backup-200-" + "a" * 32 + ".json": {}}), "restore-required"),
+            "prior kit backup receipt": (lambda: self.records.update({"a" * 32 + ".json": self.backup(self.now - timedelta(days=3))}),
+                                         "restore-required"),
+            "prior ph-ops SAS receipt": (lambda: self.records.update({"sas-100-1.json": {}}), "restore-required"),
+            "prior ph-ops start receipt": (lambda: self.records.update({"start-100-1.json": {}}), "restore-required"),
+            "prior stop receipt": (lambda: self.records.update({"stop-100-1.json": {}}), "restore-required"),
+            "VM with a render record and a backup-* receipt but no backed-up phase": (
+                lambda: (setattr(self, "vm_present", True),
+                         self.records.update({"render-100-1.json": {}, "backup-100-1-" + "a" * 32 + ".json": {}})),
+                "restore-required"),
+            "VM with a render record and a kit backup receipt but no backed-up phase": (
+                lambda: (setattr(self, "vm_present", True),
+                         self.records.update({"render-100-1.json": {}, "a" * 32 + ".json": self.backup(self.now - timedelta(days=3))})),
+                "restore-required"),
             "install-complete receipt": (lambda: self.records.update({"install-complete-" + w.GUID + ".json": {"sha": w.OLD}}),
                                          "restore-required"),
             "VM without sf-approved-sha and no records": (lambda: setattr(self, "vm_present", True), "restore-required"),
@@ -1084,6 +1257,12 @@ class HandoffStateTests(DeployTestCase):
             self.finalizable()
             self.sha = w.OTHER
             self.refused(self.run_deploy(), "handoff-unresolved")
+        with self.subTest("journal candidate is not the approved SHA"):
+            self.fresh()
+            self.finalizable()
+            self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=w.OLD)
+            self.refused(self.run_deploy(), "finalize-unverified")
+            self.absent("resolve")
 
     def rollback_world(self, approved=None, entries=None, hours=10):
         approved, entries = approved or w.NEW, entries or w.OLD
@@ -1111,15 +1290,66 @@ class HandoffStateTests(DeployTestCase):
         with self.subTest("crash between the approved restore and the P-L stop"):
             self.fresh()
             self.rollback_world(approved=w.OLD, entries=w.NEW)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)  # the kit rollback ran
             self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
             self.assertEqual(self.protocol_writes(), [])
             self.absent("command", "sfctl", "rollback")
             self.assertEqual(len(self.manifests()), 1)
+        with self.subTest("stopped between the recovery-tag and approved-tag writes: the host still runs the candidate"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD)  # journal: healthy-awaiting-handoff for NEW
+            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            rollback = self.at("command", "sfctl", "rollback")
+            self.at("command", "sfctl", "health", start=rollback)
+            self.assertEqual(self.kit["last-op"]["phase"], "rolled-back")
+            self.assertEqual(self.protocol_writes(), [])  # approved already the recovery SHA: no second write
+            self.assertNotIn("already restored", self.stdout)
+            self.assertEqual(self.manifests(), [])
         with self.subTest("sf-recovery-until expired"):
             self.fresh()
             self.rollback_world(hours=-1)
             self.refused(self.run_deploy(), "recovery-expired")
             self.assert_untouched()
+
+    def test_rollback_guards_before_and_after_the_write(self):
+        with self.subTest("unhealthy after sfctl rollback"):
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: self.health.update(healthy=False)
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.at("command", "sfctl", "rollback")
+            self.assertEqual(self.approved_writes(), [])
+            self.assertIn("rollback-failed", self.alert_kinds())
+            self.maintenance_cleared()
+        with self.subTest("a caller entry moves between the rollback and the write"):
+            self.fresh()
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: self.entries.update({"ph-ops.yml": w.OTHER})
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("the recovery tag changes between the rollback and the write"):
+            self.fresh()
+            self.rollback_world()
+            self.hooks["rollback"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER})
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("approved-tag readback mismatch"):
+            self.fresh()
+            self.rollback_world()
+            self.tag_filter = lambda tags: dict(tags, **{"sf-approved-sha": w.NEW})
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertEqual(self.manifests(), [])
+            self.absent("alert", "owner-trust-step")
+
+    def test_rollback_alert_names_the_saved_manifest_not_the_run(self):
+        self.rollback_world(entries=w.NEW)
+        self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+        body = self.alerts[("owner-trust-step", w.TARGET, w.OLD)]["text"]
+        summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        for text in (body, summary):
+            self.assertNotIn("--run-id", text)
+            self.assertIn("sf-handoff.py handoff --repo " + w.REPO + " --manifest FILE --apply", text)
+        self.assertIn(body, summary)
 
     def test_workflow_shape(self):
         data = workflow()

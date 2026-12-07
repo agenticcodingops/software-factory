@@ -153,7 +153,7 @@ class DeployWorld:
         self.delivery_exit, self.upgrade_exit, self.rollback_exit, self.rollback_fails = 0, 0, 0, False
         self.ips = [IP]
         self.open_ports, self.scan_mode = [], None
-        self.pin_modes = []
+        self.pin_modes, self.cloud_init_modes = [], []
         self.created = 0
         self.patch_world()
 
@@ -486,7 +486,10 @@ class DeployWorld:
             if argv[1] == "recipient":
                 return self.result(0, self.agent_recipient + "\n")
             if argv[1] == "status":
-                return self.result(0, json.dumps(self.agent_status()))
+                value = self.agent_status()
+                if self.cloud_init_modes:
+                    value["cloud_init"] = self.cloud_init_modes.pop(0)
+                return self.result(0, json.dumps(value))
             self.agent_current = argv[2]
             return self.result(0, json.dumps({"fetched": True, "path": "/opt/software-factory/kit-" + argv[2], "prepared": self.prepared}))
         if argv[:2] == ["sfctl", "set-backup-credential"]:
@@ -547,6 +550,13 @@ class DeployWorld:
             return subprocess.CompletedProcess(argv, 0, nmap_xml(ip, expected, hosts=0), "")
         if mode == "short-count":
             return subprocess.CompletedProcess(argv, 0, nmap_xml(ip, expected, count=expected - 1), "")
+        if mode == "two-hosts":
+            return subprocess.CompletedProcess(argv, 0, nmap_xml(ip, expected, hosts=2), "")
+        edits = {"host-down": ('<status state="up"/>', '<status state="down"/>'),
+                 "other-address": ('addr="' + ip + '"', 'addr="203.0.113.99"'),
+                 "numservices": ('numservices="' + str(expected) + '"', 'numservices="' + str(expected + 1) + '"')}
+        if mode in edits:
+            return subprocess.CompletedProcess(argv, 0, nmap_xml(ip, expected).replace(*edits[mode]), "")
         ports = [p for p in self.open_ports if (p in (22, 443, 9443)) == (expected == 3)]
         return subprocess.CompletedProcess(argv, 0, nmap_xml(ip, expected, ports), "")
 

@@ -273,7 +273,9 @@ Known limits (follow-ups, both fail closed):
 Rollback is an approved `ph-deploy` run at the previous release (the recovery SHA)
 before `sf-recovery-until` passes: `sfctl rollback`, health, `sf-approved-sha`
 restored and read back; if the forward handoff already merged, it emits a manifest
-for the recovery SHA, handed off with the same steps.
+for the recovery SHA, handed off with the same steps but with `--manifest FILE` (the
+saved `SF_HANDOFF_MANIFEST=` value): the rollback run itself ends refused at the
+recovery-tag removal (P-L), and `--run-id` accepts only a successful run.
 
 Operator actions this release depends on (never run by agents):
 
