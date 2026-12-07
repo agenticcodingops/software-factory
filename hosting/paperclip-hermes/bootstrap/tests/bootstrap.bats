@@ -3244,6 +3244,40 @@ assert [e['verdict'] for e in b['evidence']] == ['denied', 'denied'], b['evidenc
   vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert [r['revoked_at'] for r in b['revocations']] == ['2026-11-30T13:00:00+00:00', '2026-11-30T14:00:00+00:00'], b"
 }
 
+@test 'an allowed post-revoke verdict is saved with the revoke stage, so a restart revokes again' {
+  vault_world fencing
+  SF_FAKE_NOW=2026-11-30T12:00:00Z run barrier --apply
+  SF_FAKE_NOW=2026-11-30T13:00:00Z run barrier --apply
+  [ "$status" -eq 0 ]
+  # SIGTERM right after the save that records the allowed verdict: the process stops before any later save.
+  crash=$(cat <<'PYCRASH'
+import importlib.util, os, signal, sys
+from datetime import datetime
+from unittest.mock import patch
+script = sys.argv.pop(1); sys.argv[0] = script
+spec = importlib.util.spec_from_file_location('crash_bootstrap', script)
+boot = importlib.util.module_from_spec(spec); spec.loader.exec_module(boot)
+save = boot.Bootstrap.save
+def crashing(self, name, value, plain=False):
+    save(self, name, value, plain)
+    rounds = (value.get('barrier') or {}).get('rounds', []) if name == 'config/receipts/vault-move.json' else []
+    if rounds and rounds[-1].get('verdict') == 'not-denied':
+        os.kill(os.getpid(), signal.SIGTERM)
+now = datetime.fromisoformat(os.environ['SF_FAKE_NOW'].replace('Z', '+00:00'))
+with patch.object(boot, '_utcnow', return_value=now), patch.object(boot.Bootstrap, 'save', crashing):
+    boot.cli()
+PYCRASH
+)
+  PROBE_RESULT=allowed SF_FAKE_NOW=2026-11-30T14:00:00Z run python3 -c "$crash" "$BATS_TEST_DIRNAME/../bootstrap.py"     vault-move --phase barrier --apply --attempts 1 --retry-delay 0
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'Interrupted by signal'* ]] || { echo "$output"; false; }
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 1 ]
+  vault_assert "b = load('config/receipts/vault-move.json')['barrier']; assert b['rounds'][-1]['verdict'] == 'not-denied' and b['stage'] == 'revoke', b"
+  SF_FAKE_NOW=2026-11-30T15:00:00Z run barrier --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'revoke-delegation-keys' "$CALLS")" -eq 2 ]
+}
+
 @test 'stub probe runs that are not evidence are rejected as not denied' {
   for mode in PROBE_MODE=missing PROBE_MODE=two-records PROBE_MODE=echoed PROBE_MODE=wrong-attempt RUN_BRANCH=other \
               RUN_SHA=ffffffffffffffffffffffffffffffffffffffff DISPATCH:REJECT_DISPATCH=ph-backup-verify.yml DISPATCH:DOUBLE_RUN=ph-vault-move.yml \

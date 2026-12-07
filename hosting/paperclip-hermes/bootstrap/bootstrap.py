@@ -2501,14 +2501,12 @@ class Bootstrap:
                 return
             barrier["evidence"].append({"round": len(rounds), "kind": rounds[-1]["kind"], "verdict": verdict, "runs": rounds[-1]["evidence"]})
             allowed = rounds[-1].get("allowed", False)
+            if verdict != "denied" and barrier["stage"] == "probe-after-revoke" and allowed:
+                barrier["stage"] = "revoke"  # a key was issued in between; saved with the verdict so a restart revokes
             self.save("config/receipts/vault-move.json", receipt)
-            if verdict != "denied":
-                if barrier["stage"] == "probe-after-revoke" and allowed:
-                    barrier["stage"] = "revoke"  # a key was issued in between
-                    self.save("config/receipts/vault-move.json", receipt)
-                else:
-                    progress("NEXT rerun sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round")
-                    return
+            if verdict != "denied" and barrier["stage"] != "revoke":
+                progress("NEXT rerun sf-bootstrap.sh vault-move --phase barrier --apply for a new probe round")
+                return
             elif barrier["stage"] == "probe-before-revoke":
                 barrier["stage"] = "revoke"
                 self.save("config/receipts/vault-move.json", receipt)
