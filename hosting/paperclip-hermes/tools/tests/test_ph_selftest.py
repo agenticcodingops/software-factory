@@ -47,9 +47,12 @@ class Transport:
         self.world, self.calls, self.target = world, [], w.TARGET
         self.receipt_values = [("sas-150-1.json", self.receipt(world.now - timedelta(days=1)))]
 
-    def receipt(self, minted):
-        return {"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "recipient_fp": envelope.fingerprint(w.RECIPIENT),
-                "minted_at": minted.isoformat(), "expires_at": (minted + timedelta(days=7)).isoformat()}
+    def receipt(self, minted, writer="ph-ops", canary=True):
+        value = {"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "recipient_fp": envelope.fingerprint(w.RECIPIENT),
+                 "minted_at": minted.isoformat(), "expires_at": (minted + timedelta(days=7)).isoformat()}
+        if writer is not None:
+            value.update(writer=writer, canary=canary)
+        return value
 
     def sas(self, permissions, expires):
         self.calls.append(("sas", permissions))
@@ -229,6 +232,22 @@ class SelftestTestCase(World, unittest.TestCase):
             value["recipient_fp"] = envelope.fingerprint(w.OTHER_RECIPIENT)
             self.transport.receipt_values = [("sas-150-1.json", value)]
             self.assertEqual(selftest.test8(self.transport)[0], "fail")
+
+    def test_test8_requires_ph_ops_canary_evidence(self):
+        receipt = self.transport.receipt
+        canary = ("sas-150-1.json", receipt(self.now - timedelta(days=2)))
+        cases = {
+            "a newer delivery-only ph-ops receipt (restore proof) fails": [canary, ("sas-160-1.json", receipt(self.now - timedelta(days=1), canary=False))],
+            "a receipt without writer or canary evidence fails": [("sas-160-1.json", receipt(self.now - timedelta(days=1), writer=None))],
+            "a ph-deploy receipt is not ph-ops canary evidence": [("sas-160-1.json", receipt(self.now - timedelta(days=1), writer="ph-deploy"))],
+        }
+        for name, values in cases.items():
+            with self.subTest(name):
+                self.transport.receipt_values = values
+                self.assertEqual(selftest.test8(self.transport)[0], "fail")
+        with self.subTest("a newer ph-deploy receipt does not hide the latest ph-ops canary receipt"):
+            self.transport.receipt_values = [canary, ("sas-160-1.json", receipt(self.now - timedelta(days=1), writer="ph-deploy", canary=False))]
+            self.assertEqual(selftest.test8(self.transport)[0], "pass")
 
     def test_test9_open_port_fails(self):
         self.open_ports = [22]

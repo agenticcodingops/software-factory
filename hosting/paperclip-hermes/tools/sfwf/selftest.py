@@ -182,16 +182,21 @@ def test8(transport):
     expected = envelope.fingerprint(vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
     newest = None
     for _, value in transport.receipts():
+        if value.get("writer") != "ph-ops":
+            continue  # ph-deploy receipts and receipts without a writer are not ph-ops canary evidence
         minted = timeguard.instant(value["minted_at"])
         if newest is None or minted > newest[0]:
             newest = (minted, value)
     if newest is None:
         return "fail", "no ph-ops SAS receipt"
     minted, value = newest
+    if value.get("canary") is not True:
+        return "fail", "latest ph-ops SAS receipt records no canary upload"
     if (value.get("target") != transport.target or value.get("vm_id") != vm["id"] or value.get("vm_guid") != vm["vmId"]
-            or value.get("recipient_fp") != expected or not timedelta(0) <= now() - minted <= timedelta(days=7)):
+            or value.get("recipient_fp") != expected or not timedelta(0) <= now() - minted <= timedelta(days=7)
+            or not now() <= timeguard.instant(value["expires_at"]) <= minted + timedelta(days=7)):
         return "fail", "latest SAS receipt not bound to this VM and recipient within 7 days"
-    return "pass", "mint works; latest ph-ops SAS receipt is current"
+    return "pass", "mint works; latest ph-ops SAS receipt binds a canary upload"
 
 
 def test9(transport):
