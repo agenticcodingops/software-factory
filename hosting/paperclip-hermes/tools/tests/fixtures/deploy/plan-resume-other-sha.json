@@ -22,7 +22,7 @@
       }
      },
      "name": "example",
-     "parent_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-example",
+     "parent_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example",
      "replace_triggers_external_values": [
       "2222222222222222222222222222222222222222222222222222222222222222",
       "example"
@@ -47,7 +47,7 @@
       }
      },
      "name": "example",
-     "parent_id": "/subscriptions/00000000-0000-0000-0000-000000000001/resourceGroups/rg-example",
+     "parent_id": "/subscriptions/00000000-0000-0000-0000-000000000000/resourceGroups/rg-example",
      "replace_triggers_external_values": [
       "1111111111111111111111111111111111111111111111111111111111111111",
       "example"
