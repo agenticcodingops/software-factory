@@ -1,0 +1,667 @@
+"""ph-restore: the rebuild phase and the restore phase (brief 7.A).
+
+The world (fixtures/restore/restore_world.py, a subclass of fixtures/deploy/world.py)
+fakes Azure, GitHub, the Terraform CLI, run command and the clock; the real sfwf
+code runs above it, including the merged plan-guard.py on every saved plan and the
+real azure.pin_recipient over a stubbed Activity Log. Nothing leaves the process.
+"""
+
+import ast
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+import yaml
+
+TOOLS = Path(__file__).resolve().parents[1]
+ROOT = TOOLS.parents[2]
+FIXTURES = TOOLS / "tests" / "fixtures"
+sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(FIXTURES / "deploy"))
+sys.path.insert(0, str(FIXTURES / "restore"))
+
+from sfwf import azure, context, envelope, runcmd, terraform  # noqa: E402
+import workflow_policy as policy  # noqa: E402
+import world as w  # noqa: E402
+from test_workflow_policy import FRAGMENT, model, render  # noqa: E402
+
+# The base has no restore module. Guarded so each named test reports its own failure there and the
+# contract guards (A.12, A.13, the synthetic half of A.23) still run; after this PR the imports succeed.
+try:
+    from sfwf import deploy, restore  # noqa: E402
+    import restore_world as rw  # noqa: E402
+    World = rw.RestoreWorld
+except ImportError:
+    deploy = restore = rw = None
+
+    class World:
+        def setup_world(self):
+            raise ImportError("sfwf.restore is not on this tree")
+
+WORKFLOW = ROOT / ".github" / "workflows" / "ph-restore.yml"
+MAINTENANCE = "sf-maintenance-until"
+
+
+class RestoreTestCase(World, unittest.TestCase):
+    def setUp(self):
+        self.setup_world()
+        self.addCleanup(self.check_notifications)
+
+    def check_notifications(self):
+        self.assertNotIn("alert-invalid", self.names())
+
+    def fresh(self):
+        self.setup_world()
+
+    def reason(self, error):
+        self.assertIsNotNone(error, self.stdout)
+        return deploy.reason_of(error)
+
+    def command_index(self, *prefix, start=0):
+        return self.index(lambda e: e[0] == "command" and tuple(e[1][:len(prefix)]) == prefix, start)
+
+    def has_command(self, *prefix):
+        return self.command_index(*prefix) >= 0
+
+    def maintenance_index(self, start=0):
+        return self.index(lambda e: e[0] == "tags" and MAINTENANCE in e[1], start)
+
+    def assert_order(self, *positions):
+        self.assertTrue(all(p >= 0 for p in positions), (positions, self.log))
+        self.assertEqual(list(positions), sorted(positions), self.log)
+
+    def rebuild_ready(self):
+        self.absent()
+        self.join_path = rw.JOIN_RECEIPT
+
+    def restore_ready(self):
+        self.use_phase("restore")
+        self.rebuilt()
+        self.use_delivery()
+        self.stage_after = 1
+
+    def summary(self):
+        path = Path(os.environ["GITHUB_STEP_SUMMARY"])
+        return path.read_text() if path.exists() else ""
+
+
+class RebuildTests(RestoreTestCase):
+    def test_rebuild_then_delivery_succeeds(self):
+        self.rebuild_ready()
+        self.inputs["blob"] = rw.BLOB
+        error = self.run_deploy(restore.rebuild)
+        self.assertIsNone(error, self.stdout)
+        lint = self.index(lambda e: e == ("policy-lint", "enforcing"))
+        tailnet = self.index(lambda e: e[0] == "apply" and e[1] == "tailnet")
+        host_plan = self.index(lambda e: e[0] == "plan" and e[1] == "host" and e[2] is None and e[3] is True)
+        guard = self.index(lambda e: e == ("plan-guard", False, "passed"), host_plan)
+        host_apply = self.index(lambda e: e[0] == "apply" and e[1] == "host")
+        maintenance = self.maintenance_index()
+        pinned = self.index(lambda e: e == ("pin-outcome", "pinned-new"))
+        fetch = self.command_index("sf-host-agent", "fetch", w.NEW, "--prepare-only")
+        recheck = self.index(lambda e: e[0] == "check_recipient", fetch)
+        key = self.index(lambda e: e[0] == "join-key-output")
+        join = self.command_index("sfctl", "join-tailnet", "--policy-receipt", rw.JOIN_RECEIPT)
+        self.assert_order(lint, tailnet, host_plan, guard, host_apply, maintenance, pinned, fetch, recheck, key, join)
+        self.assertTrue(self.log[join][2]["protected"])
+        first = self.tag_writes()[0][MAINTENANCE]
+        self.assertLessEqual(datetime.fromisoformat(first), w.NOW + timedelta(hours=2))
+        self.assertIn("host applied (restore mode, fresh-render)", self.stdout)
+        self.assertIn("next: dispatch ph-restore phase=restore target=demo blob=" + rw.BLOB, self.stdout)
+        self.assert_lapse()
+
+    def test_stale_recipient_without_pin_refused(self):
+        self.rebuild_ready()
+        self.hooks["agent-fetch"] = lambda: self.tags.update({"sf-delivery-recipient": w.OTHER_RECIPIENT + ";vm=" + w.GUID})
+        error = self.run_deploy(restore.rebuild)
+        self.assertEqual(self.reason(error), "recipient-mismatch")
+        self.assertNotIn("join-key-output", self.names())
+        self.assertFalse(self.has_command("sfctl", "join-tailnet"))
+        self.assertNotIn("encrypt", self.names())
+        self.assertIn("recipient-mismatch", self.alert_kinds())
+
+    def test_rebuild_runs_on_vm_without_kit(self):
+        self.rebuild_ready()
+        self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
+        fetch = self.command_index("sf-host-agent", "fetch")
+        self.assertGreaterEqual(fetch, 0)
+        self.assertFalse([e for e in self.log[:fetch] if e[0] == "command" and e[1][0] == "sfctl"])
+        commands = self.commands()
+        for forbidden in (("backup.sh",), ("sfctl", "set-backup-credential"), ("bash", runcmd.KIT + "/bootstrap.sh"),
+                          ("sfctl", "upgrade"), ("sfctl", "messaging")):
+            self.assertFalse([c for c in commands if tuple(c[:len(forbidden)]) == forbidden], forbidden)
+        self.assertFalse([e for e in self.log if e[0] == "command" and e[2]["canary"]])
+        self.assertFalse([e for e in self.log if e[0] in ("write", "read", "list")])
+        self.assertEqual(os.environ["SF_IDENTITIES"], "deploy")
+        steps = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)["jobs"]["rebuild"]["steps"]
+        logins = [s["run"] for s in steps if " login " in s.get("run", "")]
+        self.assertEqual(logins, [policy.CLI + "login deploy --side target", policy.CLI + "login deploy --side vault"])
+
+    def test_rebuild_without_agent_refuses(self):
+        self.rebuild_ready()
+        self.agent_present = False
+        error = self.run_deploy(restore.rebuild)
+        self.assertEqual(self.reason(error), "agent-unavailable")
+        self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+        self.assertNotIn("join-key-output", self.names())
+        self.assertIn("agent-unavailable", self.alert_kinds())
+
+    def test_rebuild_stops_without_join_receipt(self):
+        self.absent()
+        error = self.run_deploy(restore.rebuild)
+        self.assertEqual(self.reason(error), "tailnet-join-receipt-unavailable")
+        self.assertEqual(len([e for e in self.log if e[0] == "apply" and e[1] == "tailnet"]), 1)
+        self.assertNotIn("join-key-output", self.names())
+        self.assertIn("restore-failed", self.alert_kinds())
+        self.assert_lapse()
+
+    def test_rebuild_interrupted_after_replace_resumes(self):
+        for tag in ("ABSENT", "STALE"):
+            with self.subTest(tag=tag):
+                self.fresh()
+                self.interrupted(tag)
+                self.join_path = rw.JOIN_RECEIPT
+                self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
+                self.assertIn("host applied (restore mode, resume-render)", self.stdout)
+                self.assertIn(("pin-outcome", "pinned-resume"), self.log)
+                self.assertIn(("activity",), self.log)
+                fetch = self.command_index("sf-host-agent", "fetch", w.NEW, "--prepare-only")
+                self.assert_order(self.index(lambda e: e[0] == "pin-outcome"), fetch, self.index(lambda e: e[0] == "join-key-output"),
+                                  self.command_index("sfctl", "join-tailnet"))
+                self.assertFalse([e for e in self.log[:fetch] if e[0] == "command" and e[1][0] == "sfctl"])
+                self.assertEqual(self.tags["sf-delivery-recipient"], w.RECIPIENT + ";vm=" + w.NEW_GUID)
+
+    def test_rebuild_interrupted_after_pin_keeps(self):
+        self.interrupted("CURRENT")
+        self.join_path = rw.JOIN_RECEIPT
+        self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
+        self.assertIn(("pin-outcome", "kept"), self.log)
+        self.assertTrue(self.has_command("sf-host-agent", "fetch", w.NEW, "--prepare-only"))
+
+    def test_rebuild_interrupted_after_fetch_keeps(self):
+        self.interrupted("CURRENT")
+        self.agent_current = self.sha
+        self.join_path = rw.JOIN_RECEIPT
+        self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
+        self.assertIn(("pin-outcome", "kept"), self.log)
+        self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+        self.assertIn("kit already prepared at this SHA", self.stdout)
+
+    def test_rebuild_on_initialized_host_refuses_with_guidance(self):
+        error = self.run_deploy(restore.rebuild)
+        self.assertEqual(self.reason(error), "phase-finished")
+        self.assertIn("no rebuild needed", error.guidance)
+        self.assertIn("run ph-teardown target=demo mode=park confirm=rg-example, then ph-restore phase=rebuild target=demo", error.guidance)
+        self.assertEqual(self.maintenance_writes(), [])
+        self.assertNotIn("apply", self.names())
+        self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+        self.assertNotIn("join-key-output", self.names())
+
+    def test_rebuild_on_established_host_other_kit_refuses(self):
+        self.interrupted("CURRENT")
+        self.agent_current = w.OTHER
+        error = self.run_deploy(restore.rebuild)
+        self.assertEqual(self.reason(error), "phase-finished")
+        self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+        self.assertNotIn("apply", self.names())
+
+    def test_rebuild_prestep_agrees_with_unfinished(self):
+        vm = {"id": w.vm_id(), "vmId": w.NEW_GUID, "timeCreated": (w.NOW - timedelta(hours=1)).isoformat(), "tags": {}}
+        backup = {"success": True, "data_backup": True, "vm_id": vm["id"], "completed_at": w.NOW.isoformat()}
+        cases = {"current null": (None, None), "current is the job SHA, uninitialized": (w.NEW, None),
+                 "current is the job SHA, initialized": (w.NEW, {"last-backup": backup}),
+                 "current is another SHA": (w.OTHER, None)}
+        for name, (current, kit) in cases.items():
+            with self.subTest(case=name), mock.patch.object(runcmd, "kit_status", return_value=kit):
+                status = {"current": current}
+                result = terraform.HostApplyResult(vm["vmId"], False, True, vm["vmId"], None, "resume-render", "x", context.stamp(), kit_commit=w.NEW)
+                try:
+                    azure._unfinished("rebuild", vm, result, status, target=w.TARGET)
+                    unfinished_says_finished = False
+                except context.WorkflowError as exc:
+                    self.assertEqual(exc.reason, "phase-finished")
+                    unfinished_says_finished = True
+                self.assertEqual(restore.rebuild_finished(vm, status, w.NEW, w.TARGET), unfinished_says_finished)
+
+    def test_rebuild_replace_plan_refused_through_rebuild(self):
+        """P-B through the rebuild itself: a VM replacement never reaches apply (A.13 has the guard)."""
+        self.interrupted("ABSENT")
+        self.join_path = rw.JOIN_RECEIPT
+        speculative = {"format_version": "1.2", "complete": True, "resource_changes": [
+            {"address": "module.host.terraform_data.invariants", "type": "terraform_data",
+             "change": {"actions": ["update"], "before": {"input": self.vm_custom_data}, "after": {"input": self.resume_render}, "after_unknown": {}}}]}
+        replace = dict(json.loads((FIXTURES / "plan-vm-replace.json").read_text()), complete=True, format_version="1.2")
+        self.plan_override = [speculative, replace]
+        error = self.run_deploy(restore.rebuild)
+        self.assertEqual(self.reason(error), "no accepted custom_data candidate")
+        self.assertFalse([e for e in self.log if e[0] == "apply" and e[1] == "host"])
+
+    def test_rebuild_resume_without_candidate_refuses_with_guidance(self):
+        for tag in ("ABSENT", "STALE"):
+            with self.subTest(tag=tag):
+                self.fresh()
+                self.interrupted(tag)
+                self.resume_render = w.CUSTOM_RESUME
+                self.join_path = rw.JOIN_RECEIPT
+                error = self.run_deploy(restore.rebuild)
+                self.assertEqual(self.reason(error), "no accepted custom_data candidate")
+                self.assertEqual(error.guidance, "Re-run failed jobs of the interrupted rebuild run at its original SHA, or run "
+                                 "ph-teardown target=demo mode=park confirm=rg-example and then a new ph-restore phase=rebuild target=demo")
+                self.assertIn("restore-failed", self.alert_kinds())
+                self.assertNotIn("pin", self.names())
+                self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+                self.assertNotIn("join-key-output", self.names())
+
+    def test_rebuild_exception_after_prepare_runs_no_power_restore(self):
+        self.interrupted("ABSENT")
+        self.power = "deallocated"
+        self.failing.add("tailnet-apply")
+        error = self.run_deploy(restore.rebuild)
+        self.assertEqual(self.reason(error), "deploy-failed")
+        self.assertIn(("start",), self.log)
+        self.assertNotIn(("deallocate",), self.log)
+        self.assertFalse(self.has_command("backup.sh"))
+        self.assertFalse([e for e in self.log if e[0] in ("write", "read", "list")])
+        self.assert_lapse()
+
+
+class RestorePhaseTests(RestoreTestCase):
+    def test_restore_phase_order(self):
+        self.restore_ready()
+        self.use_real_run_command()
+        error = self.run_deploy(restore.restore)
+        self.assertIsNone(error, self.stdout)
+        maintenance = self.maintenance_index()
+        meta = self.index(lambda e: e[:3] == ("blob-show", "backups", rw.BLOB) and e[3] == "restore")
+        check = self.index(lambda e: e[0] == "check_recipient", meta)
+        fetch = self.command_index("sf-host-agent", "fetch", w.OLD, "--prepare-only")
+        ephemeral = self.command_index("sfctl", "restore-key-ephemeral")
+        poll = self.index(lambda e: e[0] == "staging-list" and e[1] == "restore" and e[2] == "examplestaging" and e[3] == rw.STAGING_BLOB)
+        sas = self.index(lambda e: e == ("sas", "r", "restore", "examplestaging", rw.STAGING, 3600.0))
+        recheck = self.index(lambda e: e[0] == "check_recipient", sas)
+        encrypt = self.index(lambda e: e == ("encrypt", "url", w.RECIPIENT))
+        deliver = self.index(lambda e: e[0] == "deliver")
+        refresh = self.maintenance_index(deliver)
+        argv = ("restore.sh", "--fenced", "--archive", rw.DELIVERED, "--identity", "/run/paperclip-hermes/restore.key", "--staged",
+                "--target", "/opt/software-factory/restored", "--work-dir", "/data")
+        restored = self.command_index(*argv)
+        status = self.command_index("sfctl", "status", start=restored)
+        off = self.command_index("sfctl", "messaging", "off")
+        health = self.command_index("sfctl", "health", start=off)
+        self.assert_order(maintenance, meta, check, fetch, ephemeral, poll, sas, recheck, encrypt, deliver, refresh, restored, status, off, health)
+        self.assertEqual(self.commands()[self.commands().index(argv)], argv)
+        commands = self.commands()
+        for forbidden in (("sfctl", "upgrade"), ("backup.sh",), ("sfctl", "set-backup-credential"), ("sfctl", "join-tailnet")):
+            self.assertFalse([c for c in commands if tuple(c[:len(forbidden)]) == forbidden], forbidden)
+        self.assertFalse([e for e in self.log if e[0] == "command" and e[2]["canary"]])
+        self.assertTrue(all(set(values) == {MAINTENANCE} for values in self.tag_writes()), self.tag_writes())
+        self.assertFalse([e for e in self.log if e[0] in ("apply", "join-key-output", "write", "read", "list", "pin")])
+        creates = [e for e in self.log if e[:2] == ("run-command", "create")]
+        deletes = [e for e in self.log if e[:2] == ("run-command", "delete")]
+        self.assertTrue(creates)
+        self.assertEqual(sorted(e[2] for e in creates), sorted(e[2] for e in deletes))
+        alert_text = str(self.alerts)
+        for text in (self.stdout, self.summary(), alert_text, json.dumps(self.log, default=str)):
+            self.assertNotIn(w.SAS_SECRET, text)
+        self.assertEqual(len(self.plaintexts), 1)
+        self.assertIn(w.SAS_SECRET.encode(), self.plaintexts[0])
+        self.assertEqual(os.environ["SF_IDENTITIES"], "deploy restore")
+
+    def test_restore_starts_deallocated_vm_under_maintenance(self):
+        self.restore_ready()
+        self.power = "deallocated"
+        self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+        maintenance = self.maintenance_index()
+        start = self.index(lambda e: e == ("start",))
+        ready = self.command_index("sf-host-agent", "status", start=start)
+        meta = self.index(lambda e: e[0] == "blob-show")
+        self.assert_order(maintenance, start, ready, meta)
+
+    def test_restore_refuses_recipient_mismatch(self):
+        cases = {"STALE": lambda: self.tags.update({"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}),
+                 "CURRENT, other agent recipient": lambda: setattr(self, "agent_recipient", w.OTHER_RECIPIENT),
+                 "ABSENT": lambda: self.tags.pop("sf-delivery-recipient")}
+        for name, change in cases.items():
+            with self.subTest(case=name):
+                self.fresh()
+                self.restore_ready()
+                change()
+                error = self.run_deploy(restore.restore)
+                self.assertEqual(self.reason(error), "recipient-mismatch")
+                check = self.index(lambda e: e[0] == "check_recipient")
+                self.assertFalse([e for e in self.log[check + 1:] if e[0] in ("command", "staging-list", "sas", "encrypt", "deliver")])
+
+    def test_restore_refuses_bad_state(self):
+        cases = {
+            "VM absent": (lambda: self.absent(), "rebuild-required"),
+            "current null": (lambda: setattr(self, "agent_current", None), "rebuild-incomplete"),
+            "host initialized": (lambda: self.kit.update({"last-backup": self.backup(w.NOW, vm=w.vm_id())}), "host-initialized"),
+            "malformed metadata": (lambda: self.blob_props["metadata"].update(kit_commit="not-a-sha"), "blob-metadata-invalid"),
+            "wrong target in metadata": (lambda: self.blob_props["metadata"].update(target="other"), "blob-metadata-invalid"),
+            "missing version": (lambda: self.blob_props.pop("versionId"), "blob-metadata-invalid"),
+            "bad blob name": (lambda: self.inputs.update(blob="backups/other.tar.age"), "invalid-input"),
+        }
+        for name, (change, expected) in cases.items():
+            with self.subTest(case=name):
+                self.fresh()
+                self.restore_ready()
+                change()
+                error = self.run_deploy(restore.restore)
+                self.assertEqual(self.reason(error), expected)
+                self.assertFalse(self.has_command("sfctl", "restore-key-ephemeral"))
+                self.assertNotIn("sas", self.names())
+                if expected in ("rebuild-required", "invalid-input"):
+                    self.assertEqual(self.maintenance_writes(), [])
+
+    def test_operator_custody_polls_staging(self):
+        with self.subTest("printed line"):
+            self.restore_ready()
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+            line = ("sf restore-assist --backup-account examplebackups --staging-account examplestaging --blob " + rw.BLOB
+                    + " --version " + rw.VERSION_ID + " --staging-blob " + rw.STAGING_BLOB + " --ephemeral-recipient " + rw.EPHEMERAL
+                    + " --key-cmd EXECUTABLE --apply")
+            self.assertIn(line + "\n", self.stdout)
+            self.assertIn(line, self.summary())
+        with self.subTest("other name or fingerprint ignored; found on poll 3"):
+            self.fresh()
+            self.restore_ready()
+            self.stage_after = None
+            good = {"source_recipient_fp": rw.BACKUP_FP, "sha256": "c" * 64}
+            self.decoys = {rw.STAGING_BLOB + "0": {"metadata": dict(good)}}
+            self.staged = {rw.STAGING_BLOB: {"data": b"x", "metadata": dict(good, source_recipient_fp="d" * 64)}}
+
+            def third():
+                if self.polls == 3:
+                    self.staged[rw.STAGING_BLOB] = {"data": b"x", "metadata": dict(good)}
+            self.hooks["staging-poll"] = third
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+            self.assertEqual(self.polls, 3)
+            self.assertEqual([e[2] for e in self.log if e[0] == "deliver"], ["c" * 64])
+        with self.subTest("never found: staging-timeout, maintenance refreshed during the poll"):
+            self.fresh()
+            self.restore_ready()
+            self.stage_after = None
+            self.hooks["ephemeral"] = lambda: setattr(self, "now", self.now + timedelta(minutes=40))
+            error = self.run_deploy(restore.restore)
+            self.assertEqual(self.reason(error), "staging-timeout")
+            self.assertEqual(self.polls, 60)
+            first = self.index(lambda e: e[0] == "staging-list")
+            last = max(i for i, e in enumerate(self.log) if e[0] == "staging-list")
+            self.assertTrue([e for e in self.log[first:last] if e[0] == "tags" and MAINTENANCE in e[1]], self.log[first:last])
+            self.assertNotIn("sas", self.names())
+
+    def test_vault_custody_requires_runner_exposure(self):
+        with self.subTest("not accepted"):
+            self.restore_ready()
+            self.values["custody"] = "vault"
+            error = self.run_deploy(restore.restore)
+            self.assertEqual(self.reason(error), "runner-exposure-not-accepted")
+            self.assertNotIn("keyvault", self.names())
+        with self.subTest("accepted: the identity never leaves memory and the pipe"):
+            self.fresh()
+            self.restore_ready()
+            self.values["custody"] = "vault"
+            self.inputs["accept_runner_exposure"] = True
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+            self.assertEqual(self.staged[rw.STAGING_BLOB]["metadata"]["source_recipient_fp"], rw.BACKUP_FP)
+            self.assertIn(("blob-upload", rw.STAGING, rw.STAGING_BLOB, "restore", "false"), self.log)
+            self.assertTrue(self.staged[rw.STAGING_BLOB]["data"].startswith(b"age-encryption.org/v1\n-> " + rw.EPHEMERAL.encode()))
+            secret = rw.IDENTITY.encode()
+            calls = self.age_calls()
+            self.assertTrue(calls)
+            for call in calls:
+                self.assertNotIn(rw.IDENTITY, json.dumps(call))
+                self.assertNotIn("age-keygen", json.dumps(call))
+            for path in self.directory.rglob("*"):
+                if path.is_file():
+                    self.assertNotIn(secret, path.read_bytes(), path)
+            self.assertNotIn(rw.IDENTITY, self.stdout + json.dumps(self.log, default=str) + str(self.alerts))
+            self.assertFalse([e for e in self.log if "age-keygen" in json.dumps(e, default=str)])
+            self.assertEqual(list(self.directory.glob("sf-restore-*")), [])
+        with self.subTest("a key that does not decrypt the challenge"):
+            self.fresh()
+            self.restore_ready()
+            self.values["custody"] = "vault"
+            self.inputs["accept_runner_exposure"] = True
+            self.vault_value = rw.OTHER_IDENTITY
+            error = self.run_deploy(restore.restore)
+            self.assertEqual(self.reason(error), "reencrypt-failed")
+            self.assertNotIn(("blob-download", "backups", rw.BLOB, "restore", rw.VERSION_ID), self.log)
+        for name, keys in (("unknown fingerprint", {}),
+                           ("disabled", {rw.BACKUP_FP: {"recipient": rw.BACKUP_RECIPIENT, "version_uri": rw.VERSION_URI, "enabled": False}})):
+            with self.subTest(name):
+                self.fresh()
+                self.restore_ready()
+                self.values["custody"] = "vault"
+                self.inputs["accept_runner_exposure"] = True
+                self.age_keys = keys
+                error = self.run_deploy(restore.restore)
+                self.assertEqual(self.reason(error), "custody-key-unknown")
+                self.assertNotIn("keyvault", self.names())
+
+    def test_unfence_only_when_asked_and_healthy(self):
+        for unfence, healthy, expected in ((False, True, None), (True, True, None), (True, False, "restore-failed")):
+            with self.subTest(unfence=unfence, healthy=healthy):
+                self.fresh()
+                self.restore_ready()
+                self.inputs["unfence"] = unfence
+                self.health = {"healthy": healthy, "checks": {"compose": healthy}}
+                error = self.run_deploy(restore.restore)
+                self.assertEqual(None if error is None else self.reason(error), expected)
+                self.assertEqual(self.has_command("sfctl", "messaging", "on"), unfence and healthy)
+                self.assertTrue(self.has_command("sfctl", "messaging", "off"))
+                if not healthy:
+                    self.assertIn("health failed after restore", str(error))
+                    self.assertLess(self.command_index("sfctl", "messaging", "off"), self.command_index("sfctl", "health"))
+                if not unfence:
+                    self.assertIn("messaging stays off (unfence requires unfence=true and a healthy host)", self.stdout)
+
+    def test_deferred_upgrade_and_pending_alert(self):
+        for kit, deferred in ((w.OLD, True), (w.NEW, False)):
+            with self.subTest(kit=kit):
+                self.fresh()
+                self.restore_ready()
+                self.blob_props["metadata"]["kit_commit"] = kit
+                self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+                line = ("upgrade deferred: demo restored at " + kit + "; upgrade it through ph-deploy after the next ph-ops run "
+                        "has taken its first data backup")
+                self.assertEqual(line in self.summary(), deferred)
+                alert = self.alerts[("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT)]
+                self.assertIn("P-T", alert["text"])
+                self.assertEqual("deferred" in alert["text"], deferred)
+                self.assertFalse(self.has_command("sfctl", "upgrade"))
+
+    def test_restore_fetch_unavailable(self):
+        self.use_phase("restore")
+        self.rebuilt()
+        error = self.run_deploy(restore.restore)
+        self.assertEqual(self.reason(error), "restore-fetch-unavailable")
+        self.assertFalse(self.has_command("sfctl", "restore-key-ephemeral"))
+        self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+        self.assertFalse([e for e in self.log if e[0] in ("staging-list", "keyvault", "sas", "encrypt")])
+        self.assertIn("restore-failed", self.alert_kinds())
+
+    def test_ops_guard_across_phases(self):
+        self.rebuild_ready()
+        old = self.backup(w.NOW - timedelta(days=1), vm=w.vm_id())
+        self.hooks["applied-host"] = lambda: self.kit.update({"last-backup": dict(old)})
+        self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
+        self.assertEqual(self.vm["id"], w.vm_id())
+        self.assertGreater(datetime.fromisoformat(self.vm["timeCreated"]), datetime.fromisoformat(old["completed_at"]))
+        self.assertIsNone(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]))
+        self.use_phase("restore")
+        self.use_delivery()
+        self.stage_after = 1
+        self.blob_props["metadata"]["kit_commit"] = self.sha
+        with self.subTest("failed restore"):
+            self.restore_exit = 1
+            error = self.run_deploy(restore.restore)
+            self.assertEqual(self.reason(error), "restore-failed")
+            self.assertIsNone(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]))
+        with self.subTest("successful restore"):
+            self.restore_exit, self.polls, self.staged = 0, 0, {}
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+            self.assertEqual(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]), "restore")
+
+    def test_sigterm_lapses_maintenance(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory) / "result.json"
+            process = subprocess.Popen([sys.executable, str(FIXTURES / "restore" / "sigterm_restore.py"), str(out)],
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            try:
+                line = process.stdout.readline()
+                self.assertEqual(line, "staging-poll\n", process.stderr.read() if not line else line)
+                process.send_signal(signal.SIGTERM)
+                process.wait(timeout=60)
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                    process.wait()
+                process.stdout.close()
+                process.stderr.close()
+            result = json.loads(out.read_text())
+        self.assertEqual(result["exit"], 128 + signal.SIGTERM)
+        log = result["log"]
+        poll = next(i for i, e in enumerate(log) if e[0] == "staging-list")
+        after = log[poll:]
+        lapses = [e for e in after if e[0] == "tags" and set(e[1]) == {MAINTENANCE}
+                  and datetime.fromisoformat(e[1][MAINTENANCE]) == datetime.fromisoformat(e[2]) + timedelta(seconds=60)]
+        self.assertEqual(len(lapses), 1, after)
+        self.assertIn(["alert", "host-run-cancelled", w.RUN + "-" + w.ATTEMPT], after)
+        self.assertNotIn(["deallocate"], log)
+        self.assertFalse([e for e in log if e[0] == "command" and e[1][0] == "restore.sh"])
+
+
+class RestoreSourceTests(unittest.TestCase):
+    def test_no_tag_or_receipt_writers(self):
+        for name in ("restore.py", "teardown.py"):
+            path = TOOLS / "sfwf" / name
+            self.assertTrue(path.exists(), path)
+            tree = ast.parse(path.read_text())
+            calls = []
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call):
+                    function = node.func
+                    calls.append(function.attr if isinstance(function, ast.Attribute) else getattr(function, "id", ""))
+                    if calls[-1] == "az" and node.args and isinstance(node.args[0], ast.Constant):
+                        with self.subTest(file=name, call="az"):
+                            self.assertNotEqual(node.args[0].value, "tag")
+                if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    with self.subTest(file=name, string="sf-restore-pending"):
+                        self.assertNotIn("sf-restore-pending", node.value)
+            for forbidden in ("set_protocol_tags", "_write_tags"):
+                with self.subTest(file=name, call=forbidden):
+                    self.assertNotIn(forbidden, calls)
+            if name == "restore.py":
+                for forbidden in ("write_record", "blob_write", "restore_power"):
+                    with self.subTest(file=name, call=forbidden):
+                        self.assertNotIn(forbidden, calls)
+
+    def test_phase_environments(self):
+        self.assertTrue(WORKFLOW.exists(), WORKFLOW)
+        self.assertEqual(policy.check(WORKFLOW, root=ROOT), [])
+        result = subprocess.run([sys.executable, str(TOOLS / "check-workflows.py")], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
+        with self.subTest("no required input; the probe-only input set is accepted"):
+            inputs = data["on"]["workflow_call"]["inputs"]
+            self.assertFalse([key for key, value in inputs.items() if value.get("required") == "true"])
+            self.assertTrue({"environment", "probe_only", "nonce", "target", "phase", "blob", "unfence", "accept_runner_exposure"} <= set(inputs))
+        jobs = data["jobs"]
+        self.assertEqual((jobs["rebuild"]["environment"], jobs["rebuild"]["env"]["SF_IDENTITIES"]), ("production", "deploy"))
+        self.assertEqual((jobs["restore"]["environment"], jobs["restore"]["env"]["SF_IDENTITIES"]), ("restore", "deploy restore"))
+        self.assertEqual(jobs["probe"]["env"]["SF_IDENTITIES"], "deploy restore")
+        self.assertNotIn("allow_disk_destroy", WORKFLOW.read_text())
+
+
+class RestoreGuardTests(unittest.TestCase):
+    """Contract guards that hold on the base: proved by mutation runs, not base-red (brief 7)."""
+
+    def test_restore_phase_cannot_pin(self):
+        environment = dict(SF_JOB_KIND="host", SF_TARGET="demo", GITHUB_RUN_ID="200", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="restore")
+        with mock.patch.dict(os.environ, environment), \
+                mock.patch.object(context, "job", return_value=("ph-restore.yml", "restore", "restore")), \
+                mock.patch.object(azure, "_write_tags") as write, mock.patch.object(azure, "vm_show") as show, \
+                mock.patch.object(runcmd, "agent") as agent:
+            result = terraform.HostApplyResult(None, True, True, w.NEW_GUID, None, "fresh-render", "x", context.stamp())
+            with self.assertRaises(context.WorkflowError) as failure:
+                azure.pin_recipient("demo", result, now=w.NOW)
+        self.assertEqual(failure.exception.outcome, "invalid-request")
+        write.assert_not_called()
+        show.assert_not_called()
+        agent.assert_not_called()
+
+    def test_phase_environments_synthetic(self):
+        """The synthetic half of A.23: the rule letters for each misplaced restore job."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fragment = root / "hosting/paperclip-hermes/workflows/self-checkout.yml"
+            fragment.parent.mkdir(parents=True)
+            fragment.write_text(FRAGMENT)
+            path = root / ".github/workflows/ph-restore.yml"
+            path.parent.mkdir(parents=True)
+            self.addCleanup(policy.HOOKS.clear)
+
+            def phased():
+                value = model("ph-restore.yml")
+                host = value["jobs"].pop("host")
+                rebuild = dict(host, **{"if": "inputs.phase == 'rebuild'", "environment": "production"})
+                restore_job = json.loads(json.dumps(host))
+                restore_job.update({"if": "inputs.phase == 'restore'", "environment": "restore"})
+                restore_job["env"]["SF_IDENTITIES"] = "deploy restore"
+                restore_job["command"] = "login restore --side vault"
+                value["jobs"].update(rebuild=rebuild, restore=restore_job)
+                return value
+
+            def check(value):
+                path.write_text(render(value))
+                return policy.check(path, root=root)
+
+            self.assertEqual(check(phased()), [])
+            variants = {
+                "l": lambda v: v["jobs"]["restore"].update(extra_steps="      - run: " + policy.CLI + "tailnet-import\n"),
+                "cd": lambda v: v["jobs"]["restore"].update(needs=["resolve", "rebuild"]),
+                "k-restore": lambda v: v["jobs"]["restore"].update(environment="production"),
+                "k-rebuild": lambda v: v["jobs"]["rebuild"].update(environment="restore"),
+                "r": lambda v: v["jobs"]["restore"]["permissions"].pop("statuses"),
+            }
+            for name, change in variants.items():
+                with self.subTest(variant=name):
+                    value = phased()
+                    change(value)
+                    found = check(value)
+                    rules = {"l": ("l",), "cd": ("c", "d"), "k-restore": ("k",), "k-rebuild": ("k",), "r": ("r",)}[name]
+                    self.assertTrue(any("rule " + rule + ":" in item for rule in rules for item in found), found)
+
+
+class RebuildReplaceGuardTests(w.DeployWorld, unittest.TestCase):
+    """A.13 (guard, P-B): the merged plan-guard refuses a VM replacement with and without the override."""
+
+    workflow = "ph-restore.yml"
+    job_id = "rebuild"
+
+    def setUp(self):
+        self.setup_world()
+
+    def test_rebuild_replace_plan_refused(self):
+        replace = dict(json.loads((FIXTURES / "plan-vm-replace.json").read_text()), complete=True, format_version="1.2")
+        replace["planned_values"] = {"outputs": {"invariants": {"value": {"custom_data": w.CUSTOM_OLD, "agent_sha256": None}}}}
+        for override in (False, True):
+            with self.subTest(override_replace=override):
+                self.plan_override = json.loads(json.dumps(replace))
+                with self.host_stack(w.TARGET) as directory, self.assertRaises(context.WorkflowError) as failure:
+                    terraform.host_apply(w.TARGET, receipt_custom_data=w.CUSTOM_OLD, render_records=lambda: [], holds_mint=False,
+                                         override_replace=override, working_dir=directory, variables={}, restore_mode=True)
+                self.assertEqual(failure.exception.outcome, "plan-refused")
+                self.assertFalse([e for e in self.log if e[0] == "apply"])
+
+
+if __name__ == "__main__":
+    unittest.main()
