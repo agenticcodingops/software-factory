@@ -1,0 +1,608 @@
+"""ph-restore: the rebuild phase (production) and the restore phase (restore) (WF-ph-restore).
+
+Two separately dispatched and separately approved runs (ADR 0001 Workflows table,
+ph-restore). Nothing time-bounds the gap between the two runs. op.lock exists only
+during an upgrade, backup or restore, maintenance expires after at most 2 h, and
+approval of the restore run has no deadline. The rebuilt host has no kit checkout
+on its new OS disk and no post-timeCreated backup, so sfwf.ops.host_state
+classifies it as uninitialized. The ph-ops, ph-power, ph-cost-guard, ph-deploy,
+ph-rotate-age, ph-selftest, ph-vault-move fence and ph-move fence jobs refuse
+credential, backup and test duties on such a host.
+
+phase=rebuild (job rebuild, environment production, identity deploy) creates a VM
+only when none exists (lost, or parked by ph-teardown mode=park) or resumes a VM
+its own interrupted run created: the merged plan-guard refuses a VM replacement
+even with --override-replace (P-B). It holds no mint, so it writes no render
+record, pin receipt or other receipt. It fetches its own verified workflow SHA
+through the host agent (P-H) before any sfctl call, then rejoins the tailnet.
+
+phase=restore (job restore, environment restore, identities deploy and restore)
+sets maintenance, starts a deallocated VM, reads the backup's metadata, checks
+the pin, checks out the backup's kit commit, generates an ephemeral key, stages
+the re-encrypted backup (operator or vault custody), encrypts a 1 h read SAS to
+the pinned recipient and runs restore.sh --fenced. It never runs an upgrade, a
+canary or a backup afterwards (gap 1); the upgrade is deferred to ph-deploy.
+
+deploy.restore_power writes stop and backup records with mint, so neither phase
+lets deploy.cleanup reach it: job.power is cleared right after deploy.prepare.
+
+Interfaces and live assumptions:
+https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
+https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas
+https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas
+https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-show
+https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list (metadata only with --include m)
+https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (version-id)
+https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-upload
+https://learn.microsoft.com/en-us/cli/azure/keyvault/secret#az-keyvault-secret-show
+https://age-encryption.org/v1 (recipient and identity formats)
+https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands (job summary)
+https://docs.python.org/3/library/signal.html
+https://docs.python.org/3/library/subprocess.html (pass_fds)
+"""
+
+from datetime import timedelta
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import subprocess
+import tempfile
+import time
+
+from . import config, context, deploy, envelope, ops, runcmd, selfref, terraform, timeguard
+
+WORKFLOW = "ph-restore.yml"
+PHASES = ("rebuild", "restore")
+BOOLEANS = ("unfence", "accept_runner_exposure")
+SHA = r"[0-9a-f]{40}"
+DIGEST = r"[0-9a-f]{64}"
+BACKUP_ID = r"[0-9a-f]{32}"
+# kit/backup-restore.py data_backup and publish_backup: 'backups/' + 'paperclip-hermes-<UTC>-<uuid4 hex>.tar.age'.
+BLOB = r"backups/paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age"
+# Azure blob version IDs are UTC timestamps with up to seven fractional digits.
+VERSION = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?Z"
+ACCOUNT = r"[a-z0-9]{3,24}"
+IDENTITY = r"AGE-SECRET-KEY-1[02-9AC-HJ-NP-Z]{58}"
+# P-G: the kit README "Restore on a prepared fresh host" form; --hostname has no validated source.
+RESTORE_KEY = "/run/paperclip-hermes/restore.key"
+RESTORE_TARGET = "/opt/software-factory/restored"
+RESTORE_WORK_DIR = "/data"
+STAGING_CONTAINER = "restore-staging"
+READINESS_POLLS, READINESS_INTERVAL = 20, 30
+STAGING_POLLS, STAGING_INTERVAL = 60, 60
+REFRESH_BELOW = timedelta(minutes=30)
+SAS_LIFETIME = timedelta(hours=1)
+# Existing kinds keep their meaning; every other named failure of this module is restore-failed.
+ALERTS = {"recipient-mismatch": "recipient-mismatch", "recipient-unproven": "recipient-unproven",
+          "agent-unavailable": "agent-unavailable", "host-uninitialized": "host-uninitialized"}
+FINISHED = "the host is installed; to replace a damaged VM, run ph-teardown target={t} mode=park confirm={rg}, then ph-restore phase=rebuild target={t}"
+CANDIDATE = ("Re-run failed jobs of the interrupted rebuild run at its original SHA, or run ph-teardown target={t} mode=park "
+             "confirm={rg} and then a new ph-restore phase=rebuild target={t}")
+PENDING = ("ph-restore restored {t} from its backup. The host is fenced from messaging unless the run unfenced it, and it "
+           "carries no sf-approved-sha: ph-ops will only deallocate it and ph-deploy refuses it until a re-authorization "
+           "path for a restored VM lands (P-T, operator follow-up).")
+DEFERRED = "upgrade deferred: {t} restored at {kit}; upgrade it through ph-deploy after the next ph-ops run has taken its first data backup"
+
+
+def now():
+    return deploy.datetime.now(deploy.timezone.utc)
+
+
+def sleep(seconds):
+    time.sleep(seconds)
+
+
+def staged_delivery(target):
+    """P-S seam: no allowlisted run command fetches the staged blob onto the host.
+
+    A follow-up kit command and runcmd entry would return a callable
+    (target, ciphertext, staging_blob, sha256) -> host path of the staged archive.
+    """
+    return None
+
+
+class RestoreJob(deploy.Job):
+    def __init__(self, target, phase):
+        super().__init__(target, WORKFLOW)
+        self.phase = phase
+        self.alert_key = phase
+        self.until = None
+
+    def fail(self, exc):
+        name = deploy.reason_of(exc)
+        kind = ALERTS.get(name, "restore-failed")
+        if kind == "recipient-unproven":
+            self.alert(kind, "Recipient pinning could not prove the host; nothing was delivered.", reason=exc.reason or name)
+        else:
+            self.alert(kind, "ph-restore phase=" + self.phase + " stopped with " + name + "; see the run's job summary.")
+        self.line("refused: " + str(exc))
+
+
+def guarded(job, body):
+    """deploy.run_job, with any unexpected exception turned into a fixed named refusal."""
+    def run(job):
+        try:
+            body(job)
+        except (context.WorkflowError, runcmd.RunCommandTransportError, KeyboardInterrupt, SystemExit):
+            raise
+        except Exception:
+            # Arbitrary exceptions may carry request data; print a fixed reason.
+            raise deploy.refused("unexpected-failure", "see the run log") from None
+    deploy.run_job(job, run)
+
+
+def boolean(key):
+    value = ops.event_input(key)
+    if value is None or value is False or value == "false":
+        return False
+    if value is True or value == "true":
+        return True
+    raise deploy.refused("invalid-input", key)
+
+
+def read_inputs(phase):
+    """Dispatch inputs reach Python only through ops.event_input (6.2)."""
+    if ops.event_input("phase") != phase or phase not in PHASES:
+        raise deploy.refused("invalid-input", "phase")
+    values = {key: boolean(key) for key in BOOLEANS}
+    blob = ops.event_input("blob")
+    if phase == "rebuild" and blob in (None, ""):
+        blob = None
+    elif not isinstance(blob, str) or not re.fullmatch(BLOB, blob):
+        raise deploy.refused("invalid-input", "blob")
+    values["blob"] = blob
+    return values
+
+
+def prepare(job, vm):
+    """deploy.prepare, then clear job.power at once so cleanup never runs restore_power (mint)."""
+    try:
+        deploy.prepare(job, vm)
+    finally:
+        initial, job.power = job.power, None
+    job.until = now() + timeguard.MAINTENANCE_CAP
+    return initial
+
+
+def set_maintenance(job):
+    azure_set = deploy.azure.set_maintenance
+    azure_set(job.target, now() + timeguard.MAINTENANCE_CAP, now=now())
+    job.maintenance = True
+    job.until = now() + timeguard.MAINTENANCE_CAP
+
+
+def refresh(job):
+    """Issue 58: renew the 2 h maintenance deadline before each long command."""
+    deploy.refresh_maintenance(job)
+    job.until = now() + timeguard.MAINTENANCE_CAP
+
+
+def wait_ready(target, pause, guidance):
+    """Poll agent status until cloud-init is done (6.4 step 3); retry-later after the last poll refuses."""
+    for attempt in range(READINESS_POLLS):
+        try:
+            status, _ = runcmd.agent(target, "status")
+            runcmd.readiness(status)
+            return status
+        except context.WorkflowError as exc:
+            if exc.outcome != "retry-later":
+                raise
+        if attempt < READINESS_POLLS - 1:
+            pause(READINESS_INTERVAL)
+    raise deploy.refused("retry-later", guidance)
+
+
+def resource_group(target):
+    return config.host(target)["resource_group_name"]
+
+
+def rebuild_finished(vm, status, sha, target):
+    """azure._unfinished's rebuild rule with the P-H SHA: True means no rebuild is needed.
+
+    Only called with a CURRENT tag. current null: unfinished, and no sfctl call.
+    current set: finished unless it equals this run's fetch SHA and the kit is
+    uninitialized for this VM (runcmd.host_initialized None).
+    """
+    current = status.get("current")
+    if current is None:
+        return False
+    if current != sha:
+        return True
+    return runcmd.host_initialized(runcmd.kit_status(target), vm["id"], vm["timeCreated"]) is not None
+
+
+def check_pin(target, vm, recipient):
+    """Carry-forward: the live VM identity and its CURRENT tag must match the agent recipient."""
+    live = deploy.azure.vm_show(target) or {}
+    if live.get("id") != vm["id"] or live.get("vmId") != vm["vmId"]:
+        raise context.WorkflowError("invalid-state", "VM identity changed")
+    try:
+        envelope.check_recipient(live.get("tags", {}).get("sf-delivery-recipient"), vm["vmId"], recipient)
+    except envelope.RecipientMismatch:
+        raise deploy.refused("recipient-mismatch", "approved rebuild required") from None
+    return live
+
+
+# ---------------------------------------------------------------- phase=rebuild (6.3)
+
+def rebuild():
+    deploy.install_signal_handler()
+    job = RestoreJob(os.environ.get("SF_TARGET", ""), "rebuild")
+    guarded(job, _rebuild)
+
+
+def _rebuild(job):
+    t = job.target
+    context.require_host(t)
+    opts = read_inputs("rebuild")
+    job.sha = selfref.verify()["workflow_sha"]
+    deploy.policy_lint()
+    job.line("policy-lint: enforcing passed")
+    rg = resource_group(t)
+    variables = config.load("config/host-" + t + ".tfvars.json")
+    if variables.get("parked", False) is not False:
+        raise context.WorkflowError("invalid-state", "parked configuration")
+    # Step 2: a CURRENT tag decides "no rebuild needed" before maintenance, any apply, fetch or join key.
+    vm = deploy.azure.vm_show(t)
+    if vm is not None and envelope.tag_state(vm["tags"].get("sf-delivery-recipient"), vm["vmId"]) == envelope.CURRENT:
+        if deploy.azure.power_state(t) in ("deallocated", "stopped"):
+            # A deallocated VM cannot answer a run command: start it under maintenance first (recorded deviation).
+            prepare(job, vm)
+            wait_ready(t, sleep, "re-run the approved rebuild")
+            job.line("power left as is after a refusal; ph-ops stops the VM with its own pre-stop backup")
+        status, _ = runcmd.agent(t, "status")
+        if rebuild_finished(vm, status, job.sha, t):
+            raise deploy.refused("phase-finished", FINISHED.format(t=t, rg=rg))
+    # Step 3.
+    if vm is not None and not job.maintenance:
+        prepare(job, vm)
+    # Step 4.
+    deploy.apply_tailnet(job, first_install=True)
+    # Step 5.
+    with deploy.host_stack(t) as directory:
+        try:
+            result = terraform.host_apply(t, receipt_custom_data=None, render_records=lambda: [], holds_mint=False,
+                                          override_replace=False, working_dir=directory, variables=variables,
+                                          restore_mode=True, kit_commit=job.sha)
+        except context.WorkflowError as exc:
+            name = deploy.reason_of(exc)
+            if name == "orphan-vm":
+                raise
+            if name == "no accepted custom_data candidate":
+                raise context.WorkflowError(exc.outcome, exc.reason, CANDIDATE.format(t=t, rg=rg)) from None
+            raise deploy.refused("deploy-failed", "host apply: " + name) from None
+    job.line("host applied (restore mode, " + result.custom_data_source + ")")
+    # Step 6.
+    vm = deploy.azure.vm_show(t)
+    if vm is None or vm["vmId"] != result.apply_vm_id:
+        raise context.WorkflowError("invalid-state", "post-apply VM identity mismatch")
+    job.vm = vm
+    if not job.maintenance:
+        # Maintenance needs an existing VM: for an absent VM it follows the create (recorded deviation).
+        set_maintenance(job)
+    job.line("VM " + vm["id"] + " vmId " + vm["vmId"] + " timeCreated " + timeguard.instant(vm["timeCreated"]).isoformat())
+    # Step 7.
+    digest = result.rendered_agent_sha256 if result.custom_data_source == "fresh-render" else result.derived_agent_sha256
+    outcome = deploy.pin(job, result, digest)
+    job.line("recipient pin: " + outcome["outcome"])
+    # Step 8: the agent fetch precedes every sfctl call (gap 0).
+    status, _ = runcmd.agent(t, "status")
+    if status.get("current") == job.sha:
+        job.line("kit already prepared at this SHA")
+    else:
+        fetched = runcmd.agent(t, "fetch", job.sha, "--prepare-only")
+        if fetched.get("prepared") is not True:
+            raise deploy.refused("deploy-failed", "fetch --prepare-only did not prepare")
+        job.line("kit prepared at the job SHA")
+    # Step 9: carry-forward, before any join-key envelope.
+    recipient = runcmd.agent(t, "recipient")
+    check_pin(t, vm, recipient)
+    # Step 10 (P-F): checked before the key is minted, so no unusable preauthorized key is left in state.
+    path = deploy.join_receipt(t)
+    if path is None:
+        raise deploy.refused("tailnet-join-receipt-unavailable",
+                             "follow-up: a host writer for the join-tailnet policy receipt (P-F); the rebuild is resumable")
+    # Step 11.
+    key = deploy.join_key(job, recipient)
+    check_pin(t, vm, recipient)  # rule 18: re-checked immediately before the delivery
+    joined = deploy._run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", path], protected=key)
+    if joined.exit_code:
+        raise deploy.refused("deploy-failed", "join-tailnet failed")
+    job.line("tailnet joined")
+    # Step 12.
+    job.line("rebuild complete: " + t + " vmId " + vm["vmId"] + "; next: dispatch ph-restore phase=restore target=" + t
+             + " blob=" + (opts["blob"] or "<blob>") + " and approve it in the restore environment")
+
+
+# ---------------------------------------------------------------- phase=restore (6.4)
+
+def restore():
+    deploy.install_signal_handler()
+    job = RestoreJob(os.environ.get("SF_TARGET", ""), "restore")
+    guarded(job, _restore)
+
+
+def metadata(target, blob):
+    """6.4 step 4: the backup blob's metadata, read with the restore identity."""
+    try:
+        value = deploy.azure.blob_properties(target, ops.account(), "backups", blob, identity="restore")
+        meta = value["metadata"]
+        version, length = value["versionId"], value["properties"]["contentLength"]
+        checks = ((meta.get("kit_commit"), SHA), (meta.get("recipient_fp"), DIGEST), (meta.get("backup_id"), BACKUP_ID),
+                  (version, VERSION))
+        if (any(not isinstance(item, str) or not re.fullmatch(pattern, item) for item, pattern in checks)
+                or meta.get("target") != target or type(length) is not int or length <= 0):
+            raise ValueError()
+        return {"kit_commit": meta["kit_commit"], "recipient_fp": meta["recipient_fp"], "backup_id": meta["backup_id"],
+                "version": version, "size": length}
+    except context.WorkflowError as exc:
+        if exc.outcome in ("invalid-request",):
+            raise
+        raise deploy.refused("blob-metadata-invalid", "the backup blob's metadata is unreadable or malformed") from None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise deploy.refused("blob-metadata-invalid", "the backup blob's metadata is unreadable or malformed") from None
+
+
+def staging_account():
+    value = config.instance().get("prefix")
+    account = value + "staging" if isinstance(value, str) else ""
+    if not re.fullmatch(ACCOUNT, account):
+        raise context.WorkflowError("instance-setting-missing", "prefix")
+    return account
+
+
+def staged_entry(target, account, name, fingerprint):
+    """The exact staging blob with matching metadata, else None (the list carries no metadata)."""
+    items = deploy.azure.blob_list(target, account, STAGING_CONTAINER, name, identity="restore")
+    if not isinstance(items, list):
+        raise deploy.refused("staging-unreadable", "restore-staging listing")
+    if not any(isinstance(item, dict) and item.get("name") == name for item in items):
+        return None
+    value = deploy.azure.blob_properties(target, account, STAGING_CONTAINER, name, identity="restore")
+    meta = value.get("metadata") if isinstance(value, dict) else None
+    if (not isinstance(meta, dict) or meta.get("source_recipient_fp") != fingerprint
+            or not isinstance(meta.get("sha256"), str) or not re.fullmatch(DIGEST, meta["sha256"])):
+        return None
+    return meta["sha256"]
+
+
+def operator_custody(job, account, blob, meta, recipient, staging_blob):
+    t = job.target
+    job.line("sf restore-assist --backup-account " + ops.account() + " --staging-account " + account + " --blob " + blob
+             + " --version " + meta["version"] + " --staging-blob " + staging_blob + " --ephemeral-recipient " + recipient
+             + " --key-cmd EXECUTABLE --apply")
+    job.line("waiting up to 60 minutes for the staged blob " + staging_blob)
+    for attempt in range(STAGING_POLLS):
+        if attempt:
+            sleep(STAGING_INTERVAL)
+        if job.until is None or job.until - now() < REFRESH_BELOW:
+            refresh(job)
+        digest = staged_entry(t, account, staging_blob, meta["recipient_fp"])
+        if digest is not None:
+            job.line("staged blob found")
+            return digest
+    raise deploy.refused("staging-timeout", "run sf restore-assist within 60 minutes, then dispatch the restore again")
+
+
+def _age(binary, *args, **kwargs):
+    return subprocess.run([binary, *args], capture_output=True, timeout=600, **kwargs)
+
+
+def _identity_pipe(key):
+    read, write = os.pipe()
+    try:
+        os.write(write, key)  # an age identity is far below PIPE_BUF
+    finally:
+        os.close(write)
+    return read
+
+
+def _proves(binary, key, recipient):
+    """The vault key decrypts a fresh challenge encrypted to the entry's recipient (no age-keygen on the runner)."""
+    challenge = secrets.token_bytes(32)
+    sealed = _age(binary, "-r", recipient, input=challenge)
+    if sealed.returncode or not sealed.stdout:
+        return False
+    descriptor = _identity_pipe(key)
+    try:
+        opened = _age(binary, "-d", "-i", "/dev/fd/" + str(descriptor), input=sealed.stdout, pass_fds=(descriptor,))
+    finally:
+        os.close(descriptor)
+    return opened.returncode == 0 and opened.stdout == challenge
+
+
+def _file_sha256(path):
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1048576), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def reencrypt_on_runner(target, *, blob, version, entry, ephemeral, account, staging_blob, fingerprint):
+    """Vault custody: decrypt with the vault key and re-encrypt to the ephemeral recipient through a kernel pipe.
+
+    The key is read into memory only and reaches age on an inherited pipe
+    descriptor (the bootstrap restore_assist/reencrypt pattern); plaintext flows
+    only from one age process to the other and never touches disk, argv or env.
+    """
+    binary = deploy.age_binary()
+    directory = tempfile.mkdtemp(prefix="sf-restore-", dir=os.environ["RUNNER_TEMP"])
+    try:
+        version_check = _age(binary, "--version", text=True)
+        if version_check.returncode or version_check.stdout.strip() not in ("1.2.1", "v1.2.1"):
+            raise ValueError()
+        secret = deploy.azure.az("keyvault", "secret", "show", "--id", entry["version_uri"], target=target, side="vault", identity="restore")
+        value = secret.get("value") if isinstance(secret, dict) else None
+        if not isinstance(value, str) or not value.isascii() or not re.search(r"^" + IDENTITY + r"$", value, re.M):
+            raise ValueError()
+        key = value.encode("ascii")
+        del secret, value
+        if not _proves(binary, key, entry["recipient"]):
+            raise ValueError()
+        source, staged = Path(directory) / "source.age", Path(directory) / "staged.age"
+        deploy.azure.az("storage", "blob", "download", "--account-name", ops.account(), "--container-name", "backups", "--name", blob,
+                        "--version-id", version, "--file", str(source), "--auth-mode", "login",
+                        target=target, side="vault", identity="restore", timeout=3600)
+        descriptor = _identity_pipe(key)
+        try:
+            with source.open("rb") as stdin, staged.open("xb") as stdout:
+                decrypt = subprocess.Popen([binary, "-d", "-i", "/dev/fd/" + str(descriptor)], pass_fds=(descriptor,),
+                                           stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                os.close(descriptor)
+                descriptor = None
+                encrypt = subprocess.Popen([binary, "-r", ephemeral], stdin=decrypt.stdout, stdout=stdout, stderr=subprocess.DEVNULL)
+                decrypt.stdout.close()
+                encrypted, decrypted = encrypt.wait(timeout=7200), decrypt.wait(timeout=7200)
+        finally:
+            if descriptor is not None:
+                os.close(descriptor)
+        del key
+        if encrypted or decrypted or not staged.read_bytes()[:22] == b"age-encryption.org/v1\n":
+            raise ValueError()
+        digest = _file_sha256(staged)
+        deploy.azure.az("storage", "blob", "upload", "--account-name", account, "--container-name", STAGING_CONTAINER,
+                        "--name", staging_blob, "--file", str(staged), "--metadata", "source_recipient_fp=" + fingerprint,
+                        "sha256=" + digest, "--overwrite", "false", "--auth-mode", "login",
+                        target=target, side="vault", identity="restore", timeout=3600)
+        back = Path(directory) / "readback.age"
+        deploy.azure.az("storage", "blob", "download", "--account-name", account, "--container-name", STAGING_CONTAINER,
+                        "--name", staging_blob, "--file", str(back), "--auth-mode", "login",
+                        target=target, side="vault", identity="restore", timeout=3600)
+        if _file_sha256(back) != digest:
+            raise ValueError()
+        return digest
+    except Exception:
+        raise deploy.refused("reencrypt-failed", "re-encryption on the runner failed") from None
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def vault_custody(job, opts, account, blob, meta, recipient, staging_blob):
+    t = job.target
+    if not opts["accept_runner_exposure"]:
+        raise deploy.refused("runner-exposure-not-accepted", "vault custody re-encrypts on the runner: dispatch with accept_runner_exposure=true")
+    try:
+        keys = config.load("config/age-keys.json")
+        entry = keys[meta["recipient_fp"]]
+        if (not isinstance(entry, dict) or entry.get("enabled") is not True or not isinstance(entry.get("version_uri"), str)
+                or not re.fullmatch(r"https://[a-z0-9-]{3,24}\.vault\.azure\.net/secrets/[A-Za-z0-9-]{1,127}/[0-9a-f]{32}", entry["version_uri"])
+                or envelope.fingerprint(entry.get("recipient")) != meta["recipient_fp"]):
+            raise ValueError()
+    except (config.ConfigError, KeyError, TypeError, ValueError):
+        raise deploy.refused("custody-key-unknown", "config/age-keys.json has no enabled entry for the backup's recipient") from None
+    digest = reencrypt_on_runner(t, blob=blob, version=meta["version"], entry=entry, ephemeral=recipient, account=account,
+                                 staging_blob=staging_blob, fingerprint=meta["recipient_fp"])
+    job.line("re-encrypted on the runner and staged")
+    return digest
+
+
+def _restore(job):
+    t = job.target
+    context.require_host(t)
+    opts = read_inputs("restore")
+    job.sha = selfref.verify()["workflow_sha"]
+    blob = opts["blob"]
+    # Step 1.
+    vm = deploy.azure.vm_show(t)
+    if vm is None:
+        raise deploy.refused("rebuild-required", "dispatch ph-restore phase=rebuild target=" + t + " first")
+    # Step 2.
+    set_maintenance(job)
+    # Step 3: the unbounded gap may leave the rebuilt host deallocated (gap 20).
+    if deploy.azure.power_state(t) in ("deallocated", "stopped"):
+        deploy.azure.start(t)
+        wait_ready(t, sleep, "re-run the approved restore")
+        job.line("VM started for the restore")
+    # Step 4.
+    meta = metadata(t, blob)
+    job.line("backup " + meta["backup_id"] + " at kit " + meta["kit_commit"])
+    # Step 5.
+    recipient = runcmd.agent(t, "recipient")
+    check_pin(t, vm, recipient)
+    status, _ = runcmd.agent(t, "status")
+    if status.get("current") is None:
+        raise deploy.refused("rebuild-incomplete", "complete ph-restore phase=rebuild first")
+    if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) == "backup":
+        raise deploy.refused("host-initialized", "a restore never runs over a host with a backup taken since its creation")
+    deliver = staged_delivery(t)
+    if deliver is None:
+        raise deploy.refused("restore-fetch-unavailable",
+                             "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)")
+    # Step 6.
+    kit = meta["kit_commit"]
+    if status["current"] != kit:
+        fetched = runcmd.agent(t, "fetch", kit, "--prepare-only")
+        if fetched.get("prepared") is not True:
+            raise deploy.refused("kit-checkout-failed", "fetch --prepare-only did not prepare")
+        again, _ = runcmd.agent(t, "status")
+        if again.get("current") != kit:
+            raise deploy.refused("kit-checkout-failed", "the agent did not move to the backup's kit commit")
+    job.line("kit checked out at the backup's kit commit")
+    # Step 7.
+    result = deploy._run(t, "sf-restore-key", ["sfctl", "restore-key-ephemeral"])
+    line = result.stdout.removesuffix("\n")
+    if result.exit_code or not re.fullmatch(envelope.RECIPIENT, line):
+        raise deploy.refused("restore-failed", "ephemeral key")
+    ephemeral = line
+    job.line("ephemeral key generated")
+    # Step 8.
+    custody = config.instance().get("custody")
+    if custody not in ("operator", "vault"):
+        raise context.WorkflowError("instance-setting-missing", "custody")
+    account = staging_account()
+    run, attempt = job.stamp()
+    staging_blob = "restore/" + t + "-" + run + "-" + attempt
+    if custody == "operator":
+        digest = operator_custody(job, account, blob, meta, ephemeral, staging_blob)
+    else:
+        digest = vault_custody(job, opts, account, blob, meta, ephemeral, staging_blob)
+    # Step 9: a 1 h read SAS for the staging container, encrypted only to the pinned recipient.
+    sas = deploy.azure.user_delegation_sas(t, account, STAGING_CONTAINER, expires=now() + SAS_LIFETIME, now=now(),
+                                           permissions="r", identity="restore")
+    if not isinstance(sas, str) or not sas or any(character.isspace() for character in sas):
+        raise deploy.refused("restore-failed", "read SAS")
+    recipient = runcmd.agent(t, "recipient")
+    check_pin(t, vm, recipient)
+    url = "https://" + account + ".blob.core.windows.net/" + STAGING_CONTAINER + "/" + staging_blob + "?" + sas
+    ciphertext = envelope.encrypt(url.encode("ascii"), recipient, binary=deploy.age_binary())
+    del sas, url
+    # Step 10.
+    path = deliver(t, ciphertext, staging_blob, digest)
+    if not isinstance(path, str) or not re.fullmatch(runcmd.SAFE_PATH, path):
+        raise deploy.refused("restore-fetch-unavailable", "the staged archive path is malformed")
+    # Step 11.
+    refresh(job)
+    restored = deploy._run(t, "sf-restore", ["restore.sh", "--fenced", "--archive", path, "--identity", RESTORE_KEY, "--staged",
+                                             "--target", RESTORE_TARGET, "--work-dir", RESTORE_WORK_DIR])
+    if restored.exit_code:
+        raise deploy.refused("restore-failed", "restore.sh failed; applications stay stopped")
+    # Step 12.
+    if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) != "restore":
+        raise deploy.refused("restore-failed", "restore not recorded")
+    job.line("restore.sh --fenced complete; the ephemeral key was removed by --staged")
+    # Step 13.
+    if deploy._run(t, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code:
+        raise deploy.refused("restore-failed", "messaging off failed")
+    health = runcmd.health(t)
+    healthy = isinstance(health, dict) and health.get("healthy") is True
+    if not healthy:
+        raise deploy.refused("restore-failed", "health failed after restore")
+    job.line("health: healthy with messaging off")
+    if opts["unfence"]:
+        if deploy._run(t, "sf-messaging-on", ["sfctl", "messaging", "on"]).exit_code:
+            raise deploy.refused("restore-failed", "messaging on failed")
+        job.line("messaging on (unfenced)")
+    else:
+        job.line("messaging stays off (unfence requires unfence=true and a healthy host)")
+    # Step 14: gap 1 defers the upgrade; P-T has no re-authorization writer.
+    text = PENDING.format(t=t)
+    if kit != job.sha:
+        deferred = DEFERRED.format(t=t, kit=kit)
+        job.line(deferred)
+        text += " " + deferred[0].upper() + deferred[1:] + "."
+    job.alert("restore-pending", text, key=run + "-" + attempt)
+    job.line("restore complete: " + t + "; restore-pending raised")

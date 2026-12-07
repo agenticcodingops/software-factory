@@ -1,0 +1,733 @@
+"""ph-teardown: park and destroy (WF-ph-teardown).
+
+mode=park deletes the VM, its OS disk, NIC, public IP, NSG and network and keeps
+the protected data disk, after a final backup when the host is initialized.
+mode=destroy also deletes the data disk, only after a typed confirmation, a
+fresh verified final backup, a zero-delete preparatory apply in a tree rendered
+by the merged render-host.py, and a durable disk-unprotected marker. Neither
+mode writes configuration: the destroy emits the config/receipts manifest for
+the operator to commit through review (P-C; workflow_policy rules d and i allow
+no push job after a host job).
+
+run_destroy_protocol(target, receipt, *, confirm, confirm_destroy) is the
+public entry ph-move will call (Decision 7). Until terraform.host_plan accepts
+the ph-move decommission job for the disk destroy path, it refuses
+destroy-path-unavailable under ph-move (PR12 follow-up).
+
+deploy.restore_power writes stop and backup records and takes a second backup,
+so job.power is cleared right after deploy.prepare (6.6 step 8).
+
+Interfaces and live assumptions:
+https://developer.hashicorp.com/terraform/cli/commands/plan (-destroy, -out, -var-file)
+https://developer.hashicorp.com/terraform/cli/commands/apply (saved plan)
+https://developer.hashicorp.com/terraform/cli/commands/state/list
+https://developer.hashicorp.com/terraform/internals/json-format (resource_changes actions)
+https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle (prevent_destroy)
+https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-show (--version-id)
+https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (--version-id)
+https://learn.microsoft.com/en-us/cli/azure/disk#az-disk-list
+https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-deallocate
+https://docs.python.org/3/library/hashlib.html
+https://docs.python.org/3/library/importlib.html#importing-a-source-file-directly
+https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands (job summary)
+"""
+
+from datetime import timedelta
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import tempfile
+import time
+
+from . import alerts, config, context, deploy, ops, plan, restore, runcmd, selfref, terraform, timeguard
+
+WORKFLOW = "ph-teardown.yml"
+MODES = ("park", "destroy")
+DESTROY_JOBS = (("ph-teardown.yml", "host", "production"), ("ph-move.yml", "decommission", "production"))
+BACKUP_ID = restore.BACKUP_ID
+DIGEST = restore.DIGEST
+VERSION = restore.VERSION
+BLOB = restore.BLOB
+CHUNK = 1048576
+FRESHNESS = timedelta(hours=24)
+DATA_DISK = "module.host.azurerm_managed_disk.data"
+# The four count = var.parked ? 0 : 1 modules of modules/host/main.tf, under stacks/host's module "host".
+# The NIC and the OS disk (delete_option Delete) live inside module.vm, the virtual network in module.network.
+PARK_DELETES = ("module.host.module.vm[0].", "module.host.module.nsg[0].", "module.host.module.network[0].",
+                "module.host.module.public_ip[0].")
+VM_PREFIX, PUBLIC_IP_PREFIX = PARK_DELETES[0], PARK_DELETES[3]
+# The rendered tree changes only a lifecycle meta-argument, a precondition and an output. The one resource whose
+# planned value can still differ is the bootstrap record when a parked target has no step-3 receipt and its
+# custom_data comes from the job-SHA render (modules/host/variables.tf terraform_data.invariants).
+PREPARATORY_UPDATES = ("module.host.terraform_data.invariants",)
+ALERTS = {"agent-unavailable": "agent-unavailable"}
+TRUST_LINE = ("sf-bootstrap.sh trust --vault-subscription VAULT --target {t} --subscription TARGET --resource-group RG "
+              "--location REGION --remove-target --role-home-target HOME --apply")
+URGENT = ("URGENT: a destroy of {t} is in progress or was interrupted; its data disk may be unprotected; ordinary "
+          "operations must not run until an approved ph-teardown re-applies protection or resumes the destroy")
+NOTICE = "NOTICE URGENT: the data disk of {t} may be unprotected"
+UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, then run ph-teardown mode=destroy so it "
+                 "takes a fresh final backup")
+PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; otherwise restore it to a "
+          "fenced host to make a fresh one")
+PH_MOVE = "ph-move decommission needs terraform.host_plan to accept its job for the disk destroy path (PR12 follow-up)"
+
+
+def _load_render():
+    spec = importlib.util.spec_from_file_location("sf_render_host", Path(__file__).resolve().parents[1] / "render-host.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RENDER = _load_render()
+TERRAFORM_SOURCE = Path(__file__).resolve().parents[2] / "terraform"
+
+
+def now():
+    return deploy.datetime.now(deploy.timezone.utc)
+
+
+def sleep(seconds):
+    time.sleep(seconds)
+
+
+def delete_device(target):
+    """P-U seam: no Tailscale device-delete helper exists under the production federation.
+
+    A follow-up returns True after deleting the target's device; None leaves it to the operator.
+    """
+    return None
+
+
+class TeardownJob(deploy.Job):
+    def __init__(self, target):
+        super().__init__(target, WORKFLOW)
+        self.alert_key = "teardown"
+        self.backed_up = False
+        self.started = False
+
+    def fail(self, exc):
+        name = deploy.reason_of(exc)
+        kind = ALERTS.get(name, "teardown-failed")
+        self.alert(kind, "ph-teardown stopped with " + name + "; see the run's job summary.")
+        self.line("refused: " + str(exc))
+
+
+def guarded(job, body):
+    """deploy.run_job, with any unexpected exception turned into a fixed named refusal."""
+    def run(job):
+        try:
+            body(job)
+        except (context.WorkflowError, runcmd.RunCommandTransportError, KeyboardInterrupt, SystemExit):
+            raise
+        except Exception:
+            # Arbitrary exceptions may carry request data; print a fixed reason.
+            raise deploy.refused("unexpected-failure", "see the run log") from None
+    deploy.run_job(job, run)
+
+
+def resource_group(target):
+    return config.host(target)["resource_group_name"]
+
+
+def text_input(key):
+    value = ops.event_input(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise deploy.refused("invalid-input", key)
+    return value
+
+
+def check_confirm(target, confirm):
+    if not isinstance(confirm, str) or confirm != resource_group(target):
+        raise deploy.refused("invalid-input", "confirm")
+
+
+def prepare(job, vm):
+    """deploy.prepare, then clear job.power at once so cleanup never runs restore_power (6.6 step 2)."""
+    job.started = True
+    try:
+        deploy.prepare(job, vm)
+    finally:
+        initial, job.power = job.power, None
+    if initial in ("deallocated", "stopped"):
+        restore.wait_ready(job.target, sleep, "re-run the approved teardown")
+    return initial
+
+
+def state_resources(state):
+    def walk(module):
+        yield from module.get("resources", [])
+        for child in module.get("child_modules", []):
+            yield from walk(child)
+    return list(walk(((state or {}).get("values") or {}).get("root_module") or {}))
+
+
+def disk_id(directory, target):
+    """The data disk's resource ID from host state (6.7 step 4)."""
+    try:
+        state = json.loads(terraform.tf(directory, "show", "-json", target=target, identity="deploy"))
+        matches = [r for r in state_resources(state) if r.get("address") == DATA_DISK]
+        value = matches[0]["values"]["id"] if len(matches) == 1 else None
+        if not isinstance(value, str) or not value.startswith("/subscriptions/"):
+            raise ValueError()
+        return value, state
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise context.WorkflowError("invalid-state", "data disk absent from host state") from None
+
+
+def state_list(directory, target):
+    return terraform.tf(directory, "state", "list", target=target, identity="deploy").splitlines()
+
+
+def disks(target):
+    host = config.host(target)
+    values = deploy.azure.az("disk", "list", "--subscription", host["subscription_id"], "--resource-group",
+                             host["resource_group_name"], target=target)
+    if not isinstance(values, list) or any(not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in values):
+        raise context.WorkflowError("invalid-state", "disk list")
+    return [item["id"] for item in values]
+
+
+# ---------------------------------------------------------------- final backup (6.6 step 3)
+
+def host_proof(job, vm):
+    """('initialized', status) when the kit records a backup or restore; ('uninitialized', status) only when proved."""
+    t = job.target
+    status = runcmd.kit_status(t)
+    state, _ = ops.host_state(status, runcmd.health(t), vm["id"], vm["timeCreated"])
+    if ops.host_initialized(state):
+        return "initialized", status
+    if isinstance(status, dict) and {"last-backup", "last-op"} <= set(status):
+        return "uninitialized", status
+    if status is None:
+        try:
+            agent, _ = runcmd.agent(t, "status")
+        except context.WorkflowError:
+            agent = None
+        if isinstance(agent, dict) and "current" in agent and agent["current"] is None:
+            return "uninitialized", None
+    raise deploy.refused("host-status-unavailable", "the kit's status is unreadable; nothing was planned or deleted")
+
+
+def final_backup(job, vm):
+    """backup.sh --reason final through the kit's own credential (decision 6); no retry (issue 56)."""
+    t = job.target
+    run, attempt = job.stamp()
+    op = run + "-" + attempt
+    deploy.refresh_maintenance(job)
+    try:
+        result = deploy._run(t, "sf-backup-final", ["backup.sh", "--reason", "final", "--stop-operation-id", op,
+                                                    "--target", t, "--vm-id", vm["id"]])
+        record = (runcmd.kit_status(t) or {}).get("last-backup") if result.exit_code == 0 else None
+        if not isinstance(record, dict):
+            raise ValueError()
+        fields = ("stop_operation_id", "success", "data_backup", "vm_id", "backup_id")
+        if (record.get("stop_operation_id") != op or record.get("success") is not True or record.get("data_backup") is not True
+                or record.get("vm_id") != vm["id"] or not isinstance(record.get("backup_id"), str)
+                or not re.fullmatch(BACKUP_ID, record["backup_id"])):
+            raise ValueError()
+        job.backed_up = True
+        receipt = deploy.read_record(t, record["backup_id"] + ".json")
+        if any(receipt.get(field) != record[field] for field in fields):
+            raise ValueError()
+    except runcmd.RunCommandTransportError:
+        raise
+    except (context.WorkflowError, KeyError, TypeError, ValueError, AttributeError):
+        raise deploy.refused("final-backup-failed", "nothing was deleted; dispatch ph-teardown again") from None
+    job.line("final backup " + record["backup_id"] + " (stop operation " + op + ")")
+    return receipt
+
+
+def deallocate(job):
+    deploy.azure.deallocate(job.target)
+    if deploy.azure.power_state(job.target) != "deallocated":
+        raise context.WorkflowError("stop-failed", "deallocation not confirmed")
+
+
+def after_failure(job):
+    """6.6 step 8: after a final backup, deallocate without another backup; before it, leave power as is."""
+    if job.backed_up:
+        try:
+            if deploy.azure.vm_show(job.target) is not None and deploy.azure.power_state(job.target) != "deallocated":
+                deallocate(job)
+                job.line("deallocated after the final backup; no further backup")
+        except Exception:
+            job.line("deallocation after the final backup failed; ph-ops stops the VM with its own pre-stop backup")
+    elif job.started:
+        job.line("power left as is; ph-ops stops the VM with its own pre-stop backup")
+
+
+# ---------------------------------------------------------------- custom_data (6.6 step 4)
+
+def custom_data_bytes(target, vm_guid, directory, variables, state):
+    if vm_guid is not None:
+        receipt = deploy.step3_receipt(target, vm_guid)
+        if receipt is not None:
+            return receipt["custom_data"], "step-3 receipt"
+    try:
+        return plan.custom_data(state), "host state"
+    except (context.WorkflowError, KeyError, TypeError, AttributeError):
+        pass
+    try:
+        # Private helper: the job-SHA render (recorded deviation).
+        return terraform._speculative_render(directory, dict(variables), target=target, identity="deploy", side="target"), "job-SHA render"
+    except context.WorkflowError:
+        raise deploy.refused("park-custom-data-unavailable", "no step-3 receipt, host state value or render") from None
+
+
+# ---------------------------------------------------------------- plan inspection
+
+def changes(data):
+    for entry in data.get("resource_changes", []):
+        actions = entry.get("change", {}).get("actions")
+        address = entry.get("address")
+        if not isinstance(actions, list) or not isinstance(address, str):
+            raise ValueError()
+        yield address, actions, entry
+
+
+def inspect_park(data):
+    try:
+        deletes, disk = [], None
+        for address, actions, _ in changes(data):
+            if address == DATA_DISK:
+                disk = actions
+            if "create" in actions:
+                raise ValueError()
+            if actions in (["no-op"], ["read"]):
+                continue
+            if actions != ["delete"] or not address.startswith(PARK_DELETES):
+                raise ValueError()
+            deletes.append(address)
+        if disk != ["no-op"] or terraform.VM_ADDRESS not in deletes or not any(a.startswith(PUBLIC_IP_PREFIX) for a in deletes):
+            raise ValueError()
+        return deletes
+    except (ValueError, AttributeError, TypeError):
+        raise deploy.refused("park-plan-unexpected", "the park plan must delete only the VM, OS disk, NIC, public IP, NSG and network") from None
+
+
+def inspect_preparatory(data):
+    try:
+        for address, actions, _ in changes(data):
+            if "delete" in actions or "create" in actions:
+                raise ValueError()
+            if actions in (["no-op"], ["read"]):
+                continue
+            if actions != ["update"] or address not in PREPARATORY_UPDATES:
+                raise ValueError()
+    except (ValueError, AttributeError, TypeError):
+        raise deploy.refused("preparatory-plan-deletes", "the preparatory plan must change no protected resource") from None
+
+
+def inspect_destroy(data, disk):
+    try:
+        found = False
+        for address, actions, entry in changes(data):
+            if actions == ["read"]:
+                continue
+            if actions != ["delete"]:
+                raise ValueError()
+            if address == DATA_DISK:
+                found = (entry["change"].get("before") or {}).get("id") == disk
+        if not found:
+            raise ValueError()
+    except (ValueError, AttributeError, TypeError, KeyError):
+        raise deploy.refused("destroy-plan-unexpected", "the destroy plan must only delete, including the authorized data disk") from None
+
+
+# ---------------------------------------------------------------- park (6.6)
+
+def park(job):
+    t = job.target
+    run, attempt = job.stamp()
+    vm = deploy.azure.vm_show(t)
+    if vm is None:
+        job.line("already parked: no VM")
+        with deploy.host_stack(t) as directory:
+            if DATA_DISK not in state_list(directory, t):
+                raise context.WorkflowError("invalid-state", "data disk absent from host state")
+        job.line("the data disk is retained and protected")
+        return
+    try:
+        _park(job, vm, run, attempt)
+    except Exception:
+        after_failure(job)
+        raise
+
+
+def _park(job, vm, run, attempt):
+    t = job.target
+    prepare(job, vm)
+    proof, _ = host_proof(job, vm)
+    backup = None
+    if proof == "initialized":
+        backup = final_backup(job, vm)
+    else:
+        job.line("final backup skipped: host uninitialized")
+    variables = config.load("config/host-" + t + ".tfvars.json")
+    with deploy.host_stack(t) as directory:
+        disk, state = disk_id(directory, t)
+        data, source = custom_data_bytes(t, vm["vmId"], directory, variables, state)
+        job.line("park custom_data: " + source)
+        # Rule 18: the VM identity and the maintenance deadline are re-checked immediately before the plan.
+        live = deploy.azure.vm_show(t)
+        if live is None or live["id"] != vm["id"] or live["vmId"] != vm["vmId"]:
+            raise context.WorkflowError("invalid-state", "VM identity changed")
+        deploy.refresh_maintenance(job)
+        saved = terraform.host_plan(t, env="production", apply=True, override_replace=True, working_dir=directory,
+                                    variables=dict(variables, parked=True), custom_data=data)
+        try:
+            deletes = inspect_park(saved.data)
+            terraform.tf(directory, "apply", "-input=false", str(saved.path), target=t, identity="deploy")
+        finally:
+            saved.close()
+        job.line("park plan applied: " + str(len(deletes)) + " deletes")
+        if deploy.azure.vm_show(t) is not None:
+            raise context.WorkflowError("invalid-state", "VM still present after park")
+        addresses = state_list(directory, t)
+        if any(address.startswith(PARK_DELETES) for address in addresses) or DATA_DISK not in addresses:
+            raise context.WorkflowError("invalid-state", "park state unexpected")
+        if disks(t) != [disk]:
+            raise context.WorkflowError("invalid-state", "the resource group must hold only the data disk")
+    # P-M: the VM is gone, so no maintenance tag remains to lapse.
+    job.maintenance, job.vm = False, None
+    deploy.write_record(t, "park", run + "-" + attempt, dict(
+        target=t, vm_id=vm["id"], vm_guid=vm["vmId"], backup_id=backup["backup_id"] if backup else None,
+        run_id=run, attempt=attempt, sha=job.sha, parked_at=now().isoformat()), create_only=True)
+    job.backed_up = False
+    blob = backup["blob"] if backup and isinstance(backup.get("blob"), str) and re.fullmatch(BLOB, backup["blob"]) else "<blob>"
+    job.line("parked: " + t + "; the data disk is retained and protected; restore with ph-restore phase=rebuild target=" + t
+             + ", then phase=restore target=" + t + " blob=" + blob)
+
+
+# ---------------------------------------------------------------- destroy (6.7)
+
+def check_kit_receipt(target, value, vm_id, at):
+    try:
+        completed = timeguard.instant(value["completed_at"])
+        size = value["size"]
+        ok = (value.get("success") is True and value.get("data_backup") is True and value.get("reason") == "final"
+              and isinstance(value.get("stop_operation_id"), str) and value["stop_operation_id"]
+              and value.get("target") == target and value.get("vm_id") == vm_id
+              and timedelta(0) <= at - completed <= FRESHNESS
+              and isinstance(value.get("blob"), str) and re.fullmatch(BLOB, value["blob"])
+              and isinstance(value.get("version"), str) and re.fullmatch(VERSION, value["version"])
+              and type(size) is int and size > 0
+              and isinstance(value.get("sha256"), str) and re.fullmatch(DIGEST, value["sha256"])
+              and isinstance(value.get("recipient_fp"), str) and re.fullmatch(DIGEST, value["recipient_fp"])
+              and isinstance(value.get("backup_id"), str) and re.fullmatch(BACKUP_ID, value["backup_id"]))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        ok = False
+    if not ok:
+        raise deploy.refused("backup-receipt-invalid", "the final backup receipt is incomplete, stale or for another VM")
+    return completed
+
+
+def newest_park(target):
+    parks = [deploy.read_record(target, name) for name in deploy.record_names(target)
+             if re.fullmatch(r"park-[0-9]+-[0-9]+\.json", name)]
+    try:
+        return max(parks, key=lambda item: timeguard.instant(item["parked_at"])) if parks else None
+    except (KeyError, TypeError, ValueError):
+        raise deploy.refused("backup-receipt-invalid", "a park receipt is malformed") from None
+
+
+def evidence(job, receipt):
+    """6.7 step 2: the final backup and the writers-stopped evidence; returns (kit receipt, vm, expected vm_id)."""
+    t = job.target
+    vm = deploy.azure.vm_show(t)
+    if vm is not None:
+        if receipt is not None:
+            raise deploy.refused("backup-receipt-invalid", "a live VM takes its own final backup")
+        prepare(job, vm)
+        try:
+            proof, _ = host_proof(job, vm)
+        except context.WorkflowError as exc:
+            if deploy.reason_of(exc) != "host-status-unavailable":
+                raise
+            proof = None
+        if proof != "initialized":
+            raise deploy.refused("backup-receipt-required", UNINITIALIZED)
+        kit = final_backup(job, vm)
+        # backup.sh --reason final leaves the writers stopped; deallocation keeps anything from restarting them.
+        deallocate(job)
+        job.started = False
+        job.line("deallocated after the final backup")
+        run, attempt = job.stamp()
+        try:
+            if kit.get("stop_operation_id") != run + "-" + attempt or timeguard.instant(kit["completed_at"]) < timeguard.instant(vm["timeCreated"]):
+                raise ValueError()
+        except (KeyError, TypeError, ValueError):
+            raise deploy.refused("backup-receipt-invalid", "the final backup is not this run's") from None
+        return kit, vm, vm["id"], vm["vmId"]
+    if receipt is None:
+        raise deploy.refused("backup-receipt-required", PARKED)
+    park_receipt = newest_park(t)
+    try:
+        if (park_receipt is None or park_receipt.get("target") != t or park_receipt.get("backup_id") is None
+                or park_receipt["backup_id"] != receipt):
+            raise ValueError()
+        kit = deploy.read_record(t, receipt + ".json")
+        if timeguard.instant(kit["completed_at"]) > timeguard.instant(park_receipt["parked_at"]):
+            raise ValueError()
+    except (context.WorkflowError, KeyError, TypeError, ValueError):
+        raise deploy.refused("backup-receipt-invalid", "backup_receipt must be the newest park's final backup") from None
+    # The VM being gone since that park is the writers-stopped evidence.
+    return kit, None, park_receipt.get("vm_id"), park_receipt.get("vm_guid")
+
+
+def blob_sha256(target, blob, version):
+    """Download that exact version to RUNNER_TEMP and hash it in 1 MiB chunks; the file is always removed."""
+    directory = tempfile.mkdtemp(prefix="sf-teardown-", dir=os.environ["RUNNER_TEMP"])
+    try:
+        path = Path(directory) / "backup.age"
+        deploy.azure.az("storage", "blob", "download", "--account-name", ops.account(), "--container-name", "backups",
+                        "--name", blob, "--version-id", version, "--file", str(path), "--auth-mode", "login",
+                        target=target, side="vault", identity="mint", timeout=3600)
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(CHUNK), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def verify_blob(target, kit):
+    """6.7 step 3: the exact version's size, recipient and ciphertext hash (azure.blob_properties has no version)."""
+    try:
+        value = deploy.azure.az("storage", "blob", "show", "--account-name", ops.account(), "--container-name", "backups",
+                                "--name", kit["blob"], "--version-id", kit["version"], "--auth-mode", "login",
+                                target=target, side="vault", identity="mint")
+        if (value["properties"]["contentLength"] != kit["size"] or value["metadata"]["recipient_fp"] != kit["recipient_fp"]
+                or blob_sha256(target, kit["blob"], kit["version"]) != kit["sha256"]):
+            raise ValueError()
+    except (context.WorkflowError, KeyError, TypeError, ValueError, AttributeError, OSError):
+        raise deploy.refused("backup-hash-mismatch", "the backup version does not match its receipt") from None
+    return kit["sha256"]
+
+
+def fresh(kit):
+    if not timedelta(0) <= now() - timeguard.instant(kit["completed_at"]) <= FRESHNESS:
+        raise deploy.refused("backup-receipt-invalid", "the final backup is older than 24 h")
+
+
+def run_destroy_protocol(target, receipt, *, confirm, confirm_destroy):
+    """Public destroy entry (Decision 7); it never reads dispatch inputs."""
+    job = TeardownJob(target)
+    guarded(job, lambda job: destroy(job, receipt, confirm=confirm, confirm_destroy=confirm_destroy))
+
+
+def destroy(job, receipt, *, confirm, confirm_destroy):
+    t = job.target
+    if context.job() not in DESTROY_JOBS:
+        raise context.WorkflowError("invalid-request", "teardown job")
+    check_confirm(t, confirm)
+    # Step 1: exact, no stripping, no case folding.
+    if not isinstance(confirm_destroy, str) or confirm_destroy != "DESTROY " + t:
+        raise deploy.refused("invalid-input", "confirm_destroy")
+    if context.job()[0] == "ph-move.yml":
+        raise deploy.refused("destroy-path-unavailable", PH_MOVE)
+    context.require_host(t)
+    if receipt is not None and (not isinstance(receipt, str) or not re.fullmatch(BACKUP_ID, receipt)):
+        raise deploy.refused("invalid-input", "backup_receipt")
+    if job.sha is None:
+        job.sha = selfref.verify()["workflow_sha"]
+    try:
+        _destroy(job, receipt, confirm_destroy)
+    except Exception:
+        after_failure(job)
+        raise
+
+
+def _destroy(job, receipt, confirm_destroy):
+    t = job.target
+    run, attempt = job.stamp()
+    key = run + "-" + attempt
+    # Step 2.
+    kit, vm, vm_id, guid = evidence(job, receipt)
+    check_kit_receipt(t, kit, vm_id, now())
+    # Step 3.
+    digest = verify_blob(t, kit)
+    job.backed_up = False  # the VM is deallocated or absent; no failure path deallocates again
+    # Step 4.
+    authorization = {"target": t, "run_id": run, "environment": "production", "approved": context.job()[2] == "production",
+                     "confirm_destroy": confirm_destroy,
+                     "backup": {"vm_id": kit["vm_id"], "blob": kit["blob"], "version": kit["version"], "ciphertext_sha256": digest,
+                                "recipient_fp": kit["recipient_fp"], "size": kit["size"], "target": t, "verified": True,
+                                "successful": True, "reason": "final", "writers_stopped": True, "completed_at": kit["completed_at"]}}
+    try:
+        RENDER.authorize(authorization, t, run)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise deploy.refused("backup-receipt-invalid", "render-host refused the authorization") from None
+    variables = config.load("config/host-" + t + ".tfvars.json")
+    with deploy.host_stack(t) as directory:
+        disk, state = disk_id(directory, t)
+        data, source = custom_data_bytes(t, guid, directory, variables, state)
+    deploy.write_record(t, "destroy-auth", key, authorization, create_only=True)
+    job.line("destroy authorized: " + t + "; data disk " + disk + "; verified backup " + kit["backup_id"] + " " + kit["blob"]
+             + " version " + kit["version"] + "; custom_data from " + source)
+    # Step 5: the durable marker exists before any Terraform call of step 6.
+    try:
+        alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
+    except Exception:
+        raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
+    try:
+        device = window(job, kit, vm, disk, variables, data, authorization, run)
+    except (KeyboardInterrupt, SystemExit):
+        # A cancelled runner has seconds: no Terraform at all; the approved recovery run re-applies protection.
+        print(NOTICE.format(t=t), flush=True)
+        job.lines.append(NOTICE.format(t=t))
+        raise
+    except Exception:
+        protect(job, key, variables, data, disk)
+        raise
+    try:
+        alerts.resolve("disk-unprotected", t, key)
+    except Exception:
+        job.line("disk-unprotected marker resolution failed; close it after checking the destroy receipt")
+    # Step 12.
+    name = "receipts/" + t + "/destroy-" + key + ".json"
+    deploy.write_record(t, "destroy", key, dict(
+        target=t, destroyed=True, run_id=run, attempt=attempt, sha=job.sha, completed_at=now().isoformat(),
+        backup={field: authorization["backup"][field] for field in ("vm_id", "blob", "version", "ciphertext_sha256",
+                                                                     "recipient_fp", "size", "completed_at")},
+        authorization="receipts/" + t + "/destroy-auth-" + key + ".json", tailnet_device=device), create_only=True)
+    manifest = json.dumps({"destroyed": True, "receipt": name, "run_id": run, "target": t}, sort_keys=True, separators=(",", ":"))
+    job.line("destroyed: " + t + "; commit this exact content as config/receipts/destroy-" + t + ".json through review:")
+    job.line(manifest)
+    job.line("then run: " + TRUST_LINE.format(t=t))
+
+
+def window(job, kit, vm, disk, variables, data, authorization, run):
+    """Steps 6-11, inside the disk-unprotected window."""
+    t = job.target
+    workspace = tempfile.mkdtemp(prefix="sf-destroy-", dir=os.environ["RUNNER_TEMP"])
+    try:
+        # Step 6.
+        rendered = RENDER.render(TERRAFORM_SOURCE, Path(workspace) / "terraform", True, authorization, t, run)
+        deploy._init(rendered, "host-" + t, t, "target")  # private helper (recorded deviation)
+        fresh(kit)
+        live = deploy.azure.vm_show(t)
+        if (live is None) != (vm is None) or vm is not None and (live["id"] != vm["id"] or live["vmId"] != vm["vmId"]):
+            raise context.WorkflowError("invalid-state", "VM identity changed")
+        if vm is not None:
+            deploy.refresh_maintenance(job)
+        prep = terraform.host_plan(t, env="production", apply=True, override_replace=False, destroy_path=True,
+                                   working_dir=rendered, variables=dict(variables, parked=vm is None), custom_data=data)
+        try:
+            inspect_preparatory(prep.data)
+            terraform.tf(rendered, "apply", "-input=false", str(prep.path), target=t, identity="deploy")
+            destroy_variables = dict(prep.variables, allow_disk_destroy=True)
+        finally:
+            prep.close()
+        job.line("preparatory apply: no deletes; protection rendered off")
+        # Step 7.
+        fresh(kit)
+        path, var_file = Path(workspace) / "destroy.tfplan", Path(workspace) / "destroy-variables.json"
+        var_file.write_text(json.dumps(destroy_variables))
+        # Not passed to plan-guard: it refuses protected deletes by design (recorded).
+        terraform.tf(rendered, "plan", "-destroy", "-input=false", "-out=" + str(path), "-var-file=" + str(var_file),
+                     target=t, identity="deploy")
+        inspect_destroy(json.loads(terraform.tf(rendered, "show", "-json", str(path), target=t, identity="deploy")), disk)
+        # Step 8.
+        terraform.tf(rendered, "apply", "-input=false", str(path), target=t, identity="deploy")
+        job.line("destroy applied")
+        # Step 10.
+        deploy.apply_tailnet(job)
+        device = "deleted" if delete_device(t) is True else "operator-pending"
+        if device == "operator-pending":
+            print("NOTICE the tailnet device of " + t + " needs deletion by the operator (P-U follow-up)", flush=True)
+            run_id, attempt = job.stamp()
+            job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: no device-delete helper exists "
+                      "(P-U). Delete it in the tailnet admin console.", key="device-" + run_id + "-" + attempt)
+        job.line("tailnet device: " + device)
+        # Step 11.
+        if deploy.azure.vm_show(t) is not None:
+            raise context.WorkflowError("invalid-state", "VM still present after destroy")
+        if any(address.startswith("module.host.") for address in state_list(rendered, t)) or disk in disks(t):
+            raise context.WorkflowError("invalid-state", "host resources remain after destroy")
+        job.maintenance, job.vm = False, None
+        return device
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)
+
+
+def protect(job, key, variables, data, disk):
+    """6.7 step 9: re-apply protection on the unrendered stack, or keep the urgent marker open."""
+    t = job.target
+    try:
+        with deploy.host_stack(t) as directory:
+            present = DATA_DISK in state_list(directory, t)
+            if not present:
+                try:
+                    present = disk in disks(t)
+                except context.WorkflowError:
+                    present = True
+            if not present:
+                alerts.resolve("disk-unprotected", t, key)
+                job.alert("teardown-failed", "destroy interrupted after the data disk was deleted; finish with an approved "
+                          "ph-teardown mode=destroy", key=key)
+                return
+            parked = deploy.azure.vm_show(t) is None
+            saved = terraform.host_plan(t, env="production", apply=True, override_replace=False, working_dir=directory,
+                                        variables=dict(variables, parked=parked), custom_data=data)
+            try:
+                if any("create" in actions for _, actions, _ in changes(saved.data)):
+                    raise ValueError()
+                terraform.tf(directory, "apply", "-input=false", str(saved.path), target=t, identity="deploy")
+            finally:
+                saved.close()
+            again = terraform.host_plan(t, env="production", apply=True, override_replace=False, working_dir=directory,
+                                        variables=dict(variables, parked=parked), custom_data=data)
+            try:
+                if any(actions not in (["no-op"], ["read"]) for _, actions, _ in changes(again.data)):
+                    raise ValueError()
+            finally:
+                again.close()
+    except Exception:
+        try:
+            alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
+        except Exception:
+            pass
+        print(NOTICE.format(t=t), flush=True)
+        job.lines.append(NOTICE.format(t=t))
+        return
+    alerts.resolve("disk-unprotected", t, key)
+    job.alert("teardown-failed", "destroy interrupted; protection restored", key=key)
+    job.line("destroy interrupted; protection restored")
+
+
+# ---------------------------------------------------------------- entry point
+
+def main():
+    deploy.install_signal_handler()
+    job = TeardownJob(os.environ.get("SF_TARGET", ""))
+    guarded(job, _main)
+
+
+def _main(job):
+    t = job.target
+    context.require_host(t)
+    deploy.check_receipt_account()
+    mode = text_input("mode")
+    if mode not in MODES:
+        raise deploy.refused("invalid-input", "mode")
+    confirm = text_input("confirm")
+    check_confirm(t, confirm)
+    confirm_destroy, backup_receipt = text_input("confirm_destroy"), text_input("backup_receipt")
+    job.sha = selfref.verify()["workflow_sha"]
+    if mode == "park":
+        if confirm_destroy or backup_receipt:
+            raise deploy.refused("invalid-input", "park takes no confirm_destroy or backup_receipt")
+        park(job)
+        return
+    # The same body as run_destroy_protocol, inside this job's run_job.
+    destroy(job, backup_receipt or None, confirm=confirm, confirm_destroy=confirm_destroy)

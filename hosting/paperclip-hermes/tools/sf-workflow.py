@@ -36,7 +36,7 @@ def main(argv=None):
         commands.add_parser(name)
     for name in ("plan", "tailnet-import", "monitor"):
         commands.add_parser(name)
-    for name in ("deploy-push-check", "deploy", "rotate-age", "selftest-host", "selftest-production",
+    for name in ("deploy-push-check", "deploy", "rotate-age", "rebuild", "restore", "teardown", "selftest-host", "selftest-production",
                  "selftest-plan", "selftest-push", "selftest-fail"):
         commands.add_parser(name)
     flip = commands.add_parser("selftest-flip")
@@ -128,6 +128,12 @@ def main(argv=None):
         elif args.command in ("deploy", "rotate-age"):
             from sfwf import deploy
             (deploy.main if args.command == "deploy" else deploy.rotate_age)()
+        elif args.command in ("rebuild", "restore"):
+            from sfwf import restore
+            getattr(restore, args.command)()
+        elif args.command == "teardown":
+            from sfwf import teardown
+            teardown.main()
         elif args.command.startswith("selftest-"):
             from sfwf import selftest
             if args.command == "selftest-flip":
