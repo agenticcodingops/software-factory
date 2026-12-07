@@ -103,7 +103,7 @@ class SelftestTestCase(World, unittest.TestCase):
         return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.exists() else {}
 
     def test_job_placement(self):
-        self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 3, 4, 7), (5, 6)))
+        self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 4, 7), (3, 5, 6)))
         self.assertEqual(sorted(selftest.HOST_TESTS + selftest.PRODUCTION_TESTS + selftest.PLAN_TESTS), list(range(1, 10)))
         self.assertEqual(policy.check(WORKFLOW), [])
         data = yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
@@ -162,6 +162,22 @@ class SelftestTestCase(World, unittest.TestCase):
             with mock.patch.dict(selftest.TESTS, {2: lambda transport: ("pass", None)}):
                 self.assertEqual(selftest.evaluate([2], Broken("error"))[2][0], "fail")
 
+    def test_test3_reads_the_backup_account_with_the_plan_identity(self):
+        calls = []
+
+        class Reads:
+            def az(self, *args, identity, side):
+                calls.append((args[:3], identity, side))
+                if identity != "plan" or side != "vault":
+                    raise context.WorkflowError("azure-error", "CLI request failed")  # deploy has no vault-RG read
+                if args[1] == "account":
+                    return {"immutableStorageWithVersioning": {"immutabilityPolicy": {"immutabilityPeriodSinceCreationInDays": 30}}}
+                return {"immutableStorageWithVersioning": {"enabled": True}}
+        self.assertIn(3, selftest.PLAN_TESTS)
+        self.assertNotIn(3, selftest.PRODUCTION_TESTS)
+        self.assertEqual(selftest.evaluate([3], Reads())[3][0], "pass", calls)
+        self.assertEqual([(identity, side) for _, identity, side in calls], [("plan", "vault"), ("plan", "vault")])
+
     def test_fallback_flips_go_through_push(self):
         instance = {"prefix": "example", "default_target": w.TARGET}
         pushed = []
@@ -170,7 +186,7 @@ class SelftestTestCase(World, unittest.TestCase):
                 mock.patch.object(config, "load", lambda path: dict(instance) if path == "config/instance.tfvars.json" else {}):
             results = selftest.production(Broken("error"))
             self.assertEqual(results[4][0], "fail")
-            self.assertEqual(self.outputs(), {"flips": "4", "mandatory": "true"})  # tests 2, 3 and 7 have no fallback
+            self.assertEqual(self.outputs(), {"flips": "4", "mandatory": "true"})  # tests 2 and 7 have no fallback
             selftest.flip(4)
             text = selftest.push()
         self.assertEqual(len(pushed), 1)
@@ -194,7 +210,7 @@ class SelftestTestCase(World, unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             selftest.fail()
         self.assertEqual(caught.exception.code, 1)
-        self.assertEqual(sorted(self.alert_kinds()), ["selftest-failed", "selftest-failed"])
+        self.assertEqual(sorted(self.alert_kinds()), ["selftest-failed"] * len(selftest.PLAN_TESTS))
 
     def test_test8_mint_and_ops_canary_receipt(self):
         self.assertIsNone(self.host(), self.log)

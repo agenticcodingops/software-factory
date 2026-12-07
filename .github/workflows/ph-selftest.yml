@@ -397,7 +397,7 @@ jobs:
           persist-credentials: false
       - if: ${{ contains(format(' {0} ', needs.production.outputs.flips), ' 2 ') }}
         run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py selftest-flip --test 2
-      - if: ${{ contains(format(' {0} ', needs.production.outputs.flips), ' 3 ') }}
+      - if: ${{ contains(format(' {0} ', needs.plan.outputs.flips), ' 3 ') }}
         run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py selftest-flip --test 3
       - if: ${{ contains(format(' {0} ', needs.production.outputs.flips), ' 4 ') }}
         run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py selftest-flip --test 4

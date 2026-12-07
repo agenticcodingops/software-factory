@@ -1,7 +1,8 @@
 """ph-selftest: ADR self-tests 1-9 for one target (WF-ph-selftest).
 
-Tests 1, 8 and 9 run in the host job, 2, 3, 4 and 7 in the hostless production
-job, 5 and 6 in the hostless plan job. Each test is a function over an injected
+Tests 1, 8 and 9 run in the host job, 2, 4 and 7 in the hostless production
+job, 3, 5 and 6 in the hostless plan job (test 3 reads the backup account with
+the plan identity's Reader on the vault resource group; deploy has no read there). Each test is a function over an injected
 transport and returns (result, reason) with result pass, fail or unavailable and
 a fixed reason; any exception is fail. Tests 4-7 use the private saved-plan
 helpers plan.py uses (terraform._saved_plan(..., speculative=True) and
@@ -29,7 +30,7 @@ from . import alerts, azure, config, context, deploy, envelope, ops, plan as pla
 
 # {test_number: (instance.tfvars.json key, value)}. No fallback key is documented anywhere (P-H).
 FALLBACKS = {}
-HOST_TESTS, PRODUCTION_TESTS, PLAN_TESTS = (1, 8, 9), (2, 3, 4, 7), (5, 6)
+HOST_TESTS, PRODUCTION_TESTS, PLAN_TESTS = (1, 8, 9), (2, 4, 7), (3, 5, 6)
 WORKFLOW = "ph-selftest.yml"
 KEY_ADDRESS = "module.tailnet.tailscale_tailnet_key.join[0]"
 X_MS_VERSION = "2023-11-03"
@@ -132,9 +133,9 @@ def test2(transport):
 
 
 def test3(transport):
-    account = transport.az("storage", "account", "show", "--name", ops.account(), identity="deploy", side="vault")
+    account = transport.az("storage", "account", "show", "--name", ops.account(), identity="plan", side="vault")
     container = transport.az("storage", "container-rm", "show", "--storage-account", ops.account(), "--name", "backups",
-                             identity="deploy", side="vault")
+                             identity="plan", side="vault")
     days = account["immutableStorageWithVersioning"]["immutabilityPolicy"]["immutabilityPeriodSinceCreationInDays"]
     enabled = container["immutableStorageWithVersioning"]["enabled"]
     if days == 30 and enabled is True:
