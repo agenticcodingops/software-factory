@@ -183,6 +183,7 @@ class RestoreWorld(w.DeployWorld):
 
     def init(self, directory, backend, target, side):
         self.log.append(("init", "rendered" if "sf-destroy-" in str(directory) else "stack", backend))
+        self.hook("init")
 
     def guard(self, plan, override_replace=False):
         try:
@@ -356,6 +357,9 @@ class TeardownWorld(RestoreWorld):
         self.plans, self.park_edit, self.prep_changes, self.receipt_edit = {}, None, None, None
         self.blob_size, self.blob_fp, self.blob_version, self.status_mode = None, None, None, None
         self.marker_fails = False
+        # Review-round knobs: edits to the protect plans (one per plan, in order) and the destroy plan, addresses left
+        # in state after an apply, and an edit to the kit's last-backup record and its mint receipt after backup.sh.
+        self.protect_edits, self.destroy_edit, self.extra_addresses, self.record_edit = [], None, [], None
 
     def use_phase(self, phase):
         self.job_id, self.environment = "host", "production"
@@ -381,6 +385,8 @@ class TeardownWorld(RestoreWorld):
             record["reason"] = argv[argv.index("--reason") + 1]
             stored = self.records[record["backup_id"] + ".json"]
             stored["reason"] = record["reason"]
+            if self.record_edit:
+                self.record_edit(record, stored)
             if self.receipt_edit:
                 self.receipt_edit(stored)
         return result
@@ -413,7 +419,7 @@ class TeardownWorld(RestoreWorld):
             values.append(teardown.DATA_DISK)
         if self.host_state_present:
             values += [INVARIANTS, TIME]
-        return values
+        return values + self.extra_addresses
 
     def state(self):
         resources = []
@@ -449,6 +455,12 @@ class TeardownWorld(RestoreWorld):
             self.park_edit(data)
         if kind == "prep" and self.prep_changes is not None:
             data["resource_changes"] += copy.deepcopy(self.prep_changes)
+        if kind == "protect" and self.protect_edits:
+            edit = self.protect_edits.pop(0)
+            if edit:
+                edit(data)
+        if kind == "destroy" and self.destroy_edit:
+            self.destroy_edit(data)
         return data
 
     def tf(self, working_dir, *args, target, identity, side="target"):

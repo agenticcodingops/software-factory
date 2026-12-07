@@ -384,6 +384,14 @@ resolves the marker; one interrupted later re-applies protection, and when that
 fails the urgent `disk-unprotected` alert stays open: ordinary operations must
 not run for that target until an approved ph-teardown re-applies protection or
 resumes the destroy (the block is alert-only; no workflow reads the alert).
+A destroy interrupted after the data disk was deleted (the destroy apply
+failing part-way, or the tailnet cleanup or removal checks failing after it)
+has no protection left to restore: it resolves the marker and raises
+`teardown-failed` naming the operator's steps, because no workflow resumes it
+(a re-run refuses with no VM and no park receipt) and no destroy receipt or
+manifest is written. The operator removes the remaining host resources and the
+tailnet device by hand and records the outcome for review with the run's
+`receipts/<t>/destroy-auth-<run>-<attempt>.json`.
 
 The destroy receipt is printed as a manifest the operator commits as
 `config/receipts/destroy-<t>.json` through review (P-C: workflow_policy rules d
@@ -405,6 +413,10 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   `teardown-failed`.
 - P-B: VM replacement is park then rebuild until plan-guard allows a
   single-run replacement.
+- Destroy resume: a destroy interrupted after the data disk was deleted is
+  finished by hand until ph-teardown can resume it from the run's
+  `destroy-auth` record (finish the destroy plan, the tailnet cleanup, the
+  receipt and the manifest).
 - `run_destroy_protocol` refuses `destroy-path-unavailable` under ph-move until
   `terraform.host_plan` accepts the ph-move decommission job (PR12).
 

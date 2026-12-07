@@ -75,6 +75,11 @@ UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, th
 PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; otherwise restore it to a "
           "fenced host to make a fresh one")
 PH_MOVE = "ph-move decommission needs terraform.host_plan to accept its job for the disk destroy path (PR12 follow-up)"
+# No workflow resumes a destroy once the data disk is gone: a re-run refuses (no VM and no park receipt, or no data
+# disk in state), so the alert names the operator's steps instead (follow-up: a resume from the destroy-auth record).
+DISK_GONE = ("destroy interrupted after the data disk was deleted; no workflow can resume it and no destroy receipt or "
+             "manifest was written. Operator: remove the remaining host resources and the tailnet device of {t} by hand, "
+             "then record the outcome for review with the authorization receipts/{t}/destroy-auth-{key}.json")
 
 
 def _load_render():
@@ -683,8 +688,8 @@ def protect(job, key, variables, data, disk, progress):
                     present = True
             if not present:
                 alerts.resolve("disk-unprotected", t, key)
-                job.alert("teardown-failed", "destroy interrupted after the data disk was deleted; finish with an approved "
-                          "ph-teardown mode=destroy", key=key)
+                job.alert("teardown-failed", DISK_GONE.format(t=t, key=key), key=key)
+                job.line(DISK_GONE.format(t=t, key=key))
                 return
             parked = deploy.azure.vm_show(t) is None
             saved = terraform.host_plan(t, env="production", apply=True, override_replace=False, working_dir=directory,
