@@ -295,6 +295,62 @@ def codeowners_text(owners, mode):
             + ("" if mode == "carve-out" else " " + owners) + "\n")
 
 
+# The callers.parse source pattern; the release SHA and tag forms of the merge gate.
+SOURCE_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+RELEASE_SHA = re.compile(r"[0-9a-f]{40}")
+RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+TEMPLATE_CALLER = re.compile(r"    uses: agenticcodingops/software-factory/\.github/workflows/(ph-[a-z-]+\.yml)@0{40} # v0\.0\.0")
+# https://docs.renovatebot.com/config-presets/ (github>owner/repo//path/name#tag reads path/name.json at the tag)
+TEMPLATE_PRESET = "github>agenticcodingops/software-factory//renovate/instance#v0.0.0"
+
+
+def valid_source(source):
+    return (isinstance(source, str) and SOURCE_REPO.fullmatch(source) is not None
+            and all(part.strip(".") for part in source.split("/")))
+
+
+def render_template(relative, text, *, source, sha, tag):
+    """Substitute the verified release into one templates/instance file (init)."""
+    if (not valid_source(source) or not isinstance(sha, str) or not RELEASE_SHA.fullmatch(sha) or sha == "0" * 40
+            or not isinstance(tag, str) or not RELEASE_TAG.fullmatch(tag) or tag == "v0.0.0"):
+        raise ValueError("invalid release reference")
+    invalid = ValueError(f"template placeholder invalid: {relative}")
+    folder, _, name = relative.rpartition("/")
+    if folder == ".github/workflows" and re.fullmatch(r"ph-[a-z-]+\.yml", name):
+        lines = text.split("\n")
+        found = [index for index, line in enumerate(lines) if TEMPLATE_CALLER.fullmatch(line)]
+        if len(found) != 1 or TEMPLATE_CALLER.fullmatch(lines[found[0]])[1] != name:
+            raise invalid
+        lines[found[0]] = f"    uses: {source}/.github/workflows/{name}@{sha} # {tag}"
+        result = "\n".join(lines)
+        if len(re.findall(r"(?m)^ *uses: ", result)) != 1:
+            raise invalid
+    elif relative == "renovate.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise invalid from None
+        if not isinstance(data, dict) or data.get("extends") != [TEMPLATE_PRESET] or text.count(TEMPLATE_PRESET) != 1:
+            raise invalid
+        result = text.replace(TEMPLATE_PRESET, f"github>{source}//renovate/instance#{tag}")
+        if json.loads(result).get("extends") != [f"github>{source}//renovate/instance#{tag}"]:
+            raise invalid
+    else:
+        return text
+    if re.search(r"0{40}", result) or "v0.0.0" in result:
+        raise invalid
+    return result
+
+
+def ops_stanza(caller, target, uses, version):
+    """One canonical target-<name> ops caller job (the sfwf/callers.py parse grammar)."""
+    from sfwf import callers
+    return (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n"
+            + "".join(f"      {key}: {level}\n" for key, level in sorted(OPS_CALLER_PERMISSIONS[caller].items()))
+            + f"    uses: {uses} # {version}\n    with:\n      target: {target}\n"
+            + "".join(f"      {key}: {value}\n" for key, value in callers.WITH[caller]))
+
+
 class Bootstrap:
     def __init__(self, args):
         self.a = args
@@ -874,6 +930,14 @@ class Bootstrap:
                 patterns = self.gh(f"orgs/{org}/actions/permissions/selected-actions").get("patterns_allowed", [])
                 allowed = any(fnmatch.fnmatchcase(f"{source}/.github/workflows/sf-oidc-probe.yml@{sha}", p) for p in patterns)
         require(allowed, "Change org Actions allowed_actions to explicitly allow the pinned source workflows")
+        # The template callers and renovate.json name a published release: resolve its tag
+        # before any write (only GETs ran so far), and again just before staging (apply).
+        source = self.a.source_repo or self.config.get("source_repo")
+        sha = self.a.release_sha or self.config.get("release_sha")
+        require(source and sha, "init needs --source-repo and --release-sha naming a published vX.Y.Z release of the source repository")
+        require(valid_source(source) and isinstance(sha, str) and RELEASE_SHA.fullmatch(sha) and sha != "0" * 40,
+                "Invalid --source-repo or --release-sha")
+        tag = self.template_release(source, sha)
         reviewers = [self.gh(f"users/{u}")["id"] for u in self.cfg("reviewer").split(",")]
         require(1 <= len(reviewers) <= 6 and len(reviewers) == len(set(reviewers)), "Select one to six distinct reviewers")
         existing = self.gh(f"orgs/{org}/repos?per_page=100")
@@ -894,14 +958,28 @@ class Bootstrap:
                 self.gh(f"repos/{self.repo()}/branches/{repo['default_branch']}/rename", "POST", {"new_name": "main"})
                 repo = self.gh(f"repos/{self.repo()}")
             require(repo.get("default_branch") == "main", "Instance default branch must be main")
+            # Check-then-write: the tag must still be the one resolved above. Only the local
+            # render and config save follow before staging; neither reads remote state.
+            try:
+                again = self.release_for_sha(source, sha)
+            except Refusal:
+                again = None
+            require(again == tag, f"Release SHA {sha}: release tag changed during init; rerun init")
+            rendered = {}
+            for path in sorted((ROOT / "templates/instance").rglob("*")):
+                if path.is_file():
+                    relative = path.relative_to(ROOT / "templates/instance").as_posix()
+                    try:
+                        rendered[relative] = render_template(relative, path.read_text(), source=source, sha=sha, tag=tag)
+                    except ValueError as exc:
+                        raise Refusal(str(exc)) from None
             self.config.update(org=org, instance_repo=self.cfg("instance_repo"), operator_login=self.cfg("operator_login"))
             for key in ("source_repo", "release_sha"):
                 if getattr(self.a, key):
                     self.config[key] = getattr(self.a, key)
             self.save("bootstrap.json", self.config)
-            for path in sorted((ROOT / "templates/instance").rglob("*")):
-                if path.is_file():
-                    self.put_file(str(path.relative_to(ROOT / "templates/instance")), path.read_text(), create_only=True)
+            for relative, content in rendered.items():
+                self.put_file(relative, content, create_only=True)
             if self.load("config/instance.tfvars.json") is None:
                 self.save("config/instance.tfvars.json", json.loads((ROOT / "templates/instance/config/instance.tfvars.json").read_text()))
         # https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository
@@ -1709,6 +1787,16 @@ class Bootstrap:
                 return name
         raise Refusal(f"Ops SHA {sha}: no published non-prerelease vX.Y.Z release")
 
+    def template_release(self, source, sha):
+        """init: the tag of a published release at sha; sha is validated 40-hex by the caller."""
+        try:
+            tag = self.release_for_sha(source, sha)
+        except Refusal:
+            raise Refusal(f"Release SHA {sha}: no published non-prerelease vX.Y.Z release; init stages no template files") from None
+        require(isinstance(tag, str) and RELEASE_TAG.fullmatch(tag),
+                f"Release SHA {sha}: no published non-prerelease vX.Y.Z release; init stages no template files")
+        return tag
+
     def validate_source_refs(self, refs):
         for identity in ("ops", "mint", "deploy"):
             for ref in refs.get(identity, {}).values():
@@ -1931,11 +2019,7 @@ class Bootstrap:
                 del lines[current.start:current.end]
                 text = "".join(lines)
             else:
-                stanza = (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n"
-                          + "".join(f"      {key}: {level}\n" for key, level in sorted(OPS_CALLER_PERMISSIONS[caller].items()))
-                          + f"    uses: {refs[workflow]} # {versions[caller]}\n    with:\n      target: {target}\n"
-                          + "".join(f"      {key}: {value}\n" for key, value in callers.WITH[caller]))
-                text += stanza
+                text += ops_stanza(caller, target, refs[workflow], versions[caller])
             result = parse(text)
             require((all(entry.target != target for entry in result) if removing else
                      next((entry.uses for entry in result if entry.target == target), None) == refs[workflow]),

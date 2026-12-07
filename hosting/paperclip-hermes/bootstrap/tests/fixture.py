@@ -110,6 +110,13 @@ def caller_text(file):
     return base64.b64decode(value).decode() if value else ''
 
 
+def release_shas():
+    """Opt-in tag flip (release_shas_after): served from the second tag listing on."""
+    if 'release_shas_after' in state and state.get('tag_reads', 0) >= 2:
+        return state['release_shas_after']
+    return state.get('release_shas', [SHA])
+
+
 def barrier_run(run_id):
     """Vault-move barrier runs created by the fake dispatch route; metadata and records follow env switches."""
     run = state['barrier_runs'][run_id]
@@ -410,13 +417,15 @@ if exe == 'gh':
         out({'id': 1, 'event': 'workflow_dispatch', 'head_branch': 'main', 'head_sha': SHA,
              'referenced_workflows': [{'path': ref} for ref in sorted({r for entries in request['refs'].values() for r in entries.values() if 'sf-merge-gate.yml@' not in r})], 'path': '.github/workflows/sf-bootstrap-probe.yml', 'conclusion': 'success'})
     if path.endswith('/dispatches'): out({})
-    if '/tags?' in path: out([{'name': 'v1.0.' + str(n), 'commit': {'sha': sha}} for n, sha in enumerate(state.get('release_shas', [SHA]))])
+    if '/tags?' in path:
+        if 'release_shas_after' in state: state['tag_reads'] = state.get('tag_reads', 0) + 1
+        out([{'name': 'v1.0.' + str(n), 'commit': {'sha': sha}} for n, sha in enumerate(release_shas())])
     if '/git/ref/tags/' in path:
-        n = int(path.rsplit('.', 1)[1]); sha = state.get('release_shas', [SHA])[n]
+        n = int(path.rsplit('.', 1)[1]); sha = release_shas()[n]
         out({'object': {'type': 'tag' if state.get('annotated') else 'commit',
                         'sha': hashlib.sha1(('tag:' + sha).encode()).hexdigest() if state.get('annotated') else sha}})
     if '/git/tags/' in path:
-        commits = {hashlib.sha1(('tag:' + sha).encode()).hexdigest(): sha for sha in state.get('release_shas', [SHA])}
+        commits = {hashlib.sha1(('tag:' + sha).encode()).hexdigest(): sha for sha in release_shas()}
         out({'object': {'type': 'commit', 'sha': commits[path.rsplit('/', 1)[1]]}})
     if '/releases/tags/' in path:
         status = state.get('release_status', {}).get(path.rsplit('/', 1)[1], 200)
