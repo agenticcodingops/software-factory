@@ -433,6 +433,9 @@ class SwitchTests(VaultMoveTestCase):
             self.fenced("other")
             self.moved()
             self.values["targets"]["other"] = {}
+            moved = self.files["config/receipts/vault-move.json"]  # two targets: bootstrap migrates host-<target> each
+            moved["states"] = {k: dict(moved["states"]["trust"]) for k in ("trust", "host-" + TARGET, "host-other", "tailnet")}
+            self.commit("config/receipts/vault-move.json", moved)
             self.statuses["other"] = "decommissioning"
             self.source.append(v.listed("receipts/other/stop-61-1.json", "2026-11-29T13:00:00+00:00", '"0x8"'))
             self.refused(self.switch(), "post-barrier-write")
@@ -473,6 +476,10 @@ class SwitchTests(VaultMoveTestCase):
             "receipt malformed": (lambda: self.commit(receipt, []), "vault-move-receipt-invalid"),
             "map malformed": (lambda: self.commit(mapping, {"entries": "x"}), "vault-move-receipt-invalid"),
             "unverified state": (files(receipt, lambda r: r["states"]["trust"].update(status="pending")), "vault-move-receipt-invalid"),
+            "trust verified but no host or tailnet backend": (files(receipt, lambda r: [r["states"].pop(k) for k in ("host", "tailnet")]),
+                                                              "vault-move-receipt-invalid"),
+            "two targets without a host backend each": (lambda: (self.fenced("other"), self.statuses.update(other="active"), self.values["targets"].update(other={})),
+                                                        "vault-move-receipt-invalid"),
             "backups completed before barrier_at": (files(receipt, lambda r: r["backups"].update(completed_at="2026-11-29T11:00:00+00:00")),
                                                     "vault-move-receipt-invalid"),
             "map barrier_at mismatch": (files(mapping, lambda m: m.update(barrier_at="2026-11-29T13:00:00+00:00")), "vault-move-receipt-invalid"),

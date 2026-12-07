@@ -107,6 +107,10 @@ def validate_move(block, receipt, mapping):
         states = receipt["states"]
         if not isinstance(states, dict) or not states or any(not isinstance(v, dict) or v.get("status") != "verified" for v in states.values()):
             raise ValueError("states")
+        targets = config.instance().get("targets")  # the backends bootstrap vault-move --phase state migrates
+        if not ({"trust", "tailnet"} <= states.keys() and any(k == "host" or k.startswith("host-") for k in states)
+                and (len(targets) <= 1 or {"host-" + t for t in targets} <= states.keys())):
+            raise ValueError("state backends")
         if config.instance().get("custody") == "vault" and not (isinstance(receipt.get("keys"), dict) and receipt["keys"]):
             raise ValueError("keys")
         barrier = receipt["barrier"]
