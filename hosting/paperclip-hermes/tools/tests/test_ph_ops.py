@@ -736,3 +736,37 @@ class ReceiptAlertAPITests(FakeAPITestCase):
         patches=[(path,body["state"]) for method,path,body,_ in self.calls if method=="PATCH"]
         self.assertEqual(patches,[("/repos/example-org/example-instance/issues/1","open"),
                                   ("/repos/example-org/example-instance/issues/2","closed")])
+
+
+class DrillCapTests(Fixture, unittest.TestCase):
+    """PR12 E.1: a drill target is due at its observed start plus 3 h (ops.stop_due)."""
+
+    def setUp(self):
+        self.setup_fixture()
+
+    def run_drill(self, *, drill, uptime, initialized=True):
+        self.log.clear()
+        self.power_state = "running"
+        self.started = self.now - uptime
+        if not initialized:
+            self.kit = {"last-op": None, "last-backup": None, "github-token": None, "service-op": None}
+        with mock.patch.object(config, "is_drill", return_value=drill):
+            self.run_ops()
+        return [entry for entry in self.commands() if entry[1][0] == "backup.sh" and "pre-stop" in entry[1]]
+
+    def test_drill_cap(self):
+        with self.subTest("2:59 not due"):
+            self.assertEqual(self.run_drill(drill=True, uptime=timedelta(hours=3) - timedelta(minutes=1)), [])
+            self.assertNotIn(("deallocate",), self.log)
+        with self.subTest("3:00 due, initialized: pre-stop backup then deallocate"):
+            backups = self.run_drill(drill=True, uptime=timedelta(hours=3))
+            self.assertTrue(backups, self.log)
+            self.assertIn(("deallocate",), self.log)
+            self.assertLess(self.log.index(backups[0]), self.log.index(("deallocate",)))
+        with self.subTest("3:00 due, uninitialized: no backup, deallocate"):
+            self.assertEqual(self.run_drill(drill=True, uptime=timedelta(hours=3), initialized=False), [])
+            self.assertIn(("deallocate",), self.log)
+        with self.subTest("non-drill at 3 h not due"):
+            self.setup_fixture()
+            self.assertEqual(self.run_drill(drill=False, uptime=timedelta(hours=3)), [])
+            self.assertNotIn(("deallocate",), self.log)

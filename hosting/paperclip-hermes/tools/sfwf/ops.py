@@ -825,9 +825,15 @@ def recorded_deadline(run, started):
     return timeguard.instant(max(current, key=lambda v: timeguard.instant(v["started_at"]))["stop_due_at"])
 
 
-def stop_due(run):
-    """Due at the recorded start deadline, the daily runtime or the 14 h cap.
+DRILL_CAP = timedelta(hours=3)
 
+
+def stop_due(run):
+    """Due at the recorded start deadline, the daily runtime or the 14 h cap; a drill target also at 3 h.
+
+    The drill cap (ADR "Moving subscriptions", Drill): when config.is_drill(run.target) and the observed start is
+    known, the VM is due at that start plus DRILL_CAP; a None start leaves the other limits. ops.stop's pre-stop
+    backup rule (host_initialized(run.state), from host_state) is unchanged for a drill.
     Each limit is due at equality. This is a predicate, not a scheduler:
     ph-host-monitor dispatches the scheduled ph-power stop and ph-ops is the
     backstop. ph-ops runs at 07:00-23:00 UTC every two hours (callers.SCHEDULES),
@@ -847,6 +853,10 @@ def stop_due(run):
         except Exception:
             run.failed = True
             run.lines.append("stop due: invalid daily_run_hours; hard cap remains active")
+        try:
+            due |= config.is_drill(run.target) and uptime >= DRILL_CAP
+        except Exception:
+            run.lines.append("stop due: drill check unavailable; other limits remain active")
     try:
         deadline = recorded_deadline(run, started)
         due |= deadline is not None and deadline <= run.now()
