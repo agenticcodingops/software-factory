@@ -42,13 +42,156 @@ def active_targets():
     return [name for name in sorted(names) if target(name).get("status") == "active"]
 
 
-def vault_for(name):
+def vault_for(name, *, purpose="state"):
+    """The vault for a job: "state" for Terraform backends and logins, "backups" for archives and receipts.
+
+    purpose="state" returns today's two keys unchanged. purpose="backups" applies the vault-move selector (ADR
+    "Moving the vault"): the source vault with no vault_move block or state none, the destination when switched,
+    and while fencing the side this job's (SF_WORKFLOW, GITHUB_JOB) and the committed fence manifest decide.
+    """
+    if purpose == "backups":
+        return _backups_vault(name)
+    if purpose != "state":
+        raise ConfigError("vault purpose refused")
     target(name)  # Refuse unknown targets; vault values live in instance tfvars.
     value = instance()
     required = ("vault_subscription_id", "vault_tenant_id")
     if any(not isinstance(value.get(key), str) or not value[key] for key in required):
         raise ConfigError("vault configuration required")
     return {key: value[key] for key in required}
+
+
+VAULT_STATES = ("none", "fencing", "switched")
+ACCOUNT = r"[a-z0-9]{3,24}"
+IDENTITIES = ("plan", "ops", "deploy", "restore", "mint")
+CROSS_TENANT = "vault move across tenants needs a login change (follow-up)"
+INVALID = "vault_move configuration invalid"
+# One decision per process, target and job: the selection must not change between a login and the calls using it.
+SELECTIONS = {}
+_RUN = r"[1-9][0-9]{0,19}"
+_SHA = r"[0-9a-f]{40}"
+_TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:\+00:00|Z)"
+_VM_ID = r"/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]{1,90}/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]{1,64}"
+FENCE_KEYS = frozenset(("target", "destination_account", "blob", "fenced_at", "run_id", "attempt", "workflow_sha", "vm_id"))
+
+
+def source_accounts(value=None):
+    value = instance() if value is None else value
+    prefix = value.get("prefix")
+    if not isinstance(prefix, str) or not re.fullmatch(r"[a-z0-9]{1,17}", prefix):
+        raise ConfigError("instance prefix required")
+    return prefix + "backups", prefix + "staging"
+
+
+def vault_move(value=None):
+    """The validated vault_move block, or None when the instance has none."""
+    value = instance() if value is None else value
+    if "vault_move" not in value:
+        return None
+    block = value["vault_move"]
+    try:
+        backups, staging = source_accounts(value)
+        destination = block["destination"]
+        state, limit = block["state"], block["barrier_probe_limit_hours"]
+        ok = (set(block) <= {"state", "destination", "barrier_probe_limit_hours", "old_trust_destroyed"}
+              and state in VAULT_STATES and type(limit) is int and 1 <= limit <= 24
+              and isinstance(block.get("old_trust_destroyed", False), bool)
+              and set(destination) == {"subscription_id", "tenant_id", "account", "container", "state_account_name", "staging_account", "client_ids"}
+              and destination["container"] == "backups"
+              and all(isinstance(destination[key], str) and re.fullmatch(ACCOUNT, destination[key]) for key in ("account", "staging_account", "state_account_name"))
+              # The template's placeholders may equal an "example" instance's own accounts while the state is none.
+              and (state == "none" or (destination["account"] not in (backups, staging) and destination["staging_account"] not in (backups, staging)))
+              and set(destination["client_ids"]) == set(IDENTITIES))
+        if ok:
+            for key in ("subscription_id", "tenant_id"):
+                guid(destination[key])
+            for identity in IDENTITIES:
+                guid(destination["client_ids"][identity])
+    except (KeyError, TypeError, AttributeError, ConfigError):
+        ok = False
+    if not ok:
+        raise ConfigError(INVALID)
+    if state == "fencing" and guid(destination["tenant_id"]) != _instance_tenant(value):
+        raise ConfigError(CROSS_TENANT)
+    return block
+
+
+def _instance_tenant(value):
+    try:
+        return guid(value.get("vault_tenant_id"))
+    except ConfigError:
+        raise ConfigError(INVALID) from None
+
+
+def fence_manifest_valid(name, manifest, destination_account):
+    """6.5 step 11: exactly the manifest keys, this target, this destination, the blob the naming rule gives."""
+    from . import receipts, timeguard
+    try:
+        if not isinstance(manifest, dict) or set(manifest) != FENCE_KEYS or manifest["target"] != name:
+            return False
+        if manifest["destination_account"] != destination_account:
+            return False
+        run, attempt = manifest["run_id"], manifest["attempt"]
+        if not all(isinstance(manifest[key], str) for key in FENCE_KEYS):
+            return False
+        if not (re.fullmatch(_RUN, run) and re.fullmatch(_RUN, attempt) and re.fullmatch(_SHA, manifest["workflow_sha"])
+                and re.fullmatch(_TIME, manifest["fenced_at"]) and re.fullmatch(_VM_ID, manifest["vm_id"])):
+            return False
+        timeguard.instant(manifest["fenced_at"])
+        return manifest["blob"] == receipts.naming(name, "vault-fence", run + "-" + attempt)
+    except (KeyError, TypeError, ValueError):
+        return False
+
+
+def fence_manifest(name, destination_account):
+    """True only for a committed, valid config/receipts/vault-fence-<name>.json (read through the contents API)."""
+    try:
+        manifest = load("config/receipts/vault-fence-" + name + ".json")
+    except ConfigError:
+        return False
+    return fence_manifest_valid(name, manifest, destination_account)
+
+
+def _fencing_side(name, block):
+    import json
+    import os
+    from . import context as _context, ops
+    workflow, job = os.environ.get("SF_WORKFLOW", ""), os.environ.get("GITHUB_JOB", "")
+    probe = workflow == "ph-backup-verify.yml" and job == "verify" and ops.event_input("delegation_probe") in (True, "true")
+    key = (name, workflow, job, probe, json.dumps(block, sort_keys=True))
+    if key in SELECTIONS:
+        return SELECTIONS[key]
+    if workflow == "ph-vault-move.yml" and job == "fence":
+        side = "destination"
+    elif workflow == "ph-vault-move.yml" and job in ("barrier-check", "switch"):
+        side = "source"
+    elif workflow == "ph-vault-move.yml" and job == "verify":
+        raise _context.WorkflowError("refused", "vault-move-not-switched", "verify runs after the switch branch merges")
+    elif probe or workflow == "ph-restore.yml":
+        side = "source"
+    else:
+        side = "destination" if fence_manifest(name, block["destination"]["account"]) else "source"
+    SELECTIONS[key] = side
+    return side
+
+
+def _backups_vault(name):
+    target(name)
+    value = instance()
+    block = vault_move(value)
+    backups, staging = source_accounts(value)
+    state = "none" if block is None else block["state"]
+    side = {"none": "source", "switched": "destination"}.get(state) or _fencing_side(name, block)
+    if side == "source":
+        result = {"side": "source", "account": backups, "container": "backups", "subscription_id": value.get("vault_subscription_id"),
+                  "tenant_id": value.get("vault_tenant_id"), "staging_account": staging}
+    else:
+        destination = block["destination"]
+        result = {"side": "destination", "account": destination["account"], "container": destination["container"],
+                  "subscription_id": guid(destination["subscription_id"]), "tenant_id": guid(destination["tenant_id"]),
+                  "staging_account": destination["staging_account"]}
+    result["receipt_account"] = result["account"] if state == "switched" else backups
+    return result
 
 
 def is_drill(name=None):
@@ -81,8 +224,14 @@ def host(name):
 
 
 def client_id(name, identity, side):
-    if side not in ("vault", "target") or identity not in ("plan", "ops", "deploy", "restore", "mint") or (identity, side) == ("mint", "target"):
+    if side not in ("vault", "target") or identity not in IDENTITIES or (identity, side) == ("mint", "target"):
         raise ConfigError("identity side refused")
+    if side == "vault" and identity in ("mint", "ops"):
+        # While fencing, a destination decision logs mint and ops in with the destination trust's clients (P-B).
+        value = instance()
+        block = vault_move(value)
+        if block is not None and block["state"] == "fencing" and _backups_vault(name)["side"] == "destination":
+            return guid(block["destination"]["client_ids"][identity])
     try:
         return guid(target(name)["client_ids"][side][identity])
     except (KeyError, TypeError):

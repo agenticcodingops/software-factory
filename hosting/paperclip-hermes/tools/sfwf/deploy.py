@@ -274,7 +274,7 @@ def _prefix(target):
 
 def record_names(target):
     try:
-        items = azure.blob_list(target, ops.account(), "backups", _prefix(target), identity="mint")
+        items = azure.blob_list(target, ops.account(target), "backups", _prefix(target), identity="mint")
         if not isinstance(items, list):
             raise ValueError()
         names = []
@@ -292,8 +292,8 @@ def download(target, name):
     """Download one receipt with mint (the ops.read_receipts pattern); data, never authority."""
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "receipt.json"
-        azure.az("storage", "blob", "download", "--account-name", ops.account(), "--container-name", "backups",
-                 "--name", receipts.resolve(name), "--file", str(path), "--auth-mode", "login",
+        azure.az("storage", "blob", "download", "--account-name", ops.account(target), "--container-name", "backups",
+                 "--name", receipts.resolve(name, receipts.migration_map(target)), "--file", str(path), "--auth-mode", "login",
                  target=target, identity="mint", side="vault")
         if path.stat().st_size > 1048576:
             raise ValueError("oversized receipt")
@@ -320,7 +320,7 @@ def write_record(target, kind, key, record, *, create_only=False, compare=None):
         if all(existing.get(field) == record.get(field) for field in fields):
             return False
         raise refused("install-records-disagree", "disagreement between records stops for recovery")
-    azure.blob_write(target, ops.account(), "backups", name, record, identity="mint")
+    azure.blob_write(target, ops.account(target), "backups", name, record, identity="mint")
     return True
 
 
@@ -638,9 +638,14 @@ def age_binary():
 def deliver(job, vm, *, canary):
     """Mint (id-sf-mint), check the live pin against the agent, encrypt, deliver. Returns delivery facts."""
     t = job.target
+    if ops.fence_pending(t):
+        # 6.3: a fresh source SAS would undo a fence that already ran; refuse before any mint.
+        raise refused("vault-fence-pending", ops.fence_pending_guidance(t))
     minted = now()
     expires = minted + timedelta(days=7)
-    sas = azure.user_delegation_sas(t, ops.account(), "backups", expires=expires, now=minted, permissions="cw", identity="mint")
+    # One account value mints the SAS and builds the envelope URL (the vault-move selector).
+    storage_account = ops.account(t)
+    sas = azure.user_delegation_sas(t, storage_account, "backups", expires=expires, now=minted, permissions="cw", identity="mint")
     recipient = runcmd.agent(t, "recipient")
     live = azure.vm_show(t) or {}
     try:
@@ -648,7 +653,7 @@ def deliver(job, vm, *, canary):
     except envelope.RecipientMismatch:
         raise refused("recipient-mismatch", "approved rebuild required") from None
     plain = ("BACKUP_AGE_RECIPIENT=" + config.instance()["age_recipient"] + "\n"
-             "BACKUP_CONTAINER_SAS_URL=https://" + ops.account() + ".blob.core.windows.net/backups?" + sas + "\n").encode()
+             "BACKUP_CONTAINER_SAS_URL=https://" + storage_account + ".blob.core.windows.net/backups?" + sas + "\n").encode()
     ciphertext = envelope.encrypt(plain, recipient, binary=age_binary())
     result = runcmd.RunCommand(t, "sf-set-backup-credential").run(["sfctl", "set-backup-credential"], protected=ciphertext, canary=canary)
     if result.exit_code:
@@ -1130,8 +1135,10 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
 # ---------------------------------------------------------------- entry points
 
 def check_receipt_account():
-    if os.environ.get("SF_RECEIPT_ACCOUNT") != ops.account():
-        raise context.WorkflowError("invalid-state", "receipt-account-mismatch", "set SF_RECEIPT_ACCOUNT to the instance backups account")
+    # P-E: the variable holds the source account until the switch branch merges, then the destination account.
+    expected = config.vault_for(os.environ.get("SF_TARGET", ""), purpose="backups")["receipt_account"]
+    if os.environ.get("SF_RECEIPT_ACCOUNT") != expected:
+        raise context.WorkflowError("invalid-state", "receipt-account-mismatch", "set SF_RECEIPT_ACCOUNT to " + expected)
 
 
 def main():
