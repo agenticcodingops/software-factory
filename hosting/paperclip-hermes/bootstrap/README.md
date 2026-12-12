@@ -399,6 +399,13 @@ it with `delegation_probe=true`).
    target-side logins too, and the old trust destroy deletes them.
    It sets `bootstrap.json` `backends` to the destination backends the receipt
    verified (`states.<key>.backend`); ph-plan and ph-deploy read them there.
+   It also sets the `bootstrap.json` vault coordinates (`subscription`,
+   `vault_subscription`, `key_vault_id`, `key_vault_name`, `backup_account`,
+   `staging_account`) to the receipt's recorded `migration.json` destination, so
+   a later `age-key --rotate` writes the key to the destination Key Vault; pull
+   the merged branch before any later `sf-bootstrap.sh` command (under vault
+   custody `age-key` refuses a `bootstrap.json` that names another subscription
+   than the switched `vault_subscription_id`). `migration.json` keeps the source.
    Under vault custody it sets each `config/age-keys.json` `version_uri` to the
    receipt's `destination_version_uri`; the receipt keeps the source versions
    for rollback.

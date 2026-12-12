@@ -385,6 +385,27 @@ def destination_backends(block, receipt, names):
     return published
 
 
+KEY_VAULT_ID = r"/subscriptions/([^/]+)/resourceGroups/[^/]+/providers/Microsoft\.KeyVault/vaults/([a-z0-9-]{3,24})"
+
+
+def destination_vault(block, receipt):
+    """bootstrap.json's vault coordinates (trust records them; bootstrap age-key and restore staging read them) for the
+    destination: migration.json's destination as the committed receipt recorded it, cross-checked against
+    vault_move.destination and shaped as bootstrap's validate_vault requires. migration.json keeps the source for cleanup."""
+    destination, recorded = block["destination"], receipt["destination"]
+    vault_id = re.fullmatch(KEY_VAULT_ID, recorded["key_vault_id"])
+    subscription = config.guid(recorded["subscription"])
+    if (not vault_id or vault_id[1] != recorded["subscription"] or vault_id[2] != recorded["key_vault_name"]
+            or subscription != config.guid(destination["subscription_id"]) or recorded["backup_account"] != destination["account"]
+            or recorded["state_account"] != destination["state_account_name"]
+            or any(not str(record.get("destination_version_uri")).startswith("https://" + recorded["key_vault_name"] + ".vault.azure.net/")
+                   for record in receipt["keys"].values())):
+        raise invalid()
+    return {"vault_subscription": recorded["subscription"], "subscription": recorded["subscription"],
+            "backup_account": destination["account"], "staging_account": destination["staging_account"],
+            "key_vault_name": recorded["key_vault_name"], "key_vault_id": recorded["key_vault_id"]}
+
+
 def destination_keys(receipt):
     """config/age-keys.json with each version_uri replaced by the receipt's verified destination version; the receipt
     keeps source_version_uri for rollback. After the switch the restore identity reads only the destination vault."""
@@ -415,7 +436,9 @@ def switch_files(block, receipt):
     files = {"config/instance.tfvars.json": json.dumps(instance, indent=2) + "\n"}
     names = sorted(instance.get("targets") or {})
     try:
-        files["bootstrap.json"] = json.dumps(destination_backends(block, receipt, names), indent=2) + "\n"
+        # The vault coordinates move too: age-key --rotate after the switch must write to the destination Key Vault.
+        published = dict(destination_backends(block, receipt, names), **destination_vault(block, receipt))
+        files["bootstrap.json"] = json.dumps(published, indent=2) + "\n"
         if instance.get("custody") == "vault":
             files["config/age-keys.json"] = json.dumps(destination_keys(receipt), indent=2) + "\n"
     except (config.ConfigError, KeyError, TypeError, AttributeError):

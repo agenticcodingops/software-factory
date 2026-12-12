@@ -653,6 +653,48 @@ class SwitchTests(VaultMoveTestCase):
             self.assertNotIsInstance(result, Exception, self.stdout)
             self.assertNotIn("config/age-keys.json", files)
 
+    def test_switch_push_publishes_destination_vault(self):
+        # Review 4830368439: bootstrap age-key takes its Key Vault from bootstrap.json (vault_info); a rotation after the
+        # switch must write the key to the destination vault, which the destination restore identity can read.
+        self.target_tenant = v.VAULT_TENANT
+        self.values.update(custody="vault")
+        destination_uri = "https://kv-destination.vault.azure.net/secrets/age-" + v.rw.BACKUP_FP + "/" + "e" * 32
+        receipt = v.move_receipt()
+        receipt["keys"] = {v.rw.BACKUP_FP: {"source_version_uri": v.rw.VERSION_URI, "destination_version_uri": destination_uri,
+                                            "recipient": v.rw.BACKUP_RECIPIENT}}
+        self.commit("config/receipts/vault-move.json", receipt)
+        self.commit("bootstrap.json", {"operator_login": "example-operator", "backends": copy.deepcopy(v.SOURCE_BACKENDS),
+                                       "subscription": v.guid(30), "vault_subscription": v.guid(30), "backup_account": v.SOURCE_ACCOUNT,
+                                       "staging_account": v.SOURCE_STAGING, "key_vault_name": "examplevault",
+                                       "key_vault_id": "/subscriptions/" + v.guid(30) + "/resourceGroups/rg-example-vault"
+                                                       "/providers/Microsoft.KeyVault/vaults/examplevault"})
+        result, files = self.push()
+        self.assertNotIsInstance(result, Exception, self.stdout)
+        published = json.loads(files["bootstrap.json"])
+        self.assertEqual({key: published[key] for key in ("subscription", "vault_subscription", "backup_account", "staging_account",
+                                                           "key_vault_name", "key_vault_id")},
+                         {"subscription": v.guid(20), "vault_subscription": v.guid(20), "backup_account": v.DESTINATION,
+                          "staging_account": v.DESTINATION_STAGING, "key_vault_name": "kv-destination", "key_vault_id": v.DESTINATION_VAULT_ID})
+        self.assertEqual(published["operator_login"], "example-operator")
+        other = "/subscriptions/" + v.guid(20) + "/resourceGroups/rg-destination-vault/providers/Microsoft.KeyVault/vaults/kv-other"
+        for field, value in (("subscription", v.guid(30)), ("backup_account", "otherbackups"), ("state_account", "otherstate"),
+                             ("key_vault_id", other), ("key_vault_name", "kv-other"),
+                             ("key_vault_id", v.DESTINATION_VAULT_ID.replace(v.guid(20), v.guid(30)))):
+            with self.subTest(field=field, value=value):
+                changed = copy.deepcopy(receipt)
+                changed["destination"][field] = value
+                self.commit("config/receipts/vault-move.json", changed)
+                result, files = self.push()
+                self.refused(result, "vault-move-receipt-invalid")
+                self.assertIsNone(files)
+        with self.subTest("a receipt without the recorded destination refuses"):
+            changed = copy.deepcopy(receipt)
+            del changed["destination"]
+            self.commit("config/receipts/vault-move.json", changed)
+            result, files = self.push()
+            self.refused(result, "vault-move-receipt-invalid")
+            self.assertIsNone(files)
+
 
 # ---------------------------------------------------------------- B.12: verify
 

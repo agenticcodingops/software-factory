@@ -1738,6 +1738,11 @@ class Bootstrap:
                     "Existing age recipient has no enabled fingerprint inventory")
             self.publish_age(recipient, fingerprint, pending.get("rotate", False))
             return
+        if custody == "vault" and (variables.get("vault_move") or {}).get("state") == "switched":
+            # After the vault-move switch the restore identity reads only the destination vault; a key written to the
+            # source vault through a stale bootstrap.json could never be restored.
+            require(str(self.config.get("subscription", "")).lower() == str(variables.get("vault_subscription_id", "")).lower(),
+                    "bootstrap.json names a vault outside the switched vault_subscription_id; pull the merged sf/vault-switch branch first")
         vault = self.vault_info() if custody == "vault" else None
         if vault:
             self.grant(vault["key_vault_id"], "Key Vault Secrets Officer", vault["subscription"])

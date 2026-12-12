@@ -308,6 +308,22 @@ PYNONE
   assert_clean
 }
 
+@test 'age-key rotate after the vault-move switch writes to the destination vault and refuses a stale bootstrap.json' {
+  # Review 4830368439: the restore identity reads only the destination vault after the switch.
+  vault_edit "v = load('config/instance.tfvars.json'); v['vault_move'] = {'state': 'switched'}; v['vault_subscription_id'] = g(40); save('config/instance.tfvars.json', v)"
+  run boot age-key --custody vault --escrow-cmd escrow --rotate --apply
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'bootstrap.json names a vault outside the switched vault_subscription_id; pull the merged sf/vault-switch branch first'* ]]
+  refute_match 'assignment create|secret set|age-keygen' "$CALLS"
+  vault_edit "b = load('bootstrap.json'); b.update(subscription=g(40), vault_subscription=g(40), key_vault_name='destinationvault', key_vault_id='/subscriptions/' + g(40) + '/resourceGroups/rg-example-vault/providers/Microsoft.KeyVault/vaults/destinationvault'); save('bootstrap.json', b)"
+  run boot age-key --custody vault --escrow-cmd escrow --rotate --apply
+  [ "$status" -eq 0 ]
+  grep -E 'assignment create.*Key Vault Secrets Officer.*Microsoft.KeyVault/vaults/destinationvault' "$CALLS"
+  refute_match 'vaults/examplevault|vault-name examplevault' "$CALLS"
+  vault_assert "fp = load('config/instance.tfvars.json')['age_fingerprint']; uri = load('config/age-keys.json')[fp]['version_uri']; assert uri.startswith('https://destinationvault.vault.azure.net/secrets/age-' + fp + '/'), uri"
+  assert_clean
+}
+
 @test 'age-key refuses missing escrow, failed escrow, write and secret readback failures' {
   run boot age-key --apply
   [ "$status" -eq 1 ]

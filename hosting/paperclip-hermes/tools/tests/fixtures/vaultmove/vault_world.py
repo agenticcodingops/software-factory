@@ -73,9 +73,22 @@ def backend(key, account="destinationstate", subscription=None):
 SOURCE_BACKENDS = {key: backend(key, "examplestate", guid(30)) for key in ("trust", "host-" + TARGET, "tailnet")}
 
 
+DESTINATION_VAULT_ID = "/subscriptions/" + guid(20) + "/resourceGroups/rg-destination-vault/providers/Microsoft.KeyVault/vaults/kv-destination"
+
+
+def migration_destination():
+    """migration.json's destination as bootstrap vault-move records it in the receipt (receipt.update(destination=dst))."""
+    scope = "/subscriptions/" + guid(20) + "/resourceGroups/rg-destination-vault/providers/Microsoft.Storage/storageAccounts/"
+    return {"prefix": "destination", "subscription": guid(20), "state_account": "destinationstate", "backup_account": DESTINATION,
+            "state_scope": scope + "destinationstate/blobServices/default/containers/tfstate",
+            "backups_scope": scope + DESTINATION + "/blobServices/default/containers/backups",
+            "key_vault_id": DESTINATION_VAULT_ID, "key_vault_name": "kv-destination",
+            "backends": {key: backend(key) for key in ("trust", "host", "tailnet")}}
+
+
 def move_receipt():
     states = {key: {"status": "verified", "lineage": "fixture", "serial": 1, "backend": backend(key)} for key in ("trust", "host", "tailnet")}
-    return {"states": states, "keys": {}, "blobs": {json.dumps([ARCHIVE, "archive-version"]): {"name": MIGRATED, "version": rw.VERSION_ID,
+    return {"states": states, "keys": {}, "destination": migration_destination(), "blobs": {json.dumps([ARCHIVE, "archive-version"]): {"name": MIGRATED, "version": rw.VERSION_ID,
                                                                                                 "sha256": CIPHERTEXT_SHA256}},
             "barrier": {"stage": "complete", "barrier_at": BARRIER_AT, "writer_absent": [],
                         "evidence": [{"round": 2, "kind": "probe-after-revoke", "verdict": "denied", "runs": []}]},
