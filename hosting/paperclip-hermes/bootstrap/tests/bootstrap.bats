@@ -212,6 +212,25 @@ PYCODE
   assert_clean
 }
 
+@test 'trust passes the hosts deallocator roles to the deploy condition and records them' {
+  # Review 4830368629: after a vault move the destination deploy identity must delete or recreate a host's guardrail
+  # assignment that uses the source trust's deallocator role.
+  vault_edit "save('config/host-primary.tfvars.json', {'deallocator_role_id': '/subscriptions/' + g(1) + '/providers/Microsoft.Authorization/roleDefinitions/' + g(50)})"
+  run trust --apply
+  [ "$status" -eq 0 ]
+  vault_assert "
+import uuid
+g = lambda n: str(uuid.UUID(int=n))
+role = '/subscriptions/' + g(1) + '/providers/Microsoft.Authorization/roleDefinitions/' + g(50)
+sent = [json.loads(line[8:]) for line in open(os.environ['CALLS']) if line.startswith('TF_VARS ')]
+assert sent and all(values['host_deallocator_role_ids'] == [role] for values in sent), sent
+assert load('config/instance.tfvars.json')['host_deallocator_role_ids'] == [role]"
+  vault_edit "save('config/host-primary.tfvars.json', {'deallocator_role_id': 'fixture'})"
+  run trust --apply
+  [ "$status" -eq 0 ]
+  vault_assert "assert 'host_deallocator_role_ids' not in load('config/instance.tfvars.json')"
+}
+
 @test 'subscription scope sets host RG ownership' {
   run trust --scope subscription --apply
   [ "$status" -eq 0 ]

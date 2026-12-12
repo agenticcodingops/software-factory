@@ -595,6 +595,21 @@ class SwitchTests(VaultMoveTestCase):
             self.refused(result, "vault-move-target-tenant")
             self.assertIsNone(files)
 
+    def test_switch_push_refuses_unaccepted_host_deallocator_role(self):
+        # Review 4830368629: the switch moves client_ids.target to the destination deploy identity, whose RBAC
+        # Administrator condition must accept the host's (source trust's) deallocator role, or teardown cannot delete it.
+        self.target_tenant = v.VAULT_TENANT
+        source_role = "/subscriptions/" + v.guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + v.guid(50)
+        self.commit("config/host-" + TARGET + ".tfvars.json", {"vm_size": "Standard_B2as_v2", "deallocator_role_id": source_role})
+        result, files = self.push()
+        self.refused(result, "vault-move-deallocator-role")
+        self.assertIsNone(files)
+        self.assertIn("apply the destination trust again", str(result))
+        self.values["host_deallocator_role_ids"] = [source_role]
+        result, files = self.push()
+        self.assertNotIsInstance(result, Exception, self.stdout)
+        self.assertEqual(json.loads(files["config/instance.tfvars.json"])["host_deallocator_role_ids"], [source_role])
+
     def test_switch_push_publishes_destination_backends(self):
         # Review 4829541615: plan.init and deploy._init read bootstrap.json backends; the switch must repoint them to
         # the destination backends the receipt verified.

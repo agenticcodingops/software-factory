@@ -791,3 +791,20 @@ run "backup_writers_disabled_for_vault_move_barrier" {
     error_message = "backup_writers_enabled = false removes exactly the ops and mint writer and delegation grants; backup_read, drill_host_operator and restore stay."
   }
 }
+run "deploy_condition_accepts_host_deallocator_roles" {
+  # Review 4830368629: after a vault move the hosts' guardrail assignments still use the source trust's deallocator
+  # role; the destination deploy identity must be able to delete (teardown) and recreate (rebuild) them.
+  command   = plan
+  state_key = "host_deallocator_roles"
+  variables {
+    host_deallocator_role_ids = [
+      "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "source-deallocator.example.test")}",
+      "/subscriptions/00000000-0000-0000-0000-000000000000/providers/Microsoft.Authorization/roleDefinitions/${uuidv5("dns", "deallocator.example.test")}",
+    ]
+  }
+  assert {
+    condition = (length(regexall("GuidEquals \\{${uuidv5("dns", "deallocator.example.test")}, ${uuidv5("dns", "source-deallocator.example.test")}\\}", output.authorization.condition)) == 2 &&
+    output.authorization.target.deploy["alpha-Role Based Access Control Administrator"].condition == output.authorization.condition)
+    error_message = "The deploy RBAC Administrator condition accepts the trust's own deallocator role and each host-recorded one, for both assign and delete."
+  }
+}

@@ -451,6 +451,17 @@ def switch_files(block, receipt):
             continue
         if not isinstance(value.get("client_ids"), dict):
             raise invalid()
+        # The host's guardrail assignment keeps the source trust's deallocator role; after the switch the destination
+        # deploy identity deletes (teardown) or recreates (rebuild) it, which its RBAC Administrator condition allows
+        # only for the roles in host_deallocator_role_ids (bootstrap trust records them from the host inputs).
+        try:
+            role = config.load("config/host-" + name + ".tfvars.json").get("deallocator_role_id")
+        except config.ConfigError:
+            role = None
+        if role is not None and role not in (instance.get("host_deallocator_role_ids") or []):
+            raise deploy.refused("vault-move-deallocator-role", "target " + name + "'s deallocator_role_id is not in "
+                                 "host_deallocator_role_ids; apply the destination trust again (README Vault migration, "
+                                 "step 1) and merge its config/instance.tfvars.json")
         value["client_ids"]["vault"] = dict(destination["client_ids"])
         # In the vault's tenant, bootstrap trust records the source trust's vault identities as client_ids.target too,
         # so the old trust destroy would delete the target-side logins: move them to the destination's. A target in

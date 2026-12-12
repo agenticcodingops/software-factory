@@ -37,7 +37,7 @@ ISSUER = "https://token.actions.githubusercontent.com"
 AUD = "api://AzureADTokenExchange"
 CLAIMS = ["repo", "context", "job_workflow_ref"]
 REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_-]+\.ya?ml@[a-f0-9]{40}")
-TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_id", "target_tenant_id", "targets", "role_home_target", "target_client_id", "operator_object_id", "state_account_name", "sub_claim_prefix", "workflow_refs", "custody", "pilot_end_date", "container_retention_fallback", "backup_writers_enabled"}
+TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_id", "target_tenant_id", "targets", "role_home_target", "target_client_id", "operator_object_id", "state_account_name", "sub_claim_prefix", "workflow_refs", "custody", "pilot_end_date", "container_retention_fallback", "backup_writers_enabled", "host_deallocator_role_ids"}
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
 OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
@@ -1360,6 +1360,15 @@ class Bootstrap:
         backend = {"storage_account_name": state, "resource_group_name": rg, "subscription_id": vault,
                    "tenant_id": vault_tenant, "key": "trust.tfstate"}
         self.backend("trust", backend)
+        # The deploy identity's RBAC Administrator condition also accepts the deallocator roles the hosts' guardrail
+        # assignments use: after a vault move they are the source trust's, which the destination must delete or recreate.
+        # A placeholder (host inputs before the host-owned RG step records the role) is not a role and is left out.
+        roles = sorted({role for role in (self.load(f"config/host-{name}.tfvars.json", {}).get("deallocator_role_id") for name in targets)
+                        if isinstance(role, str) and re.fullmatch(r"/subscriptions/[^/]+/providers/Microsoft\.Authorization/roleDefinitions/[^/]+", role)})
+        if roles:
+            variables["host_deallocator_role_ids"] = roles
+        else:
+            variables.pop("host_deallocator_role_ids", None)
         tfvars = self.trust_vars(variables)
         if not self.a.remove_target and targets[target]["rg_managed_by"] == "host":
             groups = self.az("group", "list", "--subscription", sub)

@@ -127,6 +127,17 @@ variable "backup_writers_enabled" {
   nullable    = false
 }
 
+variable "host_deallocator_role_ids" {
+  type        = list(string)
+  description = "Deallocator role definition IDs the hosts' guardrail assignments use (config/host-NAME.tfvars.json). The deploy identity's RBAC Administrator condition accepts them besides this trust's own role, so after a vault move the destination trust can still delete or recreate a host assignment that uses the source trust's role."
+  default     = []
+  nullable    = false
+  validation {
+    condition     = alltrue([for id in var.host_deallocator_role_ids : can(regex("^/subscriptions/[^/]+/providers/Microsoft.Authorization/roleDefinitions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$", id))])
+    error_message = "host_deallocator_role_ids holds role definition resource IDs."
+  }
+}
+
 variable "role_home_target" {
   type        = string
   description = "Immutable registered target that anchors target roles and tenant twins."

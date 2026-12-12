@@ -35,13 +35,15 @@ locals {
     restore = ["SF Host Operator"]
     mint    = []
   }
+  # The hosts' recorded deallocator roles (an earlier trust's role after a vault move) stay assignable and deletable.
+  deallocator_role_guids = join(", ", distinct(concat([basename(azurerm_role_definition.target["deallocator"].role_definition_resource_id)], [for id in var.host_deallocator_role_ids : lower(basename(id))])))
   # Both assign and delete must be constrained, otherwise RBAC Administrator could remove arbitrary grants.
   deallocator_condition = <<-CONDITION
     ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR
-      (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${basename(azurerm_role_definition.target["deallocator"].role_definition_resource_id)}} AND
+      (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.deallocator_role_guids}} AND
        @Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND
     ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR
-      (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${basename(azurerm_role_definition.target["deallocator"].role_definition_resource_id)}} AND
+      (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {${local.deallocator_role_guids}} AND
        @Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))
   CONDITION
   target_grants = { for identity in keys(local.environments) : identity => merge([
