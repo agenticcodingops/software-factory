@@ -783,6 +783,36 @@ class FenceTests(MoveTestCase):
                 self.assertFalse([e for e in self.azure_calls() if e[0] != "tags"], self.log)
                 self.assertFalse(self.tag_writes())
 
+    def test_fence_refuses_unreadable_fence_manifest(self):
+        """Only a 404 means "no fence": a transient read failure must not hide a committed skipped fence."""
+        self.ready_fence()
+        self.unreadable.add(move.fence_path("demo"))
+        self.log.clear()
+        self.refused(self.run_phase("fence"), "move-manifest-unreadable")
+        self.assertFalse(self.http_requests)
+        self.assertFalse([e for e in self.azure_calls() if e[0] != "tags"], self.log)
+        self.assertFalse(self.tag_writes())
+        self.assertNotIn("FENCE MANIFEST", self.stdout)
+
+    def test_fence_refuses_during_vault_move(self):
+        """The fence's backup must land in the account the move restore reads: no fence while a vault move fences."""
+        for name in ("vault move fencing", "different backups accounts"):
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                if name == "vault move fencing":
+                    self.values["vault_move"] = vault_move_block("fencing")
+                else:
+                    self.patch(mock.patch.object(ops, "account", lambda target=None: "examplebackups" if target == "demo" else "otherbackups"))
+                self.log.clear()
+                error = self.run_phase("fence")
+                self.refused(error, "vault-move-in-progress")
+                self.assertEqual(error.guidance, move.VAULT_MOVE)
+                self.assertFalse(self.http_requests)
+                self.assertFalse([e for e in self.azure_calls() if e[0] != "tags"], self.log)
+                self.assertFalse(self.tag_writes())
+
     def test_fence_runs_once(self):
         self.ready_fence()
         self.commit(move.fence_path("demo"), mw.fence_manifest("demo", "sample"))
@@ -862,6 +892,16 @@ class RestoreAuthorizeTests(MoveTestCase):
             self.assertIsNone(self.run_phase("restore_phase"), self.stdout)
             self.assertIn("upgrade deferred to the authorize phase; next: dispatch ph-move phase=authorize from_target=primary to_target=demo",
                           self.stdout)
+
+    def test_restore_refuses_different_backups_accounts(self):
+        """The restore reads the fence backup through the destination's account: it must be the source's."""
+        self.ready_restore()
+        self.power = "deallocated"
+        self.patch(mock.patch.object(ops, "account", lambda target=None: "examplebackups" if target == "primary" else "otherbackups"))
+        error = self.run_phase("restore_phase")
+        self.refused(error, "vault-move-in-progress")
+        self.assertFalse([e for e in self.log if e[0] in ("start", "command", "tags", "sas")], self.log)
+        self.assertEqual(self.power, "deallocated")
 
     def test_authorize_sequence(self):
         self.ready_authorize()
@@ -986,6 +1026,14 @@ class RestoreAuthorizeTests(MoveTestCase):
             ops_case.doCleanups()
 
 
+def vault_move_block(state):
+    """A valid vault_move block in the move world's tenant (config.vault_move)."""
+    return {"state": state, "barrier_probe_limit_hours": 2,
+            "destination": {"subscription_id": mw.guid(40), "tenant_id": mw.VAULT_TENANT, "account": "destbackups",
+                            "container": "backups", "state_account_name": "deststate", "staging_account": "deststaging",
+                            "client_ids": {identity: mw.guid(41 + n) for n, identity in enumerate(config.IDENTITIES)}}}
+
+
 def datetime_of(value):
     from datetime import datetime
     return datetime.fromisoformat(value)
@@ -1103,6 +1151,52 @@ class ReleaseCutoverTests(MoveTestCase):
                 self.refused(self.run_phase("release_source"), reason)
                 self.assertEqual(self.deleted, [])
                 self.assertNotIn("device-delete", self.names())
+
+    def test_release_source_refuses_unreadable_fence_manifest(self):
+        self.ready_release()
+        self.unreadable.add(move.fence_path("demo"))
+        self.refused(self.run_phase("release_source"), "move-manifest-unreadable")
+        self.assertEqual(self.deleted, [])
+        with self.subTest("absent stays missing"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_release()
+            self.files.clear()
+            self.refused(self.run_phase("release_source"), "move-manifest-missing")
+
+    def test_release_source_final_instance_view_must_be_deallocated(self):
+        """A start that the lagging Activity Log misses still shows in the final pass's instance view."""
+        for holders in (None, "list"):
+            with self.subTest(holders=holders):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_release()
+                if holders is None:
+                    self.holders = None
+                reads = []
+
+                def started():
+                    # The second pass: power_state read deallocated, then the source starts before the instance view.
+                    reads.append(1)
+                    if len(reads) == 2:
+                        self.power, self.deallocated_at = "running", None
+                self.hooks["activity-list"] = started
+                self.refused(self.run_phase("release_source"), "source-started-after-fence")
+                self.assertEqual(self.deleted, [])
+                self.assertNotIn("device-delete", self.names())
+                self.assertNotIn("operator-pending", self.stdout)
+                self.assertNotIn(("teardown-failed", "demo", "move-device-" + KEY), self.alerts)
+        real = azure.az
+        for name, statuses in (("no power state", [{"code": "ProvisioningState/succeeded"}]),
+                               ("two power states", [{"code": "PowerState/deallocated"}, {"code": "PowerState/running"}])):
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_release()
+                view = {"instanceView": {"statuses": statuses}}
+                self.patch(mock.patch.object(azure, "az", lambda *a, **k: view if list(a[:2]) == ["vm", "get-instance-view"] else real(*a, **k)))
+                self.refused(self.run_phase("release_source"), "source-state-unknown")
+                self.assertEqual(self.deleted, [])
 
     def test_cutover_refuses_while_old_device_present(self):
         self.ready_cutover()

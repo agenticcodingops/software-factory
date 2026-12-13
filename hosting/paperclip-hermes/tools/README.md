@@ -434,7 +434,13 @@ fence and cutover manifests for the operator to commit (no push job). It reads
 the source's approved SHA from main's caller entries at main's head
 (`main_callers`), and a subscription's state with `GET subscriptions/{id}`
 (`subscription_state`; the fence skips only for `Disabled`, `Deleted` and
-`SubscriptionNotFound`). The Tailscale seams `device_holders` and
+`SubscriptionNotFound`). A committed manifest is absent only on a 404
+(`config.ConfigMissing`); any other read failure refuses
+`move-manifest-unreadable`. The fence and restore refuse
+`vault-move-in-progress` while a vault move is fencing or while the source and
+destination select different backups accounts (`ops.account`). Release-source
+refuses unless the final instance view shows exactly one power state,
+`deallocated`. The Tailscale seams `device_holders` and
 `delete_device` return `None` until a device helper exists, so release-source
 reports `operator-pending`, cutover refuses `tailnet-device-list-unavailable`
 and the fence refuses `move-prerequisites-unavailable`. The fence and cutover

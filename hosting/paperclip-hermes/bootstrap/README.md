@@ -631,7 +631,8 @@ Real move, in order:
    once the never-do conditions above hold. It turns the old host's messaging
    off, takes the final backup and deallocates. Commit the fence manifest and the
    `fenced` status the same day, before any scheduled start. A second fence
-   refuses.
+   refuses. Do not start a vault move between the fence and cutover: the fence
+   and restore refuse `vault-move-in-progress` while a vault move is fencing.
 4. `dispatch ph-move phase=restore from_target=OLD to_target=NEW blob=BLOB`
    (restore), with the fence manifest's blob.
 5. `dispatch ph-move phase=authorize from_target=OLD to_target=NEW` (production),

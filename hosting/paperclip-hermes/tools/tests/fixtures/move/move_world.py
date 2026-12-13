@@ -112,6 +112,7 @@ class MoveMixin:
 
     def setup_world(self):
         self.files, self.http_requests, self.github_writes = {}, [], []
+        self.unreadable = set()  # paths whose read fails with a plain ConfigError (a 5xx, a timeout)
         self.drill_mode = False
         super().setup_world()
         self.values.update(vault_subscription_id=VAULT, vault_tenant_id=VAULT_TENANT, tailnet_hostname=HOSTNAME,
@@ -175,10 +176,15 @@ class MoveMixin:
         return value
 
     def config_load(self, path):
+        if path in self.unreadable:
+            raise config.ConfigError("configuration unavailable or malformed: " + path)
         if path in self.files:
             return copy.deepcopy(self.files[path])
         if path == "config/host-" + TARGET + ".tfvars.json":
             return {"vm_size": "Standard_B2as_v2", "location": "eastus"}
+        if path.startswith("config/receipts/move-"):
+            # The contents API's 404: an uncommitted manifest is absent, not unreadable.
+            raise config.ConfigMissing("configuration absent: " + path)
         return super().config_load(path)
 
     def caller_file(self, caller):
@@ -237,6 +243,7 @@ class MoveMixin:
             self.log.append(("activity-list", rw.option(a, "--resource-id"), start, end, cap))
             if "activity" in self.failing:
                 raise context.WorkflowError("azure-error", "CLI request failed")
+            self.hook("activity-list")
             # The CLI's window: without --end-time it ends --offset (default 6 h) after --start-time; at most
             # --max-events (default 50) events. An event without a readable timestamp is always listed.
             low = datetime.fromisoformat(start)

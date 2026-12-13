@@ -105,6 +105,8 @@ HOST_COMMANDS = ("follow-up: a host command that completes the upgrade journal (
 JOIN_RECEIPT = "follow-up: a host writer for the join-tailnet policy receipt (PR8 P-F); prepare is resumable"
 STAGED_FETCH = "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)"
 SOURCE_SHA = "dispatch ph-move from a caller pinned at the source's approved release"
+VAULT_MOVE = ("finish ph-vault-move first: a move cannot fence or restore while a vault move is fencing or while the "
+              "source and destination select different backups accounts; nothing was changed")
 ROTATION = "follow-up: rotate the Paperclip secrets and the messaging and bot tokens before a cutover after a skipped fence"
 CHECKLIST = ("ph-move cut over to {t}. Re-sign-in checklist: complete the Codex device-code sign-in on {t}, and renew "
              "every messaging and bot token that needs the operator; then commit the cutover manifest and the "
@@ -441,10 +443,14 @@ def cutover_manifest_valid(value, from_target, to_target):
 
 
 def committed(path):
+    """A committed manifest, or None only when the file is absent (a 404). Any other read failure refuses, so a
+    transient GitHub error can never hide a committed manifest, such as a skipped fence that wrote no receipt."""
     try:
         return config.load(path)
-    except config.ConfigError:
+    except config.ConfigMissing:
         return None
+    except config.ConfigError:
+        raise deploy.refused("move-manifest-unreadable", path + " could not be read; nothing was changed") from None
 
 
 def read_manifest(path, valid, from_target, to_target):
@@ -707,6 +713,14 @@ def _final_stop(job, vm):
     return {key: backed[key] for key in BACKUP_KEYS}, op
 
 
+def _one_backups_account(f, t):
+    """The fence writes its backup through the source's selection and the move restore reads it through the
+    destination's, so both must select one backups account. Config reads only, no Azure call."""
+    block = config.vault_move()
+    if (block is not None and block["state"] == "fencing") or ops.account(f) != ops.account(t):
+        raise deploy.refused("vault-move-in-progress", VAULT_MOVE)
+
+
 def _fence(job):
     inputs = _start(job, "fence", mint=True)
     f, t = job.target, inputs["to_target"]
@@ -715,6 +729,7 @@ def _fence(job):
     if (prepared is None or not prepare_manifest_valid(prepared, f, t) or restore.staged_delivery(t) is None
             or TAILNET_DEVICE_HELPER is not True or CUTOVER_HOST_COMMANDS is not True):
         raise deploy.refused("move-prerequisites-unavailable", PREREQUISITES)
+    _one_backups_account(f, t)
     if committed(fence_path(f)) is not None:
         raise deploy.refused("phase-finished", "source already fenced")
     state = subscription_state(f)
@@ -808,6 +823,7 @@ def _restore(job):
     # Issue 90: PR9's P-S seam before any maintenance, start or other Azure call.
     if restore.staged_delivery(t) is None:
         raise deploy.refused("restore-fetch-unavailable", STAGED_FETCH)
+    _one_backups_account(f, t)
     authorize_line = dispatch("authorize", inputs)
     restore._restore(job, dispatch_phase="restore", source_target=f, next_step=dict(
         prepare=dispatch("prepare", inputs), pending=PENDING.format(t=t, f=f, line=authorize_line),
@@ -930,11 +946,24 @@ def _no_start_since(f, fence):
             started |= value.lower() in STARTS
         view = azure.az("vm", "get-instance-view", "--ids", fence["vm_id"], target=f)
         fenced_at = timeguard.instant(fence["fenced_at"])
+        powers = []
         for status in view["instanceView"]["statuses"]:
-            if status.get("code") == "PowerState/deallocated" and status.get("time"):
+            code = status.get("code")
+            if not isinstance(code, str):
+                raise ValueError()
+            if code.startswith("PowerState/"):
+                powers.append(code)
+            if code == "PowerState/deallocated" and status.get("time"):
                 started |= timeguard.instant(status["time"]) > fenced_at
     except Exception:
         raise deploy.refused("source-state-unknown", "the source's Activity Log or instance view is unreadable") from None
+    # The Activity Log lags by minutes, so this final instance view must show the source deallocated. A start between
+    # this read and the device delete stays possible: nothing locks out a direct Azure start. The window is seconds,
+    # the source came up with messaging off from the fence, and cutover checks the hostname owner again, so we accept it.
+    if len(powers) != 1:
+        raise deploy.refused("source-state-unknown", "the source's instance view has no single power state")
+    if powers[0] != "PowerState/deallocated":
+        started = True
     if started:
         raise deploy.refused("source-started-after-fence", "the source was started after the fence")
 
