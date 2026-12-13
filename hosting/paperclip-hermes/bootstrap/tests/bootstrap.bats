@@ -81,11 +81,12 @@ refute_match() {
   if grep -E "$@"; then return 1; else [ "$?" -eq 1 ]; fi
 }
 # A first init: no source_repo recorded yet, so init records the --source-repo it is given.
+# Rulesets tests also start here, so their --source-repo flag does not differ from a recorded source.
 forget_source() {
   python3 - <<'PY'
 import json,os
 from pathlib import Path
-p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; v=json.loads(p.read_text()); v.pop('source_repo'); p.write_text(json.dumps(v))
+p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; v=json.loads(p.read_text()); v.pop('source_repo', None); p.write_text(json.dumps(v))
 PY
 }
 assert_no_secrets() {
@@ -492,6 +493,7 @@ PYTS
 }
 
 @test 'rulesets refuse unresolved SHA and full payload readback mismatch' {
+  forget_source
   run boot rulesets --source-repo sample/source --release-sha 0000 --apply
   [ "$status" -eq 1 ]
   export BAD_RULESET=1
@@ -602,6 +604,7 @@ PYTS
     [ "$status" -eq 0 ]
   done
   sha=$(printf 'a%.0s' {1..40})
+  forget_source
   run boot rulesets --source-repo sample/source --release-sha "$sha"
   [ "$status" -eq 0 ]
   run boot restore-assist --backup-account sourcebackups --blob backups/retained.age --staging-blob restore/unique.age --ephemeral-recipient age1ephemeral --key-cmd key-reader
@@ -1033,6 +1036,7 @@ PY
 }
 
 @test 'org merge gate retains previously covered repositories and excludes source' {
+  forget_source
   run boot rulesets --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 0 ]
   run boot rulesets --instance-repo instance-b --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
@@ -2196,6 +2200,7 @@ d['teams']={'example-release-team': 3}; p.write_text(json.dumps(d))
 PY
 }
 ruleset_boot() {
+  forget_source
   boot rulesets --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" "$@"
 }
 no_ruleset_write() {
@@ -2453,6 +2458,7 @@ p.write_text(json.dumps(d))
 if scenario=='skipped':
  p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; c=json.loads(p.read_text()); c.pop('release_team'); p.write_text(json.dumps(c))
 PY
+    forget_source  # ruleset_boot forgets the source too; compare against that file
     cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/check-config"
     : > "$CALLS"
     run ruleset_boot --check

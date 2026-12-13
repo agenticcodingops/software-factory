@@ -316,6 +316,7 @@ if exe == 'gh':
         state.setdefault('branches', {})[value['ref'].removeprefix('refs/heads/')] = dict(state['files']); out({})
     if '/git/trees/' in path:
         branch = path.split('/git/trees/')[1].split('?')[0]
+        if branch == state.get('main_sha', SHA): branch = 'main'  # the probe caller is compared at main's pinned SHA
         if branch != 'main' and branch not in state.get('branches', {}): sys.exit(4)  # GitHub 404
         files = state['files'] if branch == 'main' else state['branches'][branch]
         out({'tree': [{'path': k, 'sha': 'file-sha'} for k in files], 'truncated': False})

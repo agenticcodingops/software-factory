@@ -271,6 +271,8 @@ class BootstrapSecurityTests(unittest.TestCase):
         self.app.a.apply = False
         staged = []
         def gh(path, method='GET', **kwargs):
+            if path == 'repos/sample/instance/git/ref/heads/main':
+                return {'object': {'sha': 'c' * 40}}
             # The called files at the pinned SHA, served from this checkout (issue #87).
             prefix = 'repos/sample/source/contents/.github/workflows/'
             self.assertTrue(method == 'GET' and path.startswith(prefix) and path.endswith('?ref=' + 'a' * 40), path)
@@ -428,13 +430,17 @@ class BootstrapSecurityTests(unittest.TestCase):
         self.assertEqual(self.app.config['source_repo'], 'example-org/example-instance')
 
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
-        files, branches, prs = {}, {}, []
+        files, branches, prs, reads = {}, {}, [], []
+        merged = 'c' * 40
         self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})
         def gh(path, method='GET', body=None, **kwargs):
+            if 'repos/sample/instance/git/trees/' in path and 'sf-bootstrap-' not in path:
+                reads.append(path)
+                return {'tree': [{'path': k, 'sha': 'file'} for k in files], 'truncated': False}
             if '/git/trees/' in path:
                 return {'tree': [{'path': k, 'sha': 'file'} for k in files], 'truncated': False}
             if '/git/ref/heads/main' in path:
-                return {'object': {'sha': 'merged-sha'}}
+                return {'object': {'sha': merged}}
             if '/git/matching-refs/' in path:
                 return []
             if path.endswith('/git/refs'):
@@ -447,6 +453,8 @@ class BootstrapSecurityTests(unittest.TestCase):
                 if method == 'PUT':
                     self.assertNotEqual(body['branch'], 'main')
                     branches[name] = body['content']; return {}
+                if 'ref=sf-bootstrap-' not in path:
+                    reads.append(path)
                 return {'content': files.get(name, branches.get(name)), 'sha': 'file'}
             if '/pulls' in path:
                 if method == 'POST':
@@ -464,7 +472,49 @@ class BootstrapSecurityTests(unittest.TestCase):
             self.app.dispatch_probe()
         request = self.app.load('probe-request.json')
         self.assertIn(request['nonce'].encode(), staged)
-        self.assertEqual(request['caller_sha'], 'merged-sha')
+        self.assertEqual(request['caller_sha'], merged)
+        # The caller on main is compared at the pinned commit that is recorded, never at the moving branch name.
+        main_reads = [r for r in reads if 'sample/source' not in r]
+        self.assertIn('repos/sample/instance/git/trees/' + merged + '?recursive=1', main_reads)
+        self.assertIn('repos/sample/instance/contents/.github/workflows/sf-bootstrap-probe.yml?ref=' + merged, main_reads)
+        self.assertFalse([r for r in main_reads if 'main' in r], main_reads)
+
+    def test_probe_refuses_to_dispatch_when_main_moves_after_the_check(self):
+        """F94-1: a caller that lands on main after the comparison must not be recorded or dispatched."""
+        self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})
+        shas = iter(['1' * 40, '2' * 40])
+        posts = []
+        def gh(path, method='GET', body=None, **kwargs):
+            if path.endswith('/git/ref/heads/main'):
+                return {'object': {'sha': next(shas)}}
+            if path.startswith('repos/sample/source/contents/'):
+                workflow = Path(__file__).resolve().parents[4] / '.github/workflows/sf-oidc-probe.yml'
+                return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(workflow.read_bytes()).decode()}
+            if method != 'GET':
+                posts.append(path)
+            self.fail(path)
+        # The caller on main already matches, so nothing is staged and the run proceeds to the dispatch step.
+        with patch.object(self.app, 'gh', side_effect=gh), patch.object(self.app, 'put_file') as put:
+            with self.assertRaisesRegex(b.Refusal, 'main moved after the probe caller was checked'):
+                self.app.dispatch_probe()
+        self.assertEqual(put.call_args.kwargs['ref'], '1' * 40)
+        self.assertEqual(posts, [])
+        self.assertIsNone(self.app.load('probe-request.json'))
+
+    def test_recorded_source_wins_in_rulesets_and_gate_claims(self):
+        """F94-2: a --source-repo flag that differs from bootstrap.json is refused before any GitHub call."""
+        self.app.config['source_repo'] = 'example-org/example-instance'
+        self.app.config['release_sha'] = 'a' * 40
+        self.app.a.source_repo = 'foreign/other'
+        self.app.a.check = False
+        self.app.save('config/receipts/rulesets.json', {'source_repository_id': 1, 'gate_sha': 'a' * 40})
+        refused = 'foreign/other differs from source_repo example-org/example-instance recorded in bootstrap.json'
+        with patch.object(self.app, 'gh') as gh, patch.object(b.gate, 'load_receipt', side_effect=lambda r: r):
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.rulesets()
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.collect_gate_claims()
+            gh.assert_not_called()
 
     def test_federation_filters_withdrawn_claims_for_all_consumers(self):
         ref = 'example-org/example-instance/.github/workflows/ph-plan.yml@' + 'a' * 40

@@ -599,7 +599,7 @@ class Bootstrap:
             body["rules"][0]["parameters"]["workflows"][0].update(repository_id=source_id, sha=sha)
         if stem == "public-release-tags":
             require(isinstance(team, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", team), "Invalid release team slug")
-            owner = self.cfg("source_repo").split("/")[0]
+            owner = self.source_repo().split("/")[0]
             # https://docs.github.com/en/rest/teams/teams#get-a-team-by-name
             try:
                 team_id = self.gh(f"orgs/{owner}/teams/{team}").get("id")
@@ -623,7 +623,7 @@ class Bootstrap:
                 reason = "receipt lacks " + stem
                 require(stem in rules, reason)
             reason = "source repository ID differs"
-            source = self.cfg("source_repo")
+            source = self.source_repo()
             source_id = self.gh(f"repos/{source}").get("id")
             require(gate.positive(source_id) and source_id == receipt["source_repository_id"], reason)
             reason = "org merge-gate ruleset readback mismatch"
@@ -964,17 +964,17 @@ class Bootstrap:
                                                      "probe_run": run["id"], "merge_mode": merge_mode})
         progress("Reviewer gates verified. Approve the harmless probe, then run oidc-probe --probe-run RUN to collect claims.")
 
-    def put_file(self, path, content, create_only=False):
+    def put_file(self, path, content, create_only=False, ref="main"):
         endpoint = f"repos/{self.repo()}/contents/{path}"
         # Listing parent directories avoids interpreting any API failure as 404.
-        entries = self.gh(f"repos/{self.repo()}/git/trees/main?recursive=1")
+        entries = self.gh(f"repos/{self.repo()}/git/trees/{ref}?recursive=1")
         require(not entries.get("truncated"), "Repository tree is truncated")
         old = next((v for v in entries["tree"] if v["path"] == path), None)
         if old and create_only:
             return
         encoded = base64.b64encode(content.encode()).decode()
         if old:
-            current = self.gh(endpoint + "?ref=main")
+            current = self.gh(endpoint + f"?ref={ref}")
             if base64.b64decode(current["content"]) == content.encode():
                 return
         self.pending_files[path] = encoded
@@ -1048,13 +1048,20 @@ class Bootstrap:
             jobs.append(f"  {job_id}:\n    permissions:\n{grants}    uses: {ref} # v1.0.0\n"
                         f"    with:\n      environment: {env}\n      probe_only: true\n      nonce: {nonce}\n" + extra)
         text = "name: Bootstrap OIDC probe\non: workflow_dispatch\npermissions: {}\njobs:\n" + "".join(jobs)
-        self.put_file(".github/workflows/sf-bootstrap-probe.yml", text)
+        # Compare the caller at one pinned main commit, and record that commit, so a caller that lands later
+        # cannot be recorded as the checked one.
+        main = f"repos/{self.repo()}/git/ref/heads/main"
+        caller = self.gh(main)["object"]["sha"]
+        require(re.fullmatch(r"[0-9a-f]{40}", caller), "Main SHA unreadable")
+        self.put_file(".github/workflows/sf-bootstrap-probe.yml", text, ref=caller)
         self.publish_files()
         if not self.a.apply:
             progress("DRY-RUN: after the probe caller is merged, dispatch on main and collect the approved run's claims; no receipt")
             return
         if self.a.apply:
-            caller = self.gh(f"repos/{self.repo()}/git/ref/heads/main")["object"]["sha"]
+            require(self.gh(main)["object"]["sha"] == caller, "main moved after the probe caller was checked; rerun")
+            # The dispatch API takes a branch, not a commit. A commit that lands on main after this check
+            # gives the run another head_sha, which probe_metadata refuses against caller_sha.
             self.save("probe-request.json", {"nonce": nonce, "refs": refs, "caller_sha": caller})
         self.gh(f"repos/{self.repo()}/actions/workflows/sf-bootstrap-probe.yml/dispatches", "POST", {"ref": "main"})
         if self.a.apply:
@@ -1160,7 +1167,7 @@ class Bootstrap:
         receipt = self.load("config/receipts/rulesets.json")
         require(receipt is not None, "run rulesets --apply first")
         receipt = gate.load_receipt(receipt)
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         source_id = self.gh(f"repos/{source}").get("id")
         require(type(source_id) is int and source_id == receipt["source_repository_id"],
                 "P2 rulesets receipt source repository ID differs")
@@ -2097,7 +2104,7 @@ class Bootstrap:
     def rulesets(self):
         require(not (self.a.check and self.a.apply), "Choose --check or --apply")
         repo = self.repo()
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         org = self.cfg("org")
         owner, source_name = source.split("/")
         sha = self.cfg("release_sha")
@@ -2549,7 +2556,7 @@ class Bootstrap:
         """6.13 step 1, shared by prepare, trust with backup_writers_enabled=false and every barrier invocation."""
         from datetime import datetime
         block = variables.get("vault_move") or {}
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         callers = self.callers_module()
         now = _utcnow()
         capable = {}
@@ -2792,7 +2799,7 @@ class Bootstrap:
         """Evaluate an open round; None while a run is pending, else "denied" or "not-denied" (P-L, rule 19)."""
         src = migration["source"]
         destination_clients = set((variables["vault_move"]["destination"].get("client_ids") or {}).values())
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         reasons, evidence, records_all, pending = [], [], [], False
 
         def not_denied(workflow, run, attempt, identity, target, reason):
