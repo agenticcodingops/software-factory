@@ -258,7 +258,7 @@ class BootstrapSecurityTests(unittest.TestCase):
                 b.codeowners_text('@first', mode)
 
     def test_probe_caller_satisfies_every_probed_workflow(self):
-        """Every generated probe job passes each required input of its workflow and grants its probe job's permissions."""
+        """Every generated probe job passes each required input of its workflow and grants every called job's permissions."""
         import yaml
         workflows = Path(__file__).resolve().parents[4] / '.github/workflows'
         refs = {identity: {file.removesuffix('.yml'): 'sample/source/.github/workflows/' + file + '@' + 'a' * 40
@@ -269,8 +269,14 @@ class BootstrapSecurityTests(unittest.TestCase):
         self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
         self.app.a.apply = False
         staged = []
+        def gh(path, method='GET', **kwargs):
+            # The called files at the pinned SHA, served from this checkout (issue #87).
+            prefix = 'repos/sample/source/contents/.github/workflows/'
+            self.assertTrue(method == 'GET' and path.startswith(prefix) and path.endswith('?ref=' + 'a' * 40), path)
+            name = path[len(prefix):].split('?')[0]
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode((workflows / name).read_bytes()).decode()}
         with patch.object(self.app, 'put_file', side_effect=lambda path, text, **kw: staged.append(text)), \
-                patch.object(self.app, 'publish_files'):
+                patch.object(self.app, 'publish_files'), patch.object(self.app, 'gh', side_effect=gh):
             self.app.dispatch_probe()
         jobs = yaml.safe_load(staged[0])['jobs']
         rank = {'none': 0, 'read': 1, 'write': 2}
@@ -286,10 +292,34 @@ class BootstrapSecurityTests(unittest.TestCase):
                 self.assertLessEqual(set(job['with']), set(inputs))
                 for key, value in job['with'].items():
                     self.assertIsInstance(value, bool if inputs[key]['type'] == 'boolean' else str, key)
-                for probe in [j for j in workflow['jobs'].values() if j.get('if') == 'inputs.probe_only']:
-                    for scope, level in probe.get('permissions', {}).items():
+                # GitHub validates every called job's request at run start, skipped jobs included.
+                for called_job in workflow['jobs'].values():
+                    for scope, level in called_job.get('permissions', {}).items():
                         self.assertGreaterEqual(rank[job['permissions'].get(scope, 'none')], rank[level], scope)
         self.assertLessEqual({'ph-rotate-age.yml', 'ph-selftest.yml', 'ph-deploy.yml', 'ph-ops.yml'}, called)
+
+    def test_permission_union_levels_and_refusals(self):
+        """Issue #87: union of top-level and every job, write over read over none; refuse what cannot be granted safely."""
+        head = 'on:\n  workflow_call: {}\n'
+        def job(name, permissions):
+            return f'  {name}:\n    permissions: {permissions}\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+        union = b.permission_union(head + 'permissions:\n  checks: read\njobs:\n' + job('a', '{contents: write, issues: none}')
+                                   + job('b', '{contents: read, issues: read}'))
+        self.assertEqual(union, {'checks': 'read', 'contents': 'write', 'id-token': 'write', 'issues': 'read', 'statuses': 'read'})
+        union = b.permission_union(head + 'jobs:\n' + job('a', 'read-all'))
+        self.assertEqual(union['id-token'], 'write')
+        self.assertTrue(all(union[scope] == 'read' for scope in b.READ_ALL_SCOPES if scope != 'contents'))
+        nested = '  n:\n    uses: o/r/.github/workflows/x.yml@' + 'a' * 40 + '\n'
+        self.assertEqual(b.permission_union(head + 'jobs:\n' + nested.replace('    uses', '    permissions: {actions: read}\n    uses'))['actions'], 'read')
+        for text, message in ((head + 'jobs:\n' + job('a', 'write-all'), 'write-all'),
+                              (head + 'permissions: write-all\njobs:\n' + job('a', '{}'), 'write-all'),
+                              (head + 'jobs:\n' + job('a', '{contents: admin}'), 'invalid permission'),
+                              (head + 'jobs:\n' + job('a', 'sometimes'), 'invalid permissions'),
+                              (head + 'jobs:\n' + nested, 'nested workflow'),
+                              (head + 'jobs: {}\n', 'no jobs'),
+                              ('jobs: [unclosed\n', 'not valid YAML')):
+            with self.subTest(message=message), self.assertRaisesRegex(b.Refusal, message):
+                b.permission_union(text)
 
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
         files, branches, prs = {}, {}, []
@@ -303,6 +333,9 @@ class BootstrapSecurityTests(unittest.TestCase):
                 return []
             if path.endswith('/git/refs'):
                 branches[body['ref']] = body['sha']; return {}
+            if path == 'repos/sample/source/contents/.github/workflows/sf-oidc-probe.yml?ref=' + 'a' * 40:
+                workflow = Path(__file__).resolve().parents[4] / '.github/workflows/sf-oidc-probe.yml'
+                return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(workflow.read_bytes()).decode()}
             if '/contents/' in path:
                 name = path.split('/contents/')[1].split('?')[0]
                 if method == 'PUT':
