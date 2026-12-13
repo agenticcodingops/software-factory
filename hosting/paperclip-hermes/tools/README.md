@@ -453,7 +453,10 @@ and turns messaging off again if anything fails after that. The new host's tailn
 name comes from the instance keys `tailnet_hostname` and `tailnet_domain`. A
 drill target is valid only when it is the instance `drill_target` and its
 target file has `is_drill: true`, `status: active`, the vault subscription and
-`rg-<prefix>-drill`; ph-ops stops it after 3 h of uptime (`ops.DRILL_CAP`).
+`rg-<prefix>-drill` (`ops.drill_valid`); ph-ops stops a target that passes this
+same check after 3 h of uptime (`ops.DRILL_CAP`). Prepare prices the drill at
+12 h (`move.DRILL_HOURS`): the 3 h cap, the longest gap between ph-ops runs
+(8 h overnight) and 1 h for the stop.
 The run order is in the bootstrap README, under
 [Moving a target](../bootstrap/README.md#moving-a-target).
 

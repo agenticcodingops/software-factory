@@ -70,7 +70,10 @@ TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
 BACKUP_ID = r"[0-9a-f]{32}"
 RUN = r"[1-9][0-9]{0,19}"
 NODE = r"[A-Za-z0-9_-]{1,64}"
-DRILL_HOURS = 3
+# Priced runtime of a drill, not the cap: ops.DRILL_CAP (3 h), plus the longest gap
+# between ph-ops runs (8 h, 23:00-07:00 UTC, callers.SCHEDULES), plus 1 h for job
+# start, the maintenance wait, the pre-stop backup and deallocation.
+DRILL_HOURS = 12
 HANDOFF_WINDOW = timedelta(hours=24)
 PRICES_ENDPOINT = "https://prices.azure.com/api/retail/prices"
 SUBSCRIPTION_ENDPOINT = "https://management.azure.com"

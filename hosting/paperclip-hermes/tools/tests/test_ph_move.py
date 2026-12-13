@@ -564,11 +564,14 @@ class PrepareTests(MoveTestCase):
         self.ready_prepare()
         self.drill("prepare")
         self.assertIsNone(self.run_phase("prepare"), self.stdout)
-        self.assertIn("demo: drill estimate USD 0.15 for 3 h", self.stdout)
+        self.assertIn("demo: drill estimate USD 0.60 for 12 h", self.stdout)
         self.assertTrue([p for p in self.http_requests if p.startswith("/prices")])
         self.assertIn("next: dispatch ph-move phase=restore from_target=primary drill=true drill_target=demo blob=<blob>", self.stdout)
         self.assertNotIn("PREPARE MANIFEST", self.stdout)
+        # The fixture's headroom is 800; 799.5 passes a 3 h estimate (0.15) but not the 12 h one (0.60).
         for name, change, reason in (("below threshold", lambda: self.values.update(headroom=899.9), "headroom"),
+                                     ("below threshold for the 12 h runtime", lambda: self.values.update(headroom=799.5),
+                                      "headroom"),
                                      ("headroom unavailable", lambda: setattr(self, "cost_error", "authz"), "cost-authz"),
                                      ("prices unavailable", lambda: setattr(self, "prices", []), "cost-authz")):
             with self.subTest(name):
