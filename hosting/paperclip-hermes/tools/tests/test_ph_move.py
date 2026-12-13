@@ -1235,6 +1235,15 @@ class ReleaseCutoverTests(MoveTestCase):
         self.assertNotIn("rename-node", self.names())
         self.assertNotIn("CUTOVER MANIFEST", self.stdout)
 
+    def test_cutover_refuses_unreadable_journal(self):
+        # An unreadable sfctl status must not count as a resolved journal.
+        self.ready_cutover()
+        self.patch(mock.patch.object(move.runcmd, "kit_status", lambda target: None))
+        self.refused(self.run_phase("cutover"), "handoff-unresolved")
+        self.assertFalse(self.has("sfctl", "set-hostname"))
+        self.assertFalse(self.has("sfctl", "messaging"))
+        self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+
     def test_cutover_health_before_and_after_messaging(self):
         with self.subTest("unhealthy before messaging on"):
             self.ready_cutover()
@@ -1265,6 +1274,7 @@ class ReleaseCutoverTests(MoveTestCase):
             self.refused(self.run_phase("cutover"), "deploy-failed")
             self.assertTrue(self.has("sfctl", "messaging", "off"))
             self.assertIn("messaging off failed; operator must turn it off", self.stdout)
+            self.assertIn(("deploy-failed", "demo", "move-cutover-messaging-demo"), self.alerts)
             self.assertNotIn("CUTOVER MANIFEST", self.stdout)
 
     def test_cutover_precondition_and_manifest(self):

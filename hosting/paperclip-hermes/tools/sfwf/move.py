@@ -1059,7 +1059,11 @@ def _cutover(job):
         raise deploy.refused("cutover-host-commands-unavailable", HOST_COMMANDS)
     restore.prepare(job, vm)
     # set-hostname and messaging need a resolved upgrade journal; authorize leaves it awaiting handoff.
-    last = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    status = runcmd.kit_status(t)
+    if not isinstance(status, dict):
+        # Fail closed: an unreadable journal is not a resolved one.
+        raise deploy.refused("handoff-unresolved", "the destination's upgrade journal could not be read")
+    last = status.get("last-op") or {}
     if last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
         raise deploy.refused("handoff-unresolved", "the destination's upgrade journal is not complete (issue 83 P-E)")
     if deploy._run(t, "sf-set-hostname", ["sfctl", "set-hostname", fqdn]).exit_code:
@@ -1083,7 +1087,12 @@ def _cutover(job):
             off = deploy._run(t, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code == 0
         except Exception:
             off = False
-        job.line("messaging: off after a failed cutover" if off else "messaging off failed; operator must turn it off")
+        if off:
+            job.line("messaging: off after a failed cutover")
+        else:
+            job.line("messaging off failed; operator must turn it off")
+            job.alert("deploy-failed", "Cutover to " + t + " failed and messaging could not be turned off. Turn it off on "
+                      + t + " before starting " + f + " again.", key="move-cutover-messaging-" + t)
         raise
     run, attempt = job.stamp()
     job.alert("restore-pending", CHECKLIST.format(t=t), key="move-cutover-" + run + "-" + attempt)
