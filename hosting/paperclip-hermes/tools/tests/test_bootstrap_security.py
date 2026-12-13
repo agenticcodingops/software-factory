@@ -386,6 +386,33 @@ class BootstrapSecurityTests(unittest.TestCase):
         with patch.object(self.app, 'gh', return_value=served('{contents: write}')):
             self.assertEqual(self.app.probe_permissions(foreign.replace('foreign/other', 'example-org/example-instance'))['contents'], 'write')
 
+    def test_source_repo_flag_cannot_override_the_recorded_source(self):
+        """Issue #87: a per-run --source-repo must not widen probe grants or privileged refs past the recorded source."""
+        def served(perms):
+            text = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: ' + perms + '\n'
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}
+        self.app.config['source_repo'] = 'example-org/example-instance'
+        self.app.a.source_repo = 'foreign/other'
+        foreign = 'foreign/other/.github/workflows/'
+        refused = 'foreign/other differs from source_repo example-org/example-instance recorded in bootstrap.json'
+        with patch.object(self.app, 'gh', return_value=served('{contents: write}')):
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.probe_permissions(foreign + 'ph-restore.yml@' + 'a' * 40)
+        with self.assertRaisesRegex(b.Refusal, refused):
+            self.app.validate_source_refs({'ops': {'ph-ops': foreign + 'ph-ops.yml@' + 'a' * 40}})
+        self.app.save('config/instance.tfvars.json', {'workflow_refs': {'restore': {'r': foreign + 'ph-restore.yml@' + 'a' * 40}}})
+        with patch.object(self.app, 'gh') as gh, patch.object(self.app, 'put_file') as put:
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.dispatch_probe()
+            gh.assert_not_called()
+            put.assert_not_called()
+        self.assertIsNone(self.app.load('probe-pending.json'))
+        # The same flag as the recorded value, or a flag before anything is recorded, still works.
+        self.app.a.source_repo = 'example-org/example-instance'
+        self.app.validate_source_refs({'ops': {'ph-ops': 'example-org/example-instance/.github/workflows/ph-ops.yml@' + 'a' * 40}})
+        del self.app.config['source_repo']
+        self.assertEqual(self.app.source_repo(), 'example-org/example-instance')
+
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
         files, branches, prs = {}, {}, []
         self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})

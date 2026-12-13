@@ -403,6 +403,14 @@ class Bootstrap:
         require(value is not None and value != "", f"Missing --{name.replace('_', '-')} or bootstrap.json {name}")
         return value
 
+    def source_repo(self):
+        """Return the source that authorises privileged refs: once bootstrap.json records it, a flag cannot override it."""
+        recorded = self.config.get("source_repo")
+        flag = getattr(self.a, "source_repo", None)
+        require(not (recorded and flag and flag != recorded),
+                f"--source-repo {flag} differs from source_repo {recorded} recorded in bootstrap.json; the recorded source authorises privileged refs")
+        return self.cfg("source_repo")
+
     def repo(self):
         return f"{self.cfg('org')}/{self.cfg('instance_repo')}"
 
@@ -1005,7 +1013,9 @@ class Bootstrap:
         raise Refusal(f"Merge bootstrap pull request from {branch} into main, then rerun the same command")
 
     def dispatch_probe(self, initial=False):
-        refs = ({i: {"bootstrap": f"{self.cfg('source_repo')}/.github/workflows/sf-oidc-probe.yml@{self.cfg('release_sha')}"} for i in ENV}
+        # The recorded source decides which refs may raise the caller's grants; refuse a per-run override before any read.
+        source = self.source_repo()
+        refs = ({i: {"bootstrap": f"{source}/.github/workflows/sf-oidc-probe.yml@{self.cfg('release_sha')}"} for i in ENV}
                 if initial else self.load("config/instance.tfvars.json", {}).get("workflow_refs", {}))
         require(refs, "Owner must supply workflow_refs before probing")
         # The caller grants each called file's own permissions, so privileged refs must name the source, as trust requires.
@@ -1066,8 +1076,9 @@ class Bootstrap:
         # Only the configured source is authorised to raise the probe caller's token above the baseline:
         # a plan or restore ref may name another repository, but then it gets no extra grant (issue #87).
         extra = sorted(f"{scope}: {level}" for scope, level in union.items() if PROBE_BASELINE.get(scope) != level)
-        require(repo == self.cfg("source_repo") or not extra,
-                f"Probe refused: {ref} is outside source_repo {self.cfg('source_repo')} and requests {', '.join(extra)} beyond the probe baseline")
+        source = self.source_repo()
+        require(repo == source or not extra,
+                f"Probe refused: {ref} is outside source_repo {source} and requests {', '.join(extra)} beyond the probe baseline")
         return union
 
     def probe_metadata(self, run_id):
@@ -1685,8 +1696,9 @@ class Bootstrap:
     def validate_source_refs(self, refs):
         for identity in ("ops", "mint", "deploy"):
             for ref in refs.get(identity, {}).values():
-                require(ref_parts(ref)[0] == self.cfg("source_repo"),
-                        f"Identity {identity} ref {ref} must name configured source_repo {self.cfg('source_repo')}")
+                source = self.source_repo()
+                require(ref_parts(ref)[0] == source,
+                        f"Identity {identity} ref {ref} must name configured source_repo {source}")
 
     def validate_ops_refs(self, variables):
         from datetime import datetime, timedelta
@@ -1760,7 +1772,7 @@ class Bootstrap:
         callers = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = callers
         spec.loader.exec_module(callers)
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         if not removing and not prepared:
             refs = self.ops_caller_refs(target, refs, variables)
             if refs is None:
