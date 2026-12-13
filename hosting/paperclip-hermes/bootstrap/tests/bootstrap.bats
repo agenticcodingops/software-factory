@@ -2254,6 +2254,7 @@ PY
 
 @test 'rulesets dry-run renders all five payloads and writes nothing' {
   ruleset_team
+  forget_source  # ruleset_boot forgets the source too; compare against that file
   cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
   run ruleset_boot --release-team example-release-team
   [ "$status" -eq 0 ]
