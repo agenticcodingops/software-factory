@@ -317,6 +317,7 @@ class BootstrapSecurityTests(unittest.TestCase):
         for text, message in ((head + 'jobs:\n' + job('a', 'write-all'), 'write-all'),
                               (head + 'permissions: write-all\njobs:\n' + job('a', '{}'), 'write-all'),
                               (head + 'jobs:\n' + job('a', '{contents: admin}'), 'invalid permission'),
+                              (head + 'jobs:\n' + job('a', '{contents: [read]}'), 'invalid permission'),
                               (head + 'jobs:\n' + job('a', 'sometimes'), 'invalid permissions'),
                               (head + 'jobs:\n' + nested, 'nested workflow'),
                               (head + 'jobs:\n' + job('a', '{bogus: write}'), 'unknown permission scope bogus'),

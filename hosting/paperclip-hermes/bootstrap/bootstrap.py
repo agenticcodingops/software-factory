@@ -170,6 +170,8 @@ READ_ALL_SCOPES = ("actions", "artifact-metadata", "attestations", "checks", "co
 # caller is written.
 SCOPE_LEVELS = {**{scope: ("read", "write", "none") for scope in READ_ALL_SCOPES},
                 "vulnerability-alerts": ("read", "none"), "id-token": ("write", "none"), "copilot-requests": ("write", "none")}
+# Hand-maintained from the workflow-syntax docs: when a ph-* workflow needs a scope GitHub added later,
+# the probe refuses with "unknown permission scope"; add the scope and its levels here.
 KNOWN_SCOPES = frozenset(SCOPE_LEVELS)
 
 
@@ -194,7 +196,7 @@ def permission_union(text, baseline=PROBE_BASELINE):
     union = dict(baseline)
 
     def add(scope, level):
-        require(isinstance(scope, str) and re.fullmatch(r"[a-z][a-z-]*", scope) and level in LEVELS,
+        require(isinstance(scope, str) and re.fullmatch(r"[a-z][a-z-]*", scope) and isinstance(level, str) and level in LEVELS,
                 "Called workflow declares an invalid permission")
         require(scope in KNOWN_SCOPES, f"Called workflow declares an unknown permission scope {scope}")
         require(level in SCOPE_LEVELS[scope],
