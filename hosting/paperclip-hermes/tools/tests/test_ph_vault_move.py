@@ -628,6 +628,33 @@ class SwitchTests(VaultMoveTestCase):
         self.assertNotIsInstance(result, Exception, self.stdout)
         self.assertEqual(json.loads(files["config/instance.tfvars.json"])["host_deallocator_role_ids"], [source_role])
 
+    def test_switch_push_refuses_when_host_inputs_are_unreadable(self):
+        # Review: only an absent host input (404) means "no guardrail assignment"; a transient read failure must refuse,
+        # not skip the host's deallocator role check.
+        self.target_tenant = v.VAULT_TENANT
+        source_role = "/subscriptions/" + v.guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + v.guid(50)
+        self.commit("config/host-" + TARGET + ".tfvars.json", {"vm_size": "Standard_B2as_v2", "deallocator_role_id": source_role})
+        host = "config/host-" + TARGET + ".tfvars.json"
+        real = config.load
+
+        def load(path):
+            if path == host:
+                raise config.ConfigError("configuration unavailable or malformed: " + path)
+            return real(path)
+        with mock.patch.object(config, "load", side_effect=load):
+            result, files = self.push()
+        self.refused(result, "vault-move-deallocator-role")
+        self.assertIsNone(files)
+        with self.subTest("an absent host input has no guardrail assignment"):
+            def absent(path):
+                if path == host:
+                    raise config.ConfigMissing("configuration absent: " + path)
+                return real(path)
+            with mock.patch.object(config, "load", side_effect=absent):
+                result, files = self.push()
+            self.assertNotIsInstance(result, Exception, self.stdout)
+            self.assertIsNotNone(files)
+
     def test_switch_push_publishes_destination_backends(self):
         # Review 4829541615: plan.init and deploy._init read bootstrap.json backends; the switch must repoint them to
         # the destination backends the receipt verified.
@@ -933,6 +960,30 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(bool(self.alerted("old-trust-destroy")), raised, self.log)
                 if not raised:
                     self.assertIn(retained, run.lines)
+
+    def test_old_trust_destroy_withheld_when_host_inputs_are_unreadable(self):
+        # Review: a transient read failure of a host input must keep old-trust-destroy withheld; only an absent host
+        # input (404) means the host has no guardrail assignment.
+        own_role = "/subscriptions/" + v.guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + v.guid(51)
+        self.files["config/receipts/vault-move-verify-primary.json"] = v.verify_manifest("primary")
+        self.files[vaultmove.TRUST_ROLES_PATH] = {"destinationstate": {"vault_subscription_id": v.guid(20), "deallocator_role_id": own_role,
+                                                                       "accepted_role_ids": [own_role]}}
+        due = self.now + timedelta(days=31)
+        for name, error, raised in (("transient error", config.ConfigError("configuration unavailable or malformed"), False),
+                                    ("absent host input", config.ConfigMissing("configuration absent"), True)):
+            with self.subTest(name):
+                self.log.clear()
+
+                def load(path, error=error):
+                    if path == "config/host-primary.tfvars.json":
+                        raise error
+                    return self.config_load(path)
+                with mock.patch.object(config, "load", side_effect=load), \
+                        mock.patch.object(config, "target", return_value={"status": "active"}):
+                    run = self.old_trust(due)
+                self.assertEqual(bool(self.alerted("old-trust-destroy")), raised, self.log)
+                if not raised:
+                    self.assertIn("old trust retained: host primary inputs unavailable", run.lines)
 
     def test_destination_dead_man_after_switch(self):
         accounts = []

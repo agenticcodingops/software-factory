@@ -445,10 +445,11 @@ def destination_trust_roles(destination):
 
 
 def host_deallocator_role(name):
-    """The host's recorded deallocator_role_id, or None with no host inputs (no guardrail assignment exists)."""
+    """The host's recorded deallocator_role_id, or None when its host inputs are absent (no guardrail assignment
+    exists). Any other read failure raises ConfigError: a transient error must not pass as "no assignment"."""
     try:
         role = config.load("config/host-" + name + ".tfvars.json").get("deallocator_role_id")
-    except config.ConfigError:
+    except config.ConfigMissing:
         return None
     return role if role is None else str(role)
 
@@ -484,7 +485,11 @@ def switch_files(block, receipt):
         # deploy identity deletes it (teardown, or the repoint before old-trust-destroy), which its RBAC Administrator
         # condition allows only for the roles the destination trust apply accepted. The source instance file's
         # host_deallocator_role_ids is the source trust's list, so only the destination trust's receipt entry counts.
-        role = host_deallocator_role(name)
+        try:
+            role = host_deallocator_role(name)
+        except config.ConfigError:
+            raise deploy.refused("vault-move-deallocator-role", "target " + name + "'s host inputs could not be read; "
+                                 "run the switch again") from None
         if role is not None and role.lower() not in [r.lower() for r in destination_trust_roles(destination)["accepted_role_ids"]]:
             raise deploy.refused("vault-move-deallocator-role", "target " + name + "'s deallocator_role_id is not accepted "
                                  "by the destination trust; apply the destination trust again (README Vault migration, "
@@ -667,7 +672,10 @@ def old_trust_status(block, current):
     for name in sorted(config.instance().get("targets") or {}):
         if not re.fullmatch(NAME, name):
             continue
-        role = host_deallocator_role(name)
+        try:
+            role = host_deallocator_role(name)
+        except config.ConfigError:
+            return "old trust retained: host " + name + " inputs unavailable"
         if role is None or (own is not None and role.lower() == own.lower()):
             continue
         try:

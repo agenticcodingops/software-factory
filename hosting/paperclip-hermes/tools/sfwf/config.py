@@ -1,6 +1,7 @@
 """Read caller configuration exclusively through the contents API at a trusted SHA."""
 
 import re
+import urllib.error
 import urllib.parse
 import uuid
 
@@ -11,16 +12,29 @@ class ConfigError(ValueError):
     pass
 
 
+class ConfigMissing(ConfigError):
+    """The file is absent at the trusted SHA (the contents API answered 404). Every other failure, such as a timeout,
+    a rate limit or a server error, stays a plain ConfigError, so a caller can treat only absence as "no file"."""
+
+
 def load(path):
     # https://docs.github.com/en/rest/repos/contents#get-repository-content
+    unavailable = "configuration unavailable or malformed: " + path
     try:
-        ref = context.trusted_config_sha()
-        value = context.github(context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": ref}), raw=True)
-        if not isinstance(value, dict):
-            raise ValueError()
-        return value
+        url = context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": context.trusted_config_sha()})
     except Exception:
-        raise ConfigError("configuration unavailable or malformed: " + path) from None
+        raise ConfigError(unavailable) from None
+    try:
+        value = context.github(url, raw=True)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise ConfigMissing("configuration absent: " + path) from None
+        raise ConfigError(unavailable) from None
+    except Exception:
+        raise ConfigError(unavailable) from None
+    if not isinstance(value, dict):
+        raise ConfigError(unavailable)
+    return value
 
 
 def instance():
