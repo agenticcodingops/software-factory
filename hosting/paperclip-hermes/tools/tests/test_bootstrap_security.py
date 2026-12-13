@@ -307,6 +307,8 @@ class BootstrapSecurityTests(unittest.TestCase):
                                    + job('b', '{contents: read, issues: read}'))
         self.assertEqual(union, {'checks': 'read', 'contents': 'write', 'id-token': 'write', 'issues': 'read', 'statuses': 'read'})
         union = b.permission_union(head + 'jobs:\n' + job('a', 'read-all'))
+        # A job without its own permissions is fine when the file sets top-level permissions.
+        self.assertEqual(b.permission_union(head + 'permissions: {}\njobs:\n  a:\n    runs-on: x\n')['contents'], 'read')
         self.assertEqual(union['id-token'], 'write')
         self.assertTrue(all(union[scope] == 'read' for scope in b.READ_ALL_SCOPES if scope != 'contents'))
         nested = '  n:\n    uses: o/r/.github/workflows/x.yml@' + 'a' * 40 + '\n'
@@ -316,6 +318,8 @@ class BootstrapSecurityTests(unittest.TestCase):
                               (head + 'jobs:\n' + job('a', '{contents: admin}'), 'invalid permission'),
                               (head + 'jobs:\n' + job('a', 'sometimes'), 'invalid permissions'),
                               (head + 'jobs:\n' + nested, 'nested workflow'),
+                              (head + 'jobs:\n' + job('a', '{bogus: write}'), 'unknown permission scope bogus'),
+                              (head + 'jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n', 'declares no permissions'),
                               (head + 'jobs: {}\n', 'no jobs'),
                               ('jobs: [unclosed\n', 'not valid YAML')):
             with self.subTest(message=message), self.assertRaisesRegex(b.Refusal, message):

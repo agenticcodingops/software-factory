@@ -157,6 +157,8 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 READ_ALL_SCOPES = ("actions", "artifact-metadata", "attestations", "checks", "code-quality", "contents", "deployments",
                    "discussions", "issues", "packages", "pages", "pull-requests", "security-events", "statuses",
                    "vulnerability-alerts")
+# Every scope a workflow may name; an unknown name is refused before the caller is written.
+KNOWN_SCOPES = frozenset(READ_ALL_SCOPES) | {"id-token", "copilot-requests"}
 
 
 def permission_union(text, baseline=PROBE_BASELINE):
@@ -179,6 +181,7 @@ def permission_union(text, baseline=PROBE_BASELINE):
     def add(scope, level):
         require(isinstance(scope, str) and re.fullmatch(r"[a-z][a-z-]*", scope) and level in LEVELS,
                 "Called workflow declares an invalid permission")
+        require(scope in KNOWN_SCOPES, f"Called workflow declares an unknown permission scope {scope}")
         if LEVELS[level] > LEVELS.get(union.get(scope, "none"), 0):
             union[scope] = level
 
@@ -200,6 +203,10 @@ def permission_union(text, baseline=PROBE_BASELINE):
         # A nested reusable call without explicit permissions would need the nested file's union too.
         require("uses" not in job or "permissions" in job,
                 f"Called workflow job {job_id} calls a nested workflow without explicit permissions")
+        # Without its own or a top-level `permissions`, a called job inherits the caller's whole grant,
+        # which is now the union of every job's writes: refuse, so each job stays least-privilege.
+        require("permissions" in job or "permissions" in data,
+                f"Called workflow job {job_id} declares no permissions and the file has no top-level permissions")
         declared(job.get("permissions"), f"job {job_id}")
     return union
 
