@@ -437,7 +437,13 @@ the source's approved SHA from main's caller entries at main's head
 `SubscriptionNotFound`). The Tailscale seams `device_holders` and
 `delete_device` return `None` until a device helper exists, so release-source
 reports `operator-pending`, cutover refuses `tailnet-device-list-unavailable`
-and the fence refuses `move-prerequisites-unavailable`. The new host's tailnet
+and the fence refuses `move-prerequisites-unavailable`. The fence and cutover
+also wait for `CUTOVER_HOST_COMMANDS`: a kit command that completes the upgrade
+journal (issue 83 P-E) and a node rename seam, `rename_node`, because
+`sfctl set-hostname` only updates Compose. Until then cutover refuses
+`cutover-host-commands-unavailable`; with them it refuses `handoff-unresolved`
+while the upgrade journal awaits handoff, checks health before messaging on,
+and turns messaging off again if anything fails after that. The new host's tailnet
 name comes from the instance keys `tailnet_hostname` and `tailnet_domain`. A
 drill target is valid only when it is the instance `drill_target` and its
 target file has `is_drill: true`, `status: active`, the vault subscription and

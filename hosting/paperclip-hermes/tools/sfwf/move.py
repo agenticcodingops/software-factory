@@ -20,6 +20,11 @@ Seams (each fails closed at the base):
 - device_holders(hostname) and delete_device(node_id): no Tailscale device read or delete helper exists (PR9 P-U);
   release-source records operator-pending, cutover refuses tailnet-device-list-unavailable, and the fence refuses
   move-prerequisites-unavailable while TAILNET_DEVICE_HELPER is False. https://tailscale.com/api (devices).
+- rename_node(target, hostname): sfctl set-hostname only rewrites TAILSCALE_HOSTNAME and restarts Compose; Tailscale
+  and Serve run on the host and keep the join name. The follow-up host command renames the node and its Serve config
+  (tailscale set --hostname) before the MagicDNS readback. No kit command completes an upgrade journal either (issue
+  83 P-E), so set-hostname and messaging refuse after authorize. Cutover refuses cutover-host-commands-unavailable and
+  the fence refuses move-prerequisites-unavailable while CUTOVER_HOST_COMMANDS is False.
 - subscription_state(target): GET subscriptions/{id} with a management token; SUBSCRIPTION_ENDPOINT is injectable.
 - Inherited refusals: deploy.join_receipt (PR8 P-F tailnet-join-receipt-unavailable) in prepare and
   restore.staged_delivery (PR9 P-S restore-fetch-unavailable) in the restore phase and the fence's prerequisites.
@@ -81,6 +86,9 @@ ACTIVITY_MAX_EVENTS = 5000
 ACTIVITY_RETENTION = timedelta(days=89)
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
+# Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
+# upgrade journal completion after the handoff (issue 83 P-E) and a node rename that also moves the Serve config.
+CUTOVER_HOST_COMMANDS = False
 
 PREPARE_KEYS = frozenset(("from_target", "to_target", "vm_id", "vm_guid", "prepared_at", "run_id", "attempt", "workflow_sha"))
 FENCE_KEYS = frozenset(("from_target", "to_target", "fence_skipped", "subscription_state", "vm_id", "backup",
@@ -89,8 +97,11 @@ FENCE_KEYS = frozenset(("from_target", "to_target", "fence_skipped", "subscripti
 CUTOVER_KEYS = frozenset(("from_target", "to_target", "sha", "cutover_at", "run_id", "attempt", "workflow_sha"))
 BACKUP_KEYS = frozenset(("blob", "backup_id", "completed_at"))
 
-PREREQUISITES = ("the move cannot complete yet: prepare, the staged restore fetch and a Tailscale device helper must all "
-                 "be available before a fence; nothing was changed")
+PREREQUISITES = ("the move cannot complete yet: prepare, the staged restore fetch, a Tailscale device helper, the upgrade "
+                 "journal completion (issue 83 P-E) and a tailnet node rename command must all be available before a "
+                 "fence; nothing was changed")
+HOST_COMMANDS = ("follow-up: a host command that completes the upgrade journal (issue 83 P-E) and one that renames the "
+                 "tailnet node and its Serve config")
 JOIN_RECEIPT = "follow-up: a host writer for the join-tailnet policy receipt (PR8 P-F); prepare is resumable"
 STAGED_FETCH = "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)"
 SOURCE_SHA = "dispatch ph-move from a caller pinned at the source's approved release"
@@ -130,6 +141,16 @@ def delete_device(node_id):
     """Seam: no Tailscale device delete helper exists (PR9 P-U follow-up); takes a node ID only, never a name.
 
     The follow-up returns True after deleting the device or when it is already absent (https://tailscale.com/api).
+    """
+    return None
+
+
+def rename_node(target, hostname):
+    """Seam: no host command renames the tailnet node and its Serve config (follow-up with issue 83 P-E).
+
+    sfctl set-hostname only rewrites TAILSCALE_HOSTNAME and restarts Compose. The follow-up runs tailscale set
+    --hostname and moves the Serve config on the target, returns True when both are done, and sets
+    CUTOVER_HOST_COMMANDS to True. None means unavailable.
     """
     return None
 
@@ -692,7 +713,7 @@ def _fence(job):
     # Step 1: the move must be able to complete before the live source is fenced.
     prepared = committed(prepare_path(t))
     if (prepared is None or not prepare_manifest_valid(prepared, f, t) or restore.staged_delivery(t) is None
-            or TAILNET_DEVICE_HELPER is not True):
+            or TAILNET_DEVICE_HELPER is not True or CUTOVER_HOST_COMMANDS is not True):
         raise deploy.refused("move-prerequisites-unavailable", PREREQUISITES)
     if committed(fence_path(f)) is not None:
         raise deploy.refused("phase-finished", "source already fenced")
@@ -1011,18 +1032,36 @@ def _cutover(job):
     hostname, fqdn = _hostname()
     sha = fence["source_approved_sha"]
     vm = _cutover_checks(job, hostname, sha)  # the final pass immediately before the first host change
+    if CUTOVER_HOST_COMMANDS is not True:
+        raise deploy.refused("cutover-host-commands-unavailable", HOST_COMMANDS)
     restore.prepare(job, vm)
+    # set-hostname and messaging need a resolved upgrade journal; authorize leaves it awaiting handoff.
+    last = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    if last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
+        raise deploy.refused("handoff-unresolved", "the destination's upgrade journal is not complete (issue 83 P-E)")
     if deploy._run(t, "sf-set-hostname", ["sfctl", "set-hostname", fqdn]).exit_code:
         raise deploy.refused("deploy-failed", "set-hostname failed")
+    if rename_node(t, hostname) is not True:
+        raise deploy.refused("deploy-failed", "the tailnet node rename failed")
     holders = device_holders(hostname)
     if not holders or any(owner != t for _, name, owner in holders if name == hostname) or not any(
             name == hostname for _, name, _ in holders):
         raise deploy.refused("deploy-failed", "MagicDNS does not show the destination under the configured hostname")
     job.line("MagicDNS: " + fqdn + " is " + t)
-    if deploy._run(t, "sf-messaging-on", ["sfctl", "messaging", "on"]).exit_code:
-        raise deploy.refused("deploy-failed", "messaging on failed")
-    job.line("messaging: on")
     deploy.check_health(job)
+    try:
+        if deploy._run(t, "sf-messaging-on", ["sfctl", "messaging", "on"]).exit_code:
+            raise deploy.refused("deploy-failed", "messaging on failed")
+        job.line("messaging: on")
+        deploy.check_health(job)
+    except BaseException:
+        # No cutover manifest on failure, so messaging must not stay on beside a source that may start again.
+        try:
+            off = deploy._run(t, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code == 0
+        except Exception:
+            off = False
+        job.line("messaging: off after a failed cutover" if off else "messaging off failed; operator must turn it off")
+        raise
     run, attempt = job.stamp()
     job.alert("restore-pending", CHECKLIST.format(t=t), key="move-cutover-" + run + "-" + attempt)
     manifest = dict(from_target=f, to_target=t, sha=sha, cutover_at=now().isoformat(), run_id=run, attempt=attempt,

@@ -38,6 +38,7 @@ from support import Fixture  # noqa: E402
 try:
     from sfwf import move  # noqa: E402
     World, TeardownBase = mw.MoveWorld, mw.MoveTeardownWorld
+    BASE_RENAME = move.rename_node
 except ImportError:
     move = None
 
@@ -246,6 +247,7 @@ class MoveTestCase(World, unittest.TestCase):
         self.commit(move.prepare_path("sample"), mw.prepare_manifest())
         self.use_delivery()
         self.patch(mock.patch.object(move, "TAILNET_DEVICE_HELPER", True))
+        self.patch(mock.patch.object(move, "CUTOVER_HOST_COMMANDS", True))
         self.tags["sf-approved-sha"] = S
         self.holders = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")]
 
@@ -283,6 +285,15 @@ class MoveTestCase(World, unittest.TestCase):
         self.tags["sf-approved-sha"] = S
         self.main_entries["demo"] = {caller: S for caller in mw.callers.CALLERS}
         self.holders = lambda: [("n2", mw.HOSTNAME if self.renamed else mw.HOSTNAME + "-next", "demo")]
+        # The follow-up host commands: a completed upgrade journal (issue 83 P-E) and a node rename.
+        self.patch(mock.patch.object(move, "CUTOVER_HOST_COMMANDS", True))
+        self.kit["last-op"] = w.journal("complete", candidate=S, previous=None)
+        self.patch(mock.patch.object(move, "rename_node", self.rename_node))
+
+    def rename_node(self, target, hostname):
+        self.log.append(("rename-node", target, hostname))
+        self.renamed = True
+        return True
 
 
 # ---------------------------------------------------------------- A.2-A.6 and F.2
@@ -750,7 +761,7 @@ class FenceTests(MoveTestCase):
             self.assertNotIn("FENCE MANIFEST", self.stdout)
 
     def test_fence_refuses_until_move_can_complete(self):
-        for missing in ("prepare manifest", "staged delivery", "device helper", "other pair"):
+        for missing in ("prepare manifest", "staged delivery", "device helper", "cutover host commands", "other pair"):
             with self.subTest(missing=missing):
                 self.setup_world()
                 self.ready_fence()
@@ -760,6 +771,8 @@ class FenceTests(MoveTestCase):
                     self.patch(mock.patch.object(restore, "staged_delivery", lambda target: None))
                 elif missing == "device helper":
                     self.patch(mock.patch.object(move, "TAILNET_DEVICE_HELPER", False))
+                elif missing == "cutover host commands":
+                    self.patch(mock.patch.object(move, "CUTOVER_HOST_COMMANDS", False))
                 else:
                     self.files.clear()
                     self.commit(move.prepare_path("sample"), mw.prepare_manifest("other", "sample"))
@@ -1104,13 +1117,66 @@ class ReleaseCutoverTests(MoveTestCase):
             self.refused(self.run_phase("cutover"), "tailnet-device-list-unavailable")
             self.assertFalse([e for e in self.log if e[0] in ("command", "tags", "start")])
 
+    def test_cutover_refuses_until_host_commands_exist(self):
+        # Issue 83 P-E and the node rename: without them cutover refuses before any host command.
+        self.ready_cutover()
+        self.patch(mock.patch.object(move, "CUTOVER_HOST_COMMANDS", False))
+        self.refused(self.run_phase("cutover"), "cutover-host-commands-unavailable")
+        self.assertFalse([e for e in self.log if e[0] in ("command", "start", "rename-node")], self.log)
+        self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+
+    def test_cutover_refuses_unresolved_handoff(self):
+        # authorize leaves the journal awaiting handoff; set-hostname and messaging would refuse on the host.
+        self.ready_cutover()
+        self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=S, previous=None)
+        self.refused(self.run_phase("cutover"), "handoff-unresolved")
+        self.assertFalse(self.has("sfctl", "set-hostname"))
+        self.assertFalse(self.has("sfctl", "messaging"))
+        self.assertNotIn("rename-node", self.names())
+        self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+
+    def test_cutover_health_before_and_after_messaging(self):
+        with self.subTest("unhealthy before messaging on"):
+            self.ready_cutover()
+            self.hooks["set-hostname"] = lambda: self.health.update(healthy=False)
+            self.refused(self.run_phase("cutover"), "deploy-failed")
+            self.assertIn("MagicDNS: paperclip.example.ts.net is demo", self.stdout)
+            self.assertTrue(self.has("sfctl", "set-hostname"))
+            self.assertFalse(self.has("sfctl", "messaging"))
+            self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+            self.assertNotIn(("restore-pending", "demo", "move-cutover-" + KEY), self.alerts)
+        with self.subTest("unhealthy after messaging on"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_cutover()
+            self.hooks["health"] = lambda: self.health.update(healthy=not self.has("sfctl", "messaging", "on"))
+            self.refused(self.run_phase("cutover"), "deploy-failed")
+            on = self.command_index("sfctl", "messaging", "on")
+            off = self.command_index("sfctl", "messaging", "off", start=on)
+            self.assert_order(on, off)
+            self.assertIn("messaging: off after a failed cutover", self.stdout)
+            self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+            self.assertNotIn(("restore-pending", "demo", "move-cutover-" + KEY), self.alerts)
+        with self.subTest("messaging on fails"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_cutover()
+            self.failing.add("messaging")
+            self.refused(self.run_phase("cutover"), "deploy-failed")
+            self.assertTrue(self.has("sfctl", "messaging", "off"))
+            self.assertIn("messaging off failed; operator must turn it off", self.stdout)
+            self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+
     def test_cutover_precondition_and_manifest(self):
         self.ready_cutover()
         self.assertIsNone(self.run_phase("cutover"), self.stdout)
         rename = self.command_index("sfctl", "set-hostname", mw.HOSTNAME + "." + mw.DOMAIN)
+        node = self.index(lambda e: e[0] == "rename-node")
+        before = self.command_index("sfctl", "health", start=node)
         on = self.command_index("sfctl", "messaging", "on")
         health = self.command_index("sfctl", "health", start=on)
-        self.assert_order(rename, on, health)
+        self.assert_order(rename, node, before, on, health)
+        self.assertFalse(self.has("sfctl", "messaging", "off"))
         self.assertIn("MagicDNS: paperclip.example.ts.net is demo", self.stdout)
         self.assertIn(("restore-pending", "demo", "move-cutover-" + KEY), self.alerts)
         self.assertIn("CUTOVER MANIFEST config/receipts/move-cutover-demo.json", self.stdout)
@@ -1131,6 +1197,23 @@ class ReleaseCutoverTests(MoveTestCase):
                 self.assertNotIn(("restore-pending", "demo", "move-cutover-" + KEY), self.alerts)
                 self.assertNotIn("CUTOVER MANIFEST", self.stdout)
                 self.assertNotIn("MagicDNS:", self.stdout)
+        with self.subTest("set-hostname alone does not rename the node"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_cutover()
+            self.patch(mock.patch.object(move, "rename_node", lambda target, hostname: True))
+            self.refused(self.run_phase("cutover"), "deploy-failed")
+            self.assertTrue(self.has("sfctl", "set-hostname"))
+            self.assertFalse(self.renamed)
+            self.assertFalse(self.has("sfctl", "messaging", "on"))
+            self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+        with self.subTest("base rename seam"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_cutover()
+            self.patch(mock.patch.object(move, "rename_node", BASE_RENAME))
+            self.refused(self.run_phase("cutover"), "deploy-failed")
+            self.assertFalse(self.has("sfctl", "messaging", "on"))
         for name, change, reason in (("no destination tag", lambda: self.tags.pop("sf-approved-sha"), "destination-unauthorized"),
                                      ("a caller differs", lambda: self.main_entries["demo"].update({"ph-power.yml": w.OTHER}), "destination-unauthorized"),
                                      ("skipped fence", lambda: self.commit(move.fence_path("primary"), mw.skipped_manifest()), "secret-rotation-unavailable")):
@@ -1256,10 +1339,35 @@ class DrillOps(Fixture, unittest.TestCase):
         self.kit["last-op"] = {"protocol": 1, "operation": "upgrade", "phase": "healthy-awaiting-handoff",
                                "candidate_sha": self.sha, "previous_sha": None}
         self.started = self.now - timedelta(hours=1)
+        # The kit refuses every backup, the delivery's canary included, until the upgrade journal is resolved
+        # (kit/backup-restore.py require_resolved_upgrade); the shared ops fake does not, so this wrapper does.
+        base = self.command
+
+        def command(target, name, mode="normal", *, identity=None):
+            inner = base(target, name, mode, identity=identity)
+
+            def run(argv, **kwargs):
+                last = self.kit.get("last-op") or {}
+                if (list(argv) == ["sfctl", "set-backup-credential"] and kwargs.get("canary")
+                        and last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES):
+                    self.log.append(("command", list(argv), kwargs))
+                    return runcmd.CommandResult(1, "", "")
+                return inner.run(argv, **kwargs)
+            return mock.Mock(run=run)
+        self.patch(mock.patch.object(runcmd, "RunCommand", side_effect=command))
         self.run_ops()
         names = [entry[0] for entry in self.log]
         case.assertIn("health", names)
         case.assertNotIn("sha-mismatch", self.alert_kinds())
+        sas = [name for name, _ in self.writes if name.rsplit("/", 1)[-1].startswith("sas-")]
+        case.assertFalse(sas, self.log)
+        case.assertTrue([c for c in self.commands() if c[1] == ["sfctl", "set-backup-credential"] and c[2].get("canary")],
+                        self.log)
+        case.assertIn("re-mint: credential delivery failed or deferred", self.status_text())
+        # The handoff completes (issue 83 P-E); the next ph-ops run renews the credential.
+        self.kit["last-op"]["phase"] = "complete"
+        self.log.clear()
+        self.run_ops()
         sas = [name for name, _ in self.writes if name.rsplit("/", 1)[-1].startswith("sas-")]
         case.assertTrue(sas, self.log)
         case.assertTrue([c for c in self.commands() if c[1] == ["sfctl", "set-backup-credential"]], self.log)

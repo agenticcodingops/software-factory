@@ -600,8 +600,9 @@ it touches. Workflows never push: prepare, fence and cutover print manifests
 `move-cutover-<new>.json`) that you commit through review.
 
 **Never do:** do not run a live fence, or any real-move phase after prepare, until
-issue 83's join-receipt writer and staged fetch and a Tailscale device helper
-have landed, and a prepare has completed and its manifest is committed. The fence
+issue 83's join-receipt writer, staged fetch and upgrade journal completion
+(P-E), a Tailscale device helper and a tailnet node rename command have landed,
+and a prepare has completed and its manifest is committed. The fence
 enforces this (`move-prerequisites-unavailable`). At this release no move runs
 end to end: a real move stops at prepare, and a drill stops at prepare's
 join-receipt refusal and at restore's staged-fetch refusal until issue 83's
@@ -645,8 +646,9 @@ Real move, in order:
    ID, and refuses `device-ambiguous` otherwise.
 7. `dispatch ph-move phase=cutover from_target=OLD to_target=NEW` (production). It
    refuses `tailnet-device-list-unavailable` until a Tailscale device helper
-   exists. Afterwards commit the cutover manifest and `default_target`, and do
-   the re-sign-ins on the checklist issue.
+   exists, and `cutover-host-commands-unavailable` until the journal completion
+   and node rename commands exist. Afterwards commit the cutover manifest and
+   `default_target`, and do the re-sign-ins on the checklist issue.
 8. After N days (default 7), once the cutover manifest and `default_target` are
    committed: `dispatch ph-move phase=decommission from_target=OLD to_target=NEW confirm=OLD_RG confirm_destroy=DESTROY OLD`
    (production), with no `backup_receipt` while the old VM exists. Give
@@ -659,6 +661,9 @@ Real move, in order:
 **Abort after a fence** (a later phase cannot finish): revert the committed fence
 manifest and the `fenced` status through review, then start the old host with
 `ph-power`. Its messaging stays off; turning it back on is an operator decision.
+If cutover ran, first confirm from its log that destination messaging is off
+(cutover turns it off on any failure after enabling it), or turn it off before
+starting the old host.
 
 Drill, in order. Drill targets are config only: they live in the vault
 subscription in `rg-<prefix>-drill`, never enter `trust` and never count as a

@@ -218,8 +218,8 @@ class MoveMixin:
 
     def host_command(self, argv, protected):
         if argv[:2] == ["sfctl", "set-hostname"]:
+            # set-hostname only rewrites TAILSCALE_HOSTNAME and restarts Compose: the node keeps its join name.
             self.hook("set-hostname")
-            self.renamed = True
             return self.result(1 if "set-hostname" in self.failing else 0)
         if argv[:2] == ["sfctl", "messaging"] and "messaging" in self.failing:
             return self.result(1)
