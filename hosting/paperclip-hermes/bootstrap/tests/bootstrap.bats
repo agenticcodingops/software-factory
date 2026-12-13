@@ -1452,6 +1452,56 @@ for env in ('production','restore'):
 PY
 }
 
+called_workflow() {
+  python3 - "$@" <<'PYCALLED'
+import json, os, sys
+from pathlib import Path
+db=Path(os.environ['FAKE_DB']); cloud=json.loads(db.read_text())
+cloud.setdefault('called_workflows',{})[sys.argv[1]]=None if sys.argv[2]=='missing' else sys.argv[2]
+db.write_text(json.dumps(cloud))
+PYCALLED
+}
+
+@test '#87 probe caller grants the union of every called job permission, skipped jobs included' {
+  wp6_config probe
+  called_workflow ph-selftest.yml $'on:\n  workflow_call: {}\npermissions: {}\njobs:\n  probe:\n    if: inputs.probe_only\n    permissions:\n      contents: read\n      id-token: write\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n  push:\n    if: ${{ !inputs.probe_only }}\n    permissions:\n      contents: write\n      pull-requests: read\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+  run reviewed_boot oidc-probe --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import base64, json, os, yaml
+from pathlib import Path
+cloud=json.loads(Path(os.environ['FAKE_DB']).read_text())
+jobs=yaml.safe_load(base64.b64decode(cloud['files']['.github/workflows/sf-bootstrap-probe.yml']).decode())['jobs']
+selftest=[j for j in jobs.values() if '/ph-selftest.yml@' in j['uses']]
+assert selftest and all(j['permissions']=={'contents':'write','id-token':'write','pull-requests':'read','statuses':'read'} for j in selftest), selftest
+# Unmodified called files: every called job's request is granted by its caller job.
+rank={'none':0,'read':1,'write':2}
+root=Path(os.environ['WP6_CALLER_TOOLS']).resolve().parents[2]
+for job in jobs.values():
+ called=root/'.github/workflows'/job['uses'].split('/')[-1].split('@')[0]
+ if '/ph-selftest.yml@' in job['uses'] or not called.is_file(): continue
+ for name, spec in yaml.safe_load(called.read_text())['jobs'].items():
+  for scope, level in (spec.get('permissions') or {}).items():
+   assert rank[job['permissions'].get(scope,'none')]>=rank[level], (job['uses'], name, scope)
+PY
+}
+
+@test '#87 probe refuses an unreadable, unparseable or write-all called workflow before writing the caller' {
+  wp6_config probe
+  for body in missing $'jobs: [unclosed\n' $'on: workflow_call\njobs:\n  probe:\n    permissions: write-all\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'; do
+    called_workflow ph-selftest.yml "$body"
+    : > "$CALLS"
+    run boot oidc-probe --apply
+    [ "$status" -eq 1 ]
+    case "$body" in
+      missing) [[ "$output" == *'Cannot read called workflow'*'ph-selftest.yml@'* ]] ;;
+      *write-all*) [[ "$output" == *'Cannot derive probe permissions'*'write-all'* ]] ;;
+      *) [[ "$output" == *'Cannot derive probe permissions'*'not valid YAML'* ]] ;;
+    esac
+    refute_match 'GH_BODY|/dispatches' "$CALLS"
+  done
+}
+
 @test 'WP6 probe retains real gate claim and federates expanded restore claim' {
   wp6_config gate
   run boot oidc-probe --probe-run 1 --apply

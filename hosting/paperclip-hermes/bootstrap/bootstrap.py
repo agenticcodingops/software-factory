@@ -149,6 +149,59 @@ def envs_for(identity, ref):
 # Schema-valid placeholders for reusable workflows whose required inputs the probe caller must still pass;
 # with probe_only only the probe job runs, and it reads none of them.
 PROBE_INPUTS = {"ph-rotate-age.yml": {"target": "probe", "fingerprint": "0" * 64}, "ph-selftest.yml": {"target": "probe"}}
+# Every probe caller job grants at least this; the called file's own requests are added (issue #87).
+PROBE_BASELINE = {"contents": "read", "id-token": "write", "statuses": "read"}
+LEVELS = {"none": 0, "read": 1, "write": 2}
+# `read-all` expands to the documented scopes that have a read level (id-token and copilot-requests
+# have none): https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions
+READ_ALL_SCOPES = ("actions", "artifact-metadata", "attestations", "checks", "code-quality", "contents", "deployments",
+                   "discussions", "issues", "packages", "pages", "pull-requests", "security-events", "statuses",
+                   "vulnerability-alerts")
+
+
+def permission_union(text, baseline=PROBE_BASELINE):
+    """Caller permissions for one reusable workflow: the baseline plus every level its file declares.
+
+    GitHub validates, when a run starts, that the calling job grants every permission each called job
+    (an `if:`-skipped job included) and the called file's top-level `permissions` request; a called
+    workflow can only downgrade the caller's GITHUB_TOKEN. `read-all` adds read on every readable scope;
+    `write-all` is refused, because the probe caller must never grant every write scope.
+    """
+    import yaml  # PyYAML is a documented bootstrap prerequisite; only the probe caller needs it.
+    try:
+        data = yaml.load(text, Loader=yaml.BaseLoader)
+    except yaml.YAMLError as exc:
+        raise Refusal("Called workflow is not valid YAML") from exc
+    require(isinstance(data, dict) and isinstance(data.get("jobs"), dict) and data["jobs"],
+            "Called workflow has no jobs mapping")
+    union = dict(baseline)
+
+    def add(scope, level):
+        require(isinstance(scope, str) and re.fullmatch(r"[a-z][a-z-]*", scope) and level in LEVELS,
+                "Called workflow declares an invalid permission")
+        if LEVELS[level] > LEVELS.get(union.get(scope, "none"), 0):
+            union[scope] = level
+
+    def declared(value, where):
+        if value is None:
+            return
+        if value == "read-all":
+            for scope in READ_ALL_SCOPES:
+                add(scope, "read")
+            return
+        require(value != "write-all", f"Called workflow {where} requests write-all; the probe caller refuses to grant every scope")
+        require(isinstance(value, dict), f"Called workflow {where} has invalid permissions")
+        for scope, level in value.items():
+            add(scope, level)
+
+    declared(data.get("permissions"), "top level")
+    for job_id, job in data["jobs"].items():
+        require(isinstance(job, dict), "Called workflow has an invalid job")
+        # A nested reusable call without explicit permissions would need the nested file's union too.
+        require("uses" not in job or "permissions" in job,
+                f"Called workflow job {job_id} calls a nested workflow without explicit permissions")
+        declared(job.get("permissions"), f"job {job_id}")
+    return union
 
 
 def credential_entries(refs, probe=False):
@@ -933,7 +986,7 @@ class Bootstrap:
         nonce = pending["nonce"] if pending.get("refs") == refs else str(uuid.uuid4())
         if self.a.apply:
             self.save("probe-pending.json", {"nonce": nonce, "refs": refs})
-        jobs, seen, job_ids = [], set(), set()
+        entries, seen, job_ids = [], set(), set()
         for identity, key, ref, env in credential_entries(refs, probe=True):
             if (env, ref) in seen:
                 continue
@@ -941,11 +994,18 @@ class Bootstrap:
             job_id = f"{identity}-{key}"
             require(job_id not in job_ids, "Credential keys collide after environment expansion; use distinct workflow_refs keys")
             job_ids.add(job_id)
+            entries.append((job_id, ref, env))
+        require(entries, "No reusable refs to probe; collect sf-merge-gate with oidc-probe --gate-run")
+        jobs, unions = [], {}
+        for job_id, ref, env in entries:
+            if ref not in unions:
+                unions[ref] = self.probe_permissions(ref)
             extra = "".join(f"      {name}: '{value}'\n" for name, value in PROBE_INPUTS.get(workflow_file(ref), {}).items())
-            # The caller grants every permission the ph-* probe jobs request; a called workflow cannot raise them.
-            jobs.append(f"  {identity}-{key}:\n    permissions:\n      contents: read\n      id-token: write\n      statuses: read\n    uses: {ref} # v1.0.0\n"
+            # GitHub checks at run start that the caller grants what every called job requests, skipped jobs
+            # included; a called workflow can only downgrade them (issue #87).
+            grants = "".join(f"      {scope}: {level}\n" for scope, level in sorted(unions[ref].items()))
+            jobs.append(f"  {job_id}:\n    permissions:\n{grants}    uses: {ref} # v1.0.0\n"
                         f"    with:\n      environment: {env}\n      probe_only: true\n      nonce: {nonce}\n" + extra)
-        require(jobs, "No reusable refs to probe; collect sf-merge-gate with oidc-probe --gate-run")
         text = "name: Bootstrap OIDC probe\non: workflow_dispatch\npermissions: {}\njobs:\n" + "".join(jobs)
         self.put_file(".github/workflows/sf-bootstrap-probe.yml", text)
         self.publish_files()
@@ -959,6 +1019,24 @@ class Bootstrap:
         if self.a.apply:
             (self.home / "probe-pending.json").unlink(missing_ok=True)
         progress("Probe dispatched on main. Inspect its run ID; no federation is enabled yet.")
+
+    def probe_permissions(self, ref):
+        """Read the called workflow at its pinned SHA and return the probe caller job's permissions."""
+        workflow_file(ref)
+        repo, rest = ref.split("/.github/", 1)
+        path, sha = (".github/" + rest).split("@", 1)
+        # https://docs.github.com/en/rest/repos/contents#get-repository-content
+        try:
+            value = self.gh(f"repos/{repo}/contents/{path}?ref={sha}")
+            require(isinstance(value, dict) and value.get("type", "file") == "file" and value.get("encoding", "base64") == "base64"
+                    and isinstance(value.get("content"), str), "unexpected contents response")
+            text = base64.b64decode(value["content"].replace("\n", ""), validate=True).decode("utf-8")
+        except (Refusal, ValueError) as exc:
+            raise Refusal(f"Cannot read called workflow {ref} to derive probe permissions") from exc
+        try:
+            return permission_union(text)
+        except Refusal as exc:
+            raise Refusal(f"Cannot derive probe permissions from {ref}: {exc}") from exc
 
     def probe_metadata(self, run_id):
         run = self.gh(f"repos/{self.repo()}/actions/runs/{run_id}")

@@ -325,6 +325,20 @@ if exe == 'gh':
             out({'number': len(state['pulls']), 'html_url': 'https://example.test/pull/1'})
         out([dict(p, number=n) for n, p in enumerate(state.get('pulls', []), 1) if p.get('head') in path])
     if '/git/ref/heads/main' in path: out({'object': {'sha': state.get('main_sha', SHA)}})
+    called = re.fullmatch(r'repos/(?!sample/instance/)[^/]+/[^/]+/contents/\.github/workflows/([^/?]+\.ya?ml)\?ref=[0-9a-f]{40}', path)
+    if method == 'GET' and called and called[1] not in ('sf-merge-gate.yml', 'release-notes-gate.yml'):
+        # Reusable workflows read at a pinned SHA: a test override (None = GitHub 404), else this
+        # checkout's file, else a probe-only workflow for allowlisted files not yet in the tree.
+        overrides = state.get('called_workflows', {})
+        real = Path(__file__).resolve().parents[4] / '.github/workflows' / called[1]
+        if called[1] in overrides:
+            if overrides[called[1]] is None: sys.exit(4)
+            text = overrides[called[1]].encode()
+        elif real.is_file():
+            text = real.read_bytes()
+        else:
+            text = b'on:\n  workflow_call: {}\npermissions: {}\njobs:\n  probe:\n    permissions:\n      contents: read\n      id-token: write\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+        out({'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text).decode()})
     if method == 'GET' and path.startswith('repos/sample/instance/contents/') and re.search(r'\?ref=[0-9a-f]{40}$', path):
         name, ref = path.split('/contents/')[1].split('?ref=')
         if ref != state.get('main_sha', SHA) or name not in state['files']: sys.exit(4)
