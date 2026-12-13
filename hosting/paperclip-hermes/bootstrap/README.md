@@ -362,7 +362,9 @@ it with `delegation_probe=true`).
    destination must be in the same tenant as the source and as every active
    target: switch refuses `vault-move-target-tenant` for a target in another
    tenant, whose target-side identities belong to the source trust (a follow-up).
-   Every `trust` apply records the hosts' `deallocator_role_id` inputs as
+   Every `trust` apply records the `deallocator_role_id` inputs of the hosts
+   whose target is not decommissioned (as switch and step 10 skip a
+   decommissioned target) as
    `host_deallocator_role_ids` in `config/instance.tfvars.json`, and the deploy
    identity's RBAC Administrator condition accepts those roles besides its own.
    It accepts only an `<prefix> SF VM Deallocator` custom role in a registered

@@ -237,6 +237,25 @@ assert load('config/receipts/trust-deallocator-roles.json') == {'examplestate': 
 assert len(load('config/receipts/trust-deallocator-roles.json')['examplestate']['accepted_role_ids']) == 1"
 }
 
+@test 'trust skips a decommissioned host whose deallocator role is deleted' {
+  # Review: after old-trust-destroy deletes the source role, a decommissioned host's input still names it; the switch
+  # and the old-trust gate skip decommissioned targets, so trust must too, or every later trust apply refuses.
+  vault_edit "
+v = load('config/instance.tfvars.json'); v['targets']['second'] = dict(v['targets']['primary']); save('config/instance.tfvars.json', v)
+save('config/targets/second.json', {'status': 'active'})
+cloud['role_definitions'] = {g(70): []}
+save('config/host-second.tfvars.json', {'deallocator_role_id': '/subscriptions/' + os.environ['TARGET_SUB'] + '/providers/Microsoft.Authorization/roleDefinitions/' + g(70)})"
+  run trust --apply
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'is not an SF VM Deallocator custom role; refusing to let deploy assign it'* ]]
+  vault_edit "save('config/targets/second.json', {'status': 'decommissioned'})"
+  : > "$CALLS"
+  run trust --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute_match "role definition list --name $(python3 -c 'import uuid; print(uuid.UUID(int=70))')" "$CALLS"
+  vault_assert "assert 'host_deallocator_role_ids' not in load('config/instance.tfvars.json')"
+}
+
 @test 'trust refuses a host deallocator role that is not an SF VM Deallocator custom role' {
   # A host input naming a built-in role (Owner, User Access Administrator) or a widened custom role must never reach
   # the deploy identity's RBAC Administrator condition.

@@ -1386,9 +1386,11 @@ class Bootstrap:
         # A placeholder (host inputs before the host-owned RG step records the role) is not a role and is left out.
         # Every other value must be an SF VM Deallocator custom role in a registered target subscription with exactly
         # the deallocator's permissions: a built-in Owner or User Access Administrator ID in a host input would
-        # otherwise become assignable by the deploy identity.
+        # otherwise become assignable by the deploy identity. A decommissioned host has no guardrail assignment left
+        # and is skipped, as the vault switch and the old-trust gate skip it: its role may already be deleted.
         roles = sorted({self.deallocator_role(role, targets) for role in
-                        (self.load(f"config/host-{name}.tfvars.json", {}).get("deallocator_role_id") for name in targets)
+                        (self.load(f"config/host-{name}.tfvars.json", {}).get("deallocator_role_id") for name in targets
+                         if self.load(f"config/targets/{name}.json", {}).get("status", "active") != "decommissioned")
                         if isinstance(role, str) and role.startswith("/subscriptions/")})
         if roles:
             variables["host_deallocator_role_ids"] = roles
