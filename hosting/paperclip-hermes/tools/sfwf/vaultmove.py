@@ -672,17 +672,18 @@ def old_trust_status(block, current):
     for name in sorted(config.instance().get("targets") or {}):
         if not re.fullmatch(NAME, name):
             continue
+        # Status first, as in the switch: a decommissioned host has no assignment, so its host inputs never block.
+        try:
+            if config.target(name).get("status") == "decommissioned":
+                continue
+        except config.ConfigError:
+            pass
         try:
             role = host_deallocator_role(name)
         except config.ConfigError:
             return "old trust retained: host " + name + " inputs unavailable"
         if role is None or (own is not None and role.lower() == own.lower()):
             continue
-        try:
-            if config.target(name).get("status") == "decommissioned":
-                continue
-        except config.ConfigError:
-            pass
         return "old trust retained: host " + name + " deallocator_role_id is not the destination trust's role"
     if timeguard.instant(current) < barrier_at + RETENTION:
         return "old trust retained: retention until " + (barrier_at + RETENTION).isoformat()

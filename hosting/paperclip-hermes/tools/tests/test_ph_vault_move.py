@@ -933,6 +933,21 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
             self.assertIn(("resolve", ("old-trust-destroy", "primary", "vault-move")), self.log)
             self.assertIn("old trust: destroyed", run.lines)
             self.assertEqual(self.alerted("old-trust-destroy"), [])
+        with self.subTest("decommissioned host with unreadable host inputs"):
+            # Review: status comes before the host inputs, as in the switch; a decommissioned host never blocks.
+            self.log.clear()
+            self.values["vault_move"] = v.block("switched")
+            self.files["config/receipts/vault-move-verify-primary.json"] = verify
+
+            def load(path):
+                if path == "config/host-primary.tfvars.json":
+                    raise config.ConfigError("configuration unavailable or malformed")
+                return self.config_load(path)
+            with mock.patch.object(config, "load", side_effect=load), \
+                    mock.patch.object(config, "target", return_value={"status": "decommissioned"}):
+                run = self.old_trust(due)
+            self.assertTrue(self.alerted("old-trust-destroy"), (self.log, run.lines))
+            self.assertNotIn("old trust retained: host primary inputs unavailable", run.lines)
 
     def test_old_trust_destroy_waits_for_the_deallocator_repoint(self):
         # Review: the old trust destroy deletes the source trust's SF VM Deallocator role, which Azure refuses while a
