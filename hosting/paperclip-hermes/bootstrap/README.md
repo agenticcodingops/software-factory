@@ -442,11 +442,14 @@ it with `delegation_probe=true`).
     `old trust retained: ...`. To repoint, set each active host's
     `deallocator_role_id` in `config/host-<t>.tfvars.json` to the destination
     entry's `deallocator_role_id` in `config/receipts/trust-deallocator-roles.json`
-    through review, then run ph-deploy for that target before the next `trust`
-    apply: the destination deploy identity replaces the guardrail assignment, and
-    its condition still accepts the source role for the delete. Azure refuses to
-    delete the source role while an assignment uses it, and a rebuild after the
-    destroy would name a deleted role. When the alert appears, run step 9 again, destroy the
+    through review, then run ph-deploy for that target and confirm it succeeded
+    before the next `trust` apply and before the old trust destroy: the
+    destination deploy identity replaces the guardrail assignment, and its
+    condition still accepts the source role for the delete. ph-ops reads only the
+    committed host input, so the alert can appear before that run. Azure refuses
+    to delete the source role while an assignment uses it, and a rebuild after the
+    destroy would name a deleted role. When the alert appears and every repointed
+    active host has had a successful ph-deploy, run step 9 again, destroy the
     old (source) trust stack under the Owner's login, then set
     `vault_move.old_trust_destroyed` to `true` through review.
 

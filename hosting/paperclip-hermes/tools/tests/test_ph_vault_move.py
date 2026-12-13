@@ -922,6 +922,9 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
                 if raised:
                     self.assertEqual(self.alerted("old-trust-destroy")[0][1][2], "vault-move")
                     self.assertIn("Vault migration", self.alerted("old-trust-destroy")[0][1][4])
+                    # Review: the alert reads only the committed host input, so it asks for the ph-deploy first.
+                    self.assertIn("Confirm a successful ph-deploy for each repointed active host",
+                                  self.alerted("old-trust-destroy")[0][1][4])
                 if line:
                     self.assertIn(line, run.lines)
                 if name == "fencing":

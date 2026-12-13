@@ -934,7 +934,8 @@ def old_trust(run):
         run.lines.append(line)
         return
     run.finding("old-trust-destroy", "Restore verification and the backups retention allow retiring the source vault. "
-                "Run the post-switch source check, then destroy the old trust, as PH/bootstrap/README.md section "
+                "Confirm a successful ph-deploy for each repointed active host (this alert reads only the committed host "
+                "input), run the post-switch source check, then destroy the old trust, as PH/bootstrap/README.md section "
                 "\"Vault migration\" describes; then set vault_move.old_trust_destroyed to true through review.", "vault-move")
 
 
