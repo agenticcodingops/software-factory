@@ -750,7 +750,7 @@ class DrillCapTests(Fixture, unittest.TestCase):
         self.started = self.now - uptime
         if not initialized:
             self.kit = {"last-op": None, "last-backup": None, "github-token": None, "service-op": None}
-        with mock.patch.object(config, "is_drill", return_value=drill):
+        with mock.patch.object(ops, "drill_valid", return_value=drill):
             self.run_ops()
         return [entry for entry in self.commands() if entry[1][0] == "backup.sh" and "pre-stop" in entry[1]]
 
@@ -770,3 +770,28 @@ class DrillCapTests(Fixture, unittest.TestCase):
             self.setup_fixture()
             self.assertEqual(self.run_drill(drill=False, uptime=timedelta(hours=3)), [])
             self.assertNotIn(("deallocate",), self.log)
+        with self.subTest("name match without a valid drill record at 3 h not due"):
+            self.setup_fixture()
+            with mock.patch.object(config, "is_drill", return_value=True):
+                self.assertEqual(self.run_drill(drill=False, uptime=timedelta(hours=3)), [])
+            self.assertNotIn(("deallocate",), self.log)
+
+    def run_named(self, entry):
+        # The real ops.drill_valid: the instance drill_target names this target.
+        self.setup_fixture()
+        self.values.update(drill_target="primary", vault_subscription_id="00000000-0000-0000-0000-00000000000a")
+        self.log.clear()
+        self.started = self.now - timedelta(hours=3)
+        with mock.patch.object(config, "is_drill", return_value=True), \
+                mock.patch.object(config, "target", return_value=entry):
+            self.run_ops()
+
+    def test_drill_cap_needs_the_drill_record(self):
+        with self.subTest("drill_target names a non-drill target: not due at 3 h"):
+            self.run_named({"status": "active", "subscription_resource_id": "/subscriptions/other",
+                            "resource_group_name": "rg-example"})
+            self.assertNotIn(("deallocate",), self.log)
+        with self.subTest("active drill record in the vault subscription and drill group: due at 3 h"):
+            self.run_named({"status": "active", "is_drill": True, "resource_group_name": "rg-example-drill",
+                            "subscription_resource_id": "/subscriptions/00000000-0000-0000-0000-00000000000A"})
+            self.assertIn(("deallocate",), self.log)

@@ -828,11 +828,28 @@ def recorded_deadline(run, started):
 DRILL_CAP = timedelta(hours=3)
 
 
+def drill_valid(name):
+    """P-B: the instance drill_target, is_drill true, active, the vault subscription and rg-<prefix>-drill.
+
+    One predicate for ph-move (move.drill_valid) and the ph-ops drill cap (stop_due).
+    """
+    value = config.instance()
+    if name != value.get("drill_target", "drill"):
+        return False
+    entry = config.target(name)
+    vault, prefix = value.get("vault_subscription_id"), value.get("prefix")
+    return (entry.get("is_drill") is True and entry.get("status") == "active" and isinstance(vault, str)
+            and isinstance(prefix, str) and isinstance(entry.get("subscription_resource_id"), str)
+            and entry["subscription_resource_id"].lower() == ("/subscriptions/" + vault).lower()
+            and entry.get("resource_group_name") == "rg-" + prefix + "-drill")
+
+
 def stop_due(run):
     """Due at the recorded start deadline, the daily runtime or the 14 h cap; a drill target also at 3 h.
 
-    The drill cap (ADR "Moving subscriptions", Drill): when config.is_drill(run.target) and the observed start is
-    known, the VM is due at that start plus DRILL_CAP; a None start leaves the other limits. ops.stop's pre-stop
+    The drill cap (ADR "Moving subscriptions", Drill): when drill_valid(run.target) (the full drill record, not
+    only the drill_target name) and the observed start is known, the VM is due at that start plus DRILL_CAP; a
+    None start leaves the other limits, and an unreadable drill record leaves them too. ops.stop's pre-stop
     backup rule (host_initialized(run.state), from host_state) is unchanged for a drill.
     Each limit is due at equality. This is a predicate, not a scheduler:
     ph-host-monitor dispatches the scheduled ph-power stop and ph-ops is the
@@ -854,7 +871,7 @@ def stop_due(run):
             run.failed = True
             run.lines.append("stop due: invalid daily_run_hours; hard cap remains active")
         try:
-            due |= config.is_drill(run.target) and uptime >= DRILL_CAP
+            due |= uptime >= DRILL_CAP and drill_valid(run.target)
         except Exception:
             run.lines.append("stop due: drill check unavailable; other limits remain active")
     try:

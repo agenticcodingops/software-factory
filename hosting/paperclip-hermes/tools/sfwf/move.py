@@ -233,17 +233,8 @@ def _target_file(name, key):
         raise deploy.refused("invalid-input", key) from None
 
 
-def drill_valid(name):
-    """P-B: the instance drill_target, is_drill true, active, the vault subscription and rg-<prefix>-drill."""
-    value = config.instance()
-    if name != value.get("drill_target", "drill"):
-        return False
-    entry = config.target(name)
-    vault, prefix = value.get("vault_subscription_id"), value.get("prefix")
-    return (entry.get("is_drill") is True and entry.get("status") == "active" and isinstance(vault, str)
-            and isinstance(prefix, str) and isinstance(entry.get("subscription_resource_id"), str)
-            and entry["subscription_resource_id"].lower() == ("/subscriptions/" + vault).lower()
-            and entry.get("resource_group_name") == "rg-" + prefix + "-drill")
+# P-B: one predicate, shared with the ph-ops drill cap (ops.stop_due).
+drill_valid = ops.drill_valid
 
 
 def _is_drill(name, key):

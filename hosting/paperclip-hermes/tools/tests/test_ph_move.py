@@ -1413,6 +1413,7 @@ class DrillOps(Fixture, unittest.TestCase):
     def setUp(self):
         self.setup_fixture()
         self.patch(mock.patch.object(config, "is_drill", return_value=True))
+        self.patch(mock.patch.object(ops, "drill_valid", return_value=True))
 
     def runTest(self):
         pass
