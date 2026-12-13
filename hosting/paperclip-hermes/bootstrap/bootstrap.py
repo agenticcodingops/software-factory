@@ -1749,9 +1749,13 @@ class Bootstrap:
             return
         if custody == "vault" and (variables.get("vault_move") or {}).get("state") == "switched":
             # After the vault-move switch the restore identity reads only the destination vault; a key written to the
-            # source vault through a stale bootstrap.json could never be restored.
-            require(str(self.config.get("subscription", "")).lower() == str(variables.get("vault_subscription_id", "")).lower(),
-                    "bootstrap.json names a vault outside the switched vault_subscription_id; pull the merged sf/vault-switch branch first")
+            # source vault through a stale bootstrap.json could never be restored. The destination may share the source's
+            # subscription, so the vault itself must be the one the switch published (the receipt's destination).
+            moved = self.load("config/receipts/vault-move.json", {}).get("destination") or {}
+            require(str(self.config.get("subscription", "")).lower() == str(variables.get("vault_subscription_id", "")).lower()
+                    and isinstance(moved.get("key_vault_id"), str)
+                    and str(self.config.get("key_vault_id", "")).lower() == moved["key_vault_id"].lower(),
+                    "bootstrap.json names a vault other than the switched destination vault; pull the merged sf/vault-switch branch first")
         vault = self.vault_info() if custody == "vault" else None
         if vault:
             self.grant(vault["key_vault_id"], "Key Vault Secrets Officer", vault["subscription"])

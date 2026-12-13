@@ -329,10 +329,17 @@ PYNONE
 
 @test 'age-key rotate after the vault-move switch writes to the destination vault and refuses a stale bootstrap.json' {
   # Review 4830368439: the restore identity reads only the destination vault after the switch.
-  vault_edit "v = load('config/instance.tfvars.json'); v['vault_move'] = {'state': 'switched'}; v['vault_subscription_id'] = g(40); save('config/instance.tfvars.json', v)"
+  vault_edit "v = load('config/instance.tfvars.json'); v['vault_move'] = {'state': 'switched'}; v['vault_subscription_id'] = g(40); save('config/instance.tfvars.json', v)
+save('config/receipts/vault-move.json', {'destination': {'key_vault_id': '/subscriptions/' + g(40) + '/resourceGroups/rg-example-vault/providers/Microsoft.KeyVault/vaults/destinationvault'}})"
   run boot age-key --custody vault --escrow-cmd escrow --rotate --apply
   [ "$status" -ne 0 ]
-  [[ "$output" == *'bootstrap.json names a vault outside the switched vault_subscription_id; pull the merged sf/vault-switch branch first'* ]]
+  [[ "$output" == *'bootstrap.json names a vault other than the switched destination vault; pull the merged sf/vault-switch branch first'* ]]
+  refute_match 'assignment create|secret set|age-keygen' "$CALLS"
+  # A destination in the source's subscription: the subscription matches but the vault is still the source's.
+  vault_edit "b = load('bootstrap.json'); b.update(subscription=g(40), vault_subscription=g(40), key_vault_id='/subscriptions/' + g(40) + '/resourceGroups/rg-example-vault/providers/Microsoft.KeyVault/vaults/examplevault'); save('bootstrap.json', b)"
+  run boot age-key --custody vault --escrow-cmd escrow --rotate --apply
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'bootstrap.json names a vault other than the switched destination vault; pull the merged sf/vault-switch branch first'* ]]
   refute_match 'assignment create|secret set|age-keygen' "$CALLS"
   vault_edit "b = load('bootstrap.json'); b.update(subscription=g(40), vault_subscription=g(40), key_vault_name='destinationvault', key_vault_id='/subscriptions/' + g(40) + '/resourceGroups/rg-example-vault/providers/Microsoft.KeyVault/vaults/destinationvault'); save('bootstrap.json', b)"
   run boot age-key --custody vault --escrow-cmd escrow --rotate --apply

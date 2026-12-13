@@ -412,8 +412,10 @@ it with `delegation_probe=true`).
    `staging_account`) to the receipt's recorded `migration.json` destination, so
    a later `age-key --rotate` writes the key to the destination Key Vault; pull
    the merged branch before any later `sf-bootstrap.sh` command (under vault
-   custody `age-key` refuses a `bootstrap.json` that names another subscription
-   than the switched `vault_subscription_id`). `migration.json` keeps the source.
+   custody `age-key` refuses a `bootstrap.json` whose `subscription` is not the
+   switched `vault_subscription_id` or whose `key_vault_id` is not the receipt's
+   destination vault, which catches a destination in the source's subscription
+   too). `migration.json` keeps the source.
    Under vault custody it sets each `config/age-keys.json` `version_uri` to the
    receipt's `destination_version_uri`; the receipt keeps the source versions
    for rollback.
