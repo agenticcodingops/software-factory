@@ -364,12 +364,18 @@ it with `delegation_probe=true`).
    tenant, whose target-side identities belong to the source trust (a follow-up).
    Every `trust` apply records the hosts' `deallocator_role_id` inputs as
    `host_deallocator_role_ids` in `config/instance.tfvars.json`, and the deploy
-   identity's RBAC Administrator condition accepts those roles besides its own:
-   each host's guardrail assignment keeps the source trust's deallocator role,
-   and after the switch the destination deploy identity deletes it (ph-teardown)
-   or recreates it (rebuild). Merge that file with the destination block; switch
-   refuses `vault-move-deallocator-role` while an active host's role is missing
-   from the list.
+   identity's RBAC Administrator condition accepts those roles besides its own.
+   It accepts only an `<prefix> SF VM Deallocator` custom role in a registered
+   target subscription with exactly the deallocator's permissions, read from
+   Azure; any other role ID refuses before Terraform. Each apply also records,
+   under its state account in `config/receipts/trust-deallocator-roles.json`,
+   that trust's own deallocator role and the roles its condition accepts. Each
+   host's guardrail assignment keeps the source trust's deallocator role until
+   the repoint in step 10, and the destination deploy identity can delete it
+   only if the destination trust accepted it. Merge the receipt with the
+   destination block; switch refuses `vault-move-deallocator-role` while an
+   active host's role is not accepted by the destination trust's entry (the
+   source trust's list in `config/instance.tfvars.json` does not count).
 2. `sf-bootstrap.sh vault-move --phase prepare --apply`. It refuses while a
    destination client ID is a placeholder, and runs the barrier preconditions
    before any grant is removed: every recovery SHA, open handoff and caller SHA on
@@ -429,8 +435,16 @@ it with `delegation_probe=true`).
    after the switch). Continue only on `SOURCE QUIESCENT`; a `POST-BARRIER` or
    `UNCOPIED` line means a source object changed after the barrier.
 10. Old trust: ph-ops raises `old-trust-destroy` only after the switch, a valid
-    committed verify manifest and 30 days after `barrier_at`; until then it prints
-    `old trust retained: ...`. When the alert appears, run step 9 again, destroy the
+    committed verify manifest, every host repointed to the destination trust's
+    deallocator role, and 30 days after `barrier_at`; until then it prints
+    `old trust retained: ...`. To repoint, set each active host's
+    `deallocator_role_id` in `config/host-<t>.tfvars.json` to the destination
+    entry's `deallocator_role_id` in `config/receipts/trust-deallocator-roles.json`
+    through review, then run ph-deploy for that target before the next `trust`
+    apply: the destination deploy identity replaces the guardrail assignment, and
+    its condition still accepts the source role for the delete. Azure refuses to
+    delete the source role while an assignment uses it, and a rebuild after the
+    destroy would name a deleted role. When the alert appears, run step 9 again, destroy the
     old (source) trust stack under the Owner's login, then set
     `vault_move.old_trust_destroyed` to `true` through review.
 

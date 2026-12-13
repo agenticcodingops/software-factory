@@ -29,6 +29,7 @@ ENVS = {'plan': 'plan', 'deploy': 'production', 'ops': 'ops', 'restore': 'restor
 PREFIX = 'repo:sample@7/instance@8'
 VAULT_SUB = str(uuid.uuid5(uuid.NAMESPACE_DNS, 'vault.example.test'))
 TARGET_SUB = str(uuid.uuid5(uuid.NAMESPACE_DNS, 'target.example.test'))
+DEALLOCATOR_ROLE = str(uuid.uuid5(uuid.NAMESPACE_DNS, 'deallocator.example.test'))
 
 
 def write(path, value):
@@ -442,6 +443,14 @@ if exe == 'az':
     if args[:3] == ['ad', 'signed-in-user', 'show']: out({'id': 'operator-placeholder'})
     if args[:2] == ['account', 'get-access-token']: out({'accessToken': 'fixture-' + 'access-material'})
     if args[:2] == ['identity', 'show']: out({'clientId': 'client-' + option('--resource-group') + '-' + option('--name')})
+    if args[:3] == ['role', 'definition', 'list']:
+        # A role a test names in state['role_definitions'] (a built-in, say); otherwise the trust's SF VM Deallocator.
+        name = option('--name')
+        out(state.get('role_definitions', {}).get(name, [{
+            'id': option('--scope') + '/providers/Microsoft.Authorization/roleDefinitions/' + name, 'name': name,
+            'roleName': 'example SF VM Deallocator', 'roleType': 'CustomRole',
+            'permissions': [{'actions': ['Microsoft.Compute/virtualMachines/read', 'Microsoft.Compute/virtualMachines/deallocate/action'],
+                             'notActions': [], 'dataActions': [], 'notDataActions': []}]}]))
     if args[:2] == ['role', 'assignment']:
         action = args[2]
         if action == 'create':
@@ -589,7 +598,7 @@ if exe == 'terraform':
             state['revoked'] = True
         out(b'', raw=True)
     if command_args[0] == 'output':
-        if command_args[-1] == 'deallocator_role_id': out('/subscriptions/' + TARGET_SUB + '/providers/Microsoft.Authorization/roleDefinitions/deallocator-role')
+        if command_args[-1] == 'deallocator_role_id': out('/subscriptions/' + TARGET_SUB + '/providers/Microsoft.Authorization/roleDefinitions/' + DEALLOCATOR_ROLE)
         vals = state['tfvars']
         claims = json.loads((HOME / 'config/receipts/oidc.json').read_text())['claims']
         out({'federations': {i: {k: {'name': 'github-' + k, 'subject': 'wrong' if os.environ.get('BAD_FEDERATION') else c['sub'], 'issuer': 'https://token.actions.githubusercontent.com', 'audience': ['api://AzureADTokenExchange']} for k, c in entries.items()} for i, entries in claims.items()},

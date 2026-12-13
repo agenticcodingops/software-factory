@@ -38,6 +38,9 @@ AUD = "api://AzureADTokenExchange"
 CLAIMS = ["repo", "context", "job_workflow_ref"]
 REF = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\.github/workflows/[A-Za-z0-9_-]+\.ya?ml@[a-f0-9]{40}")
 TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_id", "target_tenant_id", "targets", "role_home_target", "target_client_id", "operator_object_id", "state_account_name", "sub_claim_prefix", "workflow_refs", "custody", "pilot_end_date", "container_retention_fallback", "backup_writers_enabled", "host_deallocator_role_ids"}
+TRUST_DEALLOCATOR_ROLES = "config/receipts/trust-deallocator-roles.json"
+# The trust module's SF VM Deallocator permissions (terraform/modules/trust/main.tf locals.roles.deallocator), sorted.
+DEALLOCATOR_ACTIONS = ["Microsoft.Compute/virtualMachines/deallocate/action", "Microsoft.Compute/virtualMachines/read"]
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
 OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
@@ -1229,6 +1232,24 @@ class Bootstrap:
     def trust_vars(self, variables):
         return {k: v for k, v in variables.items() if k in TRUST_VARIABLES}
 
+    def deallocator_role(self, role, targets):
+        """A host's deallocator_role_id, once Azure shows it is an SF VM Deallocator custom role in a target subscription."""
+        match = re.fullmatch(r"/subscriptions/([0-9a-fA-F-]{36})/providers/Microsoft\.Authorization/roleDefinitions/([0-9a-fA-F-]{36})", role)
+        subscriptions = {t["subscription_resource_id"].split("/")[2].lower() for t in targets.values()}
+        require(match and match[1].lower() in subscriptions, f"Host deallocator_role_id {role} is not a role definition in a registered target subscription")
+        subscription = match[1].lower()
+        found = self.az("role", "definition", "list", "--name", match[2].lower(), "--scope", "/subscriptions/" + subscription,
+                        "--subscription", subscription)
+        definition = found[0] if isinstance(found, list) and len(found) == 1 and isinstance(found[0], dict) else {}
+        permissions = definition.get("permissions")
+        expected = {"actions": DEALLOCATOR_ACTIONS, "notActions": [], "dataActions": [], "notDataActions": []}
+        require(str(definition.get("id", "")).lower() == role.lower() and definition.get("roleType") == "CustomRole"
+                and str(definition.get("roleName", "")).endswith(" SF VM Deallocator")
+                and isinstance(permissions, list) and len(permissions) == 1 and isinstance(permissions[0], dict)
+                and {key: sorted(permissions[0].get(key) or []) for key in expected} == expected,
+                f"Host deallocator_role_id {role} is not an SF VM Deallocator custom role; refusing to let deploy assign it")
+        return role
+
     def backend(self, stack, value, migrate=False):
         for key in ("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"):
             require(value.get(key), f"Missing backend {key}")
@@ -1363,8 +1384,12 @@ class Bootstrap:
         # The deploy identity's RBAC Administrator condition also accepts the deallocator roles the hosts' guardrail
         # assignments use: after a vault move they are the source trust's, which the destination must delete or recreate.
         # A placeholder (host inputs before the host-owned RG step records the role) is not a role and is left out.
-        roles = sorted({role for role in (self.load(f"config/host-{name}.tfvars.json", {}).get("deallocator_role_id") for name in targets)
-                        if isinstance(role, str) and re.fullmatch(r"/subscriptions/[^/]+/providers/Microsoft\.Authorization/roleDefinitions/[^/]+", role)})
+        # Every other value must be an SF VM Deallocator custom role in a registered target subscription with exactly
+        # the deallocator's permissions: a built-in Owner or User Access Administrator ID in a host input would
+        # otherwise become assignable by the deploy identity.
+        roles = sorted({self.deallocator_role(role, targets) for role in
+                        (self.load(f"config/host-{name}.tfvars.json", {}).get("deallocator_role_id") for name in targets)
+                        if isinstance(role, str) and role.startswith("/subscriptions/")})
         if roles:
             variables["host_deallocator_role_ids"] = roles
         else:
@@ -1421,6 +1446,15 @@ class Bootstrap:
                 credential = auth["federations"][identity][key]
                 require(credential["subject"] == oidc["claims"][identity][key]["sub"] and
                         credential["issuer"] == ISSUER and credential["audience"] == [AUD], "Azure federation differs from probe")
+            # Per trust (keyed by its state account): the deallocator roles its deploy condition now accepts. The
+            # vault-move switch checks the destination trust's entry, and old-trust-destroy waits for every host to use
+            # the destination's own role (README "Vault migration").
+            own = json.loads(self.tf("trust", "output", "-json", "deallocator_role_id"))
+            require(isinstance(own, str) and own.startswith("/subscriptions/"), "Invalid deallocator role ID")
+            accepted = self.load(TRUST_DEALLOCATOR_ROLES, {})
+            accepted[state] = {"vault_subscription_id": vault, "deallocator_role_id": own,
+                               "accepted_role_ids": sorted({own, *variables.get("host_deallocator_role_ids", [])})}
+            self.save(TRUST_DEALLOCATOR_ROLES, accepted)
             clients = {"vault": {}, "target": {}}
             for identity in ENV:
                 vault_identity = self.az("identity", "show", "--name", "id-sf-" + identity, "--resource-group", rg, "--subscription", vault)

@@ -215,20 +215,56 @@ PYCODE
 @test 'trust passes the hosts deallocator roles to the deploy condition and records them' {
   # Review 4830368629: after a vault move the destination deploy identity must delete or recreate a host's guardrail
   # assignment that uses the source trust's deallocator role.
-  vault_edit "save('config/host-primary.tfvars.json', {'deallocator_role_id': '/subscriptions/' + g(1) + '/providers/Microsoft.Authorization/roleDefinitions/' + g(50)})"
+  vault_edit "save('config/host-primary.tfvars.json', {'deallocator_role_id': '/subscriptions/' + os.environ['TARGET_SUB'] + '/providers/Microsoft.Authorization/roleDefinitions/' + g(50)})"
   run trust --apply
   [ "$status" -eq 0 ]
+  grep -E "az role definition list --name $(python3 -c 'import uuid; print(uuid.UUID(int=50))') --scope /subscriptions/$TARGET_SUB" "$CALLS"
   vault_assert "
 import uuid
 g = lambda n: str(uuid.UUID(int=n))
-role = '/subscriptions/' + g(1) + '/providers/Microsoft.Authorization/roleDefinitions/' + g(50)
+role = '/subscriptions/' + os.environ['TARGET_SUB'] + '/providers/Microsoft.Authorization/roleDefinitions/' + g(50)
+own = '/subscriptions/' + os.environ['TARGET_SUB'] + '/providers/Microsoft.Authorization/roleDefinitions/' + str(uuid.uuid5(uuid.NAMESPACE_DNS, 'deallocator.example.test'))
 sent = [json.loads(line[8:]) for line in open(os.environ['CALLS']) if line.startswith('TF_VARS ')]
 assert sent and all(values['host_deallocator_role_ids'] == [role] for values in sent), sent
-assert load('config/instance.tfvars.json')['host_deallocator_role_ids'] == [role]"
+assert load('config/instance.tfvars.json')['host_deallocator_role_ids'] == [role]
+# The switch and old-trust-destroy read this trust's accepted roles from the receipt (keyed by its state account).
+assert load('config/receipts/trust-deallocator-roles.json') == {'examplestate': {'vault_subscription_id': os.environ['VAULT_SUB'],
+       'deallocator_role_id': own, 'accepted_role_ids': sorted([own, role])}}"
   vault_edit "save('config/host-primary.tfvars.json', {'deallocator_role_id': 'fixture'})"
   run trust --apply
   [ "$status" -eq 0 ]
-  vault_assert "assert 'host_deallocator_role_ids' not in load('config/instance.tfvars.json')"
+  vault_assert "assert 'host_deallocator_role_ids' not in load('config/instance.tfvars.json')
+assert len(load('config/receipts/trust-deallocator-roles.json')['examplestate']['accepted_role_ids']) == 1"
+}
+
+@test 'trust refuses a host deallocator role that is not an SF VM Deallocator custom role' {
+  # A host input naming a built-in role (Owner, User Access Administrator) or a widened custom role must never reach
+  # the deploy identity's RBAC Administrator condition.
+  owner=$(python3 -c 'import uuid; print(uuid.UUID(int=60))')  # stands in for a built-in role's GUID
+  for case in builtin widened foreign; do
+    vault_edit "
+role = '/subscriptions/' + os.environ['TARGET_SUB'] + '/providers/Microsoft.Authorization/roleDefinitions/$owner'
+deallocate = ['Microsoft.Compute/virtualMachines/read', 'Microsoft.Compute/virtualMachines/deallocate/action']
+cloud['role_definitions'] = {'$owner': [{'id': role, 'name': '$owner', 'roleName': 'Owner', 'roleType': 'BuiltInRole',
+                                         'permissions': [{'actions': ['*'], 'notActions': [], 'dataActions': [], 'notDataActions': []}]}]}
+if '$case' == 'widened':
+    cloud['role_definitions']['$owner'] = [{'id': role, 'name': '$owner', 'roleName': 'example SF VM Deallocator', 'roleType': 'CustomRole',
+        'permissions': [{'actions': deallocate + ['Microsoft.Authorization/roleAssignments/write'], 'notActions': [], 'dataActions': [], 'notDataActions': []}]}]
+if '$case' == 'foreign':
+    cloud['role_definitions'] = {}
+    role = '/subscriptions/' + g(1) + '/providers/Microsoft.Authorization/roleDefinitions/$owner'
+save('config/host-primary.tfvars.json', {'deallocator_role_id': role})"
+    : > "$CALLS"
+    run trust --apply
+    [ "$status" -ne 0 ]
+    if [ "$case" = foreign ]; then
+      [[ "$output" == *'is not a role definition in a registered target subscription'* ]]
+    else
+      [[ "$output" == *'is not an SF VM Deallocator custom role; refusing to let deploy assign it'* ]]
+    fi
+    refute_match 'TF_VARS |apply -input=false' "$CALLS"
+    vault_assert "assert 'host_deallocator_role_ids' not in load('config/instance.tfvars.json')"
+  done
 }
 
 @test 'subscription scope sets host RG ownership' {
@@ -758,7 +794,7 @@ rg=next(i for i,l in enumerate(lines) if '-target=module.host.module.workload_rg
 full=next(i for i,l in enumerate(lines) if 'trust apply ' in l and '-target=' not in l)
 assert roles<rg<full
 v=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/host-primary.tfvars.json').read_text())
-assert v['deallocator_role_id'].endswith('/roleDefinitions/deallocator-role')
+assert v['deallocator_role_id'].endswith('/roleDefinitions/' + str(__import__('uuid').uuid5(__import__('uuid').NAMESPACE_DNS, 'deallocator.example.test')))
 assert 'budget_start' not in v
 assert len(v['protocol_tags'])==5 and v['protocol_tags']['sf-maintenance-until']=='original'
 assert __import__('base64').b64decode(v['bootstrap_custom_data'])==b'original bootstrap'

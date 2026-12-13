@@ -424,6 +424,35 @@ def destination_keys(receipt):
     return moved
 
 
+TRUST_ROLES_PATH = "config/receipts/trust-deallocator-roles.json"
+ROLE_ID = r"/subscriptions/[0-9a-fA-F-]{36}/providers/Microsoft\.Authorization/roleDefinitions/[0-9a-fA-F-]{36}"
+
+
+def destination_trust_roles(destination):
+    """The destination trust's entry in the receipt bootstrap trust --apply writes (keyed by state account): its own
+    deallocator role and the roles its deploy condition accepts. An absent or malformed entry accepts nothing."""
+    try:
+        entry = config.load(TRUST_ROLES_PATH).get(destination["state_account_name"])
+        accepted = entry["accepted_role_ids"]
+        if (config.guid(entry["vault_subscription_id"]) == config.guid(destination["subscription_id"])
+                and isinstance(entry["deallocator_role_id"], str) and re.fullmatch(ROLE_ID, entry["deallocator_role_id"])
+                and isinstance(accepted, list) and all(isinstance(r, str) and re.fullmatch(ROLE_ID, r) for r in accepted)
+                and entry["deallocator_role_id"] in accepted):
+            return {"deallocator_role_id": entry["deallocator_role_id"], "accepted_role_ids": accepted}
+    except (config.ConfigError, KeyError, TypeError, AttributeError):
+        pass
+    return {"deallocator_role_id": None, "accepted_role_ids": []}
+
+
+def host_deallocator_role(name):
+    """The host's recorded deallocator_role_id, or None with no host inputs (no guardrail assignment exists)."""
+    try:
+        role = config.load("config/host-" + name + ".tfvars.json").get("deallocator_role_id")
+    except config.ConfigError:
+        return None
+    return role if role is None else str(role)
+
+
 def switch_files(block, receipt):
     instance = config.instance()
     destination = block["destination"]
@@ -452,16 +481,14 @@ def switch_files(block, receipt):
         if not isinstance(value.get("client_ids"), dict):
             raise invalid()
         # The host's guardrail assignment keeps the source trust's deallocator role; after the switch the destination
-        # deploy identity deletes (teardown) or recreates (rebuild) it, which its RBAC Administrator condition allows
-        # only for the roles in host_deallocator_role_ids (bootstrap trust records them from the host inputs).
-        try:
-            role = config.load("config/host-" + name + ".tfvars.json").get("deallocator_role_id")
-        except config.ConfigError:
-            role = None
-        if role is not None and role not in (instance.get("host_deallocator_role_ids") or []):
-            raise deploy.refused("vault-move-deallocator-role", "target " + name + "'s deallocator_role_id is not in "
-                                 "host_deallocator_role_ids; apply the destination trust again (README Vault migration, "
-                                 "step 1) and merge its config/instance.tfvars.json")
+        # deploy identity deletes it (teardown, or the repoint before old-trust-destroy), which its RBAC Administrator
+        # condition allows only for the roles the destination trust apply accepted. The source instance file's
+        # host_deallocator_role_ids is the source trust's list, so only the destination trust's receipt entry counts.
+        role = host_deallocator_role(name)
+        if role is not None and role.lower() not in [r.lower() for r in destination_trust_roles(destination)["accepted_role_ids"]]:
+            raise deploy.refused("vault-move-deallocator-role", "target " + name + "'s deallocator_role_id is not accepted "
+                                 "by the destination trust; apply the destination trust again (README Vault migration, "
+                                 "step 1) and merge its " + TRUST_ROLES_PATH)
         value["client_ids"]["vault"] = dict(destination["client_ids"])
         # In the vault's tenant, bootstrap trust records the source trust's vault identities as client_ids.target too,
         # so the old trust destroy would delete the target-side logins: move them to the destination's. A target in
@@ -633,6 +660,22 @@ def old_trust_status(block, current):
         verified |= verify_manifest_valid(name, manifest, destination, entries)
     if not verified:
         return "old trust retained: restore verification pending"
+    # The old trust destroy deletes the source trust's SF VM Deallocator role, which Azure refuses while a host's
+    # guardrail assignment uses it, and a later rebuild would name a deleted role: every host must first use the
+    # destination trust's own role (README "Vault migration", step 10).
+    own = destination_trust_roles(block["destination"])["deallocator_role_id"]
+    for name in sorted(config.instance().get("targets") or {}):
+        if not re.fullmatch(NAME, name):
+            continue
+        role = host_deallocator_role(name)
+        if role is None or (own is not None and role.lower() == own.lower()):
+            continue
+        try:
+            if config.target(name).get("status") == "decommissioned":
+                continue
+        except config.ConfigError:
+            pass
+        return "old trust retained: host " + name + " deallocator_role_id is not the destination trust's role"
     if timeguard.instant(current) < barrier_at + RETENTION:
         return "old trust retained: retention until " + (barrier_at + RETENTION).isoformat()
     return None

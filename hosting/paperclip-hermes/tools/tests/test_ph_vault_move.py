@@ -600,12 +600,30 @@ class SwitchTests(VaultMoveTestCase):
         # Administrator condition must accept the host's (source trust's) deallocator role, or teardown cannot delete it.
         self.target_tenant = v.VAULT_TENANT
         source_role = "/subscriptions/" + v.guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + v.guid(50)
+        own_role = "/subscriptions/" + v.guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + v.guid(51)
         self.commit("config/host-" + TARGET + ".tfvars.json", {"vm_size": "Standard_B2as_v2", "deallocator_role_id": source_role})
         result, files = self.push()
         self.refused(result, "vault-move-deallocator-role")
         self.assertIsNone(files)
         self.assertIn("apply the destination trust again", str(result))
+        # Review: the source instance file's list is the source trust's (the barrier source trust apply records it), so
+        # it never shows that the destination trust accepts the role.
         self.values["host_deallocator_role_ids"] = [source_role]
+        entry = {"vault_subscription_id": v.guid(20), "deallocator_role_id": own_role, "accepted_role_ids": [own_role]}
+        for name, receipt in (("no receipt", None),
+                              ("the source trust's entry only", {"examplestate": dict(entry, vault_subscription_id=v.guid(30),
+                                                                                       accepted_role_ids=[own_role, source_role])}),
+                              ("destination entry without the source role", {"destinationstate": entry}),
+                              ("destination entry for another subscription", {"destinationstate": dict(
+                                  entry, vault_subscription_id=v.guid(30), accepted_role_ids=[own_role, source_role])})):
+            with self.subTest(name):
+                self.files.pop(vaultmove.TRUST_ROLES_PATH, None)
+                if receipt is not None:
+                    self.commit(vaultmove.TRUST_ROLES_PATH, receipt)
+                result, files = self.push()
+                self.refused(result, "vault-move-deallocator-role")
+                self.assertIsNone(files)
+        self.commit(vaultmove.TRUST_ROLES_PATH, {"destinationstate": dict(entry, accepted_role_ids=[own_role, source_role])})
         result, files = self.push()
         self.assertNotIsInstance(result, Exception, self.stdout)
         self.assertEqual(json.loads(files["config/instance.tfvars.json"])["host_deallocator_role_ids"], [source_role])
@@ -888,6 +906,33 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
             self.assertIn(("resolve", ("old-trust-destroy", "primary", "vault-move")), self.log)
             self.assertIn("old trust: destroyed", run.lines)
             self.assertEqual(self.alerted("old-trust-destroy"), [])
+
+    def test_old_trust_destroy_waits_for_the_deallocator_repoint(self):
+        # Review: the old trust destroy deletes the source trust's SF VM Deallocator role, which Azure refuses while a
+        # host's guardrail assignment uses it, and a rebuild would then name a deleted role.
+        source_role = "/subscriptions/" + v.guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + v.guid(50)
+        own_role = "/subscriptions/" + v.guid(1) + "/providers/Microsoft.Authorization/roleDefinitions/" + v.guid(51)
+        entry = {"vault_subscription_id": v.guid(20), "deallocator_role_id": own_role, "accepted_role_ids": sorted([own_role, source_role])}
+        retained = "old trust retained: host primary deallocator_role_id is not the destination trust's role"
+        self.files["config/receipts/vault-move-verify-primary.json"] = v.verify_manifest("primary")
+        due = self.now + timedelta(days=31)
+        cases = [("host on the source role", source_role, {"destinationstate": entry}, "active", False),
+                 ("no destination trust receipt", own_role, None, "active", False),
+                 ("the source trust's entry only", own_role, {"examplestate": dict(entry, vault_subscription_id=v.guid(30))}, "active", False),
+                 ("host repointed", own_role, {"destinationstate": entry}, "active", True),
+                 ("decommissioned host on the source role", source_role, {"destinationstate": entry}, "decommissioned", True)]
+        for name, role, receipt, status, raised in cases:
+            with self.subTest(name):
+                self.log.clear()
+                self.files["config/host-primary.tfvars.json"] = {"deallocator_role_id": role}
+                self.files.pop(vaultmove.TRUST_ROLES_PATH, None)
+                if receipt is not None:
+                    self.files[vaultmove.TRUST_ROLES_PATH] = receipt
+                with mock.patch.object(config, "target", return_value={"status": status}):
+                    run = self.old_trust(due)
+                self.assertEqual(bool(self.alerted("old-trust-destroy")), raised, self.log)
+                if not raised:
+                    self.assertIn(retained, run.lines)
 
     def test_destination_dead_man_after_switch(self):
         accounts = []

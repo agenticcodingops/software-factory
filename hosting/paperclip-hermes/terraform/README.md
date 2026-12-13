@@ -136,8 +136,9 @@ create the group. No workflow gets Owner or unrestricted RBAC.
 Custom role display names include the instance prefix (for example, `<prefix> SF VM Deallocator`);
 assignments and ABAC use their resource IDs. Deploy can assign only that deallocator role to service principals; its ABAC condition constrains both
 assignment creation and deletion. The condition also accepts the roles in `host_deallocator_role_ids`, which
-bootstrap trust records from the hosts' `deallocator_role_id` inputs: after a vault move a host's assignment keeps
-the source trust's role, and the destination deploy identity must still delete or recreate it. Ops gets Cost Management Reader on every target subscription,
+bootstrap trust records from the hosts' `deallocator_role_id` inputs once Azure shows each is an SF VM Deallocator
+custom role with exactly the deallocator's permissions: after a vault move a host's assignment keeps the source trust's
+role until it is repointed, and the destination deploy identity must still delete it. Ops gets Cost Management Reader on every target subscription,
 never cost writes. Live subscription usage/forecast and denied-write probes remain deployment gates.
 
 ## Ops identity boundary (release blocker)
