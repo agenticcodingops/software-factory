@@ -361,14 +361,30 @@ class BootstrapSecurityTests(unittest.TestCase):
         ref = 'example-org/.github/.github/workflows/ph-plan.yml@' + 'a' * 40
         self.assertEqual(b.ref_parts(ref), ('example-org/.github', '.github/workflows/ph-plan.yml', 'a' * 40))
         text = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: {issues: write}\n'
+        self.app.config['source_repo'] = 'example-org/.github'
         with patch.object(self.app, 'gh', return_value={'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}) as gh:
             self.assertEqual(self.app.probe_permissions(ref)['issues'], 'write')
         gh.assert_called_once_with('repos/example-org/.github/contents/.github/workflows/ph-plan.yml?ref=' + 'a' * 40)
-        self.app.config['source_repo'] = 'example-org/.github'
         self.app.validate_source_refs({'ops': {'ph-ops': ref.replace('ph-plan', 'ph-ops')}})
         self.app.config['source_repo'] = 'example-org'
         with self.assertRaisesRegex(b.Refusal, 'configured source_repo'):
             self.app.validate_source_refs({'ops': {'ph-ops': ref.replace('ph-plan', 'ph-ops')}})
+
+    def test_probe_grants_nothing_beyond_baseline_outside_source(self):
+        """Issue #87: a plan or restore ref outside source_repo may be probed, but only with the baseline grant."""
+        def served(perms):
+            text = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: ' + perms + '\n'
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}
+        self.app.config['source_repo'] = 'example-org/example-instance'
+        foreign = 'foreign/other/.github/workflows/ph-restore.yml@' + 'a' * 40
+        with patch.object(self.app, 'gh', return_value=served('{contents: read, id-token: write}')):
+            self.assertEqual(self.app.probe_permissions(foreign), dict(b.PROBE_BASELINE))
+        for perms in ('{contents: write}', '{issues: read}'):
+            with self.subTest(perms=perms), patch.object(self.app, 'gh', return_value=served(perms)):
+                with self.assertRaisesRegex(b.Refusal, 'outside source_repo .* beyond the probe baseline'):
+                    self.app.probe_permissions(foreign)
+        with patch.object(self.app, 'gh', return_value=served('{contents: write}')):
+            self.assertEqual(self.app.probe_permissions(foreign.replace('foreign/other', 'example-org/example-instance'))['contents'], 'write')
 
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
         files, branches, prs = {}, {}, []

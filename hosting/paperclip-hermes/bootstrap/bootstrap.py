@@ -1060,9 +1060,15 @@ class Bootstrap:
         except (Refusal, ValueError) as exc:
             raise Refusal(f"Cannot read called workflow {ref} to derive probe permissions") from exc
         try:
-            return permission_union(text)
+            union = permission_union(text)
         except Refusal as exc:
             raise Refusal(f"Cannot derive probe permissions from {ref}: {exc}") from exc
+        # Only the configured source is authorised to raise the probe caller's token above the baseline:
+        # a plan or restore ref may name another repository, but then it gets no extra grant (issue #87).
+        extra = sorted(f"{scope}: {level}" for scope, level in union.items() if PROBE_BASELINE.get(scope) != level)
+        require(repo == self.cfg("source_repo") or not extra,
+                f"Probe refused: {ref} is outside source_repo {self.cfg('source_repo')} and requests {', '.join(extra)} beyond the probe baseline")
+        return union
 
     def probe_metadata(self, run_id):
         run = self.gh(f"repos/{self.repo()}/actions/runs/{run_id}")
