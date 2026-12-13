@@ -266,6 +266,7 @@ class BootstrapSecurityTests(unittest.TestCase):
                 for identity, files in b.allowlist()['identities'].items()}
         self.assertIn('ph-rotate-age', refs['deploy'])
         self.assertIn('ph-selftest', refs['plan'])
+        self.app.config['source_repo'] = 'sample/source'
         self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
         self.app.a.apply = False
         staged = []
@@ -319,11 +320,54 @@ class BootstrapSecurityTests(unittest.TestCase):
                               (head + 'jobs:\n' + job('a', 'sometimes'), 'invalid permissions'),
                               (head + 'jobs:\n' + nested, 'nested workflow'),
                               (head + 'jobs:\n' + job('a', '{bogus: write}'), 'unknown permission scope bogus'),
+                              (head + 'jobs:\n' + job('a', '{id-token: read}'), r'id-token: read; GitHub allows only write\|none'),
+                              (head + 'jobs:\n' + job('a', '{copilot-requests: read}'), r'copilot-requests: read; GitHub allows only write\|none'),
+                              (head + 'jobs:\n' + job('a', '{vulnerability-alerts: write}'), r'vulnerability-alerts: write; GitHub allows only read\|none'),
+                              (head + 'jobs:\n' + job('a', '{contents: read, contents: write}'), 'duplicate YAML key'),
+                              (head + 'jobs:\n' + job('a', '{contents: read}') + job('a', '{contents: write}'), 'duplicate YAML key'),
                               (head + 'jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n', 'declares no permissions'),
                               (head + 'jobs: {}\n', 'no jobs'),
                               ('jobs: [unclosed\n', 'not valid YAML')):
             with self.subTest(message=message), self.assertRaisesRegex(b.Refusal, message):
                 b.permission_union(text)
+
+    def test_permission_union_accepts_every_documented_level(self):
+        """Issue #87: each scope accepts exactly the levels GitHub documents for it."""
+        head = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: '
+        for scope, levels in b.SCOPE_LEVELS.items():
+            for level in levels:
+                with self.subTest(scope=scope, level=level):
+                    union = b.permission_union(head + '{' + scope + ': ' + level + '}\n', baseline={})
+                    self.assertEqual(union.get(scope, 'none'), level)
+
+    def test_probe_refuses_privileged_refs_outside_source_before_any_read(self):
+        """Issue #87: ops, mint and deploy refs must name source_repo before the probe derives write grants."""
+        source = 'example-org/example-instance/.github/workflows/'
+        for identity, file in (('ops', 'ph-ops.yml'), ('mint', 'ph-deploy.yml'), ('deploy', 'ph-restore.yml')):
+            with self.subTest(identity=identity):
+                refs = {'plan': {'plan': source + 'ph-plan.yml@' + 'a' * 40},
+                        identity: {'x': 'foreign/other/.github/workflows/' + file + '@' + 'a' * 40}}
+                self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
+                with patch.object(self.app, 'gh') as gh, patch.object(self.app, 'put_file') as put:
+                    with self.assertRaisesRegex(b.Refusal, identity + ' ref foreign/other/.*configured source_repo'):
+                        self.app.dispatch_probe()
+                    gh.assert_not_called()
+                    put.assert_not_called()
+                self.assertIsNone(self.app.load('probe-pending.json'))
+
+    def test_refs_in_a_repository_named_dot_github(self):
+        """A source repository may be named `.github`: owner and repository are the first two path parts."""
+        ref = 'example-org/.github/.github/workflows/ph-plan.yml@' + 'a' * 40
+        self.assertEqual(b.ref_parts(ref), ('example-org/.github', '.github/workflows/ph-plan.yml', 'a' * 40))
+        text = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: {issues: write}\n'
+        with patch.object(self.app, 'gh', return_value={'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}) as gh:
+            self.assertEqual(self.app.probe_permissions(ref)['issues'], 'write')
+        gh.assert_called_once_with('repos/example-org/.github/contents/.github/workflows/ph-plan.yml?ref=' + 'a' * 40)
+        self.app.config['source_repo'] = 'example-org/.github'
+        self.app.validate_source_refs({'ops': {'ph-ops': ref.replace('ph-plan', 'ph-ops')}})
+        self.app.config['source_repo'] = 'example-org'
+        with self.assertRaisesRegex(b.Refusal, 'configured source_repo'):
+            self.app.validate_source_refs({'ops': {'ph-ops': ref.replace('ph-plan', 'ph-ops')}})
 
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
         files, branches, prs = {}, {}, []

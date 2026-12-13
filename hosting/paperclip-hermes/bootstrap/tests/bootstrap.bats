@@ -1502,6 +1502,37 @@ PY
   done
 }
 
+@test '#87 probe refuses a privileged ref outside source_repo, an undocumented level or a duplicate key before writing the caller' {
+  wp6_config probe
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+path=Path(os.environ['SF_INSTANCE_DIR'])/'config/instance.tfvars.json'
+v=json.loads(path.read_text())
+v['workflow_refs']['mint']['ph-vault-move']='foreign/other/.github/workflows/ph-vault-move.yml@'+'a'*40
+path.write_text(json.dumps(v))
+PY
+  : > "$CALLS"
+  run boot oidc-probe --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Identity mint ref foreign/other/'*'must name configured source_repo'* ]]
+  refute_match 'contents/|GH_BODY|/dispatches' "$CALLS"
+  wp6_config probe
+  job=$'    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+  for body in $'on: workflow_call\njobs:\n  probe:\n    permissions:\n      id-token: read\n'"$job" \
+              $'on: workflow_call\njobs:\n  probe:\n    permissions:\n      contents: read\n      contents: write\n'"$job"; do
+    called_workflow ph-selftest.yml "$body"
+    : > "$CALLS"
+    run boot oidc-probe --apply
+    [ "$status" -eq 1 ]
+    case "$body" in
+      *id-token:\ read*) [[ "$output" == *'Cannot derive probe permissions'*'id-token: read; GitHub allows only write|none'* ]] ;;
+      *) [[ "$output" == *'Cannot derive probe permissions'*'duplicate YAML key'* ]] ;;
+    esac
+    refute_match 'GH_BODY|/dispatches' "$CALLS"
+  done
+}
+
 @test 'WP6 probe retains real gate claim and federates expanded restore claim' {
   wp6_config gate
   run boot oidc-probe --probe-run 1 --apply

@@ -132,6 +132,14 @@ def workflow_file(ref):
     return ref.rsplit("/", 1)[1].split("@", 1)[0]
 
 
+def ref_parts(ref):
+    """Split a validated ref into (owner/repo, path, sha); a repository may itself be named `.github`."""
+    workflow_file(ref)
+    owner, name, rest = ref.split("/", 2)
+    path, sha = rest.split("@", 1)
+    return f"{owner}/{name}", path, sha
+
+
 def allowlist():
     return json.loads((HERE.parent / "terraform/modules/trust/federation-allowlist.json").read_text())
 
@@ -157,8 +165,12 @@ LEVELS = {"none": 0, "read": 1, "write": 2}
 READ_ALL_SCOPES = ("actions", "artifact-metadata", "attestations", "checks", "code-quality", "contents", "deployments",
                    "discussions", "issues", "packages", "pages", "pull-requests", "security-events", "statuses",
                    "vulnerability-alerts")
-# Every scope a workflow may name; an unknown name is refused before the caller is written.
-KNOWN_SCOPES = frozenset(READ_ALL_SCOPES) | {"id-token", "copilot-requests"}
+# Every scope a workflow may name, with the levels GitHub documents for it; an unknown name or an
+# undocumented level (such as `id-token: read` or `vulnerability-alerts: write`) is refused before the
+# caller is written.
+SCOPE_LEVELS = {**{scope: ("read", "write", "none") for scope in READ_ALL_SCOPES},
+                "vulnerability-alerts": ("read", "none"), "id-token": ("write", "none"), "copilot-requests": ("write", "none")}
+KNOWN_SCOPES = frozenset(SCOPE_LEVELS)
 
 
 def permission_union(text, baseline=PROBE_BASELINE):
@@ -170,10 +182,13 @@ def permission_union(text, baseline=PROBE_BASELINE):
     `write-all` is refused, because the probe caller must never grant every write scope.
     """
     import yaml  # PyYAML is a documented bootstrap prerequisite; only the probe caller needs it.
+    from workflow_policy import _load  # Refuses duplicate keys, anchors and aliases, as the workflow policy does.
     try:
-        data = yaml.load(text, Loader=yaml.BaseLoader)
+        data, _ = _load(text)
     except yaml.YAMLError as exc:
         raise Refusal("Called workflow is not valid YAML") from exc
+    except ValueError as exc:
+        raise Refusal(f"Called workflow YAML is refused: {exc}") from exc
     require(isinstance(data, dict) and isinstance(data.get("jobs"), dict) and data["jobs"],
             "Called workflow has no jobs mapping")
     union = dict(baseline)
@@ -182,6 +197,8 @@ def permission_union(text, baseline=PROBE_BASELINE):
         require(isinstance(scope, str) and re.fullmatch(r"[a-z][a-z-]*", scope) and level in LEVELS,
                 "Called workflow declares an invalid permission")
         require(scope in KNOWN_SCOPES, f"Called workflow declares an unknown permission scope {scope}")
+        require(level in SCOPE_LEVELS[scope],
+                f"Called workflow declares {scope}: {level}; GitHub allows only {'|'.join(SCOPE_LEVELS[scope])}")
         if LEVELS[level] > LEVELS.get(union.get(scope, "none"), 0):
             union[scope] = level
 
@@ -989,6 +1006,8 @@ class Bootstrap:
         refs = ({i: {"bootstrap": f"{self.cfg('source_repo')}/.github/workflows/sf-oidc-probe.yml@{self.cfg('release_sha')}"} for i in ENV}
                 if initial else self.load("config/instance.tfvars.json", {}).get("workflow_refs", {}))
         require(refs, "Owner must supply workflow_refs before probing")
+        # The caller grants each called file's own permissions, so privileged refs must name the source, as trust requires.
+        self.validate_source_refs(refs)
         pending = self.load("probe-pending.json", {})
         nonce = pending["nonce"] if pending.get("refs") == refs else str(uuid.uuid4())
         if self.a.apply:
@@ -1029,9 +1048,7 @@ class Bootstrap:
 
     def probe_permissions(self, ref):
         """Read the called workflow at its pinned SHA and return the probe caller job's permissions."""
-        workflow_file(ref)
-        repo, rest = ref.split("/.github/", 1)
-        path, sha = (".github/" + rest).split("@", 1)
+        repo, path, sha = ref_parts(ref)
         # https://docs.github.com/en/rest/repos/contents#get-repository-content
         try:
             value = self.gh(f"repos/{repo}/contents/{path}?ref={sha}")
@@ -1660,8 +1677,7 @@ class Bootstrap:
     def validate_source_refs(self, refs):
         for identity in ("ops", "mint", "deploy"):
             for ref in refs.get(identity, {}).values():
-                workflow_file(ref)
-                require(ref.split("/.github/", 1)[0] == self.cfg("source_repo"),
+                require(ref_parts(ref)[0] == self.cfg("source_repo"),
                         f"Identity {identity} ref {ref} must name configured source_repo {self.cfg('source_repo')}")
 
     def validate_ops_refs(self, variables):
@@ -1700,7 +1716,7 @@ class Bootstrap:
         require(not stale, "Stale ops SHAs (no active approved tag or unexpired <=24 h recovery): " + " | ".join(stale))
         releases = {}
         for sha, entries in groups.items():
-            for source in {ref.split("/.github/", 1)[0] for _, ref in entries}:
+            for source in {ref_parts(ref)[0] for _, ref in entries}:
                 try:
                     releases[(source, sha)] = self.release_for_sha(source, sha)
                 except Refusal as exc:
