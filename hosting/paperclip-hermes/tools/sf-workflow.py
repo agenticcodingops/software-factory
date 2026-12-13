@@ -39,6 +39,8 @@ def main(argv=None):
     for name in ("deploy-push-check", "deploy", "rotate-age", "rebuild", "restore", "teardown", "selftest-host", "selftest-production",
                  "selftest-plan", "selftest-push", "selftest-fail"):
         commands.add_parser(name)
+    for name in ("vault-fence", "vault-barrier-check", "vault-switch", "vault-switch-push", "vault-verify"):
+        commands.add_parser(name)
     flip = commands.add_parser("selftest-flip")
     flip.add_argument("--test", type=int, choices=range(1, 10), required=True)
     args = parser.parse_args(argv)
@@ -134,6 +136,10 @@ def main(argv=None):
         elif args.command == "teardown":
             from sfwf import teardown
             teardown.main()
+        elif args.command.startswith("vault-"):
+            from sfwf import vaultmove
+            {"vault-fence": vaultmove.fence, "vault-barrier-check": vaultmove.barrier_check, "vault-switch": vaultmove.switch,
+             "vault-switch-push": vaultmove.switch_push, "vault-verify": vaultmove.verify}[args.command]()
         elif args.command.startswith("selftest-"):
             from sfwf import selftest
             if args.command == "selftest-flip":

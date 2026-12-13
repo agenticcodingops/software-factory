@@ -144,15 +144,18 @@ def boolean(key):
     raise deploy.refused("invalid-input", key)
 
 
-def read_inputs(phase):
-    """Dispatch inputs reach Python only through ops.event_input (6.2)."""
-    if ops.event_input("phase") != phase or phase not in PHASES:
+def read_inputs(phase, *, dispatch_phase=None, blob_pattern=BLOB):
+    """Dispatch inputs reach Python only through ops.event_input (6.2).
+
+    ph-vault-move's verify runs this protocol with dispatch_phase "verify" and its migrated-archive pattern.
+    """
+    if ops.event_input("phase") != (dispatch_phase or phase) or phase not in PHASES:
         raise deploy.refused("invalid-input", "phase")
     values = {key: boolean(key) for key in BOOLEANS}
     blob = ops.event_input("blob")
     if phase == "rebuild" and blob in (None, ""):
         blob = None
-    elif not isinstance(blob, str) or not re.fullmatch(BLOB, blob):
+    elif not isinstance(blob, str) or not re.fullmatch(blob_pattern, blob):
         raise deploy.refused("invalid-input", "blob")
     values["blob"] = blob
     return values
@@ -348,9 +351,14 @@ def metadata(target, blob):
 
 
 def staging_account():
-    value = config.instance().get("prefix")
-    account = value + "staging" if isinstance(value, str) else ""
-    if not re.fullmatch(ACCOUNT, account):
+    """The staging account of the vault this job selects (config.vault_for purpose backups; <prefix>staging by default)."""
+    try:
+        account = config.vault_for(os.environ.get("SF_TARGET", ""), purpose="backups")["staging_account"]
+    except config.ConfigError as exc:
+        if str(exc) != "instance prefix required":
+            raise
+        account = ""
+    if not isinstance(account, str) or not re.fullmatch(ACCOUNT, account):
         raise context.WorkflowError("instance-setting-missing", "prefix")
     return account
 
@@ -501,10 +509,10 @@ def vault_custody(job, opts, account, blob, meta, recipient, staging_blob):
     return digest
 
 
-def _restore(job):
+def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB):
     t = job.target
     context.require_host(t)
-    opts = read_inputs("restore")
+    opts = read_inputs("restore", dispatch_phase=dispatch_phase, blob_pattern=blob_pattern)
     job.sha = selfref.verify()["workflow_sha"]
     blob = opts["blob"]
     # Step 1.

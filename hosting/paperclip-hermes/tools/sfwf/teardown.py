@@ -508,7 +508,7 @@ def blob_sha256(target, blob, version):
     directory = tempfile.mkdtemp(prefix="sf-teardown-", dir=os.environ["RUNNER_TEMP"])
     try:
         path = Path(directory) / "backup.age"
-        deploy.azure.az("storage", "blob", "download", "--account-name", ops.account(), "--container-name", "backups",
+        deploy.azure.az("storage", "blob", "download", "--account-name", ops.account(target), "--container-name", "backups",
                         "--name", blob, "--version-id", version, "--file", str(path), "--auth-mode", "login",
                         target=target, side="vault", identity="mint", timeout=3600)
         digest = hashlib.sha256()
@@ -523,7 +523,7 @@ def blob_sha256(target, blob, version):
 def verify_blob(target, kit):
     """6.7 step 3: the exact version's size, recipient and ciphertext hash (azure.blob_properties has no version)."""
     try:
-        value = deploy.azure.az("storage", "blob", "show", "--account-name", ops.account(), "--container-name", "backups",
+        value = deploy.azure.az("storage", "blob", "show", "--account-name", ops.account(target), "--container-name", "backups",
                                 "--name", kit["blob"], "--version-id", kit["version"], "--auth-mode", "login",
                                 target=target, side="vault", identity="mint")
         if (value["properties"]["contentLength"] != kit["size"] or value["metadata"]["recipient_fp"] != kit["recipient_fp"]

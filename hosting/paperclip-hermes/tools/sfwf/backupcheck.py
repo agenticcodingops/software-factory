@@ -20,15 +20,33 @@ METADATA = frozenset("kit_commit image_digests image_count schema schema_count r
 
 
 def preflight():
+    """Runs before any login. The delegation probe (amendment 1) is implemented; its flag only selects probe()."""
+    return delegation_probe()
+
+
+def delegation_probe():
+    # P-D: the caller's workflow_dispatch event file is the only channel for the flag (ops.event_input).
     value = ops.event_input("delegation_probe")
-    if value is True or value == "true":
-        raise context.WorkflowError("invalid-request", "delegation probe not implemented")
+    return value is True or value == "true"
+
+
+def probe(target):
+    """6.9: one Get User Delegation Key call on the source account as ops; one SF_BARRIER_PROBE line; no writes."""
+    from . import config, vaultmove
+    vault = config.vault_for(target, purpose="backups")
+    if vault["side"] != "source":
+        raise context.WorkflowError("invalid-state", "receipt-account-mismatch")
+    configured = os.environ.get("SF_RECEIPT_ACCOUNT")
+    if configured and configured != vault["account"]:
+        raise context.WorkflowError("invalid-state", "receipt-account-mismatch")
+    os.environ["SF_RECEIPT_ACCOUNT"] = vault["account"]
+    return vaultmove.probe_line(target, "ops")
 
 
 def header(target, name, storage_account=None):
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "header"
-        azure.az("storage", "blob", "download", "--account-name", storage_account or ops.account(), "--container-name", "backups",
+        azure.az("storage", "blob", "download", "--account-name", storage_account or ops.account(target), "--container-name", "backups",
                  "--name", name, "--start-range", "0", "--end-range", "63", "--file", str(path),
                  "--auth-mode", "login", target=target, identity="ops", side="vault")
         return path.stat().st_size <= 64 and path.read_bytes().startswith(b"age-encryption.org/v1\n")
@@ -47,12 +65,14 @@ def running_days(starts, stops, now):
 
 
 def verify(target=None, *, clock=None):
-    preflight()
+    probing = preflight()
     target = target or os.environ["SF_TARGET"]
+    if probing:
+        return probe(target)
     run = ops.Run(target, "ph-backup-verify.yml", clock or ops._utcnow)
     def check():
         # Trusted configuration is fixed for the run; load the account once.
-        storage_account = ops.account()
+        storage_account = ops.account(target)
         failed, passed = set(), {"retention", "transport", "receipts", "name", "ops"}
         def finding(text, key):
             failed.add(key)

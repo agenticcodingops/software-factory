@@ -88,6 +88,27 @@ class ConfigTests(FakeAPITestCase):
                 with self.assertRaises(config.ConfigError):
                     config.target("demo")
 
+    def test_only_not_found_is_config_missing(self):
+        # Callers that read an absent file as "nothing recorded" must not read a transient failure that way.
+        self.respond = lambda *args: (404, {})
+        with self.assertRaises(config.ConfigMissing):
+            config.load("config/host-demo.tfvars.json")
+        for code, value in ((500, {}), (403, {}), (429, {}), (200, b"not json"), (200, [])):
+            with self.subTest(code=code, value=value):
+                self.respond = lambda *args: (code, value)
+                with self.assertRaises(config.ConfigError) as caught:
+                    config.load("config/host-demo.tfvars.json")
+                self.assertNotIsInstance(caught.exception, config.ConfigMissing)
+        with self.subTest("an unresolved trusted SHA"), \
+                mock.patch.object(context, "trusted_config_sha", side_effect=context.WorkflowError("untrusted-context", "x")):
+            with self.assertRaises(config.ConfigError) as caught:
+                config.load("config/host-demo.tfvars.json")
+            self.assertNotIsInstance(caught.exception, config.ConfigMissing)
+        with self.subTest("a timeout"), mock.patch.object(context, "github", side_effect=TimeoutError()):
+            with self.assertRaises(config.ConfigError) as caught:
+                config.load("config/host-demo.tfvars.json")
+            self.assertNotIsInstance(caught.exception, config.ConfigMissing)
+
     def test_host_keys(self):
         for key in ("subscription_resource_id", "resource_group_name", "location"):
             for value in (None, 4, "", "bad/value"):

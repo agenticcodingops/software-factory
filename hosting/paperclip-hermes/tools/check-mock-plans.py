@@ -30,7 +30,7 @@ FIC_ADDRESS = re.compile(
 
 
 # Closed inventory of terraform/modules/trust and its pinned AVMs, checked against
-# all 28 rendered test_plan events in terraform/tests/trust.tftest.hcl. Each row
+# all 30 rendered test_plan events in terraform/tests/trust.tftest.hcl. Each row
 # binds Terraform type, ARM kind (case-insensitive, without API version), mode,
 # and the complete address. New module resources require an explicit review here.
 _IDENTITY_MODULE = (r'module\.trust\.module\.(?:identities\["(?:plan|mint|deploy|restore|ops)"\]'
@@ -202,12 +202,15 @@ def trust_grant_findings(plan):
 
     deallocator = definition("target", "deallocator").get("role_definition_resource_id")
     guid = deallocator.rsplit("/", 1)[-1] if isinstance(deallocator, str) else ""
+    # The hosts' recorded deallocator roles (an earlier trust's role after a vault move) join the trust's own role.
+    hosts = inputs.get("host_deallocator_role_ids") or []
+    guids = ", ".join(dict.fromkeys([guid] + [str(role).rsplit("/", 1)[-1].lower() for role in hosts]))
     condition = (
         "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR "
-        f"(@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {{{guid}}} AND "
+        f"(@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {{{guids}}} AND "
         "@Request[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'})) AND "
         "((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR "
-        f"(@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {{{guid}}} AND "
+        f"(@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals {{{guids}}} AND "
         "@Resource[Microsoft.Authorization/roleAssignments:PrincipalType] ForAnyOfAnyValues:StringEqualsIgnoreCase {'ServicePrincipal'}))")
     errors = []
     for resource in resources:

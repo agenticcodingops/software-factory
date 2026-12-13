@@ -47,7 +47,7 @@ class Transport:
         self.target = target
 
     def sas(self, permissions, expires):
-        return azure.user_delegation_sas(self.target, ops.account(), "backups", expires=expires, now=now(),
+        return azure.user_delegation_sas(self.target, ops.account(self.target), "backups", expires=expires, now=now(),
                                          permissions=permissions, identity="mint")
 
     def put(self, url, data, headers):
@@ -122,8 +122,13 @@ def test1(transport):
 
 def test2(transport):
     run, attempt, _ = context.stamp()
+    if ops.fence_pending(transport.target):
+        # 6.3: no fresh source SAS while this target's vault fence is pending; refuse before any mint.
+        return "fail", "vault-fence-pending: " + ops.fence_pending_guidance(transport.target)
+    # One account value mints the SAS and builds the URL (the vault-move selector).
+    storage_account = ops.account(transport.target)
     sas = transport.sas("cw", now() + timedelta(minutes=15))
-    url = "https://" + ops.account() + ".blob.core.windows.net/backups/selftest/" + transport.target + "-" + run + "-" + attempt + ".bin"
+    url = "https://" + storage_account + ".blob.core.windows.net/backups/selftest/" + transport.target + "-" + run + "-" + attempt + ".bin"
     block = base64.b64encode(b"sf-selftest-block-0001").decode("ascii")
     headers = {"x-ms-version": X_MS_VERSION}
     first = transport.put(url + "?comp=block&blockid=" + urllib.parse.quote(block, safe="") + "&" + sas, b"sf-selftest", headers)
@@ -133,8 +138,9 @@ def test2(transport):
 
 
 def test3(transport):
-    account = transport.az("storage", "account", "show", "--name", ops.account(), identity="plan", side="vault")
-    container = transport.az("storage", "container-rm", "show", "--storage-account", ops.account(), "--name", "backups",
+    storage_account = ops.account(getattr(transport, "target", None))
+    account = transport.az("storage", "account", "show", "--name", storage_account, identity="plan", side="vault")
+    container = transport.az("storage", "container-rm", "show", "--storage-account", storage_account, "--name", "backups",
                              identity="plan", side="vault")
     days = account["immutableStorageWithVersioning"]["immutabilityPolicy"]["immutabilityPeriodSinceCreationInDays"]
     enabled = container["immutableStorageWithVersioning"]["enabled"]

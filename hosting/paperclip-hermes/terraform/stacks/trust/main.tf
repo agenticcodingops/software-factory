@@ -16,6 +16,8 @@ module "trust" {
   custody                      = var.custody
   pilot_end_date               = var.pilot_end_date
   container_retention_fallback = var.container_retention_fallback
+  backup_writers_enabled       = var.backup_writers_enabled
+  host_deallocator_role_ids    = var.host_deallocator_role_ids
 }
 
 # Adopt the bootstrap state account and its parent RG, container and lock.
@@ -65,14 +67,15 @@ output "mint_client_id" {
 output "trust_audit_inputs" {
   description = "Independent inputs for the mocked-plan grant audit."
   value = {
-    prefix                = var.prefix
-    vault_subscription_id = var.vault_subscription_id
-    vault_tenant_id       = var.vault_tenant_id
-    target_tenant_id      = var.target_tenant_id
-    operator_object_id    = var.operator_object_id
-    state_account_name    = var.state_account_name
-    custody               = var.custody
-    targets               = var.targets
+    prefix                    = var.prefix
+    vault_subscription_id     = var.vault_subscription_id
+    vault_tenant_id           = var.vault_tenant_id
+    target_tenant_id          = var.target_tenant_id
+    operator_object_id        = var.operator_object_id
+    state_account_name        = var.state_account_name
+    custody                   = var.custody
+    targets                   = var.targets
+    host_deallocator_role_ids = var.host_deallocator_role_ids
   }
 }
 

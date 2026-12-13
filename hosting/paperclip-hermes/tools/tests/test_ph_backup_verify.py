@@ -1,17 +1,32 @@
 """Metadata/header-only verification and refusal before credential use."""
 
+import contextlib
 import copy
 from datetime import timedelta
+import importlib.util
+import io
 import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import unittest
 from unittest import mock
+import urllib.error
+import uuid
 
 from test_ph_ops import Fixture, RESOURCE, TOOLS
-from sfwf import alerts, azure, backupcheck, context, ops
+from sfwf import alerts, azure, backupcheck, config, context, ops
+
+
+def guid(n):
+    return str(uuid.UUID(int=n))
+
+
+def load_cli():
+    spec = importlib.util.spec_from_file_location("ph_backup_verify_cli", TOOLS / "sf-workflow.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class BackupVerifyTests(Fixture,unittest.TestCase):
@@ -38,19 +53,105 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         except context.WorkflowError as exc:
             self.assertEqual(exc.outcome,"ops-failed");return None
 
-    def test_delegation_probe_refused_until_implemented(self):
-        for value in (True,"true"):
-            with self.subTest(value=value):
-                self.event.write_text(json.dumps({"inputs":{"delegation_probe":value}}))
-                with mock.patch.object(azure,"az") as az,mock.patch.object(context,"github") as github:
-                    with self.assertRaises(context.WorkflowError) as failure:backupcheck.preflight()
-                    self.assertIn("delegation probe not implemented",str(failure.exception));az.assert_not_called();github.assert_not_called()
-                result=subprocess.run([sys.executable,"-I",str(TOOLS/"sf-workflow.py"),"backup-verify-preflight"],capture_output=True,text=True)
-                self.assertNotEqual(result.returncode,0);self.assertIn("delegation probe not implemented",result.stderr)
+    def fencing(self):
+        """A vault move in fencing with this target fenced: the probe still selects the source (6.2)."""
+        destination = dict(subscription_id=guid(20), tenant_id=guid(21), account="destinationbackups", container="backups",
+                           state_account_name="destinationstate", staging_account="destinationstaging",
+                           client_ids={k: guid(n) for k, n in (("plan", 22), ("ops", 23), ("deploy", 24), ("restore", 25), ("mint", 26))})
+        self.values.update(vault_subscription_id=guid(30), vault_tenant_id=guid(21),
+                           vault_move=dict(state="fencing", destination=destination, barrier_probe_limit_hours=24))
+        manifest = dict(target="primary", destination_account="destinationbackups", blob="receipts/primary/vault-fence-7-1.json",
+                        fenced_at="2026-11-29T12:00:00+00:00", run_id="7", attempt="1", workflow_sha="b" * 40, vm_id=RESOURCE)
+        loads = self.config_load
+        self.patch(mock.patch.object(config, "load", side_effect=lambda path: manifest if path == "config/receipts/vault-fence-primary.json" else loads(path)))
+        config.SELECTIONS.clear()
+        self.addCleanup(config.SELECTIONS.clear)
+
+    def probe(self, code, value=True, *, cli=False):
+        """Run verify with the probe flag; record every call that leaves the process boundary."""
+        self.event.write_text(json.dumps({"inputs": {"delegation_probe": value}}))
+        calls = []
+        def login_entry(target, identity=None, side="target"):
+            calls.append(("session", target, identity, side))
+            return {"directory": "/nonexistent", "client_id": guid(4)}
+        def az(*args, **kw):
+            calls.append(("az",) + args)
+            return {"accessToken": "fixture-token-placeholder"}
+        def urlopen(request, timeout=None):
+            calls.append(("POST", request.get_method(), request.full_url))
+            if code == 201:
+                return contextlib.nullcontext(mock.Mock(read=lambda: b"<UserDelegationKey/>"))
+            raise urllib.error.HTTPError(request.full_url, code, "fixture", {}, None)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, SF_JOB_CONTEXT=json.dumps({"workflow_sha": "c" * 40}), SF_WORKFLOW="ph-backup-verify.yml",
+                             GITHUB_JOB="verify"), \
+                mock.patch.object(azure, "_login_entry", side_effect=login_entry), mock.patch.object(azure, "az", side_effect=az), \
+                mock.patch.object(azure.urllib.request, "urlopen", side_effect=urlopen), \
+                mock.patch.object(alerts, "open_or_update") as alert, mock.patch.object(context, "github") as github, \
+                contextlib.redirect_stdout(out):
+            os.environ.pop("SF_RECEIPT_ACCOUNT", None)
+            if cli:
+                code_or_error = load_cli().main(["backup-verify"])
+            else:
+                try:
+                    backupcheck.preflight()
+                    code_or_error = backupcheck.verify("primary")
+                except context.WorkflowError as exc:
+                    code_or_error = exc
+            alert.assert_not_called()
+            github.assert_not_called()
+        return code_or_error, calls, [line for line in out.getvalue().splitlines() if line.startswith("SF_BARRIER_PROBE=")]
+
+    def test_delegation_probe_denied_on_403(self):
+        self.fencing()
+        for value in (True, "true"):
+            for cli in (False, True):
+                with self.subTest(value=value, cli=cli):
+                    config.SELECTIONS.clear()
+                    self.writes.clear()
+                    result, calls, lines = self.probe(403, value, cli=cli)
+                    if cli:
+                        self.assertEqual(result, 0)
+                    self.assertEqual(calls, [("session", "primary", "ops", "vault"), ("session", "primary", None, "vault"),
+                                             ("az", "account", "get-access-token", "--resource", "https://storage.azure.com/"),
+                                             ("POST", "POST", "https://examplebackups.blob.core.windows.net/?restype=service&comp=userdelegationkey")])
+                    self.assertEqual(len(lines), 1)
+                    record = json.loads(lines[0].split("=", 1)[1])
+                    self.assertEqual(lines[0], "SF_BARRIER_PROBE=" + json.dumps(record, sort_keys=True, separators=(",", ":")))
+                    self.assertEqual(set(record), {"account", "at", "attempt", "client_id", "identity", "result", "run_id", "target", "workflow_sha"})
+                    self.assertEqual((record["identity"], record["client_id"], record["result"], record["account"], record["target"]),
+                                     ("ops", guid(4), "denied", "examplebackups", "primary"))
+                    self.assertEqual((record["run_id"], record["attempt"], record["workflow_sha"]), ("100", "1", "c" * 40))
+                    self.assertEqual(self.writes, [])
+                    self.assertNotIn("fixture-token-placeholder", "".join(lines))
+        with self.subTest("SF_RECEIPT_ACCOUNT naming another account refuses before any call"):
+            config.SELECTIONS.clear()
+            self.event.write_text(json.dumps({"inputs": {"delegation_probe": True}}))
+            with mock.patch.dict(os.environ, SF_RECEIPT_ACCOUNT="destinationbackups", SF_WORKFLOW="ph-backup-verify.yml", GITHUB_JOB="verify"), \
+                    mock.patch.object(azure, "delegation_key_probe") as probe, self.assertRaises(context.WorkflowError) as failure:
+                backupcheck.verify("primary")
+            self.assertEqual(failure.exception.reason, "receipt-account-mismatch")
+            probe.assert_not_called()
+
+    def test_delegation_probe_false_values_pass_preflight(self):
         for value in (False,"false",1,"True",None):
             with self.subTest(value=value):
                 self.event.write_text(json.dumps({"inputs":{"delegation_probe":value}}));backupcheck.preflight()
         with mock.patch.dict(os.environ,GITHUB_EVENT_NAME="schedule"):backupcheck.preflight()
+
+    def test_delegation_probe_allowed_and_unavailable(self):
+        self.fencing()
+        result, calls, lines = self.probe(201)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(json.loads(lines[0].split("=", 1)[1])["result"], "allowed")
+        config.SELECTIONS.clear()
+        result, calls, lines = self.probe(500)
+        self.assertIsInstance(result, context.WorkflowError)
+        self.assertEqual(result.outcome, "probe-unavailable")
+        self.assertEqual(lines, [])
+        config.SELECTIONS.clear()
+        result, calls, lines = self.probe(500, cli=True)
+        self.assertEqual((result, lines), (1, []))
 
     def test_valid_metadata_and_header(self):
         self.assertIsNotNone(self.verify())
