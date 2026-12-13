@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/agenticcodingops/software-factory/compare/v0.4.0...v0.5.0) (2026-12-13)
+
+
+### Features
+
+* **workflows:** ph-vault-move and the bootstrap vault-move phases with a single vault selector ([#92](https://github.com/agenticcodingops/software-factory/issues/92)) ([e50afc3](https://github.com/agenticcodingops/software-factory/commit/e50afc3a010f6373e18ce89816714a82139f2c7f))
+
 ## [0.4.0](https://github.com/agenticcodingops/software-factory/compare/v0.3.0...v0.4.0) (2026-12-07)
 
 
