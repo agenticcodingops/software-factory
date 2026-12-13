@@ -80,6 +80,14 @@ PY
 refute_match() {
   if grep -E "$@"; then return 1; else [ "$?" -eq 1 ]; fi
 }
+# A first init: no source_repo recorded yet, so init records the --source-repo it is given.
+forget_source() {
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; v=json.loads(p.read_text()); v.pop('source_repo'); p.write_text(json.dumps(v))
+PY
+}
 assert_no_secrets() {
   [[ "$output" != *'fixture-private-material'* ]]
   refute_match -rl --exclude-dir=bin 'fixture-private-material|archive-plaintext|tskey-api-fixture-secret' "$BATS_TEST_TMPDIR"
@@ -603,6 +611,7 @@ PYTS
 }
 
 @test 'init dispatches pinned per-environment probe but leaves setup incomplete until reviewers wait' {
+  forget_source
   run reviewed_boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Setup incomplete'* ]]
@@ -617,6 +626,20 @@ for env in ('plan','production','ops','restore'):
 assert y.count('id-token: write') == 4
 assert not json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/bootstrap.json').read_text())['gates_verified']
 PY
+}
+
+@test 'init refuses a --source-repo that differs from the recorded source before any write' {
+  forget_source
+  run reviewed_boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Setup incomplete'* ]]
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+  : > "$CALLS"
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo foreign/other --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'--source-repo foreign/other differs from source_repo sample/source recorded in bootstrap.json'* ]]
+  cmp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+  refute_match '^gh |GH_BODY' "$CALLS"
 }
 
 @test 'age-key cleans after failed grant propagation and key generation' {
@@ -2677,6 +2700,7 @@ ruleset_reset() {
 # PR5 scenarios reset to the same applied rulesets, without real GitHub access.
 carveout_boot() { boot init --source-repo sample/source --reviewer first --machine-user example-machine-user --probe-run 1 "$@"; }
 carveout_start() {
+  forget_source
   ruleset_team
   run ruleset_boot --release-team example-release-team --apply
   [ "$status" -eq 0 ]
@@ -2829,6 +2853,7 @@ PY
 @test 'init sets Actions workflow permissions read without PR approval and refuses a mismatch' {
   for scenario in good override fail already dry; do
     python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    forget_source
     python3 - "$scenario" <<'PY'
 import json,os,sys
 from pathlib import Path
@@ -2933,6 +2958,7 @@ PY
 }
 
 @test 'init publishes no receipt and notices issue 57 without a rulesets receipt' {
+  forget_source
   clearance_snapshot
   run carveout_boot --apply
   [ "$status" -eq 1 ]

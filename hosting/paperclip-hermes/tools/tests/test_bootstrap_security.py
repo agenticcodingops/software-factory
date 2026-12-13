@@ -413,6 +413,20 @@ class BootstrapSecurityTests(unittest.TestCase):
         del self.app.config['source_repo']
         self.assertEqual(self.app.source_repo(), 'example-org/example-instance')
 
+    def test_init_refuses_a_source_repo_flag_that_differs_from_the_recorded_source(self):
+        """Issue #87: init must not rewrite the recorded source_repo, the anchor of the probe and trust checks."""
+        self.app.save('bootstrap.json', {'source_repo': 'example-org/example-instance'})
+        before = (self.home / 'bootstrap.json').read_bytes()
+        self.app.a.source_repo = 'foreign/other'
+        with patch.object(self.app, 'gh') as gh, patch.object(self.app, 'put_file') as put, patch.object(self.app, 'machine_user') as machine:
+            with self.assertRaisesRegex(b.Refusal, 'foreign/other differs from source_repo example-org/example-instance recorded in bootstrap.json'):
+                self.app.init()
+            gh.assert_not_called()
+            put.assert_not_called()
+            machine.assert_not_called()
+        self.assertEqual((self.home / 'bootstrap.json').read_bytes(), before)
+        self.assertEqual(self.app.config['source_repo'], 'example-org/example-instance')
+
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
         files, branches, prs = {}, {}, []
         self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})

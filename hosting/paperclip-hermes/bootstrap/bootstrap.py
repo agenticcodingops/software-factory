@@ -856,6 +856,9 @@ class Bootstrap:
             progress("NOTICE re-run init --apply to publish the rulesets receipt; instance logins refuse until its bootstrap PR merges")
 
     def init(self):
+        if getattr(self.a, "source_repo", None):
+            # Refuse before any write: init records source_repo, the source that probe and trust are bound to.
+            self.source_repo()
         machine = self.machine_user()
         org = self.cfg("org")
         organization = self.gh(f"orgs/{org}")
