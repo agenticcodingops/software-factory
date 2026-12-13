@@ -279,9 +279,12 @@ class MoveMixin:
         return "http://127.0.0.1:" + str(server.server_address[1])
 
     def http_response(self, path):
+        if path == "/redirected":
+            # A followed redirect lands here and reads Enabled, so it changes the fence result.
+            return 200, json.dumps({"state": "Enabled"}).encode(), [], 0
         if path.startswith("/subscriptions/"):
             status, body = self.subscription
-            headers = [("Location", "https://example.com/elsewhere")] if 300 <= status < 400 else []
+            headers = [("Location", self.endpoint + "/redirected")] if 300 <= status < 400 else []
             payload = body if isinstance(body, bytes) else json.dumps(body).encode()
             return status, payload, headers, self.subscription_delay
         if path.startswith("/prices"):

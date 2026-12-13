@@ -748,6 +748,9 @@ class FenceTests(MoveTestCase):
                 self.refused(self.run_phase("fence"), "subscription-state-unknown")
                 self.assertNotIn("FENCE MANIFEST", self.stdout)
                 self.assertFalse([e for e in self.log if e[0] in ("vm_show", "start", "deallocate")])
+                if name == "redirect":
+                    self.assertTrue([p for p in self.http_requests if p.startswith("/subscriptions/")])
+                    self.assertNotIn("/redirected", self.http_requests)
         for state in ("Enabled", "PastDue", "Warned"):
             with self.subTest(normal=state):
                 self.setup_world()
@@ -1348,8 +1351,11 @@ class DecommissionTests(TeardownBase, unittest.TestCase):
             error = self.decommission()
         self.assertEqual(calls, [(("demo", None), {"confirm": rw.RG, "confirm_destroy": "DESTROY demo"})])
         self.assertTrue([e for e in self.log if e[0] in ("vm_show", "command")])
-        if error is not None:
-            self.assertNotEqual(deploy.reason_of(error), "destroy-path-unavailable")
+        self.assertIsNone(error, self.stdout)
+        receipt = self.records["destroy-" + KEY + ".json"]
+        self.assertEqual((receipt["target"], receipt["destroyed"]), ("demo", True))
+        self.assertTrue([line for line in self.stdout.splitlines()
+                         if line.startswith('{"destroyed":true') and '"target":"demo"' in line], self.stdout)
         for name, change, reason in (
                 ("too early", lambda: self.commit(move.cutover_path("sample"), mw.cutover_manifest(at=w.NOW - timedelta(days=6))), "decommission-too-early"),
                 ("no cutover manifest", lambda: self.files.pop(move.cutover_path("sample")), "move-manifest-missing"),
