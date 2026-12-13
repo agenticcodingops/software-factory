@@ -1,4 +1,4 @@
-"""ph-vault-move: per-target writer fence, barrier-check probe, switch re-list and config push, verify.
+"""ph-vault-move: per-target writer fence, barrier-check probe, switch re-list, state check and config push, verify.
 
 ADR 0001 "Moving the vault". Data copies happen only in bootstrap (sf-bootstrap.sh vault-move); this module never
 copies, deletes or overwrites a source object. Destination writes are create-only (WORM).
@@ -333,8 +333,64 @@ def _leak(target, lines, reason):
     raise deploy.refused(reason, "rerun the barrier, then backups, then dispatch switch")
 
 
+STATE_RECOVERY = ("a source Terraform state changed after the verified copy: keep ph-deploy, ph-restore, ph-teardown and "
+                  "ph-tailnet-import paused, rerun sf-bootstrap.sh vault-move --phase state --apply, commit "
+                  + RECEIPT_PATH + ", then dispatch ph-vault-move phase=switch again")
+
+
+def source_state(target, backend, side):
+    """(lineage, serial) of one source Terraform state, read with the deploy identity on the side deploy._init uses
+    for that backend. The state body stays in a private temporary directory and is never printed.
+    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download
+    """
+    directory = tempfile.mkdtemp(prefix="sf-state-", dir=os.environ.get("RUNNER_TEMP"))
+    try:
+        path = Path(directory) / "state.json"
+        azure.az("storage", "blob", "download", "--account-name", backend["storage_account_name"], "--container-name", "tfstate",
+                 "--name", backend["key"], "--file", str(path), "--auth-mode", "login", target=target, side=side, identity="deploy")
+        state = json.loads(path.read_bytes())
+        lineage, serial = state["lineage"], state["serial"]
+        if not isinstance(lineage, str) or not lineage or isinstance(serial, bool) or not isinstance(serial, int):
+            raise ValueError("lineage or serial")
+        return lineage, serial
+    except (context.WorkflowError, OSError, KeyError, TypeError, ValueError):
+        raise deploy.refused("source-state-unavailable", "re-run ph-vault-move phase=switch") from None
+    finally:
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+def source_state_changes(target, receipt):
+    """The switch-time state check: every source backend a workflow writes (each host-<t>, and tailnet) still holds the
+    lineage and serial the verified copy recorded in the receipt. bootstrap's state phase runs before the barrier, so
+    a ph-deploy, ph-restore, ph-teardown or ph-tailnet-import apply afterwards would otherwise leave the destination
+    snapshot the switch publishes stale. trust is written only by sf-bootstrap.sh trust (the barrier applies it on
+    purpose), so it is not compared. Returns one STATE CHANGED line per changed backend."""
+    try:
+        backends = config.load("bootstrap.json")["backends"]
+        names = sorted(config.instance().get("targets") or {})
+        changed = []
+        for key in sorted(receipt["states"]):
+            if key == "trust":
+                continue
+            record = receipt["states"][key]
+            for name in (["host-" + n for n in names] if key == "host" else [key]):
+                if name.startswith("host-") and config.target(name[len("host-"):]).get("status") == "decommissioned":
+                    continue
+                backend = backends[name]
+                if (not isinstance(backend, dict) or any(not isinstance(backend.get(k), str) or not backend[k] for k in BACKEND_KEYS)
+                        or backend.get("container_name", "tfstate") != "tfstate"):
+                    raise ValueError("backend")
+                lineage, serial = source_state(target, backend, "vault" if name == "tailnet" else "target")
+                if lineage != record.get("lineage") or serial != record.get("serial"):
+                    changed.append("STATE CHANGED " + name + " serial=" + str(serial) + " copied=" + str(record.get("serial")))
+        return changed
+    except (config.ConfigError, KeyError, TypeError, AttributeError, ValueError):
+        raise invalid() from None
+
+
 def switch():
-    """Job switch (production, mint, source selection): validate, re-list the source, push nothing itself."""
+    """Job switch (production, mint and deploy, source selection): validate, re-list the source, compare the source
+    Terraform states with the verified copy, push nothing itself."""
     t = os.environ.get("SF_TARGET", "")
     config.target(t)
     read_inputs(t, "switch", drill=False)
@@ -352,6 +408,11 @@ def switch():
     uncopied = ["UNCOPIED " + name + " " + when.isoformat() for name, when, _ in objects if name not in entries]
     if uncopied:
         _leak(t, uncopied, "source-uncopied")
+    changed = source_state_changes(t, receipt)
+    if changed:
+        for line in changed:
+            print(line)
+        raise deploy.refused("vault-move-state-changed", STATE_RECOVERY)
     print("SWITCH VALIDATED barrier_at=" + barrier_at.isoformat() + " objects=" + str(len(objects)))
     return len(objects)
 

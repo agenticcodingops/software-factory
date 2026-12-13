@@ -122,13 +122,16 @@ class VaultWorld(rw.RestoreWorld):
         self.source = [listed(ARCHIVE, "2026-11-29T10:00:00+00:00", '"0x1"'), listed(RECEIPT, "2026-11-29T10:00:00+00:00", '"0x2"')]
         self.destination_names = [MIGRATED, RECEIPT]
         self.target_tenant = None  # the deploy world's target tenant differs from the vault's unless a test sets one
+        # The source Terraform states as the verified copy recorded them (move_receipt: lineage fixture, serial 1).
+        self.tfstates = {b["storage_account_name"] + "/" + b["key"]: {"lineage": "fixture", "serial": 1, "resources": []}
+                         for b in SOURCE_BACKENDS.values()}
         config.SELECTIONS.clear()
         self.addCleanup(config.SELECTIONS.clear)
 
     def use_phase(self, phase):
         self.job_id = phase
         self.environment = "restore" if phase == "verify" else "production"
-        identities = {"fence": "deploy mint", "barrier-check": "mint", "switch": "mint", "push": "", "verify": "deploy restore",
+        identities = {"fence": "deploy mint", "barrier-check": "mint", "switch": "mint deploy", "push": "", "verify": "deploy restore",
                       "rebuild": "deploy", "restore": "deploy restore"}[phase]
         os.environ.update(GITHUB_JOB=phase, SF_IDENTITIES=identities, SF_WORKFLOW=self.workflow)
         self.inputs = {"target": TARGET, "phase": "switch" if phase == "push" else phase}
@@ -186,11 +189,18 @@ class VaultWorld(rw.RestoreWorld):
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
         a = list(args)
+        if a[:3] == ["storage", "blob", "download"] and rw.option(a, "--container-name") == "tfstate":
+            account, name = rw.option(a, "--account-name"), rw.option(a, "--name")
+            self.log.append(("state-download", identity, side, account, name))
+            if "state-download" in self.failing or account + "/" + name not in self.tfstates:
+                raise context.WorkflowError("azure-failed", "state download")
+            Path(rw.option(a, "--file")).write_text(json.dumps(self.tfstates[account + "/" + name]))
+            return None
         if a[:3] in (["storage", "blob", "show"], ["storage", "blob", "download"]):
             self.log.append(("account", a[2], rw.option(a, "--account-name"), rw.option(a, "--container-name"), rw.option(a, "--name")))
         return super().az(*args, target=target, identity=identity, side=side, timeout=timeout)
 
     def accounts(self):
         """Every storage account a SAS, write, listing or blob call named."""
-        positions = {"sas": 3, "write": 3, "source-list": 2, "inventory": 2, "account": 2, "list-account": 2}
+        positions = {"sas": 3, "write": 3, "source-list": 2, "inventory": 2, "account": 2, "list-account": 2, "state-download": 3}
         return [entry[positions[entry[0]]] for entry in self.log if entry[0] in positions]

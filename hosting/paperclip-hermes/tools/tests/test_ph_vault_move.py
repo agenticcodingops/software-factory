@@ -78,7 +78,7 @@ def edit(text, job, old, new):
 
 # Each variant names the rule letter workflow_policy.check reports for it (recorded at the base; brief 7.B.1).
 VARIANTS = {
-    "switch with SF_IDENTITIES ops": ("j", "switch", "      SF_IDENTITIES: mint\n", "      SF_IDENTITIES: ops\n"),
+    "switch with SF_IDENTITIES ops": ("j", "switch", "      SF_IDENTITIES: mint deploy\n", "      SF_IDENTITIES: ops\n"),
     "push with an environment": ("i", "push", "      - switch\n", "      - switch\n    environment: production\n"),
     "push with id-token": ("i", "push", "      contents: write\n", "      contents: write\n      id-token: write\n"),
     "push without SF_IDENTITIES": ("b", "push", "      SF_IDENTITIES: ''\n", ""),
@@ -164,7 +164,7 @@ class WorkflowTests(PolicyVariantsMixin, unittest.TestCase):
             "resolve": ("hostless", "", None, {"contents": "read"}, None),
             "fence": ("host", "deploy mint", "production", host, "resolve"),
             "barrier-check": ("hostless", "mint", "production", {k: l for k, l in host.items() if k != "issues"}, "resolve"),
-            "switch": ("hostless", "mint", "production", host, "resolve"),
+            "switch": ("hostless", "mint deploy", "production", host, "resolve"),
             "push": ("hostless", "", None, {"contents": "write"}, ["resolve", "switch"]),
             "verify": ("host", "deploy restore", "restore", host, "resolve"),
         }
@@ -181,7 +181,7 @@ class WorkflowTests(PolicyVariantsMixin, unittest.TestCase):
                     self.assertEqual(job["env"]["SF_TARGET"], "${{ needs.resolve.outputs.target }}")
                 elif name not in ("probe", "resolve"):
                     self.assertEqual(job["env"]["SF_TARGET"], "${{ inputs.target }}")
-        self.assertEqual(jobs["switch"]["env"]["SF_IDENTITIES"], "mint")
+        self.assertEqual(jobs["switch"]["env"]["SF_IDENTITIES"], "mint deploy")
         for name in ("fence", "barrier-check"):
             self.assertEqual(jobs[name]["env"]["SF_RECEIPT_ACCOUNT"], "${{ vars.SF_RECEIPT_ACCOUNT }}")
         for name in ("switch", "push", "verify"):
@@ -190,7 +190,9 @@ class WorkflowTests(PolicyVariantsMixin, unittest.TestCase):
                  for name, job in jobs.items()}
         self.assertEqual(steps["fence"], ["self-verify", "login deploy --side target", "login mint --side vault", "install age", "vault-fence"])
         self.assertEqual(steps["barrier-check"], ["self-verify", "login mint --side vault", "vault-barrier-check"])
-        self.assertEqual(steps["switch"], ["self-verify", "login mint --side vault", "vault-switch"])
+        # deploy reads the source Terraform states on the sides deploy._init uses (trust and tailnet vault, host target).
+        self.assertEqual(steps["switch"], ["self-verify", "login mint --side vault", "login deploy --side vault",
+                                           "login deploy --side target", "vault-switch"])
         self.assertEqual(steps["push"], ["vault-switch-push"])
         self.assertEqual(steps["verify"], ["self-verify", "login deploy --side target", "login restore --side vault", "install age", "vault-verify"])
         self.assert_variants()
@@ -210,7 +212,8 @@ class WorkflowTests(PolicyVariantsMixin, unittest.TestCase):
                     pending.append(called)
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     self.assertNotIn("userdelegationkey", node.value.lower(), name)
-        self.assertTrue({"switch", "switch_push", "source_listing", "validate_move", "switch_files", "_leak"} <= seen, seen)
+        self.assertTrue({"switch", "switch_push", "source_listing", "validate_move", "switch_files", "_leak", "source_state_changes",
+                         "source_state"} <= seen, seen)
 
 
 # ---------------------------------------------------------------- B.2 to B.5: fence
@@ -414,7 +417,9 @@ class SwitchTests(VaultMoveTestCase):
 
     def test_switch_relists_and_pushes_nothing_itself(self):
         self.assertEqual(self.switch(), 2, self.stdout)
-        self.assertEqual(self.log, [("source-list", "mint", v.SOURCE_ACCOUNT, "backups/"), ("source-list", "mint", v.SOURCE_ACCOUNT, "receipts/")])
+        self.assertEqual(self.log, [("source-list", "mint", v.SOURCE_ACCOUNT, "backups/"), ("source-list", "mint", v.SOURCE_ACCOUNT, "receipts/"),
+                                    ("state-download", "deploy", "target", "examplestate", "host-" + TARGET + ".tfstate"),
+                                    ("state-download", "deploy", "vault", "examplestate", "tailnet.tfstate")])
         self.assertIn("SWITCH VALIDATED barrier_at=" + v.BARRIER_AT + " objects=2", self.stdout)
         self.assertEqual(self.alerts, {})
 
@@ -449,6 +454,72 @@ class SwitchTests(VaultMoveTestCase):
             self.source[1] = v.listed(v.RECEIPT, "2026-11-29T10:00:00+00:00", '"0x7"', modified="2026-11-29T15:00:00+00:00")
             self.refused(self.switch(), "post-barrier-write")
             self.assertIn("POST-BARRIER " + v.RECEIPT, self.stdout)
+
+    def test_switch_refuses_source_state_changed_since_copy(self):
+        # Review: bootstrap's state phase runs before the barrier, so a host apply afterwards (ph-deploy, ph-restore,
+        # ph-teardown; ph-tailnet-import for tailnet) would leave the destination snapshot the switch publishes stale.
+        host = "examplestate/host-" + TARGET + ".tfstate"
+        self.tfstates[host]["serial"] = 2
+        self.refused(self.switch(), "vault-move-state-changed")
+        self.assertIn("STATE CHANGED host-" + TARGET + " serial=2 copied=1", self.stdout)
+        self.assertNotIn("SWITCH VALIDATED", self.stdout)
+        with self.subTest("a new lineage at the same serial"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            self.tfstates["examplestate/tailnet.tfstate"]["lineage"] = "recreated"
+            self.refused(self.switch(), "vault-move-state-changed")
+            self.assertIn("STATE CHANGED tailnet serial=1 copied=1", self.stdout)
+        with self.subTest("trust is not compared: the barrier applies the source trust on purpose"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            self.tfstates["examplestate/trust.tfstate"]["serial"] = 5
+            self.assertEqual(self.switch(), 2, self.stdout)
+        with self.subTest("an unreadable source state"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            self.failing.add("state-download")
+            self.refused(self.switch(), "source-state-unavailable")
+        with self.subTest("a source state without a serial"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            self.tfstates[host].pop("serial")
+            self.refused(self.switch(), "source-state-unavailable")
+        with self.subTest("no published source backend"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            published = self.files["bootstrap.json"]
+            published["backends"].pop("host-" + TARGET)
+            self.commit("bootstrap.json", published)
+            self.refused(self.switch(), "vault-move-receipt-invalid")
+        with self.subTest("each named host backend, skipping a decommissioned target"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.fenced("other")
+            self.fenced("gone")
+            self.moved()
+            self.values["targets"].update(other={}, gone={})
+            self.statuses.update(other="active", gone="decommissioned")
+            moved = self.files["config/receipts/vault-move.json"]
+            moved["states"] = {k: dict(moved["states"]["trust"]) for k in ("trust", "host-" + TARGET, "host-other", "host-gone", "tailnet")}
+            self.commit("config/receipts/vault-move.json", moved)
+            published = self.files["bootstrap.json"]
+            published["backends"]["host-other"] = v.backend("host-other", "examplestate", v.guid(30))
+            self.commit("bootstrap.json", published)
+            self.tfstates["examplestate/host-other.tfstate"] = {"lineage": "fixture", "serial": 3}
+            self.refused(self.switch(), "vault-move-state-changed")
+            self.assertIn("STATE CHANGED host-other serial=3 copied=1", self.stdout)
+            self.assertNotIn("host-gone", str(self.log))
 
     def test_switch_ignores_body_time(self):
         body = dict(self.backup(v.w.NOW), completed_at="2026-11-29T18:00:00+00:00")

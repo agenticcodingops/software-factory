@@ -300,7 +300,7 @@ jobs:
       statuses: read
     env:
       SF_JOB_KIND: hostless
-      SF_IDENTITIES: mint
+      SF_IDENTITIES: mint deploy
       SF_WORKFLOW: ph-vault-move.yml
       GITHUB_TOKEN: ${{ github.token }}
       SF_TARGET: ${{ inputs.target }}
@@ -349,6 +349,8 @@ jobs:
           persist-credentials: false
       - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py self-verify
       - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py login mint --side vault
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py login deploy --side vault
+      - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py login deploy --side target
       - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py vault-switch
   push:
     if: inputs.phase == 'switch'

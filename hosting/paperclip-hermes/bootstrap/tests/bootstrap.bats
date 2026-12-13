@@ -1162,6 +1162,64 @@ PYSTATE
   assert_clean
 }
 
+@test 'state migration copies a verified backend again when its source serial moved on, and only then' {
+  # ph-vault-move switch refuses while a source state is newer than the verified copy; this rerun is its recovery.
+  run boot vault-move --phase state --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text())
+cloud['backend_states']['sourcestate/host.tfstate']['serial'] += 1
+cloud['backend_states']['sourcestate/host.tfstate']['resources'] = [{'type': 'created-after-copy'}]
+p.write_text(json.dumps(cloud))
+PY
+  export FAIL='init -migrate-state'
+  : > "$CALLS"
+  run boot vault-move --phase state --apply
+  [ "$status" -eq 1 ]
+  unset FAIL
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+s=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/vault-move.json').read_text())['states']
+assert s['host']['status']=='pending' and s['host']['serial']==10 and s['host']['replaces']['serial']==9, s['host']
+assert s['trust']['status']=='verified' and s['trust']['serial']==9, s['trust']
+PY
+  assert_clean
+  : > "$CALLS"
+  run boot vault-move --phase state --apply
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'init -migrate-state' "$CALLS")" -eq 1 ]
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+s=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/vault-move.json').read_text())['states']
+assert all(v['status']=='verified' and 'replaces' not in v for v in s.values()), s
+assert s['host']['serial']==10 and s['trust']['serial']==9 and s['tailnet']['serial']==9, s
+cloud=json.loads(Path(os.environ['FAKE_DB']).read_text())
+assert cloud['backend_states']['destinationstate/host.tfstate']==cloud['backend_states']['sourcestate/host.tfstate']
+PY
+  assert_clean
+  : > "$CALLS"
+  run boot vault-move --phase state --apply
+  [ "$status" -eq 0 ]
+  refute_match 'init -migrate-state' "$CALLS"
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); cloud=json.loads(p.read_text())
+cloud['backend_states']['sourcestate/tailnet.tfstate']['lineage'] = 'recreated-lineage'
+p.write_text(json.dumps(cloud))
+PY
+  : > "$CALLS"
+  run boot vault-move --phase state --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Source state lineage changed or serial went back since the verified copy'* ]]
+  refute_match 'init -migrate-state' "$CALLS"
+  assert_clean
+}
+
 @test 'state migration refuses unrelated newer and divergent destinations before force-copy' {
   for kind in unrelated newer divergent malformed outputs; do
     python3 - "$kind" <<'PY'

@@ -2226,8 +2226,28 @@ class Bootstrap:
                 # An exact copy is safe to adopt; any other nonempty state is refused.
                 self.backend(stack, new)
                 right = json.loads(self.tf(stack, "state", "pull") or b"{}")
-                if not self.state_matches(summary, right):
-                    require(self.state_empty(right), "Destination state is nonempty and differs from source; refusing migration")
+                if prior and prior.get("status") == "verified" and self.state_matches(prior, right):
+                    # ph-vault-move switch refuses while a source state moved on after the verified copy; copy the
+                    # later snapshot of the same lineage over this run's own verified copy, never anything else.
+                    self.backend(stack, old)
+                    left = json.loads(self.tf(stack, "state", "pull"))
+                    if self.state_matches(prior, left):
+                        self.backend(stack, new)
+                    else:
+                        require(left.get("lineage") == prior["lineage"] and isinstance(left.get("serial"), int)
+                                and left["serial"] > prior["serial"],
+                                "Source state lineage changed or serial went back since the verified copy; refusing migration")
+                        # "replaces" lets a retry after a failed copy overwrite the same verified copy again.
+                        summary = {"lineage": left["lineage"], "serial": left["serial"],
+                                   "inventory_hash": digest(pack(left["resources"])), "backend": new, "status": "pending",
+                                   "replaces": {k: prior[k] for k in ("lineage", "serial", "inventory_hash")}}
+                        receipt["states"][state_key] = summary
+                        self.save("config/receipts/vault-move.json", receipt)
+                        progress(f"{state_key}: source serial {prior['serial']} -> {left['serial']} since the verified copy; copying again")
+                        self.backend(stack, new, migrate=True)
+                elif not self.state_matches(summary, right):
+                    require(self.state_empty(right) or (isinstance(summary.get("replaces"), dict) and self.state_matches(summary["replaces"], right)),
+                            "Destination state is nonempty and differs from source; refusing migration")
                     require(not prior or prior.get("status") == "pending", "Previously verified destination state is missing")
                     self.backend(stack, old)
                     left = json.loads(self.tf(stack, "state", "pull"))
@@ -2239,7 +2259,7 @@ class Bootstrap:
                     right = json.loads(self.tf(stack, "state", "pull"))
                     require(self.state_matches(summary, right),
                             "Migrated state lineage/serial/inventory mismatch; workflows must stay paused")
-                    receipt["states"][state_key] = dict(summary, status="verified")
+                    receipt["states"][state_key] = {k: v for k, v in dict(summary, status="verified").items() if k != "replaces"}
                     self.save("config/receipts/vault-move.json", receipt)
         elif phase == "backups":
             if (variables.get("vault_move") or {}).get("state") == "switched" and not self.a.apply:

@@ -322,7 +322,8 @@ vault in five phases (ADR 0001 "Moving the vault"). Every phase is dry-run unles
 `--apply` is given. `prepare` stages the fence, `barrier` proves that the source
 stopped accepting backup writers, `state`, `backups` and `keys` copy data, and
 the approval-gated `ph-vault-move` workflow fences, checks the barrier, switches
-and verifies. The pause applies only to `state` and `keys`.
+and verifies. The pause applies only to `state` and `keys`, except that the
+Terraform-writing workflows stay paused from `state` until the switch merge.
 
 The data phases use private `migration.json`:
 `paused=true`, the active `lock_id`, and `source`/`destination` objects with
@@ -391,6 +392,11 @@ it with `delegation_probe=true`).
    than 72 h left and raises `backup-failed` with the expiry time. A host awaiting
    restore refuses `host-uninitialized` and gets no manifest.
 4. `sf-bootstrap.sh vault-move --phase state --apply` under the pause, as before.
+   Keep ph-deploy, ph-restore, ph-teardown and ph-tailnet-import paused from here
+   until the `sf/vault-switch` merge: they write the source host and tailnet
+   states, and a later write leaves the copy stale. The switch (step 7) refuses
+   such a copy; rerunning this phase then copies the newer serial of the same
+   lineage over its own verified copy and refuses any other source change.
 5. Barrier. Run `sf-bootstrap.sh vault-move --phase barrier` (dry run) and continue
    only when it prints `PRECONDITIONS PASSED; ...`. Set `backup_writers_enabled`
    to the JSON boolean `false` (a string refuses) in `config/instance.tfvars.json` through review and rerun the
@@ -413,6 +419,14 @@ it with `delegation_probe=true`).
    active target's `client_ids.vault` and `client_ids.target` to the destination
    identities: in the vault's tenant the source trust's identities are the
    target-side logins too, and the old trust destroy deletes them.
+   Before pushing, switch reads each source host and tailnet state with the
+   source deploy identity (lineage and serial only; trust is not compared,
+   because the barrier applies the source trust on purpose). If one differs
+   from the receipt it prints `STATE CHANGED <backend> serial=<n> copied=<n>`
+   and refuses `vault-move-state-changed`: rerun step 4 with those workflows
+   paused, commit the new `config/receipts/vault-move.json`, then dispatch switch
+   again. The check runs once per switch run; from then until the merge only
+   the pause protects the states.
    It sets `bootstrap.json` `backends` to the destination backends the receipt
    verified (`states.<key>.backend`); ph-plan and ph-deploy read them there.
    It also sets the `bootstrap.json` vault coordinates (`subscription`,
