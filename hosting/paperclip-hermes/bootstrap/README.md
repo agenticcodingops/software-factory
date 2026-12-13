@@ -427,6 +427,11 @@ it with `delegation_probe=true`).
    paused, commit the new `config/receipts/vault-move.json`, then dispatch switch
    again. The check runs once per switch run; from then until the merge only
    the pause protects the states.
+   The switch job holds `deploy` on both sides only for this lineage and serial
+   read, because `plan` has no `ph-vault-move` federation; the job stays in
+   `production` and pinned to its workflow SHA. One trust has one deploy
+   principal per side, so the dispatched target's login reads every host
+   backend.
    It sets `bootstrap.json` `backends` to the destination backends the receipt
    verified (`states.<key>.backend`); ph-plan and ph-deploy read them there.
    It also sets the `bootstrap.json` vault coordinates (`subscription`,

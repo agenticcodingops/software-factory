@@ -1122,7 +1122,8 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
 
 class RunOrderDocsTests(unittest.TestCase):
     """The documented fence and verify dispatches carry drill=true for the drill target (read_inputs refuses otherwise),
-    and the documented switch says the pushed config drops backup_writers_enabled."""
+    and the documented switch says the pushed config drops backup_writers_enabled and why it holds deploy (only for the
+    state lineage and serial read, because plan has no ph-vault-move federation; one deploy principal per side)."""
 
     DOCS = (TOOLS.parent / "bootstrap" / "README.md", ROOT / "docs" / "adr" / "0001-azure-deployment.md")
 
@@ -1143,6 +1144,13 @@ class RunOrderDocsTests(unittest.TestCase):
                 found = [item for item in steps if "phase=switch" in item and "sf/vault-switch" in item]
                 self.assertEqual(len(found), 1, path.name)
                 self.assertIn("`config/instance.tfvars.json` drops `backup_writers_enabled`", " ".join(found[0].split()))
+            with self.subTest(doc=path.name, phase="switch", check="deploy held only for the state read"):
+                found = [item for item in steps if "phase=switch" in item and "STATE CHANGED" in item]
+                self.assertEqual(len(found), 1, path.name)
+                step = " ".join(found[0].split())
+                self.assertIn("holds `deploy` on both sides only for this lineage and serial read", step)
+                self.assertIn("because `plan` has no `ph-vault-move` federation", step)
+                self.assertIn("one deploy principal per side", step)
 
 
 class EntryPointTests(unittest.TestCase):
