@@ -18,11 +18,11 @@ It resolves the release tag for that SHA, resolves it again immediately before s
 copies the template into the bootstrap PR. In every caller it replaces the placeholder reference with
 `<source>/.github/workflows/<file>` at the release SHA and its verified tag; in `renovate.json` it
 replaces the placeholder preset with `github><source>//renovate/instance#<tag>`, the source repository
-at its verified tag. Every reusable a caller pins must exist at the release SHA, or init stages
-nothing: the callers come from the checkout init runs in, so run it from a checkout of that release.
-Files that already exist in the instance are never overwritten, so re-running init never retargets
-callers. The generated `.github/CODEOWNERS` lands in
-the same bootstrap PR; it is not shipped here.
+at its verified tag. Every reusable a caller pins, and the preset, must exist at the release SHA, or
+init stages nothing: the callers come from the checkout init runs in, so run it from a checkout of
+that release. Files that already exist in the instance are never overwritten, so re-running init
+never retargets callers. The generated `.github/CODEOWNERS` lands in the same bootstrap PR; it is
+not shipped here.
 
 ## The ten callers
 

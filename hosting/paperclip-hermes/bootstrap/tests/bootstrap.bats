@@ -1114,16 +1114,35 @@ PY
   assert_no_init_write
 }
 
-@test 'init refuses a release without a pinned reusable before any write' {
+set_preset_missing() {
+  python3 - "$1" <<'PYPRESET'
+import json, os, sys
+from pathlib import Path
+p = Path(os.environ['FAKE_DB']); d = json.loads(p.read_text())
+if sys.argv[1] == 'yes': d['preset_missing'] = True
+else: d.pop('preset_missing', None)
+p.write_text(json.dumps(d))
+PYPRESET
+}
+
+@test 'init refuses a release without a pinned reusable or the Renovate preset before any write' {
   local sha
   sha=$(printf 'a%.0s' {1..40})
+  set_preset_missing yes
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+  : > "$CALLS"
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"REFUSED: Release SHA $sha: renovate/instance.json is missing or unreadable at that release; init stages no template files"* ]]
+  assert_no_init_write
+  set_preset_missing no
   called_workflow ph-move.yml missing
   for mode in --dry-run --apply; do
     cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
     : > "$CALLS"
     run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" "$mode"
     [ "$status" -eq 1 ]
-    [[ "$output" == *"REFUSED: Release SHA $sha: .github/workflows/ph-move.yml is missing at that release; run init from a checkout of the release; init stages no template files"* ]]
+    [[ "$output" == *"REFUSED: Release SHA $sha: .github/workflows/ph-move.yml is missing or unreadable at that release; run init from a checkout of the release (or retry if GitHub failed); init stages no template files"* ]]
     refute_match 'users/first' "$CALLS"
     assert_no_init_write
   done

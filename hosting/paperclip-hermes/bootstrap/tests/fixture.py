@@ -334,6 +334,11 @@ if exe == 'gh':
             out({'number': len(state['pulls']), 'html_url': 'https://example.test/pull/1'})
         out([dict(p, number=n) for n, p in enumerate(state.get('pulls', []), 1) if p.get('head') in path])
     if '/git/ref/heads/main' in path: out({'object': {'sha': state.get('main_sha', SHA)}})
+    if method == 'GET' and re.fullmatch(r'repos/(?!sample/instance/)[^/]+/[^/]+/contents/renovate/instance\.json\?ref=[0-9a-f]{40}', path):
+        # The instance preset at a pinned release (init): this checkout's file, or a 404 when a test removes it.
+        if state.get('preset_missing'): sys.exit(4)
+        text = (Path(__file__).resolve().parents[4] / 'renovate/instance.json').read_bytes()
+        out({'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text).decode()})
     called = re.fullmatch(r'repos/(?!sample/instance/)[^/]+/[^/]+/contents/\.github/workflows/([^/?]+\.ya?ml)\?ref=[0-9a-f]{40}', path)
     if method == 'GET' and called and called[1] not in ('sf-merge-gate.yml', 'release-notes-gate.yml'):
         # Reusable workflows read at a pinned SHA: a test override (None = GitHub 404), else this

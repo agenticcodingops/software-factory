@@ -1807,7 +1807,7 @@ class Bootstrap:
         return tag
 
     def template_reusables(self, source, sha):
-        """init: the callers are rendered from this checkout, so each reusable they pin must exist at the release."""
+        """init: the callers come from this checkout, so each reusable they pin and the Renovate preset must exist at the release."""
         # https://docs.github.com/en/rest/repos/contents#get-repository-content
         for name in template_callers():
             try:
@@ -1815,8 +1815,16 @@ class Bootstrap:
             except Refusal:
                 value = None
             require(isinstance(value, dict) and value.get("type") == "file",
-                    f"Release SHA {sha}: .github/workflows/{name} is missing at that release; "
-                    "run init from a checkout of the release; init stages no template files")
+                    f"Release SHA {sha}: .github/workflows/{name} is missing or unreadable at that release; "
+                    "run init from a checkout of the release (or retry if GitHub failed); init stages no template files")
+        # renovate.json extends github>{source}//renovate/instance#{tag}: the preset must exist at the release too.
+        try:
+            preset = self.gh(f"repos/{source}/contents/renovate/instance.json?ref={sha}")
+        except Refusal:
+            preset = None
+        require(isinstance(preset, dict) and preset.get("type") == "file",
+                f"Release SHA {sha}: renovate/instance.json is missing or unreadable at that release; "
+                "init stages no template files")
 
     def validate_source_refs(self, refs):
         for identity in ("ops", "mint", "deploy"):
