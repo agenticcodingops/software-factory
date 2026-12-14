@@ -304,6 +304,11 @@ TEMPLATE_CALLER = re.compile(r"    uses: agenticcodingops/software-factory/\.git
 TEMPLATE_PRESET = "github>agenticcodingops/software-factory//renovate/instance#v0.0.0"
 
 
+def template_callers():
+    """Names of the reusable workflows the template callers pin (one ph-*.yml caller each)."""
+    return sorted(path.name for path in (ROOT / "templates/instance/.github/workflows").glob("ph-*.yml"))
+
+
 def valid_source(source):
     return (isinstance(source, str) and SOURCE_REPO.fullmatch(source) is not None
             and all(part.strip(".") for part in source.split("/")))
@@ -928,7 +933,10 @@ class Bootstrap:
             sha = self.a.release_sha or self.config.get("release_sha")
             if source and sha:
                 patterns = self.gh(f"orgs/{org}/actions/permissions/selected-actions").get("patterns_allowed", [])
-                allowed = any(fnmatch.fnmatchcase(f"{source}/.github/workflows/sf-oidc-probe.yml@{sha}", p) for p in patterns)
+                # The probe and every reusable a staged template caller pins must be allowed.
+                pinned = ["sf-oidc-probe.yml", *template_callers()]
+                allowed = all(any(fnmatch.fnmatchcase(f"{source}/.github/workflows/{name}@{sha}", p) for p in patterns)
+                              for name in pinned)
         require(allowed, "Change org Actions allowed_actions to explicitly allow the pinned source workflows")
         # The template callers and renovate.json name a published release: resolve its tag
         # before any write (only GETs ran so far), and again just before staging (apply).
@@ -938,6 +946,7 @@ class Bootstrap:
         require(valid_source(source) and isinstance(sha, str) and RELEASE_SHA.fullmatch(sha) and sha != "0" * 40,
                 "Invalid --source-repo or --release-sha")
         tag = self.template_release(source, sha)
+        self.template_reusables(source, sha)
         reviewers = [self.gh(f"users/{u}")["id"] for u in self.cfg("reviewer").split(",")]
         require(1 <= len(reviewers) <= 6 and len(reviewers) == len(set(reviewers)), "Select one to six distinct reviewers")
         existing = self.gh(f"orgs/{org}/repos?per_page=100")
@@ -1796,6 +1805,18 @@ class Bootstrap:
         require(isinstance(tag, str) and RELEASE_TAG.fullmatch(tag),
                 f"Release SHA {sha}: no published non-prerelease vX.Y.Z release; init stages no template files")
         return tag
+
+    def template_reusables(self, source, sha):
+        """init: the callers are rendered from this checkout, so each reusable they pin must exist at the release."""
+        # https://docs.github.com/en/rest/repos/contents#get-repository-content
+        for name in template_callers():
+            try:
+                value = self.gh(f"repos/{source}/contents/.github/workflows/{name}?ref={sha}")
+            except Refusal:
+                value = None
+            require(isinstance(value, dict) and value.get("type") == "file",
+                    f"Release SHA {sha}: .github/workflows/{name} is missing at that release; "
+                    "run init from a checkout of the release; init stages no template files")
 
     def validate_source_refs(self, refs):
         for identity in ("ops", "mint", "deploy"):

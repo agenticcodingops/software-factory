@@ -1113,6 +1113,37 @@ PY
   assert_no_init_write
 }
 
+@test 'init refuses a release without a pinned reusable before any write' {
+  local sha
+  sha=$(printf 'a%.0s' {1..40})
+  called_workflow ph-move.yml missing
+  for mode in --dry-run --apply; do
+    cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+    : > "$CALLS"
+    run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" "$mode"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED: Release SHA $sha: .github/workflows/ph-move.yml is missing at that release; run init from a checkout of the release; init stages no template files"* ]]
+    refute_match 'users/first' "$CALLS"
+    assert_no_init_write
+  done
+}
+
+@test 'init refuses a selected Actions policy that allows only the probe of the pinned workflows' {
+  local sha
+  sha=$(printf 'a%.0s' {1..40})
+  export BAD_ACTIONS=1
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/sf-oidc-probe.yml@*"]'
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Change org Actions allowed_actions to explicitly allow the pinned source workflows'* ]]
+  assert_no_init_write
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/*@*"]'
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --dry-run
+  [[ "$output" != *'allowed_actions'* ]]
+  grep -F 'selected-actions' "$CALLS"
+}
+
 @test 'init keeps existing instance callers and still stages CODEOWNERS' {
   python3 - <<'PY'
 import base64,json,os
