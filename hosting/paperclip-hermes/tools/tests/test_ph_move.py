@@ -239,9 +239,14 @@ class MoveTestCase(World, unittest.TestCase):
 
     # ------------------------------------------------------------ ready states per phase
 
+    def join_writer(self):
+        """The issue 83 P-F follow-up: a join-receipt writer on the host (deploy.join_receipt and the move flag)."""
+        self.join_path = rw.JOIN_RECEIPT
+        self.patch(mock.patch.object(move, "JOIN_RECEIPT_WRITER", True))
+
     def ready_prepare(self):
         self.absent()
-        self.join_path = rw.JOIN_RECEIPT
+        self.join_writer()
 
     def ready_fence(self):
         self.use_phase("fence")
@@ -540,7 +545,10 @@ class PrepareTests(MoveTestCase):
         with self.subTest("P-F refusal before any join key"):
             self.setup_world()
             self.absent()
-            self.refused(self.run_phase("prepare"), "tailnet-join-receipt-unavailable")
+            self.patch(mock.patch.object(move, "JOIN_RECEIPT_WRITER", True))
+            error = self.run_phase("prepare")
+            self.refused(error, "tailnet-join-receipt-unavailable")
+            self.assertEqual(error.guidance, move.JOIN_RECEIPT_LATE)
             self.assertNotIn("join-key-output", self.names())
             self.assertFalse(self.has("sfctl", "join-tailnet"))
         with self.subTest("tailnet-not-hardened before the apply"):
@@ -549,6 +557,52 @@ class PrepareTests(MoveTestCase):
             self.values["hardening_applied"] = False
             self.refused(self.run_phase("prepare"), "tailnet-not-hardened")
             self.assertFalse([e for e in self.log if e[0] == "apply" and e[1] == "host"])
+
+    def assert_unchanged(self):
+        self.assertFalse([e for e in self.log if e[0] in ("vm_show", "start", "deallocate", "apply", "tags", "pin", "command",
+                                                          "write", "sas")], self.log)
+        self.assertFalse(self.maintenance_writes())
+        self.assertFalse(self.tag_writes())
+
+    def test_prepare_refuses_before_any_change_without_join_writer(self):
+        for drill in (False, True):
+            with self.subTest(drill=drill):
+                self.setup_world()
+                self.absent()
+                self.join_path = rw.JOIN_RECEIPT
+                if drill:
+                    self.drill("prepare")
+                    self.use_delivery()
+                self.log.clear()
+                error = self.run_phase("prepare")
+                self.refused(error, "tailnet-join-receipt-unavailable")
+                self.assertEqual(error.guidance, move.JOIN_RECEIPT)
+                self.assert_unchanged()
+                self.assertFalse(self.http_requests)
+        with self.subTest("an interrupted VM is not started"):
+            self.setup_world()
+            self.interrupted("CURRENT")
+            self.power = "deallocated"
+            self.join_path = rw.JOIN_RECEIPT
+            self.log.clear()
+            self.refused(self.run_phase("prepare"), "tailnet-join-receipt-unavailable")
+            self.assert_unchanged()
+
+    def test_drill_prepare_refuses_before_any_change_without_staged_fetch(self):
+        self.ready_prepare()
+        self.drill("prepare")
+        self.patch(mock.patch.object(restore, "staged_delivery", lambda target: None))
+        self.log.clear()
+        error = self.run_phase("prepare")
+        self.refused(error, "restore-fetch-unavailable")
+        self.assertEqual(error.guidance, move.STAGED_FETCH)
+        self.assert_unchanged()
+        self.assertFalse(self.http_requests)
+        with self.subTest("a real move does not need the staged fetch to prepare"):
+            self.setup_world()
+            self.ready_prepare()
+            self.patch(mock.patch.object(restore, "staged_delivery", lambda target: None))
+            self.assertIsNone(self.run_phase("prepare"), self.stdout)
 
     def test_prepare_without_pin_refuses_delivery(self):
         self.ready_prepare()
@@ -564,6 +618,7 @@ class PrepareTests(MoveTestCase):
     def test_prepare_drill_headroom(self):
         self.ready_prepare()
         self.drill("prepare")
+        self.use_delivery()
         self.assertIsNone(self.run_phase("prepare"), self.stdout)
         self.assertIn("demo: drill estimate USD 0.60 for 12 h", self.stdout)
         self.assertTrue([p for p in self.http_requests if p.startswith("/prices")])
@@ -579,6 +634,7 @@ class PrepareTests(MoveTestCase):
                 self.setup_world()
                 self.ready_prepare()
                 self.drill("prepare")
+                self.use_delivery()
                 change()
                 self.refused(self.run_phase("prepare"), reason)
                 self.assertFalse([e for e in self.log if e[0] == "apply"])
@@ -590,7 +646,7 @@ class PrepareTests(MoveTestCase):
 
     def test_prepare_interrupted_after_create_resumes(self):
         self.interrupted("ABSENT")
-        self.join_path = rw.JOIN_RECEIPT
+        self.join_writer()
         self.assertIsNone(self.run_phase("prepare"), self.stdout)
         self.assertIn(("pin-outcome", "pinned-resume"), self.log)
         self.assertIn("prepare: VM " + w.vm_id() + " before apply", self.stdout)
@@ -601,7 +657,7 @@ class PrepareTests(MoveTestCase):
         self.target_files["demo"]["client_ids"] = clients
         azure.LOGINS[("demo", "deploy", "target")]["client_id"] = twin
         self.interrupted("ABSENT")
-        self.join_path = rw.JOIN_RECEIPT
+        self.join_writer()
         with mock.patch.object(self, "event", lambda op, **kw: rw.RestoreWorld.event(self, op, caller=twin, **kw)):
             self.assertIsNone(self.run_phase("prepare"), self.stdout)
         self.assertIn(("pin-outcome", "pinned-resume"), self.log)
@@ -610,20 +666,20 @@ class PrepareTests(MoveTestCase):
             self.target_files["demo"]["client_ids"] = clients
             azure.LOGINS[("demo", "deploy", "target")]["client_id"] = twin
             self.interrupted("ABSENT")
-            self.join_path = rw.JOIN_RECEIPT
+            self.join_writer()
             self.refused(self.run_phase("prepare"), "recipient-unproven")
             self.assertNotIn("join-key-output", self.names())
 
     def test_prepare_interrupted_after_pin_keeps(self):
         self.interrupted("CURRENT")
-        self.join_path = rw.JOIN_RECEIPT
+        self.join_writer()
         self.assertIsNone(self.run_phase("prepare"), self.stdout)
         self.assertIn(("pin-outcome", "kept"), self.log)
 
     def test_prepare_resume_refused_when_destination_authorized(self):
         self.interrupted("CURRENT")
         self.tags["sf-approved-sha"] = S
-        self.join_path = rw.JOIN_RECEIPT
+        self.join_writer()
         error = self.run_phase("prepare")
         self.refused(error, "phase-finished")
         self.assertEqual(error.guidance, "destination already authorized")
@@ -633,7 +689,7 @@ class PrepareTests(MoveTestCase):
 
     def test_prepare_unproven_guidance_names_teardown(self):
         self.interrupted("STALE")
-        self.join_path = rw.JOIN_RECEIPT
+        self.join_writer()
         self.extra_events = [self.event("extensions/write", resource=self.vm["id"] + "/extensions/foreign", caller=rw.guid(99))]
         error = self.run_phase("prepare")
         self.refused(error, "recipient-unproven")
@@ -1132,6 +1188,7 @@ class RestoreAuthorizeTests(MoveTestCase):
         states = []
         self.ready_prepare()
         self.drill("prepare")
+        self.use_delivery()
         self.assertIsNone(self.run_phase("prepare"), self.stdout)
         states.append(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]))
         self.use_phase("restore", drill=True)

@@ -443,7 +443,11 @@ the source's approved SHA from main's caller entries at main's head
 (`subscription_state`; the fence skips only for `Disabled`, `Deleted` and
 `SubscriptionNotFound`). A committed manifest is absent only on a 404
 (`config.ConfigMissing`); any other read failure refuses
-`move-manifest-unreadable`. The fence and restore refuse
+`move-manifest-unreadable`. Prepare refuses `tailnet-join-receipt-unavailable`
+before any Azure change while `move.JOIN_RECEIPT_WRITER` is False (issue 83
+P-F), and a drill prepare also refuses `restore-fetch-unavailable` while
+`restore.staged_delivery` is `None`, so no VM is provisioned that prepare
+cannot finish. The fence and restore refuse
 `vault-move-in-progress` while a vault move is fencing or while the source and
 destination select different backups accounts (`ops.account`). The fence needs
 a `pre_stop_backup_window_minutes` of more than 5 minutes

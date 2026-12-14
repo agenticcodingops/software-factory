@@ -26,8 +26,10 @@ Seams (each fails closed at the base):
   83 P-E), so set-hostname and messaging refuse after authorize. Cutover refuses cutover-host-commands-unavailable and
   the fence refuses move-prerequisites-unavailable while CUTOVER_HOST_COMMANDS is False.
 - subscription_state(target): GET subscriptions/{id} with a management token; SUBSCRIPTION_ENDPOINT is injectable.
-- Inherited refusals: deploy.join_receipt (PR8 P-F tailnet-join-receipt-unavailable) in prepare and
-  restore.staged_delivery (PR9 P-S restore-fetch-unavailable) in the restore phase and the fence's prerequisites.
+- Inherited refusals: deploy.join_receipt (PR8 P-F tailnet-join-receipt-unavailable) and restore.staged_delivery (PR9
+  P-S restore-fetch-unavailable). Prepare refuses tailnet-join-receipt-unavailable before any Azure change while
+  JOIN_RECEIPT_WRITER is False, and a drill prepare also refuses restore-fetch-unavailable while the staged fetch is
+  missing, so no VM is provisioned that cannot finish. The restore phase and the fence's prerequisites check the fetch too.
 
 Documentation relied on:
 https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
@@ -96,6 +98,11 @@ TAILNET_DEVICE_HELPER = False
 # Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
 # upgrade journal completion after the handoff (issue 83 P-E) and a node rename that also moves the Serve config.
 CUTOVER_HOST_COMMANDS = False
+# Set to True by the issue 83 P-F follow-up that implements deploy.join_receipt (prepare requires it before any change).
+# Until then prepare would create or start the destination or drill VM and refuse only at the join step. That follow-up
+# must also give a drill host a stop owner first: between prepare and authorize a drill VM has no staged ph-ops or
+# ph-power caller, so stage the drill callers before provisioning or deallocate on a failed drill prepare (issue 97).
+JOIN_RECEIPT_WRITER = False
 
 PREPARE_KEYS = frozenset(("from_target", "to_target", "vm_id", "vm_guid", "prepared_at", "run_id", "attempt", "workflow_sha"))
 FENCE_KEYS = frozenset(("from_target", "to_target", "fence_skipped", "subscription_state", "vm_id", "backup",
@@ -109,7 +116,8 @@ PREREQUISITES = ("the move cannot complete yet: prepare, the staged restore fetc
                  "fence; nothing was changed")
 HOST_COMMANDS = ("follow-up: a host command that completes the upgrade journal (issue 83 P-E) and one that renames the "
                  "tailnet node and its Serve config")
-JOIN_RECEIPT = "follow-up: a host writer for the join-tailnet policy receipt (PR8 P-F); prepare is resumable"
+JOIN_RECEIPT = "follow-up: a host writer for the join-tailnet policy receipt (PR8 P-F); nothing was changed"
+JOIN_RECEIPT_LATE = "follow-up: a host writer for the join-tailnet policy receipt (PR8 P-F); prepare is resumable"
 STAGED_FETCH = "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)"
 SOURCE_SHA = "dispatch ph-move from a caller pinned at the source's approved release"
 VAULT_MOVE = ("finish ph-vault-move first: a move cannot fence or restore while a vault move is fencing or while the "
@@ -569,6 +577,12 @@ def prepare():
 def _prepare(job):
     inputs = _start(job, "prepare", mint=True)
     t = job.target
+    # Refuse before any Azure change while prepare cannot finish: a VM it created or started would be left running,
+    # and a drill VM has no stop owner. The drill also refuses while its restore cannot run.
+    if JOIN_RECEIPT_WRITER is not True:
+        raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT)
+    if inputs["drill"] and restore.staged_delivery(t) is None:
+        raise deploy.refused("restore-fetch-unavailable", STAGED_FETCH)
     deploy.policy_lint()
     job.line("policy-lint: enforcing passed")
     variables = config.load("config/host-" + t + ".tfvars.json")
@@ -619,12 +633,12 @@ def _prepare(job):
         if fetched.get("prepared") is not True:
             raise deploy.refused("deploy-failed", "fetch --prepare-only did not prepare")
         job.line("kit prepared at the job SHA")
-    # Step 8: carry-forward, then PR8 P-F before any join key is minted.
+    # Step 8: carry-forward, then PR8 P-F before any join key is minted (defence in depth behind JOIN_RECEIPT_WRITER).
     recipient = runcmd.agent(t, "recipient")
     restore.check_pin(t, vm, recipient)
     path = deploy.join_receipt(t)
     if path is None:
-        raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT)
+        raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT_LATE)
     key = deploy.join_key(job, recipient)
     restore.check_pin(t, vm, recipient)  # rule 18
     joined = deploy._run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", path], protected=key)

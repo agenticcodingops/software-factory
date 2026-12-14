@@ -604,9 +604,10 @@ issue 83's join-receipt writer, staged fetch and upgrade journal completion
 (P-E), a Tailscale device helper and a tailnet node rename command have landed,
 and a prepare has completed and its manifest is committed. The fence
 enforces this (`move-prerequisites-unavailable`). At this release no move runs
-end to end: a real move stops at prepare, and a drill stops at prepare's
-join-receipt refusal and at restore's staged-fetch refusal until issue 83's
-writer and staged fetch land.
+end to end. Until issue 83's join-receipt writer lands, prepare refuses
+`tailnet-join-receipt-unavailable` before it changes anything, so it creates
+and starts no VM. A drill prepare also refuses `restore-fetch-unavailable`
+before any change until the staged fetch lands.
 
 Prerequisites: an instance `ph-move.yml` caller pinned at the release to
 authorize; its workflow refs (mint: production; deploy: production and restore;
@@ -625,8 +626,9 @@ Real move, in order:
    `config/host-NEW.tfvars.json` and `bootstrap.json` `backends.host-NEW` through
    review.
 2. `dispatch ph-move phase=prepare from_target=OLD to_target=NEW` and approve it
-   (production). It stops at the join-receipt refusal until issue 83's writer
-   lands; once it completes, commit the printed prepare manifest.
+   (production). Until issue 83's writer lands it refuses
+   `tailnet-join-receipt-unavailable` before any change; once it completes,
+   commit the printed prepare manifest.
 3. `dispatch ph-move phase=fence from_target=OLD to_target=NEW` (production), only
    once the never-do conditions above hold. It turns the old host's messaging
    off, takes the final backup and deallocates. Commit the fence manifest and the
@@ -695,9 +697,10 @@ foreign tenant.
 3. `dispatch ph-move phase=prepare from_target=OLD drill=true drill_target=drill`,
    then `phase=restore` with `blob=BLOB` and `phase=authorize`, with the same
    inputs. Prepare refuses when the drill's cost headroom cannot be read. Until
-   issue 83's writer and staged fetch land, prepare stops at the join-receipt
-   refusal (`tailnet-join-receipt-unavailable`) and restore at the staged-fetch
-   refusal (`restore-fetch-unavailable`).
+   issue 83's writer and staged fetch land, prepare refuses before any change,
+   so no drill VM is created or started: `tailnet-join-receipt-unavailable`
+   until the writer lands, and `restore-fetch-unavailable` until the staged
+   fetch lands. Restore also refuses `restore-fetch-unavailable`.
 4. `sf-bootstrap.sh target --drill drill --apply` again, to stage the drill's ops
    callers, and merge them. ph-ops then runs there and stops the drill host after
    3 h of uptime.
