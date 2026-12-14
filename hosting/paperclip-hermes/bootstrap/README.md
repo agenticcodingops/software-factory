@@ -659,12 +659,21 @@ Real move, in order:
    subscription is unreachable, set its status to `decommissioning` through
    review.
 
-**Abort after a fence** (a later phase cannot finish): revert the committed fence
-manifest and the `fenced` status through review, then start the old host with
-`ph-power`. Its messaging stays off; turning it back on is an operator decision.
-If cutover ran, first confirm from its log that destination messaging is off
-(cutover turns it off on any failure after enabling it), or turn it off before
-starting the old host.
+**Abort after a fence** (a later phase cannot finish). First restore the source
+service: revert the committed fence manifest and the `fenced` status through
+review, then start the old host with `ph-power`. Its messaging stays off;
+turning it back on is an operator decision. If cutover ran, check its log first.
+Cutover only tries to turn destination messaging off after a failure, and a
+`deploy-failed` alert means it could not. Confirm that destination messaging is
+off, or turn it off, before starting the old host.
+
+**Retrying the move after an abort.** The fence receipt in the vault stays and
+is the fence of record. A later fence refuses `phase-finished` while the old
+host runs, and re-prints the old manifest with the old backup once it is
+deallocated, so a restore from it would miss writes made after the abort. This
+revision has no supported way to supersede that receipt, so a new fence after
+an abort is blocked until issue #98 lands. Do not delete the receipt or any
+other evidence.
 
 Drill, in order. Drill targets are config only: they live in the vault
 subscription in `rg-<prefix>-drill`, never enter `trust` and never count as a

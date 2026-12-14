@@ -448,8 +448,11 @@ also wait for `CUTOVER_HOST_COMMANDS`: a kit command that completes the upgrade
 journal (issue 83 P-E) and a node rename seam, `rename_node`, because
 `sfctl set-hostname` only updates Compose. Until then cutover refuses
 `cutover-host-commands-unavailable`; with them it refuses `handoff-unresolved`
-while the upgrade journal awaits handoff, checks health before messaging on,
-and turns messaging off again if anything fails after that. The new host's tailnet
+while the upgrade journal awaits handoff and checks health before messaging on.
+If messaging on or the health check after it fails, it tries to turn messaging
+off. If that also fails it raises a `deploy-failed` alert, and the operator must
+turn messaging off on the destination before starting the source. A failed
+cutover is not proof that messaging is off. The new host's tailnet
 name comes from the instance keys `tailnet_hostname` and `tailnet_domain`. A
 drill target is valid only when it is the instance `drill_target` and its
 target file has `is_drill: true`, `status: active`, the vault subscription and
