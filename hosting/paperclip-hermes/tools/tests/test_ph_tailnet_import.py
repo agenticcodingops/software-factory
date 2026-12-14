@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 from unittest import mock
 
 from test_ph_plan import BASE, HEAD, LIVE, ReadonlyTestCase, check_shape
@@ -135,3 +136,56 @@ class TailnetImportTests(ReadonlyTestCase):
         self.assertEqual(self.calls, [])
         forbidden = "/" + "pull" + "s"
         self.assertFalse(any(forbidden in path for _, path, _, _ in self.calls))
+
+    def test_summary_recreates_files_by_documented_steps(self):
+        # Issue 106: the operator or an agent rebuilds the branch from the summary,
+        # taking the lines between the fences; only the policy may lack a final newline.
+        for policy in ('{"grants": []}', "/*\n   ```   \n*/\n" + LIVE["policy"]):
+            with self.subTest(policy=policy):
+                self.reset()
+                self.live["policy"] = policy
+                with mock.patch.dict(os.environ, LIVE=json.dumps(self.live)):
+                    self.assertEqual(self.run_cli("tailnet-import"), 0, self.error)
+                found = {}
+                for path, digest, _, text in re.findall(r"^(config/tailnet/[a-z.]+) SHA-256 ([0-9a-f]{64})\n\n(`{3,})\n(.*?)\n\3\n", self.output, re.M | re.S):
+                    body = text + "\n"
+                    if hashlib.sha256(body.encode("ascii")).hexdigest() != digest and path.endswith("policy.hujson"):
+                        body = text
+                    self.assertEqual(hashlib.sha256(body.encode("ascii")).hexdigest(), digest, path)
+                    found[path] = body
+                self.assertEqual(set(found), tailnet.FILES)
+                self.assertEqual(found["config/tailnet/policy.hujson"], policy)
+                self.assertTrue(found["config/tailnet/import.json"].endswith("}\n"))
+                tailnet.render_imports(json.loads(found["config/tailnet/import.json"]))
+
+    def test_docs_assign_baseline_pr_from_summary(self):
+        # Issue 106: no workflow pushes sf/tailnet-import; docs must not claim it does.
+        repo = TOOLS.parents[2]
+        adr = (repo / "docs/adr/0001-azure-deployment.md").read_text(encoding="utf-8")
+        template = (repo / "templates/instance/README.md").read_text(encoding="utf-8")
+        bootstrap = (TOOLS.parent / "bootstrap/README.md").read_text(encoding="utf-8")
+        for path in sorted(repo.rglob("*.md")):
+            if ".git" in path.parts or "node_modules" in path.parts or path.name == "CHANGELOG.md":
+                continue
+            with self.subTest(path=str(path.relative_to(repo))):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotRegex(text, r"(?i)pushes the read-only baseline branch")
+                self.assertNotIn("The `ph-tailnet-import` PR", text)
+        row = next(line for line in adr.splitlines() if line.startswith("| `ph-tailnet-import`"))
+        for phrase in ("Pushes no branch", "job summary", "SHA-256", "operator or an agent", "`sf/tailnet-import`", "#importing-the-tailnet-baseline"):
+            self.assertIn(phrase, row)
+        plan_row = next(line for line in adr.splitlines() if line.startswith("| `ph-plan`"))
+        self.assertIn("head branch `sf/tailnet-import`", plan_row)
+        tailscale = adr.split("\n## Tailscale\n", 1)[1].split("\n## ", 1)[0]
+        self.assertIn("reads the live tailnet again on the PR", tailscale)
+        self.assertIn("no host may join until that hardened policy is applied", tailscale)
+        section = template.split("\n## Importing the tailnet baseline\n", 1)[1].split("\n## ", 1)[0]
+        for phrase in ("pushes no branch", "git switch -c sf/tailnet-import origin/main",
+                       "git show HEAD:config/tailnet/import.json | sha256sum",
+                       "git show HEAD:config/tailnet/policy.hujson | sha256sum",
+                       "git diff --name-only origin/main HEAD", "truncate -s -1 config/tailnet/policy.hujson",
+                       "`ph-plan` on the PR is the authority", "reads the live tailnet again",
+                       "enforcing mode", "before any host joins"):
+            self.assertIn(phrase, section)
+        self.assertIn("Importing the tailnet baseline", bootstrap)
+        self.assertTrue(section.isascii())
