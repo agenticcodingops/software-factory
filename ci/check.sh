@@ -13,8 +13,15 @@ fi
 if [[ ${1:-} == --mutation && $# == 1 ]]; then
   exec python3 ci/check-mutation.py
 fi
-if (( $# != 0 )); then
-  echo 'Usage: bash ci/check.sh [--vulnerabilities|--vulnerability-scope|--mutation]' >&2
+# CI runs the repository checks and the bootstrap Bats suite as two parallel jobs (#101).
+# With no argument, both run here, one after the other.
+mode=all
+if [[ ${1:-} == --repository && $# == 1 ]]; then
+  mode=repository
+elif [[ ${1:-} == --bootstrap-tests && $# == 1 ]]; then
+  exec bats hosting/paperclip-hermes/bootstrap/tests
+elif (( $# != 0 )); then
+  echo 'Usage: bash ci/check.sh [--repository|--bootstrap-tests|--vulnerabilities|--vulnerability-scope|--mutation]' >&2
   exit 2
 fi
 
@@ -62,7 +69,9 @@ mapfile -d '' scripts < <(git ls-files -z --cached --others --exclude-standard -
 shellcheck "${scripts[@]}"
 shellcheck hosting/paperclip-hermes/bootstrap/sf
 bats ci/tests
-bats hosting/paperclip-hermes/bootstrap/tests
+if [[ $mode == all ]]; then
+  bats hosting/paperclip-hermes/bootstrap/tests
+fi
 bash ci/check-terraform.sh
 
 mapfile -d '' configs < <(git ls-files -z --cached --others --exclude-standard -- 'renovate.json' 'renovate.json5' '.renovaterc*' 'renovate/*.json' 'renovate/*.json5' | sort -zu)

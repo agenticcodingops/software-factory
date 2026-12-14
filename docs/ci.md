@@ -24,6 +24,10 @@ version comments, job permissions, [the deny-list](../deny-list/README.md) and i
 the kit's unit tests, actionlint (including both existing Claude workflows), zizmor, gitleaks,
 Markdown, every shell script, Bats, Terraform formatting, TFLint, Checkov, the strict Renovate validator,
 and the offline Renovate/release-please acceptance fixtures.
+CI splits this run into two parallel jobs so neither nears its 45-minute timeout:
+`Repository checks` runs `bash ci/check.sh --repository` (everything except the bootstrap Bats
+suite) and `Bootstrap tests` runs `bash ci/check.sh --bootstrap-tests`. The required `checks`
+aggregate fails unless both pass. With no argument, `ci/check.sh` runs both, as above.
 Gitleaks excludes downloaded `.terraform`, `.venv` and `node_modules` dependencies through
 [.gitleaks.toml](../.gitleaks.toml); committed deployment source and fixtures are scanned.
 The mention workflow exception is documented in [zizmor.yml](../zizmor.yml). The release-notes gate
