@@ -90,9 +90,20 @@ that summary. Do this once the bootstrap is complete (including `tailscale --app
    git diff --name-only origin/main HEAD
    ```
 
-   Each hash must equal the one on that file's summary line. If only the policy hash differs, the
-   live policy most likely has no final newline: run `truncate -s -1 config/tailnet/policy.hujson`,
-   `git add` it, `git commit --amend --no-edit` and check again. The last command must list only
+   Each hash must equal the one on that file's summary line. A copy often gains or loses the final
+   newline, so fix a mismatch from the committed blob, never from the working file: those commands
+   work whatever line endings the checkout uses (`truncate` on a working file is not enough on
+   Windows, because a file that ends in `\r\n` keeps a lone `\r`). If the policy hash differs, the
+   live policy most likely has no final newline: remove it. If the `import.json` hash differs, make
+   it end with exactly one newline. Run only the line for the file that differs:
+
+   ```sh
+   git show HEAD:config/tailnet/policy.hujson | perl -0777 -pe 's/\n\z//' > config/tailnet/policy.hujson
+   git show HEAD:config/tailnet/import.json | perl -0777 -pe 's/\n*\z/\n/' > config/tailnet/import.json
+   ```
+
+   Then `git add` both files, `git commit --amend --no-edit`, and run the checks again. If a hash
+   still differs, recreate that file from the summary. The last command must list only
    those two paths: `ph-plan` treats a PR as the baseline only when its head branch is
    `sf/tailnet-import` in this repository and it changes nothing else.
 6. Push the branch (`git push origin sf/tailnet-import`) and open the PR to the default branch

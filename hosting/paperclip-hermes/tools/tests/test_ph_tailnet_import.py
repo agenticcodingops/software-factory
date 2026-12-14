@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 from unittest import mock
 
 from test_ph_plan import BASE, HEAD, LIVE, ReadonlyTestCase, check_shape
@@ -183,9 +185,55 @@ class TailnetImportTests(ReadonlyTestCase):
         for phrase in ("pushes no branch", "git switch -c sf/tailnet-import origin/main",
                        "git show HEAD:config/tailnet/import.json | sha256sum",
                        "git show HEAD:config/tailnet/policy.hujson | sha256sum",
-                       "git diff --name-only origin/main HEAD", "truncate -s -1 config/tailnet/policy.hujson",
+                       "git diff --name-only origin/main HEAD", "git commit --amend --no-edit",
                        "`ph-plan` on the PR is the authority", "reads the live tailnet again",
                        "enforcing mode", "before any host joins"):
             self.assertIn(phrase, section)
         self.assertIn("Importing the tailnet baseline", bootstrap)
         self.assertTrue(section.isascii())
+
+    def test_documented_hash_fix_survives_autocrlf(self):
+        # Review of issue 106: the fix for a hash mismatch must work on a Windows-style
+        # checkout (core.autocrlf=true, copy saved with CRLF) and cover import.json too.
+        repo = TOOLS.parents[2]
+        template = (repo / "templates/instance/README.md").read_text(encoding="utf-8")
+        section = template.split("\n## Importing the tailnet baseline\n", 1)[1].split("\n## ", 1)[0]
+        fixes = {}
+        for line in section.splitlines():
+            match = re.match(r"\s*(git show HEAD:(config/tailnet/[a-z.]+) \| .+ > \2)$", line)
+            if match:
+                fixes[match[2]] = match[1]
+        self.assertEqual(set(fixes), tailnet.FILES)
+        policy = '{"grants": []}'
+        manifest = '{"imports": []}\n'
+        cases = (
+            # Copy gained a final newline the live policy lacks, saved with CRLF.
+            ("config/tailnet/policy.hujson", policy, policy.replace("\n", "\r\n") + "\r\n"),
+            # Copy button dropped import.json's final newline.
+            ("config/tailnet/import.json", manifest, manifest[:-1]),
+            # Copy gained a blank line, saved with CRLF.
+            ("config/tailnet/import.json", manifest, manifest.replace("\n", "\r\n") + "\r\n"),
+        )
+        for path, expected, written in cases:
+            with self.subTest(path=path, written=written), tempfile.TemporaryDirectory() as work:
+                def git(*args):
+                    result = subprocess.run(["git", "-c", "core.autocrlf=true", "-c", "core.safecrlf=false",
+                                             "-c", "user.name=t", "-c", "user.email=t@users.noreply.github.com", *args],
+                                            cwd=work, capture_output=True)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    return result.stdout
+                git("init", "-q")
+                git("config", "core.autocrlf", "true")
+                target = Path(work, path)
+                target.parent.mkdir(parents=True)
+                target.write_bytes(written.encode("ascii"))
+                git("add", path)
+                git("commit", "-q", "-m", "baseline")
+                digest = hashlib.sha256(expected.encode("ascii")).hexdigest()
+                self.assertNotEqual(hashlib.sha256(git("show", "HEAD:" + path)).hexdigest(), digest)
+                result = subprocess.run(["bash", "-c", "git -c core.autocrlf=true " + fixes[path][len("git "):]],
+                                        cwd=work, capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                git("add", path)
+                git("commit", "-q", "--amend", "--no-edit")
+                self.assertEqual(hashlib.sha256(git("show", "HEAD:" + path)).hexdigest(), digest)
