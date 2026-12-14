@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/agenticcodingops/software-factory/compare/v0.5.0...v0.5.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **bootstrap:** grant each probe caller job the called workflow's permission union ([#94](https://github.com/agenticcodingops/software-factory/issues/94)) ([46927c8](https://github.com/agenticcodingops/software-factory/commit/46927c80bd3af72588a8a6f33776e6f63c1ae5fb))
+
 ## [0.5.0](https://github.com/agenticcodingops/software-factory/compare/v0.4.0...v0.5.0) (2026-12-13)
 
 
