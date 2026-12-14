@@ -432,7 +432,7 @@ class PhaseSweepTests(MoveTestCase):
 
     def track(self):
         self.changed = set()
-        for owner, name in ((azure, "_write_tags"), (azure, "start"), (azure, "deallocate"), (azure, "blob_write")):
+        for owner, name in ((azure, "_write_tags"), (azure, "_delete_tags"), (azure, "start"), (azure, "deallocate"), (azure, "blob_write")):
             original = getattr(owner, name)
 
             def wrapper(target, *args, _original=original, **kwargs):

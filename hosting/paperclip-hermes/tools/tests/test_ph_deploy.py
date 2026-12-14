@@ -1412,8 +1412,8 @@ class HandoffStateTests(DeployTestCase):
             tree = ast.parse((TOOLS / "sfwf" / name).read_text())
             for node in ast.walk(tree):
                 with self.subTest(file=name, line=getattr(node, "lineno", 0)):
-                    self.assertFalse(isinstance(node, ast.Attribute) and node.attr == "_write_tags")
-                    self.assertFalse(isinstance(node, ast.Name) and node.id == "_write_tags")
+                    self.assertFalse(isinstance(node, ast.Attribute) and node.attr in ("_write_tags", "_delete_tags"))
+                    self.assertFalse(isinstance(node, ast.Name) and node.id in ("_write_tags", "_delete_tags"))
                     if isinstance(node, ast.Call):
                         function = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                         first = node.args[0] if node.args else None

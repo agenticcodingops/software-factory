@@ -30,6 +30,9 @@ TAG_WRITERS = {
 PIN_JOBS = {("ph-deploy.yml", "deploy", "production"): "first-install",
             ("ph-restore.yml", "rebuild", "production"): "rebuild",
             ("ph-move.yml", "prepare", "production"): "move-prepare"}
+# Issue 83 P-L: only ph-deploy removes recovery tags. ph-move is excluded on purpose: its authorize writes none.
+RECOVERY_REMOVER_JOBS = {("ph-deploy.yml", "deploy", "production")}
+RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
 PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until")
 
 
@@ -177,6 +180,61 @@ def set_protocol_tags(target, values):
     if "sf-recovery-until" in values:
         timeguard.recovery(values["sf-recovery-until"], now=datetime.now(timezone.utc))
     return _write_tags(target, values)
+
+
+def _delete_tags(target, values):
+    # Private transport for the recovery-tag remover (issue 83 P-L); callers go through clear_recovery_tags.
+    context.require_host(target)
+    if not values or any(key not in RECOVERY_TAGS or not isinstance(value, str) or not value for key, value in values.items()):
+        raise context.WorkflowError("invalid-request", "recovery tag delete")
+    entry = _login_entry(target, "deploy")
+    if entry["client_id"].lower() != config.client_id(target, "deploy", "target"):
+        raise context.WorkflowError("invalid-state", "deploy login/config mismatch")
+    vm = vm_show(target)
+    if vm is None:
+        raise context.WorkflowError("invalid-state", "VM absent")
+    # Delete with name=value pairs only: a pair whose value changed is not removed.
+    return az("tag", "update", "--resource-id", vm["id"], "--operation", "Delete", "--tags",
+              *[key + "=" + values[key] for key in RECOVERY_TAGS if key in values], target=target, identity="deploy")
+
+
+def clear_recovery_tags(target, *, approved, recovery_sha, recovery_until):
+    """Remove sf-recovery-sha and sf-recovery-until after a compare against the expected values (issue 83 P-L).
+
+    Only the verified ph-deploy deploy job in production may call it. The approved SHA must be unchanged; a present
+    recovery tag must hold exactly the expected value, else nothing is deleted. Returns "absent" when neither tag is
+    present, "removed" after a readback shows the same VM, the approved SHA unchanged and no recovery tag left.
+    An expired sf-recovery-until is accepted: removing the tags only removes authority.
+    """
+    context.require_host(target)
+    if context.job() not in RECOVERY_REMOVER_JOBS:
+        raise context.WorkflowError("invalid-request", "recovery tag remover")
+    expected = {"sf-recovery-sha": recovery_sha, "sf-recovery-until": recovery_until}
+    if any(not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{40}", value) for value in (approved, recovery_sha)) \
+            or not isinstance(recovery_until, str):
+        raise context.WorkflowError("invalid-request", "recovery tag values")
+    try:
+        timeguard.instant(recovery_until)
+    except (TypeError, ValueError):
+        raise context.WorkflowError("invalid-request", "recovery tag values") from None
+    vm = vm_show(target)
+    if vm is None:
+        raise context.WorkflowError("invalid-state", "VM absent")
+    tags = vm["tags"]
+    if tags.get("sf-approved-sha") != approved:
+        raise context.WorkflowError("refused", "tags-changed", "sf-approved-sha differs from the approved SHA")
+    present = {key: tags[key] for key in RECOVERY_TAGS if key in tags}
+    if not present:
+        return "absent"
+    if any(value != expected[key] for key, value in present.items()):
+        raise context.WorkflowError("refused", "tags-changed", "a recovery tag differs from the expected value")
+    _delete_tags(target, present)
+    readback = vm_show(target)
+    if (not readback or readback["vmId"] != vm["vmId"] or readback["id"] != vm["id"]
+            or readback["tags"].get("sf-approved-sha") != approved
+            or any(key in readback["tags"] for key in RECOVERY_TAGS)):
+        raise context.WorkflowError("refused", "recovery tag readback mismatch")
+    return "removed"
 
 
 def set_maintenance(target, until, *, now):

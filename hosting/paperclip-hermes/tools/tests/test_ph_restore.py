@@ -628,7 +628,7 @@ class RestoreSourceTests(unittest.TestCase):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     with self.subTest(file=name, string="sf-restore-pending"):
                         self.assertNotIn("sf-restore-pending", node.value)
-            for forbidden in ("set_protocol_tags", "_write_tags"):
+            for forbidden in ("set_protocol_tags", "_write_tags", "clear_recovery_tags", "_delete_tags"):
                 with self.subTest(file=name, call=forbidden):
                     self.assertNotIn(forbidden, calls)
             if name == "restore.py":
