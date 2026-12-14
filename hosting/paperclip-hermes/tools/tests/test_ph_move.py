@@ -763,7 +763,8 @@ class FenceTests(MoveTestCase):
 
     def test_fence_retakes_stale_pre_stop_backup(self):
         """A pre-stop backup older than the window before the stop is taken again once; two stale ones refuse."""
-        for name, stale in (("first stale", 1), ("both stale", 2)):
+        for name, stale, age in (("first stale", 1, 16), ("both stale", 2, 16),
+                                 ("inside the window but past the 5-minute margin", 1, 12)):
             with self.subTest(name):
                 self.setup_world()
                 self.holders, self.deleted = None, []
@@ -775,7 +776,7 @@ class FenceTests(MoveTestCase):
                     if last.get("stop_operation_id") == KEY and last["backup_id"] not in seen:
                         seen.append(last["backup_id"])
                         if len(seen) <= stale:
-                            self.now += timedelta(minutes=16)  # the backup completed 16 minutes before this read
+                            self.now += timedelta(minutes=age)  # the backup completed this long before this read
                 self.hooks["status"] = status
                 error = self.run_phase("fence")
                 runs = [e for e in self.log if e[0] == "command" and tuple(e[1][:3]) == ("backup.sh", "--reason", "pre-stop")]

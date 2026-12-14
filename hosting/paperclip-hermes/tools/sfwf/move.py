@@ -719,9 +719,10 @@ def _final_stop(job, vm):
     record = None
     for _ in (1, 2):
         record = _pre_stop_backup(f, op, vm)
-        if record is None or _within(record["completed_at"], now(), window):
+        # As ph-ops: keep 5 minutes of the window for the deallocation itself.
+        if record is None or _within(record["completed_at"], now(), max(window - timedelta(minutes=5), timedelta(0))):
             break
-        job.line("pre-stop backup " + record["backup_id"] + " is older than the backup window; taking it again")
+        job.line("pre-stop backup " + record["backup_id"] + " leaves too little of the backup window; taking it again")
         record = None
     if record is None:
         azure.deallocate(f)
