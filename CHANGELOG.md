@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/agenticcodingops/software-factory/compare/v0.6.0...v0.7.0) (2026-12-14)
+
+
+### Features
+
+* **template:** instance template callers with release substitution at init and a grouped Renovate preset (WP6 PR13) ([#103](https://github.com/agenticcodingops/software-factory/issues/103)) ([182a7e5](https://github.com/agenticcodingops/software-factory/commit/182a7e572de5192e07bfa1da0f1765af9dcaa6a5))
+
 ## [0.6.0](https://github.com/agenticcodingops/software-factory/compare/v0.5.1...v0.6.0) (2026-12-14)
 
 
