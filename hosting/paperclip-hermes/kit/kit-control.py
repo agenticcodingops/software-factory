@@ -13,7 +13,7 @@ import shutil
 import sys
 import tempfile
 import urllib.request
-from contextlib import suppress
+from contextlib import redirect_stdout, suppress
 
 sys.dont_write_bytecode = True
 KIT = Path(__file__).resolve().parent
@@ -31,6 +31,7 @@ DOCKER_DAEMON = Path('/etc/docker/daemon.json')
 UNCAPTURED_VOLUMES = frozenset({'claude_auth'})
 RESOLVED_PHASES = ('complete', 'rolled-back', 'prepare-failed')
 NO_REPLAY_PHASES = (*RESOLVED_PHASES, 'restored-services-started', 'preparation-restarting')
+JOIN_RECEIPT = 'join-policy.json'
 RECOVERY_PHASES = ('installing', 'healthy-awaiting-handoff', 'rollback-failed', 'creating-rollback-point', 'restored-services-started', 'preparation-restarting')
 
 
@@ -671,6 +672,64 @@ def join_tailnet(receipt):
         r.run(['tailscale', 'serve', '--bg', '--https=443', 'http://127.0.0.1:3100'])
     if 'hermes' in services:
         r.run(['tailscale', 'serve', '--bg', '--https=9443', 'http://127.0.0.1:9119'])
+    # Issue 83 P-F: a receipt is single use. A failed join leaves it for the
+    # rerun; a successful one consumes it, so a later join needs a new receipt.
+    Path(receipt).unlink(missing_ok=True)
+
+
+def join_receipt(policy_sha256, applied_policy_sha256, run_id):
+    # Issue 83 P-F: the approved workflow's attestation that the policy it
+    # linted is the policy it applied and read back. The host cannot verify the
+    # tailnet policy before it joins; this is a procedural interlock, not a
+    # boundary against root. /run is tmpfs: never in a backup, gone at reboot.
+    if (not isinstance(policy_sha256, str) or not re.fullmatch(r'[a-f0-9]{64}', policy_sha256)
+            or not isinstance(applied_policy_sha256, str)
+            or not re.fullmatch(r'[a-f0-9]{64}', applied_policy_sha256)):
+        r.fail('Require lowercase SHA-256 policy hashes')
+    if not isinstance(run_id, str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,255}', run_id):
+        r.fail('Invalid operation ID')
+    if policy_sha256 != applied_policy_sha256:
+        r.fail('The applied policy does not match the linted policy')
+    record = {'protocol': 1, 'mode': 'enforcing', 'passed': True, 'applied': True, 'reviewed': True,
+              'policy_sha256': policy_sha256, 'applied_policy_sha256': applied_policy_sha256,
+              'run_id': run_id, 'issued_at': r.utc()}
+    path = r.LOCK_DIR / JOIN_RECEIPT
+    atomic_secret(path, json.dumps(record, separators=(',', ':')).encode(), mode=0o600)
+    print(json.dumps({'path': str(path), 'policy_sha256': policy_sha256}, separators=(',', ':')))
+    return record
+
+
+def complete_upgrade(sha, operation_id):
+    # Issue 83 P-E: end the rollback window of a healthy, handed-off upgrade.
+    # Nothing is pruned; the rollback point stays until a later cleanup.
+    r.require_no_service_operation()
+    if not isinstance(sha, str) or not re.fullmatch(r'[a-f0-9]{40}', sha):
+        r.fail('Require a full candidate kit commit SHA')
+    if not isinstance(operation_id, str) or not re.fullmatch(r'[a-f0-9]{64}', operation_id):
+        r.fail('Invalid upgrade operation ID')
+    path = STATE / 'last-op.json'
+    if not path.exists():
+        r.fail('No upgrade journal to complete')
+    record = json.loads(r.read_private(path))
+    if (record.get('operation') == 'upgrade' and record.get('phase') == 'complete'
+            and record.get('candidate_sha') == sha and record.get('operation_id') == operation_id):
+        print(json.dumps({'journal': 'complete'}, separators=(',', ':')))
+        return record
+    if record.get('operation') != 'upgrade' or record.get('phase') != 'healthy-awaiting-handoff':
+        r.fail('Completion requires an upgrade awaiting handoff')
+    record = read_operation()
+    if record['candidate_sha'] != sha or record['operation_id'] != operation_id:
+        r.fail('Completion does not match the recorded upgrade')
+    if r.kit_commit() != sha or r.kit_modified() is not False:
+        r.fail('Completion requires the installed kit at the candidate commit, unmodified')
+    # Health prints its own JSON line; keep stdout to the one completion line.
+    with redirect_stdout(sys.stderr):
+        healthy = health()
+    if not healthy:
+        r.fail('Completion requires a healthy stack')
+    completed = journal('complete', **operation_fields(record), completed_at=r.utc())
+    print(json.dumps({'journal': 'complete'}, separators=(',', ':')))
+    return completed
 
 
 def prepare_config():
@@ -734,6 +793,13 @@ def main():
         cmd = sub.add_parser(name)
         cmd.add_argument('sha')
         cmd.add_argument('--run-id', required=True)
+    cmd = sub.add_parser('complete-upgrade')
+    cmd.add_argument('sha')
+    cmd.add_argument('--operation-id', required=True)
+    cmd = sub.add_parser('join-receipt')
+    cmd.add_argument('--policy-sha256', required=True)
+    cmd.add_argument('--applied-policy-sha256', required=True)
+    cmd.add_argument('--run-id', required=True)
     for name in ('rollback', 'recover', 'recover-locked'):
         cmd = sub.add_parser(name)
         cmd.add_argument('--point', type=Path)
@@ -857,6 +923,10 @@ def main():
             print(urls[-1])
         elif args.command == 'join-tailnet':
             join_tailnet(args.policy_receipt)
+        elif args.command == 'complete-upgrade':
+            complete_upgrade(args.sha, args.operation_id)
+        elif args.command == 'join-receipt':
+            join_receipt(args.policy_sha256, args.applied_policy_sha256, args.run_id)
     return 0
 
 

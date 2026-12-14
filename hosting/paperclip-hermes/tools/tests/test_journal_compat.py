@@ -163,6 +163,9 @@ class JournalCompatTestCase(unittest.TestCase):
             self.assertIn("r'" + pattern + "'", source)
         phases = written_phases(source)
         self.assertIn("healthy-awaiting-handoff", phases)
+        # Issue 83 P-E: sfctl complete-upgrade writes the resolved phase the contract already lists.
+        self.assertIn("complete", phases)
+        self.assertIn("complete", terms["resolved_phases"])
         self.assertTrue(phases <= set(terms["resolved_phases"]) | set(terms["recovery_phases"]), phases)
         for phase in sorted(phases):
             with self.subTest(phase=phase):
@@ -190,6 +193,11 @@ class JournalCompatTestCase(unittest.TestCase):
                 self.assertIn(stored["phase"], terms["recovery_phases"])
                 self.assertNotIn(stored["phase"], terms["resolved_phases"])
                 self.assert_matches_contract(stored, terms)
+        _, record, data = self.write("complete", "fixture-complete")
+        stored = json.loads(data)
+        self.assertIn(stored["phase"], terms["resolved_phases"])
+        self.assertNotIn(stored["phase"], terms["recovery_phases"])
+        self.assert_matches_contract(stored, terms)
 
     def assert_previous_kit_reads(self, previous, previous_kit):
         for phase in self.current.RECOVERY_PHASES:
@@ -201,12 +209,31 @@ class JournalCompatTestCase(unittest.TestCase):
                         with self.assertRaisesRegex(previous.r.RecoveryError, "Resolve the previous upgrade"):
                             previous.upgrade("d" * 40, "run-2-1", 0)
                     compose.assert_not_called()
+        self.assert_previous_kit_resolves_complete(previous)
         environment = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
         result = subprocess.run([sys.executable, "-I", str(previous_kit / "kit-control.py"), "recover-locked", "--help"],
                                 cwd=self.temp.name, env=environment, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--lock-fd", result.stdout)
         self.assertIn("--point", result.stdout)
+
+    def assert_previous_kit_resolves_complete(self, previous):
+        """Issue 83 P-E: a completed journal unblocks the previous kit's upgrade and is not recoverable."""
+
+        class PastGuard(Exception):
+            pass
+
+        directory, _, _ = self.write("complete", "previous-complete")
+        with isolated(previous, directory):
+            with mock.patch.object(previous.r, "Compose", side_effect=PastGuard) as compose:
+                with self.assertRaises(PastGuard):
+                    previous.upgrade("d" * 40, "run-2-1", 0)
+            compose.assert_called_once()
+            with self.assertRaisesRegex(previous.r.RecoveryError, "unresolved upgrade"):
+                previous.read_operation()
+
+    def test_current_kit_resolves_complete(self):
+        self.assert_previous_kit_resolves_complete(self.current)
 
     def test_require_tags_fails_without_previous_tag(self):
         head = "e" * 40

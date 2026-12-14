@@ -1965,3 +1965,224 @@ def test_rollback_capture_excludes_claude_auth(tmp_path):
         (tmp_path / 'paperclip').mkdir()
         with pytest.raises(r.RecoveryError, match='inventory changed'):
             c.volume_map(model, captured)
+
+
+# Issue 83 P-E: sfctl complete-upgrade ends a healthy, handed-off upgrade.
+HANDOFF = dict(previous_sha='a' * 40, candidate_sha='b' * 40, rollback_point='/data/rollback/run-1',
+               run_id='run-1', previous_running=['postgres', 'paperclip', 'caddy'], operation_id='c' * 64)
+
+
+def complete_command(sha='b' * 40, operation_id='c' * 64, *, healthy=True, commit='b' * 40, modified=False,
+                     locked=None):
+    lock = locked if locked is not None else __import__('contextlib').nullcontext
+    with patch.object(sys, 'argv', ['sfctl', 'complete-upgrade', sha, '--operation-id', operation_id]), \
+         patch.object(r, 'locked', lock), patch.object(r.signal, 'signal'), \
+         patch.object(r, 'kit_commit', return_value=commit), patch.object(r, 'kit_modified', return_value=modified), \
+         patch.object(c, 'health', return_value=healthy) as health:
+        return c.main(), health
+
+
+def test_complete_upgrade_keeps_operation_fields_and_reruns_as_no_op(capsys):
+    c.journal('healthy-awaiting-handoff', **HANDOFF)
+    status, health = complete_command()
+    assert status == 0
+    health.assert_called_once_with()
+    record = json.loads((c.STATE / 'last-op.json').read_text())
+    assert record['phase'] == 'complete' and record['operation'] == 'upgrade' and record['protocol'] == 1
+    assert {key: record[key] for key in HANDOFF} == HANDOFF
+    assert record['completed_at'] == NOW.isoformat()
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [{'journal': 'complete'}]
+    before = (c.STATE / 'last-op.json').read_bytes()
+    status, health = complete_command(healthy=False, commit='unknown')
+    assert status == 0
+    health.assert_not_called()
+    assert (c.STATE / 'last-op.json').read_bytes() == before
+    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [{'journal': 'complete'}]
+
+
+def test_complete_upgrade_keeps_health_output_off_stdout(capsys):
+    c.journal('healthy-awaiting-handoff', **HANDOFF)
+    with patch.object(sys, 'argv', ['sfctl', 'complete-upgrade', 'b' * 40, '--operation-id', 'c' * 64]), \
+         patch.object(r, 'locked', __import__('contextlib').nullcontext), patch.object(r.signal, 'signal'), \
+         patch.object(r, 'kit_commit', return_value='b' * 40), \
+         patch.object(c, 'health', side_effect=lambda: print('{"healthy":true}') or True):
+        assert c.main() == 0
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ['{"journal":"complete"}']
+    assert '{"healthy":true}' in captured.err
+
+
+@pytest.mark.parametrize('case', ['sha', 'operation', 'installing', 'rollback-failed', 'rolled-back', 'backup',
+                                  'restore', 'unhealthy', 'other-commit', 'unknown-commit', 'modified',
+                                  'modified-unknown', 'service-op', 'missing', 'complete-other', 'uppercase',
+                                  'short-operation'])
+def test_complete_upgrade_refusals_leave_journal_unchanged(case):
+    arguments, options = {}, {}
+    if case in ('installing', 'rollback-failed', 'rolled-back'):
+        c.journal(case, **HANDOFF)
+    elif case in ('backup', 'restore'):
+        r.atomic_json(c.STATE / 'last-op.json', {'protocol': 1, 'operation': case, 'phase': 'complete',
+                                                 'started_at': NOW.isoformat()})
+    elif case == 'complete-other':
+        c.journal('complete', **{**HANDOFF, 'operation_id': 'd' * 64})
+    elif case != 'missing':
+        c.journal('healthy-awaiting-handoff', **HANDOFF)
+    if case == 'sha':
+        arguments['sha'] = 'd' * 40
+    elif case == 'operation':
+        arguments['operation_id'] = 'e' * 64
+    elif case == 'uppercase':
+        arguments['sha'] = 'B' * 40
+    elif case == 'short-operation':
+        arguments['operation_id'] = 'c' * 63
+    elif case == 'unhealthy':
+        options['healthy'] = False
+    elif case == 'other-commit':
+        options['commit'] = 'd' * 40
+    elif case == 'unknown-commit':
+        options['commit'] = 'unknown'
+    elif case == 'modified':
+        options['modified'] = True
+    elif case == 'modified-unknown':
+        options['modified'] = 'unknown'
+    elif case == 'service-op':
+        r.atomic_json(c.STATE / 'service-op.json', {'protocol': 1, 'operation': 'backup', 'phase': 'running'})
+    path = c.STATE / 'last-op.json'
+    before = path.read_bytes() if path.exists() else None
+    with pytest.raises(r.RecoveryError):
+        complete_command(**arguments, **options)
+    assert (path.read_bytes() if path.exists() else None) == before
+
+
+def test_complete_upgrade_refuses_before_health_unless_identity_matches():
+    for arguments in ({'sha': 'd' * 40}, {'operation_id': 'e' * 64}, {'commit': 'd' * 40}, {'modified': True}):
+        c.journal('healthy-awaiting-handoff', **HANDOFF)
+        with patch.object(c, 'health') as health, pytest.raises(r.RecoveryError):
+            with patch.object(sys, 'argv', ['sfctl', 'complete-upgrade', arguments.get('sha', 'b' * 40),
+                                            '--operation-id', arguments.get('operation_id', 'c' * 64)]), \
+                 patch.object(r, 'locked', __import__('contextlib').nullcontext), patch.object(r.signal, 'signal'), \
+                 patch.object(r, 'kit_commit', return_value=arguments.get('commit', 'b' * 40)), \
+                 patch.object(r, 'kit_modified', return_value=arguments.get('modified', False)):
+                c.main()
+        health.assert_not_called()
+
+
+@pytest.mark.parametrize('command', [['complete-upgrade', 'b' * 40, '--operation-id', 'c' * 64],
+                                     ['join-receipt', '--policy-sha256', 'a' * 64, '--applied-policy-sha256',
+                                      'a' * 64, '--run-id', 'run-1']])
+def test_sfctl_completion_and_receipt_run_under_the_operation_lock(command):
+    lock = MagicMock()
+    entered = []
+    target = 'complete_upgrade' if command[0] == 'complete-upgrade' else 'join_receipt'
+    with patch.object(sys, 'argv', ['sfctl', *command]), patch.object(r, 'locked', lock), \
+         patch.object(r.signal, 'signal'), \
+         patch.object(c, target, side_effect=lambda *args: entered.append(lock.return_value.__enter__.called)):
+        assert c.main() == 0
+    assert entered == [True]
+    assert lock.return_value.__exit__.called
+
+
+def test_completed_upgrade_unblocks_upgrade_backup_and_startup(tmp_path):
+    c.journal('healthy-awaiting-handoff', **HANDOFF)
+    complete_command()
+
+    class PastGuard(Exception):
+        pass
+
+    with patch.object(c, 'ROLLBACK_ROOT', tmp_path / 'points'), patch.object(r, 'Compose', side_effect=PastGuard):
+        with pytest.raises(PastGuard):
+            c.upgrade('d' * 40, 'run-2', 0)
+    r.require_resolved_upgrade()
+    c.require_resolved_upgrade_for_startup()
+    with pytest.raises(r.RecoveryError, match='unresolved upgrade'):
+        c.read_operation()
+
+
+# Issue 83 P-F: sfctl join-receipt issues the single-use join-tailnet receipt.
+def receipt_command(policy='a' * 64, applied='a' * 64, run_id='run-1'):
+    argv = ['sfctl', 'join-receipt', '--policy-sha256', policy, '--applied-policy-sha256', applied]
+    if run_id is not None:
+        argv += ['--run-id', run_id]
+    with patch.object(sys, 'argv', argv), patch.object(r, 'locked', __import__('contextlib').nullcontext), \
+         patch.object(r.signal, 'signal'):
+        return c.main()
+
+
+def test_join_receipt_round_trip_through_join_tailnet(capsys):
+    policy = secrets.token_hex(32)
+    assert receipt_command(policy, policy, 'run-77-1') == 0
+    path = r.LOCK_DIR / 'join-policy.json'
+    lines = capsys.readouterr().out.splitlines()
+    assert [json.loads(line) for line in lines] == [{'path': str(path), 'policy_sha256': policy}]
+    info = path.stat()
+    assert info.st_uid == 0 and info.st_mode & 0o777 == 0o600
+    record = json.loads(path.read_text())
+    assert record == {'protocol': 1, 'mode': 'enforcing', 'passed': True, 'applied': True, 'reviewed': True,
+                      'policy_sha256': policy, 'applied_policy_sha256': policy, 'run_id': 'run-77-1',
+                      'issued_at': NOW.isoformat()}
+    assert sorted(item.name for item in r.LOCK_DIR.iterdir()) == ['join-policy.json']
+    stack = MagicMock()
+    stack.services.return_value = ['postgres', 'paperclip', 'caddy']
+    with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), patch.object(r, 'run') as run, \
+         patch.object(r, 'Compose', return_value=stack):
+        c.join_tailnet(path)
+    assert run.call_args_list[0].args[0][:2] == ['tailscale', 'up']
+    assert not path.exists()
+
+
+def test_join_receipt_replaces_atomically():
+    assert receipt_command('a' * 64, 'a' * 64, 'run-1') == 0
+    assert receipt_command('b' * 64, 'b' * 64, 'run-2') == 0
+    record = json.loads((r.LOCK_DIR / 'join-policy.json').read_text())
+    assert record['policy_sha256'] == 'b' * 64 and record['run_id'] == 'run-2'
+    assert sorted(item.name for item in r.LOCK_DIR.iterdir()) == ['join-policy.json']
+
+
+@pytest.mark.parametrize('policy,applied,run_id', [
+    ('A' * 64, 'A' * 64, 'run-1'), ('g' * 64, 'g' * 64, 'run-1'), ('a' * 63, 'a' * 63, 'run-1'),
+    ('a' * 64, 'b' * 64, 'run-1'), ('a' * 64, 'a' * 64, None), ('a' * 64, 'a' * 64, 'a b'),
+    ('a' * 64, 'a' * 64, ''), ('a' * 64, 'a' * 64, 'x' * 256), ('a' * 64 + '\n', 'a' * 64 + '\n', 'run-1')])
+def test_join_receipt_refusals_write_nothing_and_keep_existing(policy, applied, run_id, capsys):
+    path = r.LOCK_DIR / 'join-policy.json'
+    with pytest.raises((r.RecoveryError, SystemExit)):
+        receipt_command(policy, applied, run_id)
+    assert not r.LOCK_DIR.exists() or not any(r.LOCK_DIR.iterdir())
+    assert receipt_command() == 0
+    existing = path.read_bytes()
+    capsys.readouterr()
+    with pytest.raises((r.RecoveryError, SystemExit)):
+        receipt_command(policy, applied, run_id)
+    assert path.read_bytes() == existing
+    assert sorted(item.name for item in r.LOCK_DIR.iterdir()) == ['join-policy.json']
+    assert capsys.readouterr().out == ''
+
+
+def test_join_receipt_unequal_hashes_are_named():
+    with pytest.raises(r.RecoveryError, match='applied policy does not match the linted policy'):
+        receipt_command('a' * 64, 'b' * 64)
+
+
+def test_join_tailnet_consumes_receipt_only_after_successful_join():
+    receipt_command()
+    path = r.LOCK_DIR / 'join-policy.json'
+    stack = MagicMock()
+    stack.services.return_value = ['hermes', 'sandbox', 'caddy']
+
+    def failing(args, **kwargs):
+        if args[:2] == ['tailscale', 'up']:
+            raise r.RecoveryError('tailscale up failed')
+        return ''
+
+    with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
+         patch.object(r, 'run', side_effect=failing), patch.object(r, 'Compose', return_value=stack), \
+         pytest.raises(r.RecoveryError, match='tailscale up failed'):
+        c.join_tailnet(path)
+    assert path.exists()
+    with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
+         patch.object(r, 'run', return_value='') as run, patch.object(r, 'Compose', return_value=stack):
+        c.join_tailnet(path)
+    assert [call.args[0][:2] for call in run.call_args_list] == [['tailscale', 'up'], ['tailscale', 'serve']]
+    assert not path.exists()
+    with patch.object(c, 'decrypt_input') as decrypt, pytest.raises(r.RecoveryError):
+        c.join_tailnet(path)
+    decrypt.assert_not_called()
