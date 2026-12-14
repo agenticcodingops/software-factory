@@ -1212,6 +1212,74 @@ PY
   template_branch .github/workflows/ph-deploy.yml
 }
 
+# The first template file init checks; the race adds it to main just after that check is served.
+RACE_CALLER=.github/workflows/ph-deploy.yml
+race_caller_text() { printf 'name: ph-deploy\n# caller added on main during init\n'; }
+assert_race_caller_kept() {
+  python3 - "$RACE_CALLER" "$1" "$(race_caller_text)" <<'PY'
+import base64,json,os,sys
+from pathlib import Path
+path,expect_base,race=sys.argv[1],sys.argv[2],sys.argv[3]+'\n'
+d=json.loads(Path(os.environ['FAKE_DB']).read_text()); head=d['pulls'][-1]['head']
+assert base64.b64decode(d['files'][path]).decode()==race, 'main caller changed'
+# The calls log holds each gh command, then its body: no staged write may replace an existing file.
+lines=Path(os.environ['CALLS']).read_text().splitlines()
+for i,line in enumerate(lines):
+ if line.endswith('--method PUT repos/sample/instance/contents/'+path+' --hostname github.com --input /dev/stdin'):
+  assert 'sha' not in json.loads(lines[i+1].removeprefix('GH_BODY ')), 'create-only caller replaced on the branch'
+assert d['branch_bases'][head]==expect_base, d['branch_bases']
+PY
+}
+
+@test '#108 init bases the bootstrap branch on the commit it checked, so a caller added on main meanwhile is not replaced' {
+  forget_source
+  python3 - "$RACE_CALLER" "$(race_caller_text)" "$BATS_TEST_DIRNAME/../../../../templates/instance" <<'PY'
+import base64,json,os,sys
+from pathlib import Path
+template=Path(sys.argv[3])
+first=[p.relative_to(template).as_posix() for p in sorted(template.rglob('*')) if p.is_file()][0]
+assert first==sys.argv[1], first
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+d['race_main']={'sha':'e'*40,'files':{sys.argv[1]:base64.b64encode((sys.argv[2]+'\n').encode()).decode()}}
+p.write_text(json.dumps(d))
+PY
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Merge bootstrap pull request'* ]]
+  # The race fired: main moved to the new commit after the first absence check.
+  python3 -c "import json,os; d=json.load(open(os.environ['FAKE_DB'])); assert d['main_sha']=='e'*40 and 'race_main' not in d"
+  # The branch starts at the checked commit; the PR adds the caller on both sides and conflicts, never replaces it.
+  assert_race_caller_kept "$(printf 'a%.0s' {1..40})"
+  grep -E -- '--method PUT repos/sample/instance/contents/\.github/workflows/ph-restore\.yml' "$CALLS"
+}
+
+@test '#108 init never replaces a create-only file that an existing bootstrap branch already holds' {
+  forget_source
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Merge bootstrap pull request'* ]]
+  # The branch now holds a different caller (as one created by an earlier version from a later main would).
+  python3 - "$RACE_CALLER" "$(race_caller_text)" <<'PY'
+import base64,json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); head=d['pulls'][-1]['head']
+d['branches'][head][sys.argv[1]]=base64.b64encode((sys.argv[2]+'\n').encode()).decode()
+assert sys.argv[1] not in d['files']
+p.write_text(json.dumps(d))
+PY
+  : > "$CALLS"
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"NOTICE $RACE_CALLER already exists on sf-bootstrap-"* ]]
+  refute_match -- "--method PUT repos/sample/instance/contents/$RACE_CALLER" "$CALLS"
+  python3 - "$RACE_CALLER" "$(race_caller_text)" <<'PY'
+import base64,json,os,sys
+from pathlib import Path
+d=json.loads(Path(os.environ['FAKE_DB']).read_text()); head=d['pulls'][-1]['head']
+assert base64.b64decode(d['branches'][head][sys.argv[1]]).decode()==sys.argv[2]+'\n'
+PY
+}
+
 @test 'init stages owned CODEOWNERS in a PR and preserves the previous gate receipt' {
   run boot init --org sample --instance-repo instance --reviewer first --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]

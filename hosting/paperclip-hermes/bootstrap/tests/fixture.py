@@ -321,13 +321,27 @@ if exe == 'gh':
         branch = path.split('/heads/')[1]
         out([{'ref': 'refs/heads/' + branch}] if branch in state.get('branches', {}) else [])
     if path.endswith('/git/refs'):
-        state.setdefault('branches', {})[value['ref'].removeprefix('refs/heads/')] = dict(state['files']); out({})
+        # A branch starts at the requested commit: main's head, or an older main commit (commits).
+        if value['sha'] in state.get('commits', {}): base = state['commits'][value['sha']]
+        elif value['sha'] == state.get('main_sha', SHA): base = state['files']
+        else: sys.exit(4)  # GitHub 422: unknown commit
+        state.setdefault('branches', {})[value['ref'].removeprefix('refs/heads/')] = dict(base)
+        state.setdefault('branch_bases', {})[value['ref'].removeprefix('refs/heads/')] = value['sha']; out({})
     if '/git/trees/' in path:
         branch = path.split('/git/trees/')[1].split('?')[0]
-        if branch == state.get('main_sha', SHA): branch = 'main'  # the probe caller is compared at main's pinned SHA
+        if branch in state.get('commits', {}):
+            out({'tree': [{'path': k, 'sha': 'file-sha'} for k in state['commits'][branch]], 'truncated': False})
+        if branch == state.get('main_sha', SHA): branch = 'main'  # staged files are compared at main's pinned SHA
         if branch != 'main' and branch not in state.get('branches', {}): sys.exit(4)  # GitHub 404
         files = state['files'] if branch == 'main' else state['branches'][branch]
-        out({'tree': [{'path': k, 'sha': 'file-sha'} for k in files], 'truncated': False})
+        tree = {'tree': [{'path': k, 'sha': 'file-sha'} for k in files], 'truncated': False}
+        race = state.pop('race_main', None) if branch == 'main' and path.startswith('repos/sample/instance/') else None
+        if race:
+            # Opt-in race (issue #108): just after this absence check is served, a commit lands on main.
+            state.setdefault('commits', {})[state.get('main_sha', SHA)] = dict(files)
+            files.update(race['files'])
+            state['main_sha'] = race['sha']
+        out(tree)
     if '/pulls' in path:
         if method == 'POST':
             state.setdefault('pulls', []).append(value)
@@ -355,8 +369,9 @@ if exe == 'gh':
         out({'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text).decode()})
     if method == 'GET' and path.startswith('repos/sample/instance/contents/') and re.search(r'\?ref=[0-9a-f]{40}$', path):
         name, ref = path.split('/contents/')[1].split('?ref=')
-        if ref != state.get('main_sha', SHA) or name not in state['files']: sys.exit(4)
-        out({'sha': 'file-sha', 'content': state['files'][name]})
+        files = state.get('commits', {}).get(ref, state['files'] if ref == state.get('main_sha', SHA) else {})
+        if name not in files: sys.exit(4)
+        out({'sha': 'file-sha', 'content': files[name]})
     if '/contents/' in path:
         name = path.split('/contents/')[1].split('?')[0]
         if 'sf-merge-gate.yml' in name: out({'content': base64.b64encode(b'implemented gate').decode()})

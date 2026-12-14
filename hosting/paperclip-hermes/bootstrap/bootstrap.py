@@ -374,6 +374,8 @@ class Bootstrap:
         self.trust_inventory = None
         self.gh_verified = False
         self.pending_files = {}
+        self.create_only = set()
+        self.publish_base = None
 
     def load(self, name, default=None):
         path = self.home / name
@@ -1074,7 +1076,18 @@ class Bootstrap:
                                                      "probe_run": run["id"], "merge_mode": merge_mode})
         progress("Reviewer gates verified. Approve the harmless probe, then run oidc-probe --probe-run RUN to collect claims.")
 
-    def put_file(self, path, content, create_only=False, ref="main"):
+    def put_file(self, path, content, create_only=False, ref=None):
+        # Every file staged for one bootstrap PR is compared at one pinned main commit, and publish_files
+        # creates the bootstrap branch from that commit (issue #108). A file that lands on main after the
+        # check is then absent from the branch: the PR adds it on both sides and conflicts, so merging
+        # cannot silently replace it. With no ref, the first staged file pins main's head.
+        if ref is None:
+            ref = self.publish_base
+        if ref is None:
+            ref = self.gh(f"repos/{self.repo()}/git/ref/heads/main")["object"]["sha"]
+        require(gate.valid_sha(ref), "Main SHA unreadable")
+        require(self.publish_base in (None, ref), "Internal error: bootstrap files compared at different main commits")
+        self.publish_base = ref
         endpoint = f"repos/{self.repo()}/contents/{path}"
         # Listing parent directories avoids interpreting any API failure as 404.
         entries = self.gh(f"repos/{self.repo()}/git/trees/{ref}?recursive=1")
@@ -1088,13 +1101,16 @@ class Bootstrap:
             if base64.b64decode(current["content"]) == content.encode():
                 return
         self.pending_files[path] = encoded
+        if create_only:
+            self.create_only.add(path)
 
     def publish_files(self):
         """Stage a deterministic PR and resume only once its contents are on main."""
-        if not self.pending_files:
+        files, base, create_only = self.pending_files, self.publish_base, self.create_only
+        self.pending_files, self.publish_base, self.create_only = {}, None, set()
+        if not files:
             return
-        files = self.pending_files
-        self.pending_files = {}
+        require(gate.valid_sha(base), "Main SHA unreadable")
         branch = "sf-bootstrap-" + digest(pack(files))[:20]
         endpoint = f"repos/{self.repo()}"
         refs = self.gh(f"{endpoint}/git/matching-refs/heads/{branch}")
@@ -1103,8 +1119,8 @@ class Bootstrap:
             progress(f"DRY-RUN: stage {len(files)} file(s) on {branch} ({'existing' if exists else 'new'} branch), open a bootstrap PR, then merge before dispatching the probe")
             return
         if not exists:
-            main = self.gh(f"{endpoint}/git/ref/heads/main")["object"]["sha"]
-            self.gh(f"{endpoint}/git/refs", "POST", {"ref": "refs/heads/" + branch, "sha": main})
+            # From the commit the files were compared at, never a later head (issue #108).
+            self.gh(f"{endpoint}/git/refs", "POST", {"ref": "refs/heads/" + branch, "sha": base})
         tree = self.gh(f"{endpoint}/git/trees/{branch}?recursive=1")
         require(not tree.get("truncated"), "Bootstrap PR tree is truncated")
         entries = {e["path"]: e for e in tree["tree"]}
@@ -1113,6 +1129,11 @@ class Bootstrap:
             if path in entries:
                 current = self.gh(f"{endpoint}/contents/{path}?ref={branch}")
                 if base64.b64decode(current["content"]) == base64.b64decode(encoded):
+                    continue
+                if path in create_only:
+                    # A branch left by an earlier run can be based on a later main that has this file:
+                    # create-only never replaces it, on main or on the branch.
+                    progress(f"NOTICE {path} already exists on {branch}; the create-only template file is not staged")
                     continue
                 body["sha"] = entries[path]["sha"]
             self.gh(f"{endpoint}/contents/{path}", "PUT", body)
