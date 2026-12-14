@@ -80,6 +80,15 @@ PY
 refute_match() {
   if grep -E "$@"; then return 1; else [ "$?" -eq 1 ]; fi
 }
+# A first init: no source_repo recorded yet, so init records the --source-repo it is given.
+# Rulesets tests also start here, so their --source-repo flag does not differ from a recorded source.
+forget_source() {
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; v=json.loads(p.read_text()); v.pop('source_repo', None); p.write_text(json.dumps(v))
+PY
+}
 assert_no_secrets() {
   [[ "$output" != *'fixture-private-material'* ]]
   refute_match -rl --exclude-dir=bin 'fixture-private-material|archive-plaintext|tskey-api-fixture-secret' "$BATS_TEST_TMPDIR"
@@ -484,6 +493,7 @@ PYTS
 }
 
 @test 'rulesets refuse unresolved SHA and full payload readback mismatch' {
+  forget_source
   run boot rulesets --source-repo sample/source --release-sha 0000 --apply
   [ "$status" -eq 1 ]
   export BAD_RULESET=1
@@ -594,6 +604,7 @@ PYTS
     [ "$status" -eq 0 ]
   done
   sha=$(printf 'a%.0s' {1..40})
+  forget_source
   run boot rulesets --source-repo sample/source --release-sha "$sha"
   [ "$status" -eq 0 ]
   run boot restore-assist --backup-account sourcebackups --blob backups/retained.age --staging-blob restore/unique.age --ephemeral-recipient age1ephemeral --key-cmd key-reader
@@ -603,6 +614,7 @@ PYTS
 }
 
 @test 'init dispatches pinned per-environment probe but leaves setup incomplete until reviewers wait' {
+  forget_source
   run reviewed_boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Setup incomplete'* ]]
@@ -617,6 +629,20 @@ for env in ('plan','production','ops','restore'):
 assert y.count('id-token: write') == 4
 assert not json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/bootstrap.json').read_text())['gates_verified']
 PY
+}
+
+@test 'init refuses a --source-repo that differs from the recorded source before any write' {
+  forget_source
+  run reviewed_boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Setup incomplete'* ]]
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+  : > "$CALLS"
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo foreign/other --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'--source-repo foreign/other differs from source_repo sample/source recorded in bootstrap.json'* ]]
+  cmp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+  refute_match '^gh |GH_BODY' "$CALLS"
 }
 
 @test 'age-key cleans after failed grant propagation and key generation' {
@@ -1010,6 +1036,7 @@ PY
 }
 
 @test 'org merge gate retains previously covered repositories and excludes source' {
+  forget_source
   run boot rulesets --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 0 ]
   run boot rulesets --instance-repo instance-b --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
@@ -1450,6 +1477,87 @@ assert len(pairs)==len(set(pairs))
 for env in ('production','restore'):
  assert any(e==env and '/ph-restore.yml@' in r for e,r in pairs)
 PY
+}
+
+called_workflow() {
+  python3 - "$@" <<'PYCALLED'
+import json, os, sys
+from pathlib import Path
+db=Path(os.environ['FAKE_DB']); cloud=json.loads(db.read_text())
+cloud.setdefault('called_workflows',{})[sys.argv[1]]=None if sys.argv[2]=='missing' else sys.argv[2]
+db.write_text(json.dumps(cloud))
+PYCALLED
+}
+
+@test '#87 probe caller grants the union of every called job permission, skipped jobs included' {
+  wp6_config probe
+  called_workflow ph-selftest.yml $'on:\n  workflow_call: {}\npermissions: {}\njobs:\n  probe:\n    if: inputs.probe_only\n    permissions:\n      contents: read\n      id-token: write\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n  push:\n    if: ${{ !inputs.probe_only }}\n    permissions:\n      contents: write\n      pull-requests: read\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+  run reviewed_boot oidc-probe --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import base64, json, os, yaml
+from pathlib import Path
+cloud=json.loads(Path(os.environ['FAKE_DB']).read_text())
+jobs=yaml.safe_load(base64.b64decode(cloud['files']['.github/workflows/sf-bootstrap-probe.yml']).decode())['jobs']
+selftest=[j for j in jobs.values() if '/ph-selftest.yml@' in j['uses']]
+assert selftest and all(j['permissions']=={'contents':'write','id-token':'write','pull-requests':'read','statuses':'read'} for j in selftest), selftest
+# Unmodified called files: every called job's request is granted by its caller job.
+rank={'none':0,'read':1,'write':2}
+root=Path(os.environ['WP6_CALLER_TOOLS']).resolve().parents[2]
+for job in jobs.values():
+ called=root/'.github/workflows'/job['uses'].split('/')[-1].split('@')[0]
+ if '/ph-selftest.yml@' in job['uses'] or not called.is_file(): continue
+ for name, spec in yaml.safe_load(called.read_text())['jobs'].items():
+  for scope, level in (spec.get('permissions') or {}).items():
+   assert rank[job['permissions'].get(scope,'none')]>=rank[level], (job['uses'], name, scope)
+PY
+}
+
+@test '#87 probe refuses an unreadable, unparseable or write-all called workflow before writing the caller' {
+  wp6_config probe
+  for body in missing $'jobs: [unclosed\n' $'on: workflow_call\njobs:\n  probe:\n    permissions: write-all\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'; do
+    called_workflow ph-selftest.yml "$body"
+    : > "$CALLS"
+    run boot oidc-probe --apply
+    [ "$status" -eq 1 ]
+    case "$body" in
+      missing) [[ "$output" == *'Cannot read called workflow'*'ph-selftest.yml@'* ]] ;;
+      *write-all*) [[ "$output" == *'Cannot derive probe permissions'*'write-all'* ]] ;;
+      *) [[ "$output" == *'Cannot derive probe permissions'*'not valid YAML'* ]] ;;
+    esac
+    refute_match 'GH_BODY|/dispatches' "$CALLS"
+  done
+}
+
+@test '#87 probe refuses a privileged ref outside source_repo, an undocumented level or a duplicate key before writing the caller' {
+  wp6_config probe
+  python3 - <<'PY'
+import json, os
+from pathlib import Path
+path=Path(os.environ['SF_INSTANCE_DIR'])/'config/instance.tfvars.json'
+v=json.loads(path.read_text())
+v['workflow_refs']['mint']['ph-vault-move']='foreign/other/.github/workflows/ph-vault-move.yml@'+'a'*40
+path.write_text(json.dumps(v))
+PY
+  : > "$CALLS"
+  run boot oidc-probe --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Identity mint ref foreign/other/'*'must name configured source_repo'* ]]
+  refute_match 'contents/|GH_BODY|/dispatches' "$CALLS"
+  wp6_config probe
+  job=$'    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+  for body in $'on: workflow_call\njobs:\n  probe:\n    permissions:\n      id-token: read\n'"$job" \
+              $'on: workflow_call\njobs:\n  probe:\n    permissions:\n      contents: read\n      contents: write\n'"$job"; do
+    called_workflow ph-selftest.yml "$body"
+    : > "$CALLS"
+    run boot oidc-probe --apply
+    [ "$status" -eq 1 ]
+    case "$body" in
+      *id-token:\ read*) [[ "$output" == *'Cannot derive probe permissions'*'id-token: read; GitHub allows only write|none'* ]] ;;
+      *) [[ "$output" == *'Cannot derive probe permissions'*'duplicate YAML key'* ]] ;;
+    esac
+    refute_match 'GH_BODY|/dispatches' "$CALLS"
+  done
 }
 
 @test 'WP6 probe retains real gate claim and federates expanded restore claim' {
@@ -2092,6 +2200,7 @@ d['teams']={'example-release-team': 3}; p.write_text(json.dumps(d))
 PY
 }
 ruleset_boot() {
+  forget_source
   boot rulesets --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" "$@"
 }
 no_ruleset_write() {
@@ -2145,6 +2254,7 @@ PY
 
 @test 'rulesets dry-run renders all five payloads and writes nothing' {
   ruleset_team
+  forget_source  # ruleset_boot forgets the source too; compare against that file
   cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
   run ruleset_boot --release-team example-release-team
   [ "$status" -eq 0 ]
@@ -2349,6 +2459,7 @@ p.write_text(json.dumps(d))
 if scenario=='skipped':
  p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; c=json.loads(p.read_text()); c.pop('release_team'); p.write_text(json.dumps(c))
 PY
+    forget_source  # ruleset_boot forgets the source too; compare against that file
     cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/check-config"
     : > "$CALLS"
     run ruleset_boot --check
@@ -2596,6 +2707,7 @@ ruleset_reset() {
 # PR5 scenarios reset to the same applied rulesets, without real GitHub access.
 carveout_boot() { boot init --source-repo sample/source --reviewer first --machine-user example-machine-user --probe-run 1 "$@"; }
 carveout_start() {
+  forget_source
   ruleset_team
   run ruleset_boot --release-team example-release-team --apply
   [ "$status" -eq 0 ]
@@ -2748,6 +2860,7 @@ PY
 @test 'init sets Actions workflow permissions read without PR approval and refuses a mismatch' {
   for scenario in good override fail already dry; do
     python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    forget_source
     python3 - "$scenario" <<'PY'
 import json,os,sys
 from pathlib import Path
@@ -2852,6 +2965,7 @@ PY
 }
 
 @test 'init publishes no receipt and notices issue 57 without a rulesets receipt' {
+  forget_source
   clearance_snapshot
   run carveout_boot --apply
   [ "$status" -eq 1 ]

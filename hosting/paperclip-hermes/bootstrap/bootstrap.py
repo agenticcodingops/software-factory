@@ -132,6 +132,14 @@ def workflow_file(ref):
     return ref.rsplit("/", 1)[1].split("@", 1)[0]
 
 
+def ref_parts(ref):
+    """Split a validated ref into (owner/repo, path, sha); a repository may itself be named `.github`."""
+    workflow_file(ref)
+    owner, name, rest = ref.split("/", 2)
+    path, sha = rest.split("@", 1)
+    return f"{owner}/{name}", path, sha
+
+
 def allowlist():
     return json.loads((HERE.parent / "terraform/modules/trust/federation-allowlist.json").read_text())
 
@@ -149,6 +157,77 @@ def envs_for(identity, ref):
 # Schema-valid placeholders for reusable workflows whose required inputs the probe caller must still pass;
 # with probe_only only the probe job runs, and it reads none of them.
 PROBE_INPUTS = {"ph-rotate-age.yml": {"target": "probe", "fingerprint": "0" * 64}, "ph-selftest.yml": {"target": "probe"}}
+# Every probe caller job grants at least this; the called file's own requests are added (issue #87).
+PROBE_BASELINE = {"contents": "read", "id-token": "write", "statuses": "read"}
+LEVELS = {"none": 0, "read": 1, "write": 2}
+# `read-all` expands to the documented scopes that have a read level (id-token and copilot-requests
+# have none): https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions
+READ_ALL_SCOPES = ("actions", "artifact-metadata", "attestations", "checks", "code-quality", "contents", "deployments",
+                   "discussions", "issues", "packages", "pages", "pull-requests", "security-events", "statuses",
+                   "vulnerability-alerts")
+# Every scope a workflow may name, with the levels GitHub documents for it; an unknown name or an
+# undocumented level (such as `id-token: read` or `vulnerability-alerts: write`) is refused before the
+# caller is written.
+SCOPE_LEVELS = {**{scope: ("read", "write", "none") for scope in READ_ALL_SCOPES},
+                "vulnerability-alerts": ("read", "none"), "id-token": ("write", "none"), "copilot-requests": ("write", "none")}
+# Hand-maintained from the workflow-syntax docs: when a ph-* workflow needs a scope GitHub added later,
+# the probe refuses with "unknown permission scope"; add the scope and its levels here.
+KNOWN_SCOPES = frozenset(SCOPE_LEVELS)
+
+
+def permission_union(text, baseline=PROBE_BASELINE):
+    """Caller permissions for one reusable workflow: the baseline plus every level its file declares.
+
+    GitHub validates, when a run starts, that the calling job grants every permission each called job
+    (an `if:`-skipped job included) and the called file's top-level `permissions` request; a called
+    workflow can only downgrade the caller's GITHUB_TOKEN. `read-all` adds read on every readable scope;
+    `write-all` is refused, because the probe caller must never grant every write scope.
+    """
+    import yaml  # PyYAML is a documented bootstrap prerequisite; only the probe caller needs it.
+    from workflow_policy import _load  # Refuses duplicate keys, anchors and aliases, as the workflow policy does.
+    try:
+        data, _ = _load(text)
+    except yaml.YAMLError as exc:
+        raise Refusal("Called workflow is not valid YAML") from exc
+    except ValueError as exc:
+        raise Refusal(f"Called workflow YAML is refused: {exc}") from exc
+    require(isinstance(data, dict) and isinstance(data.get("jobs"), dict) and data["jobs"],
+            "Called workflow has no jobs mapping")
+    union = dict(baseline)
+
+    def add(scope, level):
+        require(isinstance(scope, str) and re.fullmatch(r"[a-z][a-z-]*", scope) and isinstance(level, str) and level in LEVELS,
+                "Called workflow declares an invalid permission")
+        require(scope in KNOWN_SCOPES, f"Called workflow declares an unknown permission scope {scope}")
+        require(level in SCOPE_LEVELS[scope],
+                f"Called workflow declares {scope}: {level}; GitHub allows only {'|'.join(SCOPE_LEVELS[scope])}")
+        if LEVELS[level] > LEVELS.get(union.get(scope, "none"), 0):
+            union[scope] = level
+
+    def declared(value, where):
+        if value is None:
+            return
+        if value == "read-all":
+            for scope in READ_ALL_SCOPES:
+                add(scope, "read")
+            return
+        require(value != "write-all", f"Called workflow {where} requests write-all; the probe caller refuses to grant every scope")
+        require(isinstance(value, dict), f"Called workflow {where} has invalid permissions")
+        for scope, level in value.items():
+            add(scope, level)
+
+    declared(data.get("permissions"), "top level")
+    for job_id, job in data["jobs"].items():
+        require(isinstance(job, dict), "Called workflow has an invalid job")
+        # A nested reusable call without explicit permissions would need the nested file's union too.
+        require("uses" not in job or "permissions" in job,
+                f"Called workflow job {job_id} calls a nested workflow without explicit permissions")
+        # Without its own or a top-level `permissions`, a called job inherits the caller's whole grant,
+        # which is now the union of every job's writes: refuse, so each job stays least-privilege.
+        require("permissions" in job or "permissions" in data,
+                f"Called workflow job {job_id} declares no permissions and the file has no top-level permissions")
+        declared(job.get("permissions"), f"job {job_id}")
+    return union
 
 
 def credential_entries(refs, probe=False):
@@ -323,6 +402,14 @@ class Bootstrap:
         value = getattr(self.a, name, None) or self.config.get(name)
         require(value is not None and value != "", f"Missing --{name.replace('_', '-')} or bootstrap.json {name}")
         return value
+
+    def source_repo(self):
+        """Return the source that authorises privileged refs: once bootstrap.json records it, a flag cannot override it."""
+        recorded = self.config.get("source_repo")
+        flag = getattr(self.a, "source_repo", None)
+        require(not (recorded and flag and flag != recorded),
+                f"--source-repo {flag} differs from source_repo {recorded} recorded in bootstrap.json; the recorded source authorises privileged refs")
+        return self.cfg("source_repo")
 
     def repo(self):
         return f"{self.cfg('org')}/{self.cfg('instance_repo')}"
@@ -512,7 +599,7 @@ class Bootstrap:
             body["rules"][0]["parameters"]["workflows"][0].update(repository_id=source_id, sha=sha)
         if stem == "public-release-tags":
             require(isinstance(team, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", team), "Invalid release team slug")
-            owner = self.cfg("source_repo").split("/")[0]
+            owner = self.source_repo().split("/")[0]
             # https://docs.github.com/en/rest/teams/teams#get-a-team-by-name
             try:
                 team_id = self.gh(f"orgs/{owner}/teams/{team}").get("id")
@@ -536,7 +623,7 @@ class Bootstrap:
                 reason = "receipt lacks " + stem
                 require(stem in rules, reason)
             reason = "source repository ID differs"
-            source = self.cfg("source_repo")
+            source = self.source_repo()
             source_id = self.gh(f"repos/{source}").get("id")
             require(gate.positive(source_id) and source_id == receipt["source_repository_id"], reason)
             reason = "org merge-gate ruleset readback mismatch"
@@ -769,6 +856,9 @@ class Bootstrap:
             progress("NOTICE re-run init --apply to publish the rulesets receipt; instance logins refuse until its bootstrap PR merges")
 
     def init(self):
+        if getattr(self.a, "source_repo", None):
+            # Refuse before any write: init records source_repo, the source that probe and trust are bound to.
+            self.source_repo()
         machine = self.machine_user()
         org = self.cfg("org")
         organization = self.gh(f"orgs/{org}")
@@ -874,17 +964,17 @@ class Bootstrap:
                                                      "probe_run": run["id"], "merge_mode": merge_mode})
         progress("Reviewer gates verified. Approve the harmless probe, then run oidc-probe --probe-run RUN to collect claims.")
 
-    def put_file(self, path, content, create_only=False):
+    def put_file(self, path, content, create_only=False, ref="main"):
         endpoint = f"repos/{self.repo()}/contents/{path}"
         # Listing parent directories avoids interpreting any API failure as 404.
-        entries = self.gh(f"repos/{self.repo()}/git/trees/main?recursive=1")
+        entries = self.gh(f"repos/{self.repo()}/git/trees/{ref}?recursive=1")
         require(not entries.get("truncated"), "Repository tree is truncated")
         old = next((v for v in entries["tree"] if v["path"] == path), None)
         if old and create_only:
             return
         encoded = base64.b64encode(content.encode()).decode()
         if old:
-            current = self.gh(endpoint + "?ref=main")
+            current = self.gh(endpoint + f"?ref={ref}")
             if base64.b64decode(current["content"]) == content.encode():
                 return
         self.pending_files[path] = encoded
@@ -926,14 +1016,18 @@ class Bootstrap:
         raise Refusal(f"Merge bootstrap pull request from {branch} into main, then rerun the same command")
 
     def dispatch_probe(self, initial=False):
-        refs = ({i: {"bootstrap": f"{self.cfg('source_repo')}/.github/workflows/sf-oidc-probe.yml@{self.cfg('release_sha')}"} for i in ENV}
+        # The recorded source decides which refs may raise the caller's grants; refuse a per-run override before any read.
+        source = self.source_repo()
+        refs = ({i: {"bootstrap": f"{source}/.github/workflows/sf-oidc-probe.yml@{self.cfg('release_sha')}"} for i in ENV}
                 if initial else self.load("config/instance.tfvars.json", {}).get("workflow_refs", {}))
         require(refs, "Owner must supply workflow_refs before probing")
+        # The caller grants each called file's own permissions, so privileged refs must name the source, as trust requires.
+        self.validate_source_refs(refs)
         pending = self.load("probe-pending.json", {})
         nonce = pending["nonce"] if pending.get("refs") == refs else str(uuid.uuid4())
         if self.a.apply:
             self.save("probe-pending.json", {"nonce": nonce, "refs": refs})
-        jobs, seen, job_ids = [], set(), set()
+        entries, seen, job_ids = [], set(), set()
         for identity, key, ref, env in credential_entries(refs, probe=True):
             if (env, ref) in seen:
                 continue
@@ -941,24 +1035,61 @@ class Bootstrap:
             job_id = f"{identity}-{key}"
             require(job_id not in job_ids, "Credential keys collide after environment expansion; use distinct workflow_refs keys")
             job_ids.add(job_id)
+            entries.append((job_id, ref, env))
+        require(entries, "No reusable refs to probe; collect sf-merge-gate with oidc-probe --gate-run")
+        jobs, unions = [], {}
+        for job_id, ref, env in entries:
+            if ref not in unions:
+                unions[ref] = self.probe_permissions(ref)
             extra = "".join(f"      {name}: '{value}'\n" for name, value in PROBE_INPUTS.get(workflow_file(ref), {}).items())
-            # The caller grants every permission the ph-* probe jobs request; a called workflow cannot raise them.
-            jobs.append(f"  {identity}-{key}:\n    permissions:\n      contents: read\n      id-token: write\n      statuses: read\n    uses: {ref} # v1.0.0\n"
+            # GitHub checks at run start that the caller grants what every called job requests, skipped jobs
+            # included; a called workflow can only downgrade them (issue #87).
+            grants = "".join(f"      {scope}: {level}\n" for scope, level in sorted(unions[ref].items()))
+            jobs.append(f"  {job_id}:\n    permissions:\n{grants}    uses: {ref} # v1.0.0\n"
                         f"    with:\n      environment: {env}\n      probe_only: true\n      nonce: {nonce}\n" + extra)
-        require(jobs, "No reusable refs to probe; collect sf-merge-gate with oidc-probe --gate-run")
         text = "name: Bootstrap OIDC probe\non: workflow_dispatch\npermissions: {}\njobs:\n" + "".join(jobs)
-        self.put_file(".github/workflows/sf-bootstrap-probe.yml", text)
+        # Compare the caller at one pinned main commit, and record that commit, so a caller that lands later
+        # cannot be recorded as the checked one.
+        main = f"repos/{self.repo()}/git/ref/heads/main"
+        caller = self.gh(main)["object"]["sha"]
+        require(re.fullmatch(r"[0-9a-f]{40}", caller), "Main SHA unreadable")
+        self.put_file(".github/workflows/sf-bootstrap-probe.yml", text, ref=caller)
         self.publish_files()
         if not self.a.apply:
             progress("DRY-RUN: after the probe caller is merged, dispatch on main and collect the approved run's claims; no receipt")
             return
         if self.a.apply:
-            caller = self.gh(f"repos/{self.repo()}/git/ref/heads/main")["object"]["sha"]
+            require(self.gh(main)["object"]["sha"] == caller, "main moved after the probe caller was checked; rerun")
+            # The dispatch API takes a branch, not a commit. A commit that lands on main after this check
+            # gives the run another head_sha, which probe_metadata refuses against caller_sha.
             self.save("probe-request.json", {"nonce": nonce, "refs": refs, "caller_sha": caller})
         self.gh(f"repos/{self.repo()}/actions/workflows/sf-bootstrap-probe.yml/dispatches", "POST", {"ref": "main"})
         if self.a.apply:
             (self.home / "probe-pending.json").unlink(missing_ok=True)
         progress("Probe dispatched on main. Inspect its run ID; no federation is enabled yet.")
+
+    def probe_permissions(self, ref):
+        """Read the called workflow at its pinned SHA and return the probe caller job's permissions."""
+        repo, path, sha = ref_parts(ref)
+        # https://docs.github.com/en/rest/repos/contents#get-repository-content
+        try:
+            value = self.gh(f"repos/{repo}/contents/{path}?ref={sha}")
+            require(isinstance(value, dict) and value.get("type", "file") == "file" and value.get("encoding", "base64") == "base64"
+                    and isinstance(value.get("content"), str), "unexpected contents response")
+            text = base64.b64decode(value["content"].replace("\n", ""), validate=True).decode("utf-8")
+        except (Refusal, ValueError) as exc:
+            raise Refusal(f"Cannot read called workflow {ref} to derive probe permissions") from exc
+        try:
+            union = permission_union(text)
+        except Refusal as exc:
+            raise Refusal(f"Cannot derive probe permissions from {ref}: {exc}") from exc
+        # Only the configured source is authorised to raise the probe caller's token above the baseline:
+        # a plan or restore ref may name another repository, but then it gets no extra grant (issue #87).
+        extra = sorted(f"{scope}: {level}" for scope, level in union.items() if PROBE_BASELINE.get(scope) != level)
+        source = self.source_repo()
+        require(repo == source or not extra,
+                f"Probe refused: {ref} is outside source_repo {source} and requests {', '.join(extra)} beyond the probe baseline")
+        return union
 
     def probe_metadata(self, run_id):
         run = self.gh(f"repos/{self.repo()}/actions/runs/{run_id}")
@@ -1036,7 +1167,7 @@ class Bootstrap:
         receipt = self.load("config/receipts/rulesets.json")
         require(receipt is not None, "run rulesets --apply first")
         receipt = gate.load_receipt(receipt)
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         source_id = self.gh(f"repos/{source}").get("id")
         require(type(source_id) is int and source_id == receipt["source_repository_id"],
                 "P2 rulesets receipt source repository ID differs")
@@ -1575,9 +1706,9 @@ class Bootstrap:
     def validate_source_refs(self, refs):
         for identity in ("ops", "mint", "deploy"):
             for ref in refs.get(identity, {}).values():
-                workflow_file(ref)
-                require(ref.split("/.github/", 1)[0] == self.cfg("source_repo"),
-                        f"Identity {identity} ref {ref} must name configured source_repo {self.cfg('source_repo')}")
+                source = self.source_repo()
+                require(ref_parts(ref)[0] == source,
+                        f"Identity {identity} ref {ref} must name configured source_repo {source}")
 
     def validate_ops_refs(self, variables):
         from datetime import datetime, timedelta
@@ -1615,7 +1746,7 @@ class Bootstrap:
         require(not stale, "Stale ops SHAs (no active approved tag or unexpired <=24 h recovery): " + " | ".join(stale))
         releases = {}
         for sha, entries in groups.items():
-            for source in {ref.split("/.github/", 1)[0] for _, ref in entries}:
+            for source in {ref_parts(ref)[0] for _, ref in entries}:
                 try:
                     releases[(source, sha)] = self.release_for_sha(source, sha)
                 except Refusal as exc:
@@ -1651,7 +1782,7 @@ class Bootstrap:
         callers = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = callers
         spec.loader.exec_module(callers)
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         if not removing and not prepared:
             refs = self.ops_caller_refs(target, refs, variables)
             if refs is None:
@@ -1973,7 +2104,7 @@ class Bootstrap:
     def rulesets(self):
         require(not (self.a.check and self.a.apply), "Choose --check or --apply")
         repo = self.repo()
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         org = self.cfg("org")
         owner, source_name = source.split("/")
         sha = self.cfg("release_sha")
@@ -2425,7 +2556,7 @@ class Bootstrap:
         """6.13 step 1, shared by prepare, trust with backup_writers_enabled=false and every barrier invocation."""
         from datetime import datetime
         block = variables.get("vault_move") or {}
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         callers = self.callers_module()
         now = _utcnow()
         capable = {}
@@ -2668,7 +2799,7 @@ class Bootstrap:
         """Evaluate an open round; None while a run is pending, else "denied" or "not-denied" (P-L, rule 19)."""
         src = migration["source"]
         destination_clients = set((variables["vault_move"]["destination"].get("client_ids") or {}).values())
-        source = self.cfg("source_repo")
+        source = self.source_repo()
         reasons, evidence, records_all, pending = [], [], [], False
 
         def not_denied(workflow, run, attempt, identity, target, reason):

@@ -258,7 +258,7 @@ class BootstrapSecurityTests(unittest.TestCase):
                 b.codeowners_text('@first', mode)
 
     def test_probe_caller_satisfies_every_probed_workflow(self):
-        """Every generated probe job passes each required input of its workflow and grants its probe job's permissions."""
+        """Every generated probe job passes each required input of its workflow and grants every called job's permissions."""
         import yaml
         workflows = Path(__file__).resolve().parents[4] / '.github/workflows'
         refs = {identity: {file.removesuffix('.yml'): 'sample/source/.github/workflows/' + file + '@' + 'a' * 40
@@ -266,11 +266,20 @@ class BootstrapSecurityTests(unittest.TestCase):
                 for identity, files in b.allowlist()['identities'].items()}
         self.assertIn('ph-rotate-age', refs['deploy'])
         self.assertIn('ph-selftest', refs['plan'])
+        self.app.config['source_repo'] = 'sample/source'
         self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
         self.app.a.apply = False
         staged = []
+        def gh(path, method='GET', **kwargs):
+            if path == 'repos/sample/instance/git/ref/heads/main':
+                return {'object': {'sha': 'c' * 40}}
+            # The called files at the pinned SHA, served from this checkout (issue #87).
+            prefix = 'repos/sample/source/contents/.github/workflows/'
+            self.assertTrue(method == 'GET' and path.startswith(prefix) and path.endswith('?ref=' + 'a' * 40), path)
+            name = path[len(prefix):].split('?')[0]
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode((workflows / name).read_bytes()).decode()}
         with patch.object(self.app, 'put_file', side_effect=lambda path, text, **kw: staged.append(text)), \
-                patch.object(self.app, 'publish_files'):
+                patch.object(self.app, 'publish_files'), patch.object(self.app, 'gh', side_effect=gh):
             self.app.dispatch_probe()
         jobs = yaml.safe_load(staged[0])['jobs']
         rank = {'none': 0, 'read': 1, 'write': 2}
@@ -286,28 +295,166 @@ class BootstrapSecurityTests(unittest.TestCase):
                 self.assertLessEqual(set(job['with']), set(inputs))
                 for key, value in job['with'].items():
                     self.assertIsInstance(value, bool if inputs[key]['type'] == 'boolean' else str, key)
-                for probe in [j for j in workflow['jobs'].values() if j.get('if') == 'inputs.probe_only']:
-                    for scope, level in probe.get('permissions', {}).items():
+                # GitHub validates every called job's request at run start, skipped jobs included.
+                for called_job in workflow['jobs'].values():
+                    for scope, level in called_job.get('permissions', {}).items():
                         self.assertGreaterEqual(rank[job['permissions'].get(scope, 'none')], rank[level], scope)
         self.assertLessEqual({'ph-rotate-age.yml', 'ph-selftest.yml', 'ph-deploy.yml', 'ph-ops.yml'}, called)
 
+    def test_permission_union_levels_and_refusals(self):
+        """Issue #87: union of top-level and every job, write over read over none; refuse what cannot be granted safely."""
+        head = 'on:\n  workflow_call: {}\n'
+        def job(name, permissions):
+            return f'  {name}:\n    permissions: {permissions}\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n'
+        union = b.permission_union(head + 'permissions:\n  checks: read\njobs:\n' + job('a', '{contents: write, issues: none}')
+                                   + job('b', '{contents: read, issues: read}'))
+        self.assertEqual(union, {'checks': 'read', 'contents': 'write', 'id-token': 'write', 'issues': 'read', 'statuses': 'read'})
+        union = b.permission_union(head + 'jobs:\n' + job('a', 'read-all'))
+        # A job without its own permissions is fine when the file sets top-level permissions.
+        self.assertEqual(b.permission_union(head + 'permissions: {}\njobs:\n  a:\n    runs-on: x\n')['contents'], 'read')
+        self.assertEqual(union['id-token'], 'write')
+        self.assertTrue(all(union[scope] == 'read' for scope in b.READ_ALL_SCOPES if scope != 'contents'))
+        nested = '  n:\n    uses: o/r/.github/workflows/x.yml@' + 'a' * 40 + '\n'
+        self.assertEqual(b.permission_union(head + 'jobs:\n' + nested.replace('    uses', '    permissions: {actions: read}\n    uses'))['actions'], 'read')
+        for text, message in ((head + 'jobs:\n' + job('a', 'write-all'), 'write-all'),
+                              (head + 'permissions: write-all\njobs:\n' + job('a', '{}'), 'write-all'),
+                              (head + 'jobs:\n' + job('a', '{contents: admin}'), 'invalid permission'),
+                              (head + 'jobs:\n' + job('a', '{contents: [read]}'), 'invalid permission'),
+                              (head + 'jobs:\n' + job('a', 'sometimes'), 'invalid permissions'),
+                              (head + 'jobs:\n' + nested, 'nested workflow'),
+                              (head + 'jobs:\n' + job('a', '{bogus: write}'), 'unknown permission scope bogus'),
+                              (head + 'jobs:\n' + job('a', '{id-token: read}'), r'id-token: read; GitHub allows only write\|none'),
+                              (head + 'jobs:\n' + job('a', '{copilot-requests: read}'), r'copilot-requests: read; GitHub allows only write\|none'),
+                              (head + 'jobs:\n' + job('a', '{vulnerability-alerts: write}'), r'vulnerability-alerts: write; GitHub allows only read\|none'),
+                              (head + 'jobs:\n' + job('a', '{contents: read, contents: write}'), 'duplicate YAML key'),
+                              (head + 'jobs:\n' + job('a', '{contents: read}') + job('a', '{contents: write}'), 'duplicate YAML key'),
+                              (head + 'jobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: "true"\n', 'declares no permissions'),
+                              (head + 'jobs: {}\n', 'no jobs'),
+                              ('jobs: [unclosed\n', 'not valid YAML')):
+            with self.subTest(message=message), self.assertRaisesRegex(b.Refusal, message):
+                b.permission_union(text)
+
+    def test_permission_union_accepts_every_documented_level(self):
+        """Issue #87: each scope accepts exactly the levels GitHub documents for it."""
+        head = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: '
+        for scope, levels in b.SCOPE_LEVELS.items():
+            for level in levels:
+                with self.subTest(scope=scope, level=level):
+                    union = b.permission_union(head + '{' + scope + ': ' + level + '}\n', baseline={})
+                    self.assertEqual(union.get(scope, 'none'), level)
+
+    def test_probe_refuses_privileged_refs_outside_source_before_any_read(self):
+        """Issue #87: ops, mint and deploy refs must name source_repo before the probe derives write grants."""
+        source = 'example-org/example-instance/.github/workflows/'
+        for identity, file in (('ops', 'ph-ops.yml'), ('mint', 'ph-deploy.yml'), ('deploy', 'ph-restore.yml')):
+            with self.subTest(identity=identity):
+                refs = {'plan': {'plan': source + 'ph-plan.yml@' + 'a' * 40},
+                        identity: {'x': 'foreign/other/.github/workflows/' + file + '@' + 'a' * 40}}
+                self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
+                with patch.object(self.app, 'gh') as gh, patch.object(self.app, 'put_file') as put:
+                    with self.assertRaisesRegex(b.Refusal, identity + ' ref foreign/other/.*configured source_repo'):
+                        self.app.dispatch_probe()
+                    gh.assert_not_called()
+                    put.assert_not_called()
+                self.assertIsNone(self.app.load('probe-pending.json'))
+
+    def test_refs_in_a_repository_named_dot_github(self):
+        """A source repository may be named `.github`: owner and repository are the first two path parts."""
+        ref = 'example-org/.github/.github/workflows/ph-plan.yml@' + 'a' * 40
+        self.assertEqual(b.ref_parts(ref), ('example-org/.github', '.github/workflows/ph-plan.yml', 'a' * 40))
+        text = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: {issues: write}\n'
+        self.app.config['source_repo'] = 'example-org/.github'
+        with patch.object(self.app, 'gh', return_value={'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}) as gh:
+            self.assertEqual(self.app.probe_permissions(ref)['issues'], 'write')
+        gh.assert_called_once_with('repos/example-org/.github/contents/.github/workflows/ph-plan.yml?ref=' + 'a' * 40)
+        self.app.validate_source_refs({'ops': {'ph-ops': ref.replace('ph-plan', 'ph-ops')}})
+        self.app.config['source_repo'] = 'example-org'
+        with self.assertRaisesRegex(b.Refusal, 'configured source_repo'):
+            self.app.validate_source_refs({'ops': {'ph-ops': ref.replace('ph-plan', 'ph-ops')}})
+
+    def test_probe_grants_nothing_beyond_baseline_outside_source(self):
+        """Issue #87: a plan or restore ref outside source_repo may be probed, but only with the baseline grant."""
+        def served(perms):
+            text = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: ' + perms + '\n'
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}
+        self.app.config['source_repo'] = 'example-org/example-instance'
+        foreign = 'foreign/other/.github/workflows/ph-restore.yml@' + 'a' * 40
+        with patch.object(self.app, 'gh', return_value=served('{contents: read, id-token: write}')):
+            self.assertEqual(self.app.probe_permissions(foreign), dict(b.PROBE_BASELINE))
+        for perms in ('{contents: write}', '{issues: read}'):
+            with self.subTest(perms=perms), patch.object(self.app, 'gh', return_value=served(perms)):
+                with self.assertRaisesRegex(b.Refusal, 'outside source_repo .* beyond the probe baseline'):
+                    self.app.probe_permissions(foreign)
+        with patch.object(self.app, 'gh', return_value=served('{contents: write}')):
+            self.assertEqual(self.app.probe_permissions(foreign.replace('foreign/other', 'example-org/example-instance'))['contents'], 'write')
+
+    def test_source_repo_flag_cannot_override_the_recorded_source(self):
+        """Issue #87: a per-run --source-repo must not widen probe grants or privileged refs past the recorded source."""
+        def served(perms):
+            text = 'on:\n  workflow_call: {}\njobs:\n  a:\n    runs-on: x\n    permissions: ' + perms + '\n'
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text.encode()).decode()}
+        self.app.config['source_repo'] = 'example-org/example-instance'
+        self.app.a.source_repo = 'foreign/other'
+        foreign = 'foreign/other/.github/workflows/'
+        refused = 'foreign/other differs from source_repo example-org/example-instance recorded in bootstrap.json'
+        with patch.object(self.app, 'gh', return_value=served('{contents: write}')):
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.probe_permissions(foreign + 'ph-restore.yml@' + 'a' * 40)
+        with self.assertRaisesRegex(b.Refusal, refused):
+            self.app.validate_source_refs({'ops': {'ph-ops': foreign + 'ph-ops.yml@' + 'a' * 40}})
+        self.app.save('config/instance.tfvars.json', {'workflow_refs': {'restore': {'r': foreign + 'ph-restore.yml@' + 'a' * 40}}})
+        with patch.object(self.app, 'gh') as gh, patch.object(self.app, 'put_file') as put:
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.dispatch_probe()
+            gh.assert_not_called()
+            put.assert_not_called()
+        self.assertIsNone(self.app.load('probe-pending.json'))
+        # The same flag as the recorded value, or a flag before anything is recorded, still works.
+        self.app.a.source_repo = 'example-org/example-instance'
+        self.app.validate_source_refs({'ops': {'ph-ops': 'example-org/example-instance/.github/workflows/ph-ops.yml@' + 'a' * 40}})
+        del self.app.config['source_repo']
+        self.assertEqual(self.app.source_repo(), 'example-org/example-instance')
+
+    def test_init_refuses_a_source_repo_flag_that_differs_from_the_recorded_source(self):
+        """Issue #87: init must not rewrite the recorded source_repo, the anchor of the probe and trust checks."""
+        self.app.save('bootstrap.json', {'source_repo': 'example-org/example-instance'})
+        before = (self.home / 'bootstrap.json').read_bytes()
+        self.app.a.source_repo = 'foreign/other'
+        with patch.object(self.app, 'gh') as gh, patch.object(self.app, 'put_file') as put, patch.object(self.app, 'machine_user') as machine:
+            with self.assertRaisesRegex(b.Refusal, 'foreign/other differs from source_repo example-org/example-instance recorded in bootstrap.json'):
+                self.app.init()
+            gh.assert_not_called()
+            put.assert_not_called()
+            machine.assert_not_called()
+        self.assertEqual((self.home / 'bootstrap.json').read_bytes(), before)
+        self.assertEqual(self.app.config['source_repo'], 'example-org/example-instance')
+
     def test_probe_files_use_reviewed_pr_and_resume_nonce(self):
-        files, branches, prs = {}, {}, []
+        files, branches, prs, reads = {}, {}, [], []
+        merged = 'c' * 40
         self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})
         def gh(path, method='GET', body=None, **kwargs):
+            if 'repos/sample/instance/git/trees/' in path and 'sf-bootstrap-' not in path:
+                reads.append(path)
+                return {'tree': [{'path': k, 'sha': 'file'} for k in files], 'truncated': False}
             if '/git/trees/' in path:
                 return {'tree': [{'path': k, 'sha': 'file'} for k in files], 'truncated': False}
             if '/git/ref/heads/main' in path:
-                return {'object': {'sha': 'merged-sha'}}
+                return {'object': {'sha': merged}}
             if '/git/matching-refs/' in path:
                 return []
             if path.endswith('/git/refs'):
                 branches[body['ref']] = body['sha']; return {}
+            if path == 'repos/sample/source/contents/.github/workflows/sf-oidc-probe.yml?ref=' + 'a' * 40:
+                workflow = Path(__file__).resolve().parents[4] / '.github/workflows/sf-oidc-probe.yml'
+                return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(workflow.read_bytes()).decode()}
             if '/contents/' in path:
                 name = path.split('/contents/')[1].split('?')[0]
                 if method == 'PUT':
                     self.assertNotEqual(body['branch'], 'main')
                     branches[name] = body['content']; return {}
+                if 'ref=sf-bootstrap-' not in path:
+                    reads.append(path)
                 return {'content': files.get(name, branches.get(name)), 'sha': 'file'}
             if '/pulls' in path:
                 if method == 'POST':
@@ -325,7 +472,49 @@ class BootstrapSecurityTests(unittest.TestCase):
             self.app.dispatch_probe()
         request = self.app.load('probe-request.json')
         self.assertIn(request['nonce'].encode(), staged)
-        self.assertEqual(request['caller_sha'], 'merged-sha')
+        self.assertEqual(request['caller_sha'], merged)
+        # The caller on main is compared at the pinned commit that is recorded, never at the moving branch name.
+        main_reads = [r for r in reads if 'sample/source' not in r]
+        self.assertIn('repos/sample/instance/git/trees/' + merged + '?recursive=1', main_reads)
+        self.assertIn('repos/sample/instance/contents/.github/workflows/sf-bootstrap-probe.yml?ref=' + merged, main_reads)
+        self.assertFalse([r for r in main_reads if 'main' in r], main_reads)
+
+    def test_probe_refuses_to_dispatch_when_main_moves_after_the_check(self):
+        """F94-1: a caller that lands on main after the comparison must not be recorded or dispatched."""
+        self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})
+        shas = iter(['1' * 40, '2' * 40])
+        posts = []
+        def gh(path, method='GET', body=None, **kwargs):
+            if path.endswith('/git/ref/heads/main'):
+                return {'object': {'sha': next(shas)}}
+            if path.startswith('repos/sample/source/contents/'):
+                workflow = Path(__file__).resolve().parents[4] / '.github/workflows/sf-oidc-probe.yml'
+                return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(workflow.read_bytes()).decode()}
+            if method != 'GET':
+                posts.append(path)
+            self.fail(path)
+        # The caller on main already matches, so nothing is staged and the run proceeds to the dispatch step.
+        with patch.object(self.app, 'gh', side_effect=gh), patch.object(self.app, 'put_file') as put:
+            with self.assertRaisesRegex(b.Refusal, 'main moved after the probe caller was checked'):
+                self.app.dispatch_probe()
+        self.assertEqual(put.call_args.kwargs['ref'], '1' * 40)
+        self.assertEqual(posts, [])
+        self.assertIsNone(self.app.load('probe-request.json'))
+
+    def test_recorded_source_wins_in_rulesets_and_gate_claims(self):
+        """F94-2: a --source-repo flag that differs from bootstrap.json is refused before any GitHub call."""
+        self.app.config['source_repo'] = 'example-org/example-instance'
+        self.app.config['release_sha'] = 'a' * 40
+        self.app.a.source_repo = 'foreign/other'
+        self.app.a.check = False
+        self.app.save('config/receipts/rulesets.json', {'source_repository_id': 1, 'gate_sha': 'a' * 40})
+        refused = 'foreign/other differs from source_repo example-org/example-instance recorded in bootstrap.json'
+        with patch.object(self.app, 'gh') as gh, patch.object(b.gate, 'load_receipt', side_effect=lambda r: r):
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.rulesets()
+            with self.assertRaisesRegex(b.Refusal, refused):
+                self.app.collect_gate_claims()
+            gh.assert_not_called()
 
     def test_federation_filters_withdrawn_claims_for_all_consumers(self):
         ref = 'example-org/example-instance/.github/workflows/ph-plan.yml@' + 'a' * 40
