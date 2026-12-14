@@ -112,7 +112,11 @@ input's exact name and `with:` passes it as `${{ inputs.<name> }}` (booleans as
 `${{ inputs.<name> == true }}`); `ops.park_dispatch` and bootstrap's ph-rotate-age and ph-vault-move
 dispatch bodies send only those names. Run names follow rule C1: `ph-<op> ${{ inputs.target }} run`
 for callers with a target input, otherwise `ph-<op> all run`. A push ph-deploy run renders an empty
-target, which `monitor.NAME` cannot parse; the monitor maps such a run to every target (fail-safe).
+target, which `monitor.NAME` cannot parse; the monitor maps such a run to every target (fail-safe)
+for cancellation alerts and queue accounting only. The approval reaper cancels a waiting run only
+when a waiting job resolves to the blocked target (`monitor.resolved`: a `target-<name>` job, or a
+`run` job under a title naming an active target); otherwise, as for a push ph-deploy or a
+`ph-move all run`, it only reports the run in the Status issue.
 The monitor runs every 15 minutes and on dispatch instead of on `workflow_run` (PR6 deviation P-E):
 the trusted-context table accepts only schedule, dispatch and push for it.
 

@@ -84,6 +84,22 @@ def mapped(run, job, targets):
     return {target} if target in targets else set(targets)
 
 
+def resolved(run, job, targets):
+    # The one target a job is known to hold, or None. mapped() falls back to
+    # every target, which suits alerts and queue accounting but must never
+    # authorise a cancellation: a push ph-deploy title renders no target and
+    # its jobs are "run / <job>", so its target is only known at runtime.
+    match = JOB.fullmatch(job.get("name", ""))
+    if not match:
+        return None
+    if match[1].startswith("target-"):
+        target = match[1][7:]
+    else:
+        name = run_name(run)
+        target = name[1] if name else None
+    return target if target in targets else None
+
+
 def expected_jobs(run, jobs):
     ids = EXPECTED.get(filename(run), frozenset())
     return [j for j in jobs if (JOB.fullmatch(j.get("name", "")) and JOB.fullmatch(j["name"])[2] in ids)]
@@ -320,12 +336,19 @@ class Monitor:
             if not waiting:
                 self.lines.append(f"{target}: run-{run['id']} no waiting expected job")
                 continue
+            known = [j for j in waiting if resolved(run, j, self.targets) == target]
             try:
-                times = [instant(j["created_at"]) for j in waiting]
+                times = [instant(j["created_at"]) for j in known or waiting]
             except Exception:
                 self.lines.append(f"{target}: run-{run['id']} waiting job created_at unavailable")
                 continue
-            if min(times) > threshold or not self.write_enabled:
+            if min(times) > threshold:
+                continue
+            if not known:
+                # Report only: the run may hold another target's group.
+                self.lines.append(f"{target}: run-{run['id']} target not resolved as {target}; report only")
+                continue
+            if not self.write_enabled:
                 continue
             # https://docs.github.com/en/rest/actions/workflow-runs#cancel-a-workflow-run
             path = f"/repos/{self.instance}/actions/runs/{run['id']}/cancel"

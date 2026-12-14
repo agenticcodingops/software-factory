@@ -324,7 +324,9 @@ Operator actions this release depends on (never run by agents):
   for ph-deploy and ph-selftest. The callers for the three workflows are in
   [templates/instance/](../../../templates/instance/README.md).
 - Approve each production run promptly: the reaper cancels a run that waits past
-  `approval_hold_minutes`. ph-selftest needs two production approvals per run.
+  `approval_hold_minutes` while it blocks its target. A run whose target the monitor
+  cannot resolve (a push ph-deploy, ph-move) is only reported in the Status issue.
+  ph-selftest needs two production approvals per run.
 - After `age-key --rotate`, merge the configuration first, then dispatch
   `ph-rotate-age` per active target and approve each run.
 
