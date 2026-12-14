@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/agenticcodingops/software-factory/compare/v0.5.1...v0.6.0) (2026-12-14)
+
+
+### Features
+
+* **workflows:** ph-move with recipient pinning, destination authorization before cutover, and config-only drill targets (decision 7) ([#96](https://github.com/agenticcodingops/software-factory/issues/96)) ([5fb2f35](https://github.com/agenticcodingops/software-factory/commit/5fb2f356d7ff80aa4239e05274bde9fad1e54126))
+
 ## [0.5.1](https://github.com/agenticcodingops/software-factory/compare/v0.5.0...v0.5.1) (2026-12-14)
 
 
