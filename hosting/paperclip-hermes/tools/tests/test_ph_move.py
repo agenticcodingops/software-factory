@@ -708,6 +708,89 @@ class FenceTests(MoveTestCase):
                 self.kit["last-backup"] = dict(last, **changes) if changes else earlier
         self.hooks["status"] = status
 
+    def slow_deallocate(self, minutes):
+        """The deallocation returns `minutes` after it was requested (fixture clock)."""
+        real = azure.deallocate
+
+        def deallocate(target):
+            self.now += timedelta(minutes=minutes)
+            return real(target)
+        self.patch(mock.patch.object(azure, "deallocate", deallocate))
+
+    def pre_stop_records(self):
+        backup = [self.records[name] for name in self.records if name.startswith("backup-" + KEY + "-")]
+        stop = [self.records[name] for name in self.records if name.startswith("stop-" + KEY)]
+        return backup, stop
+
+    def test_fence_stop_within_pre_stop_backup_window(self):
+        """ADR 0001: 0 <= stopped_at - completed_at <= pre_stop_backup_window_minutes (default 15)."""
+        for name, minutes, window, accepted in (("10:00 backup, 10:10 stop", 10, None, True),
+                                                ("10:00 backup, 10:16 stop", 16, None, False),
+                                                ("window of 30 accepts 10:16", 16, 30, True)):
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                if window is not None:
+                    self.values["pre_stop_backup_window_minutes"] = window
+                self.slow_deallocate(minutes)
+                error = self.run_phase("fence")
+                backup, stop = self.pre_stop_records()
+                self.assertEqual((len(backup), len(stop)), (1, 1), self.records.keys())
+                elapsed = datetime_of(stop[0]["stopped_at"]) - datetime_of(backup[0]["completed_at"])
+                self.assertEqual(elapsed, timedelta(minutes=minutes))
+                self.assertEqual(self.power, "deallocated")
+                if accepted:
+                    self.assertIsNone(error, self.stdout)
+                    self.assertIn("FENCE MANIFEST", self.stdout)
+                else:
+                    self.refused(error, "fence-backup-failed")
+                    self.assertIn("outside the pre-stop backup window", str(error))
+                    self.assertNotIn("FENCE MANIFEST", self.stdout)
+                    self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
+        with self.subTest("invalid window refuses before the backup"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_fence()
+            self.values["pre_stop_backup_window_minutes"] = 0
+            error = self.run_phase("fence")
+            self.assertIsInstance(error, context.WorkflowError, self.stdout)
+            self.assertEqual((error.outcome, error.reason), ("invalid-state", "pre_stop_backup_window_minutes is not a positive number"))
+            self.assertFalse(self.has("backup.sh"))
+            self.assertNotIn("FENCE MANIFEST", self.stdout)
+            self.assertFalse([e for e in self.writes() if e.startswith(("move-fence-", "stop-", "backup-"))])
+
+    def test_fence_retakes_stale_pre_stop_backup(self):
+        """A pre-stop backup older than the window before the stop is taken again once; two stale ones refuse."""
+        for name, stale in (("first stale", 1), ("both stale", 2)):
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                seen = []
+
+                def status():
+                    last = self.kit.get("last-backup") or {}
+                    if last.get("stop_operation_id") == KEY and last["backup_id"] not in seen:
+                        seen.append(last["backup_id"])
+                        if len(seen) <= stale:
+                            self.now += timedelta(minutes=16)  # the backup completed 16 minutes before this read
+                self.hooks["status"] = status
+                error = self.run_phase("fence")
+                runs = [e for e in self.log if e[0] == "command" and tuple(e[1][:3]) == ("backup.sh", "--reason", "pre-stop")]
+                self.assertEqual(len(runs), 2, self.log)
+                self.assertEqual(self.power, "deallocated")
+                backup, stop = self.pre_stop_records()
+                if stale == 1:
+                    self.assertIsNone(error, self.stdout)
+                    self.assertEqual([b["backup_id"] for b in backup], [seen[1]])
+                    self.assertEqual(self.manifest()["backup"]["backup_id"], seen[1])
+                else:
+                    self.refused(error, "fence-backup-failed")
+                    self.assertEqual((backup, stop), ([], []))
+                    self.assertNotIn("FENCE MANIFEST", self.stdout)
+                    self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
+
     def test_fence_refuses_source_without_approved_sha(self):
         for name, change in (("tag missing", lambda: self.tags.pop("sf-approved-sha")),
                              ("tag malformed", lambda: self.tags.update({"sf-approved-sha": S[:39] + "G"}))):
@@ -1134,7 +1217,26 @@ class ReleaseCutoverTests(MoveTestCase):
             self.now = fenced + timedelta(days=3)
             self.assertIsNone(self.run_phase("release_source"), self.stdout)
             listed = [e for e in self.log if e[0] == "activity-list"]
-            self.assertEqual(listed, [("activity-list", w.vm_id(), mw.FENCED_AT, self.now.isoformat(), "5000")] * 2)
+            # The window starts at the fence's final backup (before its stop request), not at fenced_at.
+            self.assertEqual(listed, [("activity-list", w.vm_id(), mw.BACKUP_AT, self.now.isoformat(), "5000")] * 2)
+        backup = datetime_of(mw.BACKUP_AT)
+        with self.subTest("deallocate/action between the final backup and fenced_at passes"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_release()
+            self.now = fenced + timedelta(days=3)
+            self.activity = [self.event("deallocate/action", timestamp=backup + timedelta(minutes=20))]
+            self.assertIsNone(self.run_phase("release_source"), self.stdout)
+            self.assertEqual(self.deleted, ["n1"])
+        with self.subTest("start/action between the final backup and fenced_at refuses"):
+            self.setup_world()
+            self.holders, self.deleted = None, []
+            self.ready_release()
+            self.now = fenced + timedelta(days=3)
+            self.activity = [self.event("start/action", timestamp=backup + timedelta(minutes=10)),
+                             self.event("deallocate/action", timestamp=backup + timedelta(minutes=20))]
+            self.refused(self.run_phase("release_source"), "source-started-after-fence")
+            self.assertEqual(self.deleted, [])
         late = [self.event("deallocate/action", timestamp=fenced + timedelta(hours=1, minutes=n)) for n in range(60)]
         cases = {
             "start 7 h after the fence": ([self.event("start/action", timestamp=fenced + timedelta(hours=7))], None,
@@ -1243,6 +1345,29 @@ class ReleaseCutoverTests(MoveTestCase):
         self.assertFalse(self.has("sfctl", "set-hostname"))
         self.assertFalse(self.has("sfctl", "messaging"))
         self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+
+    def test_cutover_validates_manifest_before_messaging_on(self):
+        self.ready_cutover()
+        self.patch(mock.patch.object(move, "cutover_manifest_valid", lambda value, f, t: False))
+        error = self.run_phase("cutover")
+        self.assertIsInstance(error, context.WorkflowError, self.stdout)
+        self.assertEqual((error.outcome, error.reason), ("invalid-state", "cutover manifest malformed"))
+        self.assertFalse(self.has("sfctl", "messaging", "on"))
+        self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+        self.assertNotIn(("restore-pending", "demo", "move-cutover-" + KEY), self.alerts)
+
+    def test_cutover_at_is_set_after_messaging_on(self):
+        self.ready_cutover()
+        start = self.now
+        self.hooks["health"] = lambda: setattr(self, "now", self.now + timedelta(minutes=1))
+        self.assertIsNone(self.run_phase("cutover"), self.stdout)
+        text = self.stdout.split("CUTOVER MANIFEST config/receipts/move-cutover-demo.json\n", 1)[1].split("\n", 1)[0]
+        manifest = __import__("json").loads(text)
+        on = self.command_index("sfctl", "messaging", "on")
+        health = self.command_index("sfctl", "health", start=on)
+        self.assertGreaterEqual(health, 0)
+        self.assertEqual(datetime_of(manifest["cutover_at"]), self.now)
+        self.assertGreater(self.now, start)
 
     def test_cutover_health_before_and_after_messaging(self):
         with self.subTest("unhealthy before messaging on"):

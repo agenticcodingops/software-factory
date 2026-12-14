@@ -647,7 +647,10 @@ def _identity(vm):
 
 
 def latest_backup(target):
-    """The latest successful data backup of the target from its receipts in the vault (skipped fence)."""
+    """The latest successful data backup of the target from its receipts in the vault (skipped fence).
+
+    Any reason except canary (a canary receipt has data_backup false): a pre-stop or pre-upgrade backup newer than the
+    last nightly one holds more data, so a nightly-only filter would restore an older point and lose writes."""
     best = None
     for name in deploy.record_names(target):
         if not re.fullmatch(BACKUP_ID + r"\.json", name):
@@ -674,12 +677,8 @@ def _fence_manifest(record, name):
     return manifest
 
 
-def _final_stop(job, vm):
-    """restore_power's sequence, except that a failed pre-stop backup refuses after deallocating (6.4 step 5)."""
-    f = job.target
-    run, attempt = job.stamp()
-    op = run + "-" + attempt
-    job.power = None  # cleanup never runs restore_power after this point
+def _pre_stop_backup(f, op, vm):
+    """One pre-stop backup under the stop operation op; its validated kit record, or None."""
     record = {}
     try:
         result = runcmd.RunCommand(f, "sf-backup-pre-stop").run(
@@ -692,6 +691,36 @@ def _final_stop(job, vm):
             and record.get("vm_id") == vm["id"] and re.fullmatch(BACKUP_ID, str(record.get("backup_id")))
             and isinstance(record.get("blob"), str) and re.fullmatch(restore.BLOB, record["blob"])
             and _time(record.get("completed_at"))):
+        return None
+    return record
+
+
+def _within(completed_at, instant, window):
+    elapsed = instant - timeguard.instant(completed_at)
+    return timedelta(0) <= elapsed <= window
+
+
+def _final_stop(job, vm):
+    """restore_power's sequence, except that a failed pre-stop backup refuses after deallocating (6.4 step 5).
+
+    As ph-ops stop (ADR 0001): the stop must fall within pre_stop_backup_window_minutes of the backup it follows, so
+    a stale backup is taken once more, and a stop outside the window refuses before any fence receipt or manifest."""
+    f = job.target
+    try:
+        window = timedelta(minutes=ops.configured(f, "pre_stop_backup_window_minutes", 15))
+    except Exception:
+        raise context.WorkflowError("invalid-state", "pre_stop_backup_window_minutes is not a positive number") from None
+    run, attempt = job.stamp()
+    op = run + "-" + attempt
+    job.power = None  # cleanup never runs restore_power after this point
+    record = None
+    for _ in (1, 2):
+        record = _pre_stop_backup(f, op, vm)
+        if record is None or _within(record["completed_at"], now(), window):
+            break
+        job.line("pre-stop backup " + record["backup_id"] + " is older than the backup window; taking it again")
+        record = None
+    if record is None:
         azure.deallocate(f)
         raise deploy.refused("fence-backup-failed", "the final backup failed; the source was deallocated and no fence "
                                                     "receipt or manifest was written")
@@ -701,8 +730,12 @@ def _final_stop(job, vm):
     azure.deallocate(f)
     if azure.power_state(f) != "deallocated":
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
-    deploy.write_record(f, "stop", op, dict(target=f, vm_id=vm["id"], stop_operation_id=op, stopped_at=now().isoformat(),
+    stopped = now()
+    deploy.write_record(f, "stop", op, dict(target=f, vm_id=vm["id"], stop_operation_id=op, stopped_at=stopped.isoformat(),
                                            initialized=True, mode="normal"), create_only=True)
+    if not _within(backed["completed_at"], stopped, window):
+        raise deploy.refused("fence-backup-failed", "the source stopped outside the pre-stop backup window; no fence "
+                                                    "receipt or manifest was written")
     job.line("final backup " + backed["backup_id"] + "; deallocated")
     return {key: backed[key] for key in BACKUP_KEYS}, op
 
@@ -922,14 +955,20 @@ def release_source():
 
 
 def _no_start_since(f, fence):
-    """No VM start since the fence, from the Activity Log and the deallocated status time (6.8 step 2)."""
+    """No VM start since the fence, from the Activity Log and the deallocated status time (6.8 step 2).
+
+    The Activity Log window starts at the fence's final backup, not at fenced_at: that point is after the fence's own
+    start and before its stop request, so a start and deallocation that ended before fenced_at still shows. The
+    fence's own deallocate/action is not in STARTS. The instance view's deallocated time stays compared with fenced_at,
+    so the fence's own deallocation never counts as a restart."""
     started = False
     end = now()
-    if end - timeguard.instant(fence["fenced_at"]) >= ACTIVITY_RETENTION:
+    since = fence["backup"]["completed_at"]
+    if end - timeguard.instant(since) >= ACTIVITY_RETENTION:
         raise deploy.refused("source-state-unknown", "the fence is older than the Activity Log's 90-day retention")
     try:
         events = azure.az("monitor", "activity-log", "list", "--resource-id", fence["vm_id"], "--start-time",
-                          fence["fenced_at"], "--end-time", end.isoformat(), "--max-events", str(ACTIVITY_MAX_EVENTS),
+                          since, "--end-time", end.isoformat(), "--max-events", str(ACTIVITY_MAX_EVENTS),
                           target=f)
         if not isinstance(events, list) or len(events) >= ACTIVITY_MAX_EVENTS:
             raise ValueError()
@@ -1076,6 +1115,12 @@ def _cutover(job):
         raise deploy.refused("deploy-failed", "MagicDNS does not show the destination under the configured hostname")
     job.line("MagicDNS: " + fqdn + " is " + t)
     deploy.check_health(job)
+    # The manifest is checked before messaging goes on; cutover_at is set once messaging is on.
+    run, attempt = job.stamp()
+    manifest = dict(from_target=f, to_target=t, sha=sha, cutover_at=now().isoformat(), run_id=run, attempt=attempt,
+                    workflow_sha=job.sha)
+    if not cutover_manifest_valid(manifest, f, t):
+        raise context.WorkflowError("invalid-state", "cutover manifest malformed")
     try:
         if deploy._run(t, "sf-messaging-on", ["sfctl", "messaging", "on"]).exit_code:
             raise deploy.refused("deploy-failed", "messaging on failed")
@@ -1094,10 +1139,8 @@ def _cutover(job):
             job.alert("deploy-failed", "Cutover to " + t + " failed and messaging could not be turned off. Turn it off on "
                       + t + " before starting " + f + " again.", key="move-cutover-messaging-" + t)
         raise
-    run, attempt = job.stamp()
+    manifest["cutover_at"] = now().isoformat()
     job.alert("restore-pending", CHECKLIST.format(t=t), key="move-cutover-" + run + "-" + attempt)
-    manifest = dict(from_target=f, to_target=t, sha=sha, cutover_at=now().isoformat(), run_id=run, attempt=attempt,
-                    workflow_sha=job.sha)
     if not cutover_manifest_valid(manifest, f, t):
         raise context.WorkflowError("invalid-state", "cutover manifest malformed")
     emit(job, "CUTOVER", cutover_path(t), manifest)
