@@ -304,6 +304,9 @@ TEMPLATE_CALLER = re.compile(r"    uses: agenticcodingops/software-factory/\.git
 TEMPLATE_PRESET = "github>agenticcodingops/software-factory//renovate/instance#v0.0.0"
 
 
+ACTIONS_REFUSAL = "Change org Actions allowed_actions to explicitly allow the pinned source workflows"
+
+
 def template_callers():
     """Names of the reusable workflows the template callers pin (one ph-*.yml caller each)."""
     return sorted(path.name for path in (ROOT / "templates/instance/.github/workflows").glob("ph-*.yml"))
@@ -613,6 +616,39 @@ class Bootstrap:
         template = self.gh(f"repos/{self.repo()}/actions/oidc/customization/sub")
         require(template.get("include_claim_keys") == CLAIMS and template.get("use_immutable_subject") is True,
                 "OIDC template/immutable subject readback mismatch")
+
+    def configure_environments(self, reviewers):
+        """init: OIDC subject template, environments, reviewers and main-only deployment branches (idempotent)."""
+        self.setting(f"repos/{self.repo()}/actions/oidc/customization/sub",
+                     {"use_default": False, "include_claim_keys": CLAIMS, "use_immutable_subject": True})
+        for env in sorted(set(ENV.values())):
+            body = {"deployment_branch_policy": None if env == "plan" else {"protected_branches": False, "custom_branch_policies": True}}
+            if env != "plan":
+                body["can_admins_bypass"] = False
+            if env in ("production", "restore"):
+                body.update(reviewers=[{"type": "User", "id": u} for u in reviewers],
+                            prevent_self_review=len(reviewers) >= 2)
+            self.gh(f"repos/{self.repo()}/environments/{env}", "PUT", body)
+            if env != "plan":
+                path = f"repos/{self.repo()}/environments/{env}/deployment-branch-policies"
+                branches = self.gh(path).get("branch_policies", [])
+                require(not any(b["name"] != "main" or b.get("type", "branch") != "branch" for b in branches), "Unexpected deployment branch policy")
+                if not branches:
+                    self.gh(path, "POST", {"name": "main", "type": "branch"})
+
+    def check_selected_actions(self, patterns, source, sha, exists):
+        """init: the probe and the reusable of every caller init will stage (absent on the instance's main) must be allowed."""
+        import fnmatch
+        present = set()
+        if exists:
+            try:
+                tree = self.gh(f"repos/{self.repo()}/git/trees/main?recursive=1")
+                present = set() if tree.get("truncated") else {e["path"] for e in tree.get("tree", [])}
+            except Refusal:
+                present = set()  # unreadable: every caller may be staged, so check them all
+        pinned = ["sf-oidc-probe.yml", *(n for n in template_callers() if f".github/workflows/{n}" not in present)]
+        require(all(any(fnmatch.fnmatchcase(f"{source}/.github/workflows/{name}@{sha}", p) for p in patterns) for name in pinned),
+                ACTIONS_REFUSAL)
 
     def check_environments(self, reviewers):
         for env in sorted(set(ENV.values())):
@@ -926,18 +962,13 @@ class Bootstrap:
         require(organization.get("plan", {}).get("name") == "enterprise", "Verified GitHub Enterprise required; Free/Pro/Team/unknown refused")
         policy = self.gh(f"orgs/{org}/actions/permissions")
         require(policy.get("enabled_repositories") in ("all", "selected"), "Change org Actions enabled_repositories to selected or all")
-        allowed = policy.get("allowed_actions") == "all"
+        patterns = None
         if policy.get("allowed_actions") == "selected":
-            import fnmatch
             source = self.a.source_repo or self.config.get("source_repo")
             sha = self.a.release_sha or self.config.get("release_sha")
             if source and sha:
                 patterns = self.gh(f"orgs/{org}/actions/permissions/selected-actions").get("patterns_allowed", [])
-                # The probe and every reusable a staged template caller pins must be allowed.
-                pinned = ["sf-oidc-probe.yml", *template_callers()]
-                allowed = all(any(fnmatch.fnmatchcase(f"{source}/.github/workflows/{name}@{sha}", p) for p in patterns)
-                              for name in pinned)
-        require(allowed, "Change org Actions allowed_actions to explicitly allow the pinned source workflows")
+        require(policy.get("allowed_actions") == "all" or patterns is not None, ACTIONS_REFUSAL)
         # The template callers and renovate.json name a published release: resolve its tag
         # before any write (only GETs ran so far), and again just before staging (apply).
         source = self.a.source_repo or self.config.get("source_repo")
@@ -952,6 +983,8 @@ class Bootstrap:
         existing = self.gh(f"orgs/{org}/repos?per_page=100")
         require(len(existing) < 100, "Paginate the organization inventory before bootstrap (ambiguous repo existence)")
         matches = [r for r in existing if r["name"] == self.cfg("instance_repo")]
+        if patterns is not None:
+            self.check_selected_actions(patterns, source, sha, bool(matches))
         if not matches:
             self.gh(f"orgs/{org}/repos", "POST", {"name": self.cfg("instance_repo"), "private": True, "auto_init": True})
             if not self.a.apply:
@@ -967,8 +1000,8 @@ class Bootstrap:
                 self.gh(f"repos/{self.repo()}/branches/{repo['default_branch']}/rename", "POST", {"new_name": "main"})
                 repo = self.gh(f"repos/{self.repo()}")
             require(repo.get("default_branch") == "main", "Instance default branch must be main")
-            # Check-then-write: the tag must still be the one resolved above. Only the local
-            # render and config save follow before staging; neither reads remote state.
+            # Check-then-write: the tag must still be the one resolved above. Only the local render,
+            # the environment gates (which do not depend on the tag) and the config save follow.
             try:
                 again = self.release_for_sha(source, sha)
             except Refusal:
@@ -982,6 +1015,11 @@ class Bootstrap:
                         rendered[relative] = render_template(relative, path.read_text(), source=source, sha=sha, tag=tag)
                     except ValueError as exc:
                         raise Refusal(str(exc)) from None
+            # Reviewers before any staged file: merging the bootstrap PR can start a staged caller
+            # (ph-deploy runs on push to main), and a job naming a missing environment creates it
+            # without reviewers. A readback failure here refuses before the PR exists.
+            self.configure_environments(reviewers)
+            self.check_environments(reviewers)
             self.config.update(org=org, instance_repo=self.cfg("instance_repo"), operator_login=self.cfg("operator_login"))
             for key in ("source_repo", "release_sha"):
                 if getattr(self.a, key):
@@ -1018,23 +1056,8 @@ class Bootstrap:
             self.publish_files()
             self.first_clearance(mode, receipt)
             progress("MACHINE USER TOKEN: use a fine-grained token with Variables read-only and no Variables, Environments or Administration write; the operator confirms this with live probe P23")
-        self.setting(f"repos/{self.repo()}/actions/oidc/customization/sub",
-                     {"use_default": False, "include_claim_keys": CLAIMS, "use_immutable_subject": True})
-        for env in sorted(set(ENV.values())):
-            body = {"deployment_branch_policy": None if env == "plan" else {"protected_branches": False, "custom_branch_policies": True}}
-            if env != "plan":
-                body["can_admins_bypass"] = False
-            if env in ("production", "restore"):
-                body.update(reviewers=[{"type": "User", "id": u} for u in reviewers],
-                            prevent_self_review=len(reviewers) >= 2)
-            self.gh(f"repos/{self.repo()}/environments/{env}", "PUT", body)
-            if env != "plan":
-                path = f"repos/{self.repo()}/environments/{env}/deployment-branch-policies"
-                branches = self.gh(path).get("branch_policies", [])
-                require(not any(b["name"] != "main" or b.get("type", "branch") != "branch" for b in branches), "Unexpected deployment branch policy")
-                if not branches:
-                    self.gh(path, "POST", {"name": "main", "type": "branch"})
         if not self.a.apply:
+            self.configure_environments(reviewers)
             progress("DRY-RUN: verify environment readbacks, reviewer wait probe, then completed OIDC probes; no receipt")
             return
         self.check_environments(reviewers)

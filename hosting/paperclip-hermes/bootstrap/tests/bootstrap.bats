@@ -1073,6 +1073,12 @@ PY
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Merge bootstrap pull request'* ]]
+  # Reviewers are set and read back before the bootstrap branch (which stages ph-deploy) exists.
+  env_put=$(grep -n -E -- '--method PUT repos/sample/instance/environments/production( |$)' "$CALLS" | head -1 | cut -d: -f1)
+  env_get=$(grep -n -E -- '--method GET repos/sample/instance/environments/production( |$)' "$CALLS" | head -1 | cut -d: -f1)
+  branch=$(grep -n -E -- '--method POST repos/sample/instance/git/refs( |$)' "$CALLS" | head -1 | cut -d: -f1)
+  [ -n "$env_put" ] && [ -n "$env_get" ] && [ -n "$branch" ]
+  [ "$env_put" -lt "$env_get" ] && [ "$env_get" -lt "$branch" ]
   template_branch
 }
 
@@ -1162,6 +1168,29 @@ PYPRESET
   run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --dry-run
   [[ "$output" != *'allowed_actions'* ]]
   grep -F 'selected-actions' "$CALLS"
+  # An instance that already has every caller stages none, so only the probe must be allowed.
+  TEMPLATE_WORKFLOWS="$BATS_TEST_DIRNAME/../../../../templates/instance/.github/workflows" python3 - <<'PY'
+import base64,json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+callers=sorted(Path(os.environ['TEMPLATE_WORKFLOWS']).glob('ph-*.yml')); assert len(callers)==10, callers
+for f in callers:
+    d['files']['.github/workflows/'+f.name]=base64.b64encode(b'name: existing\n').decode()
+p.write_text(json.dumps(d))
+PY
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/sf-oidc-probe.yml@*"]'
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --dry-run
+  [[ "$output" != *'allowed_actions'* ]]
+}
+
+@test 'init opens no bootstrap PR when the production reviewer gate does not read back' {
+  forget_source
+  export BAD_GATE=1
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Reviewer protection-rule readback mismatch'* ]]
+  refute_match -- '--method POST repos/sample/instance/(git/refs|pulls)' "$CALLS"
+  refute_match -- '--method PUT repos/sample/instance/contents/' "$CALLS"
 }
 
 @test 'init keeps existing instance callers and still stages CODEOWNERS' {

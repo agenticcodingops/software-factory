@@ -57,7 +57,9 @@ here: bootstrap stages them per target, one job per target, when it federates th
   `default-target-missing` and raises one `push-target-ambiguous` alert; close the alert once
   understood. On an instance that already has a `default_target` (an init re-run staging a missing
   `ph-deploy.yml`), it is a production deploy of that target at the staged release, waiting for
-  `production` approval: reject it unless intended.
+  `production` approval: reject it unless intended. `init --apply` sets and reads back the
+  `production` and `restore` reviewers before it stages any file, and opens no bootstrap PR if
+  that readback fails, so this run always waits for a reviewer.
 
 ## Upgrades
 
