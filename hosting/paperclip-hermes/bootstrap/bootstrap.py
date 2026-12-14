@@ -1394,6 +1394,12 @@ class Bootstrap:
 
     def trust(self):
         private = self.load("config/instance.tfvars.json", {})
+        # Drill targets are config only (6.11): never federated, never a foreign tenant. Refuse before any Azure call.
+        name = self.a.target or self.config.get("target")
+        if isinstance(name, str) and re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+            require(name != private.get("drill_target", "drill") and
+                    (self.load(f"config/targets/{name}.json", {}) or {}).get("is_drill") is not True,
+                    "drill targets are config only: use sf-bootstrap.sh target --drill NAME")
         if not backup_writers_enabled(private):
             # 6.11 (amendment 1): fail closed before any grant goes; the barrier preconditions run first.
             migration = self.load("migration.json", {})
@@ -1724,10 +1730,19 @@ class Bootstrap:
             require({workflow_file(ref) for _, ref in entries} == expected,
                     f"Ops SHA {sha}: register all four ops-plane files together")
         approved, now = set(), _utcnow()
+        entries = []
         for key, target in variables.get("targets", {}).items():
             status = self.load(f"config/targets/{key}.json", {}).get("status", "active")
             if status != "active":
                 continue
+            entries.append(target)
+        # A SHA approved only on a valid, active drill target is not stale (6.11 item 4).
+        drill = variables.get("drill_target", "drill")
+        if drill not in variables.get("targets", {}):
+            entry = self.drill_entry(drill, variables)
+            if entry is not None:
+                entries.append(entry)
+        for target in entries:
             tags = self.live_target_tags(target) or {}
             if re.fullmatch(r"[a-f0-9]{40}", tags.get("sf-approved-sha", "")):
                 approved.add(tags["sf-approved-sha"])
@@ -1758,7 +1773,7 @@ class Bootstrap:
     def ops_caller_refs(self, target, refs, variables):
         # Run live-tag refusals before trust mutates Azure or saves state.
         self.validate_source_refs({**variables.get("workflow_refs", {}), "ops": refs})
-        tags = self.live_target_tags(variables["targets"][target])
+        tags = self.live_target_tags(self.caller_target(target, variables))
         if tags is None:
             progress(f"Target {target} has no live sf-approved-sha; callers cannot be staged")
             return None
@@ -1768,6 +1783,77 @@ class Bootstrap:
         require(set(selected) == {f.removesuffix(".yml") for f in allowlist()["identities"]["ops"]},
                 f"Target {target} live approved SHA {sha} needs all four authorized ops refs")
         return selected
+
+    def drill_entry(self, name, variables):
+        """The drill target file when valid (P-B): the instance drill_target, is_drill true, status active, the vault
+        subscription and rg-<prefix>-drill. None otherwise."""
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
+            return None
+        if name != variables.get("drill_target", "drill"):
+            return None
+        entry = self.load(f"config/targets/{name}.json", None)
+        vault, prefix = variables.get("vault_subscription_id"), variables.get("prefix")
+        if not isinstance(entry, dict) or not isinstance(vault, str) or not isinstance(prefix, str):
+            return None
+        subscription = entry.get("subscription_resource_id")
+        if (entry.get("is_drill") is not True or entry.get("status") != "active" or not isinstance(subscription, str)
+                or subscription.lower() != f"/subscriptions/{vault}".lower() or entry.get("resource_group_name") != f"rg-{prefix}-drill"):
+            return None
+        return entry
+
+    def caller_target(self, target, variables):
+        if target in variables.get("targets", {}):
+            return variables["targets"][target]
+        entry = self.drill_entry(target, variables)
+        require(entry is not None, f"Target {target} is neither a registered target nor a valid drill target")
+        return entry
+
+    def target(self):
+        """Register a config-only drill target (6.11): one target file in the vault subscription, no trust or Terraform."""
+        name = self.a.drill
+        require(name is not None, "target mode needs --drill NAME")
+        require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name), "Invalid drill target name")
+        variables = self.load("config/instance.tfvars.json", {})
+        require(name == variables.get("drill_target", "drill"),
+                f"set drill_target to {name} in config/instance.tfvars.json through review first")
+        require(name not in variables.get("targets", {}), f"Target {name} is a trust target; drill targets are config only")
+        path = f"config/targets/{name}.json"
+        existing = self.load(path, None)
+        require(existing is None or (isinstance(existing, dict) and existing.get("is_drill") is True),
+                f"{path} exists and is not a drill target")
+        keys = ("vault_subscription_id", "vault_tenant_id", "prefix", "role_home_target", "location")
+        require(all(isinstance(variables.get(key), str) and variables[key] for key in keys), "run sf-bootstrap.sh trust first")
+        vault, tenant, prefix, home, location = (variables[key] for key in keys)
+        require(self.a.location is None or self.a.location == location, f"the drill resource group is in {location}")
+        recorded = ((self.load(f"config/targets/{home}.json", {}) or {}).get("client_ids") or {}).get("vault")
+        require(isinstance(recorded, dict) and set(recorded) == set(ENV), "run sf-bootstrap.sh trust first")
+        # The same vault-tenant reads trust makes; the drill always uses the vault tenant.
+        rg = f"rg-{prefix}-vault"
+        live = {identity: self.az("identity", "show", "--name", "id-sf-" + identity, "--resource-group", rg,
+                                  "--subscription", vault).get("clientId") for identity in ENV}
+        require(live == recorded, f"Live vault-tenant client IDs differ from config/targets/{home}.json; run sf-bootstrap.sh trust first")
+        refs = variables.get("workflow_refs", {}).get("ops", {})
+        entry = {"subscription_resource_id": f"/subscriptions/{vault}", "resource_group_name": f"rg-{prefix}-drill",
+                 "location": location, "rg_managed_by": "trust", "status": "active", "is_drill": True, "tenant": tenant,
+                 "client_ids": {"vault": dict(live), "target": {identity: live[identity] for identity in ENV if identity != "mint"}},
+                 "role_home_target": home,
+                 "plan_inputs": {"vault": {"client_id": live["plan"]}, "target": {"target_client_id": live["plan"]}},
+                 "ops_workflow_refs": refs}
+        sha = None
+        if refs:
+            tags = self.live_target_tags(entry) or {}
+            if re.fullmatch(r"[a-f0-9]{40}", tags.get("sf-approved-sha", "")):
+                sha = tags["sf-approved-sha"]
+            else:
+                progress(f"Target {name} has no live sf-approved-sha; callers cannot be staged")
+        if not self.a.apply:
+            progress(f"DRY-RUN: write {path} (drill target; config only, no trust or Terraform change)")
+            if sha:
+                progress(f"DRY-RUN: stage the four ops caller entries for {name} at live sf-approved-sha {sha}")
+            return
+        self.save(path, entry)
+        if sha:
+            self.ops_callers(name, refs, False)
 
     def ops_callers(self, target, refs, removing, *, prepared=False, releases=None):
         # Stage a reviewable local change. Never overwrite other targets' current
@@ -2975,13 +3061,14 @@ class Bootstrap:
 
 def parser():
     p = argparse.ArgumentParser(description="Operator bootstrap; dry-run unless --apply. Private config stays outside this checkout.")
-    p.add_argument("mode", nargs="?", choices=["init", "trust", "age-key", "vault-move", "tailscale", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup"])
+    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup"])
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--dry-run", action="store_true")
     p.add_argument("--instance-dir", default=os.environ.get("SF_INSTANCE_DIR", "../sf-instance-private"))
     for name in ("org", "operator-login", "instance-repo", "reviewer", "source-repo", "release-sha", "release-team", "machine-user", "confirm", "vault-subscription", "subscription", "target", "role-home-target", "resource-group", "location", "escrow-cmd", "probe-run", "gate-run", "key-cmd", "blob", "version", "backup-account", "staging-account", "staging-blob", "ephemeral-recipient"):
         p.add_argument("--" + name)
+    p.add_argument("--drill", metavar="NAME", help="target mode: register the config-only drill target NAME")
     p.add_argument("--vault-mode", choices=["separate-subscription", "same-subscription"])
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
     p.add_argument("--custody", choices=["operator", "vault"])
@@ -2996,6 +3083,7 @@ def parser():
 def main():
     args = parser().parse_args()
     require(args.mode or args.print_subject or args.revoke, "Select a mode")
+    require(args.drill is None or args.mode == "target", "--drill applies to target mode only")
     require(args.attempts >= 1 and 0 <= args.retry_delay <= 30, "Invalid retry bounds")
     app = Bootstrap(args)
     # A process lock prevents local concurrent use of the same assignment ledger.

@@ -10,9 +10,9 @@ the operator to commit through review (P-C; workflow_policy rules d and i allow
 no push job after a host job).
 
 run_destroy_protocol(target, receipt, *, confirm, confirm_destroy) is the
-public entry ph-move will call (Decision 7). Until terraform.host_plan accepts
-the ph-move decommission job for the disk destroy path, it refuses
-destroy-path-unavailable under ph-move (PR12 follow-up).
+public entry the ph-move decommission job calls (Decision 7): terraform.host_plan
+accepts that job for the disk destroy path, and the protocol then reports its
+status section and alerts under ph-move.yml with the same refusals and steps.
 
 deploy.restore_power writes stop and backup records and takes a second backup,
 so job.power is cleared right after deploy.prepare (6.6 step 8).
@@ -74,7 +74,7 @@ UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, th
                  "takes a fresh final backup")
 PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; otherwise restore it to a "
           "fenced host to make a fresh one")
-PH_MOVE = "ph-move decommission needs terraform.host_plan to accept its job for the disk destroy path (PR12 follow-up)"
+MOVE_JOB = ("ph-move.yml", "decommission", "production")
 # No workflow resumes a destroy once the data disk is gone: a re-run refuses (no VM and no park receipt, or no data
 # disk in state), so the alert names the operator's steps instead (follow-up: a resume from the destroy-auth record).
 DISK_GONE = ("destroy interrupted after the data disk was deleted; no workflow can resume it and no destroy receipt or "
@@ -119,7 +119,8 @@ class TeardownJob(deploy.Job):
     def fail(self, exc):
         name = deploy.reason_of(exc)
         kind = ALERTS.get(name, "teardown-failed")
-        self.alert(kind, "ph-teardown stopped with " + name + "; see the run's job summary.")
+        prefix = "ph-teardown" if self.workflow == WORKFLOW else "ph-move phase=decommission"
+        self.alert(kind, prefix + " stopped with " + name + "; see the run's job summary.")
         self.line("refused: " + str(exc))
 
 
@@ -459,11 +460,18 @@ def newest_park(target):
         raise deploy.refused("backup-receipt-invalid", "a park receipt is malformed") from None
 
 
-def evidence(job, receipt):
+def check_expected(expected_vm, vm_id, vm_guid):
+    """ph-move decommission: the VM must be the fenced instance; a VM rebuilt under the same name keeps its ID only."""
+    if expected_vm is not None and (vm_id, vm_guid) != tuple(expected_vm):
+        raise deploy.refused("vm-identity-changed", "the VM is not the instance the move fenced; nothing was changed")
+
+
+def evidence(job, receipt, expected_vm=None):
     """6.7 step 2: the final backup and the writers-stopped evidence; returns (kit receipt, vm, expected vm_id)."""
     t = job.target
     vm = deploy.azure.vm_show(t)
     if vm is not None:
+        check_expected(expected_vm, vm.get("id"), vm.get("vmId"))
         if receipt is not None:
             raise deploy.refused("backup-receipt-invalid", "a live VM takes its own final backup")
         prepare(job, vm)
@@ -490,6 +498,8 @@ def evidence(job, receipt):
     if receipt is None:
         raise deploy.refused("backup-receipt-required", PARKED)
     park_receipt = newest_park(t)
+    if expected_vm is not None:
+        check_expected(expected_vm, *((park_receipt.get("vm_id"), park_receipt.get("vm_guid")) if park_receipt else (None, None)))
     try:
         if (park_receipt is None or park_receipt.get("target") != t or park_receipt.get("backup_id") is None
                 or park_receipt["backup_id"] != receipt):
@@ -539,13 +549,23 @@ def fresh(kit):
         raise deploy.refused("backup-receipt-invalid", "the final backup is older than 24 h")
 
 
-def run_destroy_protocol(target, receipt, *, confirm, confirm_destroy):
-    """Public destroy entry (Decision 7); it never reads dispatch inputs."""
+def run_destroy_protocol(target, receipt, *, confirm, confirm_destroy, expected_vm=None):
+    """Public destroy entry (Decision 7); it never reads dispatch inputs.
+
+    Under the ph-move decommission job the status section and alerts name ph-move.yml; destroy() still checks the job.
+    expected_vm, (vm_id, vm_guid) of the fenced VM, refuses vm-identity-changed before any backup or deallocation when
+    the live VM, or the newest park receipt's VM, is another instance. ph-teardown passes None.
+    """
     job = TeardownJob(target)
-    guarded(job, lambda job: destroy(job, receipt, confirm=confirm, confirm_destroy=confirm_destroy))
+    try:
+        if context.job() == MOVE_JOB:
+            job.workflow = MOVE_JOB[0]
+    except Exception:
+        pass  # destroy() refuses an unverified job inside the guarded run
+    guarded(job, lambda job: destroy(job, receipt, confirm=confirm, confirm_destroy=confirm_destroy, expected_vm=expected_vm))
 
 
-def destroy(job, receipt, *, confirm, confirm_destroy):
+def destroy(job, receipt, *, confirm, confirm_destroy, expected_vm=None):
     t = job.target
     if context.job() not in DESTROY_JOBS:
         raise context.WorkflowError("invalid-request", "teardown job")
@@ -553,26 +573,24 @@ def destroy(job, receipt, *, confirm, confirm_destroy):
     # Step 1: exact, no stripping, no case folding.
     if not isinstance(confirm_destroy, str) or confirm_destroy != "DESTROY " + t:
         raise deploy.refused("invalid-input", "confirm_destroy")
-    if context.job()[0] == "ph-move.yml":
-        raise deploy.refused("destroy-path-unavailable", PH_MOVE)
     context.require_host(t)
     if receipt is not None and (not isinstance(receipt, str) or not re.fullmatch(BACKUP_ID, receipt)):
         raise deploy.refused("invalid-input", "backup_receipt")
     if job.sha is None:
         job.sha = selfref.verify()["workflow_sha"]
     try:
-        _destroy(job, receipt, confirm_destroy)
+        _destroy(job, receipt, confirm_destroy, expected_vm)
     except Exception:
         after_failure(job)
         raise
 
 
-def _destroy(job, receipt, confirm_destroy):
+def _destroy(job, receipt, confirm_destroy, expected_vm=None):
     t = job.target
     run, attempt = job.stamp()
     key = run + "-" + attempt
     # Step 2.
-    kit, vm, vm_id, guid = evidence(job, receipt)
+    kit, vm, vm_id, guid = evidence(job, receipt, expected_vm)
     check_kit_receipt(t, kit, vm_id, now())
     # Step 3.
     digest = verify_blob(t, kit)

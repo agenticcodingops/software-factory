@@ -417,13 +417,66 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   finished by hand until ph-teardown can resume it from the run's
   `destroy-auth` record (finish the destroy plan, the tailnet cleanup, the
   receipt and the manifest).
-- `run_destroy_protocol` refuses `destroy-path-unavailable` under ph-move until
-  `terraform.host_plan` accepts the ph-move decommission job (PR12).
+- `run_destroy_protocol` also serves the ph-move decommission job:
+  `terraform.host_plan` accepts `ph-move.yml`/`decommission`/`production` on the
+  disk destroy path (every other ph-move job still refuses), and its failures
+  are reported as `ph-move phase=decommission`. Decommission refuses
+  `move-prerequisites-unavailable` until `TAILNET_DEVICE_HELPER` and
+  `CUTOVER_HOST_COMMANDS` are set, which needs a target-scoped recovery hold for
+  the destroy window first (issue 97). It refuses a skipped fence, reads the
+  vault fence receipt, and passes the fenced VM's ID and `vmId` as
+  `expected_vm`, so the protocol refuses `vm-identity-changed` before any
+  backup or deallocation if the live or parked VM is another instance.
+  ph-teardown passes no `expected_vm`.
 
 Live acceptance (release-blocking, operator): teardown park and destroy with
 injected failures between the preparatory apply and the destroy and during
 partial destruction; key-rotation restore and restore with rebuild (blocked on
 P-F and P-S); P19; L-pin; P3.
+
+Move (`sfwf/move.py`, `sf-workflow.py resolve --move` and `move-<phase>`):
+ph-move runs one host job per phase, and each holds the group of the target it
+touches. It reads every input with `ops.event_input`, and prints the prepare,
+fence and cutover manifests for the operator to commit (no push job). It reads
+the source's approved SHA from main's caller entries at main's head
+(`main_callers`), and a subscription's state with `GET subscriptions/{id}`
+(`subscription_state`; the fence skips only for `Disabled`, `Deleted` and
+`SubscriptionNotFound`). A committed manifest is absent only on a 404
+(`config.ConfigMissing`); any other read failure refuses
+`move-manifest-unreadable`. Prepare refuses `tailnet-join-receipt-unavailable`
+before any Azure change while `move.JOIN_RECEIPT_WRITER` is False (issue 83
+P-F), and a drill prepare also refuses `restore-fetch-unavailable` while
+`restore.staged_delivery` is `None`, so no VM is provisioned that prepare
+cannot finish. The fence and restore refuse
+`vault-move-in-progress` while a vault move is fencing or while the source and
+destination select different backups accounts (`ops.account`). The fence needs
+a `pre_stop_backup_window_minutes` of more than 5 minutes
+(`move.DEALLOCATION_RESERVE`) and refuses `invalid-state` before it touches the
+VM. It checks the backup's age again after writing the backup record and just
+before the deallocation, and takes a stale backup again. Release-source
+refuses unless the final instance view shows exactly one power state,
+`deallocated`. The Tailscale seams `device_holders` and
+`delete_device` return `None` until a device helper exists, so release-source
+reports `operator-pending`, cutover refuses `tailnet-device-list-unavailable`
+and the fence refuses `move-prerequisites-unavailable`. The fence and cutover
+also wait for `CUTOVER_HOST_COMMANDS`: a kit command that completes the upgrade
+journal (issue 83 P-E) and a node rename seam, `rename_node`, because
+`sfctl set-hostname` only updates Compose. Until then cutover refuses
+`cutover-host-commands-unavailable`; with them it refuses `handoff-unresolved`
+while the upgrade journal awaits handoff and checks health before messaging on.
+If messaging on or the health check after it fails, it tries to turn messaging
+off. If that also fails it raises a `deploy-failed` alert, and the operator must
+turn messaging off on the destination before starting the source. A failed
+cutover is not proof that messaging is off. The new host's tailnet
+name comes from the instance keys `tailnet_hostname` and `tailnet_domain`. A
+drill target is valid only when it is the instance `drill_target` and its
+target file has `is_drill: true`, `status: active`, the vault subscription and
+`rg-<prefix>-drill` (`ops.drill_valid`); ph-ops stops a target that passes this
+same check after 3 h of uptime (`ops.DRILL_CAP`). Prepare prices the drill at
+12 h (`move.DRILL_HOURS`): the 3 h cap, the longest gap between ph-ops runs
+(8 h overnight) and 1 h for the stop.
+The run order is in the bootstrap README, under
+[Moving a target](../bootstrap/README.md#moving-a-target).
 
 ### Residual risks
 

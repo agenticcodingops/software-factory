@@ -153,7 +153,8 @@ def host_plan(target, *, env, apply, override_replace, destroy_path=False, resto
     context.require_host(target)
     if env not in ("plan", "production", "restore") or env == "plan" and apply:
         raise context.WorkflowError("invalid-request", "host environment/apply")
-    if destroy_path and context.job()[0] != "ph-teardown.yml":
+    # The disk destroy path: any ph-teardown job, and exactly the ph-move decommission job (teardown.DESTROY_JOBS).
+    if destroy_path and context.job()[0] != "ph-teardown.yml" and context.job() != ("ph-move.yml", "decommission", "production"):
         raise context.WorkflowError("invalid-request", "disk destroy path")
     directory = Path(working_dir or TOOLS.parent / "terraform/stacks/host")
     # Destruction additionally needs a tree authorized by the merged render-host.py.

@@ -19,8 +19,9 @@ def main(argv=None):
     for name in ("self-verify", "print-context", "print-claims", "gate-latch"):
         commands.add_parser(name)
     resolve = commands.add_parser("resolve")
-    resolve.add_argument("--target", required=True)
+    resolve.add_argument("--target")
     resolve.add_argument("--push", action="store_true")
+    resolve.add_argument("--move", action="store_true")
     login = commands.add_parser("login")
     login.add_argument("identity", choices=("plan", "ops", "deploy", "restore", "mint"))
     login.add_argument("--side", choices=("vault", "target"), required=True)
@@ -40,6 +41,9 @@ def main(argv=None):
                  "selftest-plan", "selftest-push", "selftest-fail"):
         commands.add_parser(name)
     for name in ("vault-fence", "vault-barrier-check", "vault-switch", "vault-switch-push", "vault-verify"):
+        commands.add_parser(name)
+    for name in ("move-prepare", "move-fence", "move-restore", "move-authorize", "move-release-source", "move-cutover",
+                 "move-decommission"):
         commands.add_parser(name)
     flip = commands.add_parser("selftest-flip")
     flip.add_argument("--test", type=int, choices=range(1, 10), required=True)
@@ -114,7 +118,16 @@ def main(argv=None):
         elif args.command == "resolve":
             import os
             from sfwf import resolve
-            if not args.push:
+            if args.move:
+                from sfwf.context import WorkflowError
+                if args.target is not None or args.push:
+                    raise WorkflowError("refused", "invalid-input", "resolve --move takes no --target and no --push")
+                from sfwf import move
+                move.resolve_move()
+            elif not args.push and args.target is None:
+                from sfwf.context import WorkflowError
+                raise WorkflowError("refused", "target-required", "dispatch with a target")
+            elif not args.push:
                 resolve.resolve(args.target)
             elif args.target:
                 resolve.resolve(args.target)
@@ -140,6 +153,11 @@ def main(argv=None):
             from sfwf import vaultmove
             {"vault-fence": vaultmove.fence, "vault-barrier-check": vaultmove.barrier_check, "vault-switch": vaultmove.switch,
              "vault-switch-push": vaultmove.switch_push, "vault-verify": vaultmove.verify}[args.command]()
+        elif args.command.startswith("move-"):
+            from sfwf import move
+            {"move-prepare": move.prepare, "move-fence": move.fence, "move-restore": move.restore_phase,
+             "move-authorize": move.authorize, "move-release-source": move.release_source, "move-cutover": move.cutover,
+             "move-decommission": move.decommission}[args.command]()
         elif args.command.startswith("selftest-"):
             from sfwf import selftest
             if args.command == "selftest-flip":

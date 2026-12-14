@@ -1,0 +1,1266 @@
+"""ph-move: move a target to another subscription (ADR 0001 "Moving subscriptions"; WF-ph-move; decision 7).
+
+Seven host jobs, one per phase, each a separate approved run holding sf-host-<touched target>:
+prepare (destination; production; deploy mint), fence (source; production; deploy mint), restore (destination;
+restore; deploy restore), authorize (destination; production; deploy mint), release-source (source; production;
+deploy), cutover (destination; production; deploy) and decommission (source; production; deploy mint). A drill is a
+flag on prepare, restore and authorize against the instance's drill_target (config only, in the vault subscription).
+
+The WP6 amendments by name: (1) prepare goes through the host agent (require_agent, pin_recipient, agent fetch
+--prepare-only before any sfctl call); (2) destination initialization: prepare makes no SAS, backup or canary call,
+the restore keeps ph-restore's deferred upgrade, and authorize takes the pre-upgrade backup before the upgrade to the
+source's approved SHA; (3) release-source deletes the source's tailnet device under the source's group, and cutover
+only checks the device list; (4) the fence refuses an uninitialized source; (5) PR1's test-runner contract.
+
+Workflows never write configuration and ph-move has no push job: prepare, fence and cutover print canonical manifests
+(config/receipts/move-prepare-<to>.json, move-fence-<from>.json, move-cutover-<to>.json) that the operator commits
+through review. Every dispatch input reaches Python through ops.event_input (the caller's workflow_dispatch event).
+
+Seams (each fails closed at the base):
+- device_holders(hostname) and delete_device(node_id): no Tailscale device read or delete helper exists (PR9 P-U);
+  release-source records operator-pending, cutover refuses tailnet-device-list-unavailable, and the fence refuses
+  move-prerequisites-unavailable while TAILNET_DEVICE_HELPER is False. https://tailscale.com/api (devices).
+- rename_node(target, hostname): sfctl set-hostname only rewrites TAILSCALE_HOSTNAME and restarts Compose; Tailscale
+  and Serve run on the host and keep the join name. The follow-up host command renames the node and its Serve config
+  (tailscale set --hostname) before the MagicDNS readback. No kit command completes an upgrade journal either (issue
+  83 P-E), so set-hostname and messaging refuse after authorize. Cutover refuses cutover-host-commands-unavailable and
+  the fence refuses move-prerequisites-unavailable while CUTOVER_HOST_COMMANDS is False.
+- subscription_state(target): GET subscriptions/{id} with a management token; SUBSCRIPTION_ENDPOINT is injectable.
+- Inherited refusals: deploy.join_receipt (PR8 P-F tailnet-join-receipt-unavailable) and restore.staged_delivery (PR9
+  P-S restore-fetch-unavailable). Prepare refuses tailnet-join-receipt-unavailable before any Azure change while
+  JOIN_RECEIPT_WRITER is False, and a drill prepare also refuses restore-fetch-unavailable while the staged fetch is
+  missing, so no VM is provisioned that cannot finish. The restore phase and the fence's prerequisites check the fetch too.
+
+Documentation relied on:
+https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
+https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/get (state; error code SubscriptionNotFound)
+https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/subscription-states
+https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-get-instance-view
+https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/instance-view
+https://learn.microsoft.com/en-us/cli/azure/monitor/activity-log#az-monitor-activity-log-list
+https://learn.microsoft.com/en-us/azure/azure-monitor/platform/activity-log
+https://tailscale.com/api
+https://docs.github.com/en/rest/git/refs#get-a-reference
+https://docs.github.com/en/rest/repos/contents#get-repository-content
+https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows
+https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/control-workflow-concurrency
+https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands
+"""
+
+import base64
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from . import alerts, azure, callers, config, context, cost, deploy, ops, receipts, restore, runcmd, selfref
+from . import teardown, terraform, timeguard
+
+WORKFLOW = "ph-move.yml"
+PHASES = ("prepare", "fence", "restore", "authorize", "release-source", "cutover", "decommission")
+DRILL_PHASES = ("prepare", "restore", "authorize")
+SOURCE_PHASES = ("fence", "release-source", "decommission")
+STRINGS = ("from_target", "to_target", "drill_target", "confirm", "confirm_destroy", "backup_receipt", "blob")
+DECOMMISSION_ONLY = ("confirm", "confirm_destroy", "backup_receipt")
+NAME = r"[a-z0-9][a-z0-9-]{0,30}"
+SHA = r"[0-9a-f]{40}"
+TAG = r"v[0-9]+\.[0-9]+\.[0-9]+"
+BACKUP_ID = r"[0-9a-f]{32}"
+RUN = r"[1-9][0-9]{0,19}"
+NODE = r"[A-Za-z0-9_-]{1,64}"
+# Priced runtime of a drill, not the cap: ops.DRILL_CAP (3 h), plus the longest gap
+# between ph-ops runs (8 h, 23:00-07:00 UTC, callers.SCHEDULES), plus 1 h for job
+# start, the maintenance wait, the pre-stop backup and deallocation.
+DRILL_HOURS = 12
+HANDOFF_WINDOW = timedelta(hours=24)
+PRICES_ENDPOINT = "https://prices.azure.com/api/retail/prices"
+SUBSCRIPTION_ENDPOINT = "https://management.azure.com"
+SUBSCRIPTION_TIMEOUT = 30
+STATES = ("Enabled", "Warned", "PastDue", "Disabled", "Deleted")
+SKIP_STATES = ("Disabled", "Deleted", "SubscriptionNotFound")
+RELEASE_STATES = ("Disabled", "Deleted", "Warned", "SubscriptionNotFound")
+STARTS = ("microsoft.compute/virtualmachines/start/action", "microsoft.compute/virtualmachines/restart/action",
+          "microsoft.compute/virtualmachines/redeploy/action")
+# release-source's Activity Log read: an explicit window to now (the CLI's default is 6 h after --start-time) and an
+# event cap it must stay under (the CLI's default is 50); the Activity Log keeps 90 days, so an older fence is unknown.
+ACTIVITY_MAX_EVENTS = 5000
+ACTIVITY_RETENTION = timedelta(days=89)
+# How far the Activity Log can lag behind an operation (as azure.py's recipient check allows).
+ACTIVITY_LAG = timedelta(minutes=30)
+# The part of pre_stop_backup_window_minutes the fence keeps for the deallocation (as ph-ops).
+DEALLOCATION_RESERVE = timedelta(minutes=5)
+# Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
+TAILNET_DEVICE_HELPER = False
+# Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
+# upgrade journal completion after the handoff (issue 83 P-E) and a node rename that also moves the Serve config.
+CUTOVER_HOST_COMMANDS = False
+# Set to True by the issue 83 P-F follow-up that implements deploy.join_receipt (prepare requires it before any change).
+# Until then prepare would create or start the destination or drill VM and refuse only at the join step. That follow-up
+# must also give a drill host a stop owner first: between prepare and authorize a drill VM has no staged ph-ops or
+# ph-power caller, so stage the drill callers before provisioning or deallocate on a failed drill prepare (issue 97).
+JOIN_RECEIPT_WRITER = False
+
+PREPARE_KEYS = frozenset(("from_target", "to_target", "vm_id", "vm_guid", "prepared_at", "run_id", "attempt", "workflow_sha"))
+FENCE_KEYS = frozenset(("from_target", "to_target", "fence_skipped", "subscription_state", "vm_id", "backup",
+                        "source_approved_sha", "tailnet_node_id", "messaging", "fenced_at", "receipt_blob", "run_id",
+                        "attempt", "workflow_sha"))
+CUTOVER_KEYS = frozenset(("from_target", "to_target", "sha", "cutover_at", "run_id", "attempt", "workflow_sha"))
+BACKUP_KEYS = frozenset(("blob", "backup_id", "completed_at"))
+
+PREREQUISITES = ("the move cannot complete yet: prepare, the staged restore fetch, a Tailscale device helper, the upgrade "
+                 "journal completion (issue 83 P-E) and a tailnet node rename command must all be available before a "
+                 "fence; nothing was changed")
+HOST_COMMANDS = ("follow-up: a host command that completes the upgrade journal (issue 83 P-E) and one that renames the "
+                 "tailnet node and its Serve config")
+JOIN_RECEIPT = "follow-up: a host writer for the join-tailnet policy receipt (PR8 P-F); nothing was changed"
+JOIN_RECEIPT_LATE = "follow-up: a host writer for the join-tailnet policy receipt (PR8 P-F); prepare is resumable"
+STAGED_FETCH = "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)"
+SOURCE_SHA = "dispatch ph-move from a caller pinned at the source's approved release"
+VAULT_MOVE = ("finish ph-vault-move first: a move cannot fence or restore while a vault move is fencing or while the "
+              "source and destination select different backups accounts; nothing was changed")
+DECOMMISSION_HOLD = ("decommission opens only after the move host commands (TAILNET_DEVICE_HELPER and CUTOVER_HOST_COMMANDS) "
+                     "and a target-scoped recovery hold for the destroy window exist (issue 97); nothing was changed")
+ROTATION = "follow-up: rotate the Paperclip secrets and the messaging and bot tokens before a cutover after a skipped fence"
+CHECKLIST = ("ph-move cut over to {t}. Re-sign-in checklist: complete the Codex device-code sign-in on {t}, and renew "
+             "every messaging and bot token that needs the operator; then commit the cutover manifest and the "
+             "default_target switch through review.")
+PENDING = "ph-move restored {t} from a backup of {f}; messaging stays off until cutover. next: {line}"
+DEFERRED = "upgrade deferred to the authorize phase; next: {line}"
+
+
+def now():
+    return datetime.now(timezone.utc)
+
+
+def sleep(seconds):
+    time.sleep(seconds)
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+
+
+# ---------------------------------------------------------------- seams (P-F, P-L)
+
+def device_holders(hostname):
+    """Seam: no Tailscale device read helper exists under the production federation (PR9 P-U follow-up).
+
+    The follow-up returns a list of (node_id, name, owner_target) for every device whose name is the configured
+    hostname or <hostname>-next (https://tailscale.com/api, devices list), and sets TAILNET_DEVICE_HELPER to True.
+    None means unavailable.
+    """
+    return None
+
+
+def delete_device(node_id):
+    """Seam: no Tailscale device delete helper exists (PR9 P-U follow-up); takes a node ID only, never a name.
+
+    The follow-up returns True after deleting the device or when it is already absent (https://tailscale.com/api).
+    """
+    return None
+
+
+def rename_node(target, hostname):
+    """Seam: no host command renames the tailnet node and its Serve config (follow-up with issue 83 P-E).
+
+    sfctl set-hostname only rewrites TAILSCALE_HOSTNAME and restarts Compose. The follow-up runs tailscale set
+    --hostname and moves the Serve config on the target, returns True when both are done, and sets
+    CUTOVER_HOST_COMMANDS to True. None means unavailable.
+    """
+    return None
+
+
+def subscription_state(target):
+    """Typed state of the target's subscription (P-L); anything else refuses subscription-state-unknown.
+
+    https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/get: a 200 body's state is Enabled, Warned,
+    PastDue, Disabled or Deleted; a 404 whose JSON body has error.code SubscriptionNotFound returns that code. No
+    redirect is followed (cost._NoRedirect), so the token never reaches a second hop.
+    """
+    try:
+        host = config.host(target)
+        token = azure.az("account", "get-access-token", "--resource", "https://management.azure.com/", target=target)["accessToken"]
+        if not isinstance(token, str) or not token:
+            raise ValueError()
+        url = SUBSCRIPTION_ENDPOINT + "/subscriptions/" + host["subscription_id"] + "?api-version=2022-12-01"
+        request = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+        del token
+        try:
+            with urllib.request.build_opener(cost._NoRedirect()).open(request, timeout=SUBSCRIPTION_TIMEOUT) as response:
+                if response.status != 200:
+                    raise ValueError()
+                body = json.load(response)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                error = json.loads(exc.read())["error"]
+                if isinstance(error, dict) and error.get("code") == "SubscriptionNotFound":
+                    return "SubscriptionNotFound"
+            raise ValueError() from None
+        state = body.get("state") if isinstance(body, dict) else None
+        if state not in STATES:
+            raise ValueError()
+        return state
+    except Exception:
+        raise deploy.refused("subscription-state-unknown", "the subscription state could not be read; nothing was changed") from None
+
+
+# ---------------------------------------------------------------- next-step lines (6.13)
+
+def dispatch(phase, inputs, extra=""):
+    text = "dispatch ph-move phase=" + phase + " from_target=" + inputs["from_target"]
+    if inputs["drill"]:
+        text += " drill=true drill_target=" + inputs["drill_target"]
+    else:
+        text += " to_target=" + inputs["to_target"]
+    return text + extra
+
+
+def decommission_line(inputs):
+    rg = config.target(inputs["from_target"]).get("resource_group_name")
+    rg = rg if isinstance(rg, str) and re.fullmatch(r"[A-Za-z0-9_().-]{1,90}", rg) else "<rg>"
+    return dispatch("decommission", inputs, " confirm=" + rg + " confirm_destroy=DESTROY " + inputs["from_target"])
+
+
+def drill_lines(name):
+    prefix = config.instance().get("prefix")
+    rg = "rg-" + prefix + "-drill" if isinstance(prefix, str) and re.fullmatch(r"[a-z0-9]{1,17}", prefix) else "<rg>"
+    return ("sf-bootstrap.sh target --drill " + name + " --apply",
+            "dispatch ph-teardown target=" + name + " mode=destroy confirm=" + rg + " confirm_destroy=DESTROY " + name)
+
+
+# ---------------------------------------------------------------- inputs and targets (6.2, P-B, P-C)
+
+def _text(key):
+    value = ops.event_input(key)
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise deploy.refused("invalid-input", key)
+    return value
+
+
+def _target_file(name, key):
+    try:
+        return config.target(name)
+    except config.ConfigError:
+        raise deploy.refused("invalid-input", key) from None
+
+
+# P-B: one predicate, shared with the ph-ops drill cap (ops.stop_due).
+drill_valid = ops.drill_valid
+
+
+def _is_drill(name, key):
+    """A non-drill target has neither the instance drill name nor is_drill true."""
+    return config.is_drill(name) or _target_file(name, key).get("is_drill") is True
+
+
+def read_inputs(phase):
+    """Every move input through ops.event_input; refuses invalid-input naming the input."""
+    if phase not in PHASES or ops.event_input("phase") != phase:
+        raise deploy.refused("invalid-input", "phase")
+    values = {"phase": phase}
+    for key in STRINGS:
+        values[key] = _text(key)
+    for key in ("drill", "accept_runner_exposure"):
+        values[key] = restore.boolean(key)
+    if restore.boolean("unfence"):
+        raise deploy.refused("invalid-input", "unfence")  # messaging stays off until cutover (P-J)
+    f, t, d = values["from_target"], values["to_target"], values["drill_target"]
+    for key in ("from_target", "to_target", "drill_target"):
+        if values[key] and not re.fullmatch(NAME, values[key]):
+            raise deploy.refused("invalid-input", key)
+    if not f:
+        raise deploy.refused("invalid-input", "from_target")
+    try:
+        if values["drill"]:
+            if phase not in DRILL_PHASES:
+                raise deploy.refused("invalid-input", "drill")
+            if t:
+                raise deploy.refused("invalid-input", "to_target")
+            if not d or d == f or not drill_valid(d):
+                raise deploy.refused("invalid-input", "drill")
+        else:
+            if d:
+                raise deploy.refused("invalid-input", "drill_target")
+            if not t or t == f or _is_drill(t, "to_target"):
+                raise deploy.refused("invalid-input", "to_target")
+        if _is_drill(f, "from_target"):
+            raise deploy.refused("invalid-input", "from_target")
+    except config.ConfigError:
+        raise deploy.refused("invalid-input", "drill") from None
+    for key in DECOMMISSION_ONLY:
+        if values[key] and phase != "decommission":
+            raise deploy.refused("invalid-input", key)
+    if values["blob"] and phase != "restore":
+        raise deploy.refused("invalid-input", "blob")
+    return values
+
+
+def touched(inputs):
+    if inputs["phase"] in SOURCE_PHASES:
+        return inputs["from_target"]
+    return inputs["drill_target"] if inputs["drill"] else inputs["to_target"]
+
+
+STATUSES = {"release-source": ("fenced",), "decommission": ("fenced", "decommissioning")}
+
+
+def resolve_move():
+    """CLI resolve --move: no Azure call and no OIDC; writes exactly target=<name> for the touched target."""
+    phase = ops.event_input("phase")
+    if phase not in PHASES:
+        raise deploy.refused("invalid-input", "phase")
+    inputs = read_inputs(phase)
+    name = touched(inputs)
+    if _target_file(name, "target").get("status") not in STATUSES.get(phase, ("active",)):
+        raise deploy.refused("invalid-state", "target status")
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
+        stream.write("target=" + name + "\n")
+    return name
+
+
+# ---------------------------------------------------------------- main's caller entries and the release tag (P-M, P-E)
+
+def _main_sha():
+    value = context.github(context.repo_path() + "/git/ref/heads/main")
+    sha = value["object"]["sha"]
+    if value["object"]["type"] != "commit" or not re.fullmatch(SHA, sha):
+        raise ValueError()
+    return sha
+
+
+def _contents_at(path, ref):
+    url = context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": ref})
+    return base64.b64decode(context.github(url)["content"], validate=False).decode("ascii")
+
+
+def main_callers(target, source):
+    """{caller: SHA or None} of the target's entry in each ops caller at main's head (not the event SHA)."""
+    try:
+        ref = _main_sha()
+        result = {}
+        for caller in callers.CALLERS:
+            jobs = [job for job in callers.parse(_contents_at(".github/workflows/" + caller, ref), caller, source=source)
+                    if job.target == target]
+            sha = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
+            if sha is not None and not re.fullmatch(SHA, sha):
+                raise ValueError()
+            result[caller] = sha
+        return result
+    except Exception:
+        raise deploy.refused("callers-unreadable", "ops caller files at main") from None
+
+
+def single(entries):
+    values = set(entries.values())
+    if len(values) != 1 or None in values:
+        return None
+    return values.pop()
+
+
+def all_equal(entries, sha):
+    return isinstance(sha, str) and re.fullmatch(SHA, sha) is not None and all(value == sha for value in entries.values())
+
+
+def release_tag(sha, source):
+    """The tag on the instance's ph-move caller line at the event SHA, proven against the source repository."""
+    try:
+        text = deploy._contents(".github/workflows/" + WORKFLOW)
+        pattern = r"^\s*uses: " + re.escape(source) + r"/\.github/workflows/ph-move\.yml@(" + SHA + r") # (" + TAG + r")$"
+        tags = {match[2] for match in re.finditer(pattern, text, re.M) if match[1] == sha}
+        if len(tags) != 1:
+            raise ValueError()
+        tag = tags.pop()
+        ref = context.github("/repos/" + source + "/git/ref/tags/" + tag)["object"]
+        if ref["type"] == "tag":
+            ref = context.github("/repos/" + source + "/git/tags/" + ref["sha"])["object"]
+        if ref["type"] != "commit" or ref["sha"] != sha:
+            raise ValueError()
+        return tag
+    except Exception:
+        raise deploy.refused("release-tag-unavailable", "the instance's ph-move caller must pin this SHA with its release tag") from None
+
+
+# ---------------------------------------------------------------- manifests (6.2)
+
+def prepare_path(to_target):
+    return "config/receipts/move-prepare-" + to_target + ".json"
+
+
+def fence_path(from_target):
+    return "config/receipts/move-fence-" + from_target + ".json"
+
+
+def cutover_path(to_target):
+    return "config/receipts/move-cutover-" + to_target + ".json"
+
+
+def _time(value):
+    return isinstance(value, str) and re.fullmatch(config._TIME, value) is not None and timeguard.instant(value) is not None
+
+
+def _stamped(value):
+    return (re.fullmatch(RUN, value["run_id"]) is not None and re.fullmatch(RUN, value["attempt"]) is not None
+            and re.fullmatch(SHA, value["workflow_sha"]) is not None)
+
+
+def prepare_manifest_valid(value, from_target, to_target):
+    try:
+        return (isinstance(value, dict) and set(value) == PREPARE_KEYS and value["from_target"] == from_target
+                and value["to_target"] == to_target and re.fullmatch(config._VM_ID, value["vm_id"]) is not None
+                and config.guid(value["vm_guid"]) == value["vm_guid"] and _time(value["prepared_at"]) and _stamped(value))
+    except Exception:
+        return False
+
+
+def fence_manifest_valid(value, from_target, to_target):
+    try:
+        if not isinstance(value, dict) or set(value) != FENCE_KEYS or type(value["fence_skipped"]) is not bool:
+            return False
+        backup = value["backup"]
+        if (value["from_target"] != from_target or value["to_target"] != to_target or not _stamped(value)
+                or not _time(value["fenced_at"]) or not isinstance(backup, dict) or set(backup) != BACKUP_KEYS
+                or not re.fullmatch(restore.BLOB, backup["blob"]) or not re.fullmatch(BACKUP_ID, backup["backup_id"])
+                or not _time(backup["completed_at"])):
+            return False
+        if value["fence_skipped"]:
+            return (value["subscription_state"] in SKIP_STATES and value["vm_id"] is None and value["receipt_blob"] is None
+                    and value["source_approved_sha"] is None and value["tailnet_node_id"] is None and value["messaging"] is None)
+        node = value["tailnet_node_id"]
+        return (value["subscription_state"] in ("Enabled", "PastDue", "Warned")
+                and re.fullmatch(config._VM_ID, value["vm_id"]) is not None
+                and re.fullmatch(SHA, value["source_approved_sha"]) is not None and value["messaging"] == "off"
+                and (node is None or re.fullmatch(NODE, node) is not None)
+                and value["receipt_blob"] == receipts.naming(from_target, "move-fence", value["run_id"] + "-" + value["attempt"]))
+    except Exception:
+        return False
+
+
+def cutover_manifest_valid(value, from_target, to_target):
+    try:
+        return (isinstance(value, dict) and set(value) == CUTOVER_KEYS and value["from_target"] == from_target
+                and value["to_target"] == to_target and re.fullmatch(SHA, value["sha"]) is not None
+                and _time(value["cutover_at"]) and _stamped(value))
+    except Exception:
+        return False
+
+
+def committed(path):
+    """A committed manifest, or None only when the file is absent (a 404). Any other read failure refuses, so a
+    transient GitHub error can never hide a committed manifest, such as a skipped fence that wrote no receipt."""
+    try:
+        return config.load(path)
+    except config.ConfigMissing:
+        return None
+    except config.ConfigError:
+        raise deploy.refused("move-manifest-unreadable", path + " could not be read; nothing was changed") from None
+
+
+def read_manifest(path, valid, from_target, to_target):
+    value = committed(path)
+    if value is None:
+        raise deploy.refused("move-manifest-missing", "commit " + path + " through review first")
+    if not valid(value, from_target, to_target):
+        raise deploy.refused("move-manifest-invalid", path)
+    return value
+
+
+def emit(job, kind, path, manifest):
+    job.line(kind + " MANIFEST " + path)
+    job.line(canonical(manifest))
+    job.line("NEXT commit " + path + " with exactly this content through review")
+
+
+# ---------------------------------------------------------------- the job (6.2)
+
+class MoveJob(deploy.Job):
+    def __init__(self, target, phase):
+        super().__init__(target, WORKFLOW)
+        self.phase = phase
+        self.alert_key = phase
+        self.until = None
+        self.source = None
+        self.inputs = None
+        self.expected_vm = None
+
+    def fail(self, exc):
+        name = deploy.reason_of(exc)
+        default = "restore-failed" if self.phase == "restore" else "deploy-failed"
+        kind = deploy.ALERTS.get(name, default)
+        if kind == "deploy-failed":
+            kind = default
+        if kind == "recipient-unproven":
+            self.alert(kind, "Recipient pinning could not prove the host; nothing was delivered.", reason=exc.reason or name)
+        else:
+            self.alert(kind, WORKFLOW + " phase=" + self.phase + " stopped with " + name + "; see the run's job summary.")
+        self.line("refused: " + str(exc))
+
+
+def _run_phase(phase, body):
+    deploy.install_signal_handler()
+    job = MoveJob(os.environ.get("SF_TARGET", ""), phase)
+    restore.guarded(job, body)
+    return job
+
+
+def _start(job, phase, *, mint=False):
+    context.require_host(job.target)
+    inputs = read_inputs(phase)
+    if touched(inputs) != job.target:
+        raise deploy.refused("invalid-input", "target")
+    job.inputs = inputs
+    verified = selfref.verify()
+    job.sha, job.source = verified["workflow_sha"], verified["workflow_repository"]
+    if mint:
+        deploy.check_receipt_account()
+    return inputs
+
+
+def _hostname():
+    """The configured tailnet hostname and its MagicDNS name (instance tailnet_hostname and tailnet_domain)."""
+    value = config.instance()
+    name, domain = value.get("tailnet_hostname"), value.get("tailnet_domain")
+    if (not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", name) or not isinstance(domain, str)
+            or not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net", domain)):
+        raise context.WorkflowError("instance-setting-missing", "tailnet_hostname or tailnet_domain")
+    return name, name + "." + domain
+
+
+# ---------------------------------------------------------------- prepare (6.3)
+
+def drill_estimate(variables):
+    """Retail Prices for the drill's size and region times DRILL_HOURS (plan.costs's filter and meter rules)."""
+    try:
+        size, location = variables["vm_size"], variables["location"]
+        if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location)):
+            raise ValueError()
+        filter_text = (f"serviceName eq 'Virtual Machines' and armRegionName eq '{location}' and armSkuName eq '{size}' "
+                       "and priceType eq 'Consumption'")
+        prices = cost.retail_prices(filter_text, endpoint=PRICES_ENDPOINT)
+        rates = [deploy._positive(p["retailPrice"]) for p in prices
+                 if p.get("unitOfMeasure") == "1 Hour" and p.get("currencyCode") == "USD"
+                 and "Windows" not in p.get("productName", "")
+                 and not any(x in p.get("meterName", "") for x in ("Spot", "Low Priority"))]
+        if not rates:
+            raise ValueError()
+        return min(rates) * DRILL_HOURS
+    except Exception:
+        raise deploy.refused("cost-authz", "Retail Prices") from None
+
+
+def drill_headroom(job, target, variables):
+    estimate = drill_estimate(variables)
+    job.line(f"{target}: drill estimate USD {estimate:.2f} for {DRILL_HOURS} h")
+    value, lines = deploy.costs(target)
+    for line in lines:
+        job.line(line)
+    if value is None:
+        raise deploy.refused("cost-authz", "headroom unavailable")
+    try:
+        threshold = deploy._positive(ops.setting(target, "headroom"))
+    except (ValueError, TypeError):
+        raise deploy.refused("cost-authz", "headroom setting") from None
+    if value - estimate < threshold:
+        raise deploy.refused("headroom", "the drill estimate exceeds the headroom")
+    job.line(f"{target}: headroom after the drill estimate {value - estimate:.2f}")
+
+
+def prepare():
+    return _run_phase("prepare", _prepare)
+
+
+def _prepare(job):
+    inputs = _start(job, "prepare", mint=True)
+    t = job.target
+    # Refuse before any Azure change while prepare cannot finish: a VM it created or started would be left running,
+    # and a drill VM has no stop owner. The drill also refuses while its restore cannot run.
+    if JOIN_RECEIPT_WRITER is not True:
+        raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT)
+    if inputs["drill"] and restore.staged_delivery(t) is None:
+        raise deploy.refused("restore-fetch-unavailable", STAGED_FETCH)
+    deploy.policy_lint()
+    job.line("policy-lint: enforcing passed")
+    variables = config.load("config/host-" + t + ".tfvars.json")
+    if variables.get("parked", False) is not False:
+        raise context.WorkflowError("invalid-state", "parked configuration")
+    if inputs["drill"]:
+        drill_headroom(job, t, variables)
+    # Step 2: an authorized destination never re-joins (pinning on resume, B1).
+    vm = azure.vm_show(t)
+    if vm is not None and vm["tags"].get("sf-approved-sha"):
+        raise deploy.refused("phase-finished", "destination already authorized")
+    job.line("prepare: VM " + (vm["id"] if vm else "absent") + " before apply")
+    # Step 3: maintenance and start; never restore_power (no stop record, no backup).
+    if vm is not None:
+        restore.prepare(job, vm)
+    deploy.apply_tailnet(job, first_install=True)
+    # Step 4: the render record with mint before the apply (holds_mint).
+    with deploy.host_stack(t) as directory:
+        receipt = deploy.step3_receipt(t, vm["vmId"]) if vm is not None else None
+        try:
+            result = terraform.host_apply(t, receipt_custom_data=(receipt or {}).get("custom_data"),
+                                          render_records=deploy.render_records(t), holds_mint=True, override_replace=False,
+                                          working_dir=directory, variables=variables, restore_mode=True, kit_commit=job.sha)
+        except context.WorkflowError as exc:
+            name = deploy.reason_of(exc)
+            if name == "orphan-vm":
+                raise
+            raise deploy.refused("deploy-failed", "host apply: " + name) from None
+    job.line("host applied (restore mode, " + result.custom_data_source + ")")
+    # Step 5.
+    vm = azure.vm_show(t)
+    if vm is None or vm["vmId"] != result.apply_vm_id:
+        raise context.WorkflowError("invalid-state", "post-apply VM identity mismatch")
+    job.vm = vm
+    if not job.maintenance:
+        restore.set_maintenance(job)
+    job.line("VM " + vm["id"] + " vmId " + vm["vmId"] + " timeCreated " + timeguard.instant(vm["timeCreated"]).isoformat())
+    # Step 6: nothing is delivered before the pin.
+    digest = result.rendered_agent_sha256 if result.custom_data_source == "fresh-render" else result.derived_agent_sha256
+    outcome = deploy.pin(job, result, digest)
+    job.line("recipient pin: " + outcome["outcome"])
+    # Step 7: the agent fetch precedes every sfctl call.
+    status, _ = runcmd.agent(t, "status")
+    if status.get("current") == job.sha:
+        job.line("kit already prepared at this SHA")
+    else:
+        fetched = runcmd.agent(t, "fetch", job.sha, "--prepare-only")
+        if fetched.get("prepared") is not True:
+            raise deploy.refused("deploy-failed", "fetch --prepare-only did not prepare")
+        job.line("kit prepared at the job SHA")
+    # Step 8: carry-forward, then PR8 P-F before any join key is minted (defence in depth behind JOIN_RECEIPT_WRITER).
+    recipient = runcmd.agent(t, "recipient")
+    restore.check_pin(t, vm, recipient)
+    path = deploy.join_receipt(t)
+    if path is None:
+        raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT_LATE)
+    key = deploy.join_key(job, recipient)
+    restore.check_pin(t, vm, recipient)  # rule 18
+    joined = deploy._run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", path], protected=key)
+    del key
+    if joined.exit_code:
+        raise deploy.refused("deploy-failed", "join-tailnet failed")
+    job.line("tailnet joined")
+    if not inputs["drill"]:
+        run, attempt = job.stamp()
+        manifest = dict(from_target=inputs["from_target"], to_target=t, vm_id=vm["id"], vm_guid=vm["vmId"],
+                        prepared_at=now().isoformat(), run_id=run, attempt=attempt, workflow_sha=job.sha)
+        if not prepare_manifest_valid(manifest, inputs["from_target"], t):
+            raise context.WorkflowError("invalid-state", "prepare manifest malformed")
+        emit(job, "PREPARE", prepare_path(t), manifest)
+    job.line("prepare complete: " + t + " vmId " + vm["vmId"])
+    job.line("next: " + (dispatch("restore", inputs, " blob=<blob>") if inputs["drill"] else dispatch("fence", inputs)))
+
+
+# ---------------------------------------------------------------- fence (6.4)
+
+def fence():
+    return _run_phase("fence", _fence)
+
+
+def _identity(vm):
+    return (vm.get("id"), vm.get("vmId"), (vm.get("tags") or {}).get("sf-delivery-recipient"))
+
+
+def latest_backup(target):
+    """The latest successful data backup of the target from its receipts in the vault (skipped fence).
+
+    Any reason except canary (a canary receipt has data_backup false): a pre-stop or pre-upgrade backup newer than the
+    last nightly one holds more data, so a nightly-only filter would restore an older point and lose writes."""
+    best = None
+    for name in deploy.record_names(target):
+        if not re.fullmatch(BACKUP_ID + r"\.json", name):
+            continue
+        value = deploy.read_record(target, name)
+        try:
+            if (value.get("target") != target or value.get("success") is not True or value.get("data_backup") is not True
+                    or not re.fullmatch(restore.BLOB, value["blob"]) or not re.fullmatch(BACKUP_ID, value["backup_id"])
+                    or not _time(value["completed_at"])):
+                continue
+        except (KeyError, TypeError):
+            continue
+        if best is None or timeguard.instant(value["completed_at"]) > timeguard.instant(best["completed_at"]):
+            best = {key: value[key] for key in BACKUP_KEYS}
+    if best is None:
+        raise deploy.refused("fence-backup-unavailable", "no successful data backup of the source in the vault")
+    return best
+
+
+def _fence_manifest(record, name):
+    keys = FENCE_KEYS - {"receipt_blob"}
+    manifest = {key: record[key] for key in keys}
+    manifest["receipt_blob"] = name
+    return manifest
+
+
+def _pre_stop_backup(f, op, vm):
+    """One pre-stop backup under the stop operation op; its validated kit record, or None."""
+    record = {}
+    try:
+        result = runcmd.RunCommand(f, "sf-backup-pre-stop").run(
+            ["backup.sh", "--reason", "pre-stop", "--stop-operation-id", op, "--target", f, "--vm-id", vm["id"]])
+        if result.exit_code == 0:
+            record = (runcmd.kit_status(f) or {}).get("last-backup", {}) or {}
+    except runcmd.RunCommandTransportError:
+        record = {}
+    if not (record.get("stop_operation_id") == op and record.get("success") is True and record.get("data_backup") is True
+            and record.get("vm_id") == vm["id"] and re.fullmatch(BACKUP_ID, str(record.get("backup_id")))
+            and isinstance(record.get("blob"), str) and re.fullmatch(restore.BLOB, record["blob"])
+            and _time(record.get("completed_at"))):
+        return None
+    return record
+
+
+def _within(completed_at, instant, window):
+    elapsed = instant - timeguard.instant(completed_at)
+    return timedelta(0) <= elapsed <= window
+
+
+def _backup_window(f):
+    """pre_stop_backup_window_minutes as a timedelta; it must leave more than DEALLOCATION_RESERVE for the backup."""
+    try:
+        window = timedelta(minutes=ops.configured(f, "pre_stop_backup_window_minutes", 15))
+    except Exception:
+        raise context.WorkflowError("invalid-state", "pre_stop_backup_window_minutes is not a positive number") from None
+    if window <= DEALLOCATION_RESERVE:
+        raise context.WorkflowError("invalid-state", "pre_stop_backup_window_minutes must be more than the 5 minutes "
+                                                     "kept for the deallocation")
+    return window
+
+
+def _final_stop(job, vm, window):
+    """restore_power's sequence, except that a failed pre-stop backup refuses after deallocating (6.4 step 5).
+
+    As ph-ops stop (ADR 0001): the stop must fall within pre_stop_backup_window_minutes of the backup it follows, so
+    a stale backup is taken once more, and a stop outside the window refuses before any fence receipt or manifest.
+    Freshness is checked again after the backup record is written, just before the deallocation."""
+    f = job.target
+    run, attempt = job.stamp()
+    op = run + "-" + attempt
+    job.power = None  # cleanup never runs restore_power after this point
+    # As ph-ops: keep DEALLOCATION_RESERVE of the window for the deallocation itself.
+    bound = window - DEALLOCATION_RESERVE
+    record = backed = None
+    for _ in (1, 2):
+        record = _pre_stop_backup(f, op, vm)
+        if record is None:
+            break
+        if not _within(record["completed_at"], now(), bound):
+            job.line("pre-stop backup " + record["backup_id"] + " leaves too little of the backup window; taking it again")
+            record = None
+            continue
+        backed = {key: record[key] for key in ops.BACKUP_FIELDS}
+        backed["pre_stop"] = True
+        deploy.write_record(f, "backup", op + "-" + backed["backup_id"], backed, create_only=True)
+        if _within(backed["completed_at"], now(), bound):
+            break
+        job.line("pre-stop backup " + backed["backup_id"] + " went stale while its record was written; taking it again")
+        record = None
+    if record is None:
+        azure.deallocate(f)
+        raise deploy.refused("fence-backup-failed", "the final backup failed; the source was deallocated and no fence "
+                                                    "receipt or manifest was written")
+    azure.deallocate(f)
+    if azure.power_state(f) != "deallocated":
+        raise context.WorkflowError("stop-failed", "deallocation not confirmed")
+    stopped = now()
+    deploy.write_record(f, "stop", op, dict(target=f, vm_id=vm["id"], stop_operation_id=op, stopped_at=stopped.isoformat(),
+                                           initialized=True, mode="normal"), create_only=True)
+    if not _within(backed["completed_at"], stopped, window):
+        raise deploy.refused("fence-backup-failed", "the source stopped outside the pre-stop backup window; no fence "
+                                                    "receipt or manifest was written")
+    job.line("final backup " + backed["backup_id"] + "; deallocated")
+    return {key: backed[key] for key in BACKUP_KEYS}, op
+
+
+def _one_backups_account(f, t):
+    """The fence writes its backup through the source's selection and the move restore reads it through the
+    destination's, so both must select one backups account. Config reads only, no Azure call."""
+    block = config.vault_move()
+    if (block is not None and block["state"] == "fencing") or ops.account(f) != ops.account(t):
+        raise deploy.refused("vault-move-in-progress", VAULT_MOVE)
+
+
+def _fence(job):
+    inputs = _start(job, "fence", mint=True)
+    f, t = job.target, inputs["to_target"]
+    # Step 1: the move must be able to complete before the live source is fenced.
+    prepared = committed(prepare_path(t))
+    if (prepared is None or not prepare_manifest_valid(prepared, f, t) or restore.staged_delivery(t) is None
+            or TAILNET_DEVICE_HELPER is not True or CUTOVER_HOST_COMMANDS is not True):
+        raise deploy.refused("move-prerequisites-unavailable", PREREQUISITES)
+    _one_backups_account(f, t)
+    if committed(fence_path(f)) is not None:
+        raise deploy.refused("phase-finished", "source already fenced")
+    state = subscription_state(f)
+    job.line("source subscription: " + state)
+    run, attempt = job.stamp()
+    if state in SKIP_STATES:
+        # Step 2: no VM call; the latest successful data backup in the vault.
+        backup = latest_backup(f)
+        manifest = dict(from_target=f, to_target=t, fence_skipped=True, subscription_state=state, vm_id=None, backup=backup,
+                        source_approved_sha=None, tailnet_node_id=None, messaging=None, fenced_at=now().isoformat(),
+                        receipt_blob=None, run_id=run, attempt=attempt, workflow_sha=job.sha)
+        return _fence_done(job, manifest, f, t)
+    # No second fence: an existing receipt blob is the fence of record.
+    existing = [name for name in deploy.record_names(f) if re.fullmatch(r"move-fence-[0-9]+-[0-9]+\.json", name)]
+    if existing:
+        if len(existing) != 1 or azure.power_state(f) != "deallocated":
+            raise deploy.refused("phase-finished", "source already fenced")
+        name = "receipts/" + f + "/" + existing[0]
+        manifest = _fence_manifest(deploy.read_record(f, existing[0]), name)
+        job.line("fence receipt found; re-printing its manifest")
+        return _fence_done(job, manifest, f, t)
+    # Step 3; the backup window is checked before the VM is touched.
+    window = _backup_window(f)
+    vm = azure.vm_show(f)
+    if vm is None:
+        raise context.WorkflowError("invalid-state", "vm-absent")
+    approved = vm["tags"].get("sf-approved-sha")
+    if not isinstance(approved, str) or not re.fullmatch(SHA, approved):
+        raise deploy.refused("source-unauthorized", "the source carries no sf-approved-sha")
+    deploy.prepare(job, vm)
+    initial = job.power
+    runcmd.require_agent(f, None)
+    try:
+        deploy.host_guard(job, vm)
+    except context.WorkflowError as exc:
+        if deploy.reason_of(exc) == "host-uninitialized" and job.proof is None and initial in ("deallocated", "stopped"):
+            job.power = None  # deploy.restore_power would write a stop record with mint
+            azure.deallocate(f)
+            if azure.power_state(f) != "deallocated":
+                job.line("power restore failed; ph-ops stops the VM on its next run")
+        raise
+    # Step 4: stop the application writers; cleanup deallocates a VM this job started.
+    if deploy._run(f, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code:
+        raise deploy.refused("fence-failed", "messaging off failed")
+    job.line("messaging: off")
+    live = azure.vm_show(f)
+    if live is None or _identity(live) != _identity(vm):
+        raise deploy.refused("vm-identity-changed", "the source VM changed during the fence")
+    facts = deploy.deliver(job, vm, canary=True)
+    deploy.sas_receipt(job, vm, facts)
+    # Step 5.
+    backup, op = _final_stop(job, vm, window)
+    fenced_at = now().isoformat()
+    node = None
+    try:
+        hostname, _ = _hostname()
+        holders = device_holders(hostname)
+        owned = [h[0] for h in holders or () if h[2] == f]
+        node = owned[0] if len(owned) == 1 and re.fullmatch(NODE, str(owned[0])) else None
+    except context.WorkflowError:
+        node = None
+    # Step 6: the receipt only after the backup and the confirmed deallocation.
+    name = receipts.naming(f, "move-fence", run + "-" + attempt)
+    record = dict(from_target=f, to_target=t, vm_id=vm["id"], vm_guid=vm["vmId"], backup=backup, stop_operation_id=op,
+                  fenced_at=fenced_at, source_approved_sha=approved, tailnet_node_id=node, messaging="off",
+                  fence_skipped=False, subscription_state=state, run_id=run, attempt=attempt, workflow_sha=job.sha)
+    azure.blob_write(f, ops.account(f), "backups", name, record, identity="mint")
+    _fence_done(job, _fence_manifest(record, name), f, t)
+
+
+def _fence_done(job, manifest, f, t):
+    if not fence_manifest_valid(manifest, f, t):
+        raise context.WorkflowError("invalid-state", "fence manifest malformed")
+    emit(job, "FENCE", fence_path(f), manifest)
+    job.line('NEXT set "status": "fenced" in config/targets/' + f + ".json in the same review")
+    job.line("next: " + dispatch("restore", job.inputs, " blob=" + manifest["backup"]["blob"]))
+
+
+# ---------------------------------------------------------------- restore (6.5, 6.6)
+
+def restore_phase():
+    return _run_phase("restore", _restore)
+
+
+def _restore(job):
+    inputs = _start(job, "restore")
+    t, f = job.target, inputs["from_target"]
+    if not inputs["drill"]:
+        manifest = read_manifest(fence_path(f), fence_manifest_valid, f, t)
+        if inputs["blob"] != manifest["backup"]["blob"]:
+            raise deploy.refused("invalid-input", "blob")
+    # Issue 90: PR9's P-S seam before any maintenance, start or other Azure call.
+    if restore.staged_delivery(t) is None:
+        raise deploy.refused("restore-fetch-unavailable", STAGED_FETCH)
+    _one_backups_account(f, t)
+    authorize_line = dispatch("authorize", inputs)
+    restore._restore(job, dispatch_phase="restore", source_target=f, next_step=dict(
+        prepare=dispatch("prepare", inputs), pending=PENDING.format(t=t, f=f, line=authorize_line),
+        deferred=DEFERRED.format(line=authorize_line)))
+
+
+# ---------------------------------------------------------------- authorize (6.7)
+
+def authorize():
+    return _run_phase("authorize", _authorize)
+
+
+def _handoff(job, inputs, sha, tag):
+    deploy.emit_manifest(job, sha, tag, job.source, (now() + HANDOFF_WINDOW).isoformat())
+    if inputs["drill"]:
+        stage, cleanup = drill_lines(job.target)
+        job.line("next: " + stage)
+        job.line("cleanup: " + cleanup)
+    else:
+        job.line("Owner: complete the handoff of the owner-trust-step alert for " + job.target + " within 24 h")
+        job.line("next: " + dispatch("release-source", inputs))
+
+
+def _authorize(job):
+    inputs = _start(job, "authorize", mint=True)
+    t, f = job.target, inputs["from_target"]
+    # Step 2: S from main's four caller entries for the source.
+    sha = single(main_callers(f, job.source))
+    if sha is None:
+        raise deploy.refused("source-release-unresolved", "the four ops caller entries of " + f + " on main must name one release")
+    fence = None
+    if not inputs["drill"]:
+        fence = read_manifest(fence_path(f), fence_manifest_valid, f, inputs["to_target"])
+        if not fence["fence_skipped"] and fence["source_approved_sha"] != sha:
+            raise deploy.refused("source-sha-mismatch", SOURCE_SHA)
+    if job.sha != sha:
+        raise deploy.refused("source-sha-mismatch", SOURCE_SHA)
+    tag = release_tag(sha, job.source)
+    # Step 3.
+    vm = azure.vm_show(t)
+    if vm is None:
+        raise context.WorkflowError("invalid-state", "vm-absent")
+    approved = vm["tags"].get("sf-approved-sha")
+    if approved == sha:
+        deploy.tag_readback(t, {"sf-approved-sha": sha})
+        job.line("authorize: already published")
+        return _handoff(job, inputs, sha, tag)
+    if approved:
+        raise deploy.refused("destination-authorized-elsewhere", "the destination carries another sf-approved-sha")
+    # Step 4.
+    deploy.prepare(job, vm)
+    status_value, _, _, proof = deploy.host_guard(job, vm)
+    if proof not in ("restore", "backup"):
+        raise context.WorkflowError("invalid-state", "destination initialization")
+    last = status_value.get("last-op") or {}
+    if fence is not None and proof == "restore":
+        named = [last.get(key) for key in ("backup_id", "blob") if last.get(key) is not None]
+        if named and any(value not in (fence["backup"]["backup_id"], fence["backup"]["blob"]) for value in named):
+            raise deploy.refused("move-manifest-invalid", "the destination was not restored from the fence backup")
+        if not named:
+            job.line("restore source: unverified on the host")
+    done = (last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
+            and last.get("candidate_sha") == sha)
+    if not done and last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
+        raise deploy.refused("previous-upgrade-unresolved", "the destination's last upgrade is unresolved")
+    if done:
+        job.line("upgrade to the source release already awaiting handoff")
+        deploy.check_health(job)
+    else:
+        # Steps 5-7: write SAS to the pinned recipient, the pre-upgrade backup, then the upgrade.
+        facts = deploy.deliver(job, vm, canary=False)
+        deploy.sas_receipt(job, vm, facts)
+        job.line("backup credential delivered")
+        deploy.pre_upgrade_backup(job, {"allow_stale_backup": False}, vm, proof)
+        deploy.refresh_maintenance(job)
+        run, attempt = job.stamp()
+        result = deploy._run(t, "sf-upgrade", ["sfctl", "upgrade", sha, "--run-id", run + "-" + attempt])
+        alerts.from_kit_stderr(t, result.stderr, key=sha)
+        deploy.check_health(job, failed=bool(result.exit_code))
+    job.line(deploy.port_scan(deploy.public_ip(t, vm)))
+    journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    if (journal.get("operation") != "upgrade" or journal.get("phase") != "healthy-awaiting-handoff"
+            or journal.get("candidate_sha") != sha):
+        raise deploy.refused("deploy-failed", "journal is not healthy-awaiting-handoff for this SHA")
+    # Step 8: final pass (rule 18), the tag, the readback.
+    tags = azure.vm_tags(t)
+    if tags.get("sf-approved-sha") not in (None, sha):
+        raise deploy.refused("destination-authorized-elsewhere", "the destination tags changed before the write")
+    if single(main_callers(f, job.source)) != sha:
+        raise deploy.refused("source-release-unresolved", "the four ops caller entries of " + f + " on main must name one release")
+    azure.set_protocol_tags(t, {"sf-approved-sha": sha})
+    deploy.tag_readback(t, {"sf-approved-sha": sha})
+    job.line("sf-approved-sha published on " + t + ": " + sha)
+    job.line(deploy.NOTICE_PE.format(target=t))
+    _handoff(job, inputs, sha, tag)
+
+
+# ---------------------------------------------------------------- release-source and cutover (6.8)
+
+def release_source():
+    return _run_phase("release-source", _release_source)
+
+
+def _no_start_since(f, fence):
+    """No VM start since the fence, from the Activity Log and the deallocated status time (6.8 step 2).
+
+    The Activity Log window starts at the fence's final backup, not at fenced_at: that point is after the fence's own
+    start and before its stop request, so a start and deallocation that ended before fenced_at still shows. The
+    fence's own deallocate/action is not in STARTS. The instance view's deallocated time stays compared with fenced_at,
+    so the fence's own deallocation never counts as a restart.
+
+    Azure often leaves the deallocated status without a time, so the ProvisioningState times back it: each start or
+    deallocate updates them. If the last operation finished after fenced_at and inside the Activity Log's lag, the log
+    may not show it yet, so the source's state is unknown until the lag has passed."""
+    started = False
+    end = now()
+    since = fence["backup"]["completed_at"]
+    if end - timeguard.instant(since) >= ACTIVITY_RETENTION:
+        raise deploy.refused("source-state-unknown", "the fence is older than the Activity Log's 90-day retention")
+    try:
+        events = azure.az("monitor", "activity-log", "list", "--resource-id", fence["vm_id"], "--start-time",
+                          since, "--end-time", end.isoformat(), "--max-events", str(ACTIVITY_MAX_EVENTS),
+                          target=f)
+        if not isinstance(events, list) or len(events) >= ACTIVITY_MAX_EVENTS:
+            raise ValueError()
+        for event in events:
+            value = event["operationName"]["value"]
+            if not isinstance(value, str):
+                raise ValueError()
+            started |= value.lower() in STARTS
+        view = azure.az("vm", "get-instance-view", "--ids", fence["vm_id"], target=f)
+        fenced_at = timeguard.instant(fence["fenced_at"])
+        powers, times = [], []
+        for status in view["instanceView"]["statuses"]:
+            code = status.get("code")
+            if not isinstance(code, str):
+                raise ValueError()
+            if code.startswith("PowerState/"):
+                powers.append(code)
+            if code == "PowerState/deallocated" and status.get("time"):
+                started |= timeguard.instant(status["time"]) > fenced_at
+            if (code.startswith("ProvisioningState/") or code == "PowerState/deallocated") and status.get("time"):
+                times.append(timeguard.instant(status["time"]))
+    except Exception:
+        raise deploy.refused("source-state-unknown", "the source's Activity Log or instance view is unreadable") from None
+    # The Activity Log lags by up to ACTIVITY_LAG, so this final instance view must show the source deallocated, and an
+    # operation that finished after the fence inside that lag must wait until the log can show it. A start between
+    # this read and the device delete stays possible: nothing locks out a direct Azure start. The window is seconds,
+    # the source came up with messaging off from the fence, and cutover checks the hostname owner again, so we accept it.
+    if len(powers) != 1:
+        raise deploy.refused("source-state-unknown", "the source's instance view has no single power state")
+    if powers[0] != "PowerState/deallocated":
+        started = True
+    if started:
+        raise deploy.refused("source-started-after-fence", "the source was started after the fence")
+    if not times:
+        raise deploy.refused("source-state-unknown", "the source's instance view has no operation time")
+    latest = max(times)
+    if latest > fenced_at and end - latest < ACTIVITY_LAG:
+        raise deploy.refused("source-state-unknown",
+                             "a source operation finished after the fence inside the Activity Log lag; retry after 30 minutes")
+    # A restart that ended before fenced_at cannot show in the instance view, so wait until the log covers the fence too.
+    if end - fenced_at < ACTIVITY_LAG:
+        raise deploy.refused("source-state-unknown", "the fence is inside the Activity Log lag; retry after 30 minutes")
+
+
+def _release_checks(job, fence):
+    f, t = job.target, job.inputs["to_target"]
+    if not fence["fence_skipped"]:
+        if config.target(f).get("status") != "fenced" or azure.power_state(f) != "deallocated":
+            raise deploy.refused("source-not-fenced", "the source must be fenced and deallocated")
+        _no_start_since(f, fence)
+        sha = azure.vm_tags(f).get("sf-approved-sha")
+        if not isinstance(sha, str) or not re.fullmatch(SHA, sha) or sha != fence["source_approved_sha"]:
+            raise deploy.refused("source-unauthorized", "the source's sf-approved-sha must equal the fence manifest's")
+    else:
+        state = subscription_state(f)
+        if state not in RELEASE_STATES:
+            raise deploy.refused("source-not-fenced", "the skipped fence needs a disabled, deleted, warned or missing subscription")
+        # A skipped fence never turned messaging off, and a Warned subscription can still run the VM. The other release
+        # states cannot run it (and their compute API may be unreachable), so only Warned reads the power state.
+        if state == "Warned" and azure.power_state(f) not in (None, "deallocated"):
+            raise deploy.refused("source-not-fenced", "after a skipped fence the source must be absent or deallocated before its device is released")
+        sha = single(main_callers(f, job.source))
+        if sha is None:
+            raise deploy.refused("source-unauthorized", "the four ops caller entries of " + f + " on main must name one release")
+    if not all_equal(main_callers(t, job.source), sha):
+        raise deploy.refused("destination-unauthorized", "main's four ops caller entries of " + t + " must equal its sf-approved-sha")
+    return sha
+
+
+def _source_node(holders, hostname, f, t, fence):
+    try:
+        entries = [(str(node), name, owner) for node, name, owner in holders]
+    except (TypeError, ValueError):
+        raise deploy.refused("device-ambiguous", "the tailnet device list is malformed") from None
+    if any(name == hostname and owner == t for _, name, owner in entries):
+        raise deploy.refused("device-ambiguous", "the destination holds the configured hostname")
+    owned = [node for node, _, owner in entries if owner == f]
+    recorded = fence["tailnet_node_id"]
+    if len(owned) > 1 or (recorded is not None and len(owned) == 1 and owned[0] != recorded):
+        raise deploy.refused("device-ambiguous", "the source device is not the single recorded node")
+    if owned and not re.fullmatch(NODE, owned[0]):
+        raise deploy.refused("device-ambiguous", "the tailnet device list is malformed")
+    return owned[0] if owned else None
+
+
+def _release_source(job):
+    inputs = _start(job, "release-source")
+    f, t = job.target, inputs["to_target"]
+    fence = read_manifest(fence_path(f), fence_manifest_valid, f, t)
+    hostname, _ = _hostname()
+    _release_checks(job, fence)
+    # Rule 18: everything again immediately before the deletion.
+    _release_checks(job, fence)
+    holders = device_holders(hostname)
+    if holders is None:
+        run, attempt = job.stamp()
+        job.line("tailnet device: operator-pending")
+        job.line("NOTICE the tailnet device of " + f + " needs deletion by the operator (PR9 P-U follow-up)")
+        job.alert("teardown-failed", "The tailnet device of " + f + " needs deletion by the operator (PR9 P-U follow-up).",
+                  key="move-device-" + run + "-" + attempt)
+    else:
+        node = _source_node(holders, hostname, f, t, fence)
+        if node is None:
+            job.line("tailnet device: already absent")
+        else:
+            if delete_device(node) is not True:
+                raise deploy.refused("device-delete-failed", "the source's tailnet device was not deleted")
+            job.line("tailnet device: deleted")
+    job.line("next: " + dispatch("cutover", inputs))
+
+
+def cutover():
+    return _run_phase("cutover", _cutover)
+
+
+def _cutover_checks(job, hostname, sha):
+    t = job.target
+    holders = device_holders(hostname)
+    if holders is None:
+        raise deploy.refused("tailnet-device-list-unavailable", "follow-up: a Tailscale device read helper (PR9 P-U)")
+    try:
+        others = [owner for _, name, owner in holders if name == hostname and owner != t]
+    except (TypeError, ValueError):
+        raise deploy.refused("tailnet-device-list-unavailable", "the tailnet device list is malformed") from None
+    if others:
+        raise deploy.refused("old-device-present", "another device holds the configured hostname")
+    vm = azure.vm_show(t)
+    if (vm is None or not isinstance(sha, str) or not re.fullmatch(SHA, sha) or vm["tags"].get("sf-approved-sha") != sha
+            or not all_equal(main_callers(t, job.source), sha)):
+        raise deploy.refused("destination-unauthorized", "main's four ops caller entries of " + t + " must equal its sf-approved-sha")
+    return vm
+
+
+def _cutover(job):
+    inputs = _start(job, "cutover")
+    t, f = job.target, inputs["from_target"]
+    fence = read_manifest(fence_path(f), fence_manifest_valid, f, t)
+    if fence["fence_skipped"]:
+        raise deploy.refused("secret-rotation-unavailable", ROTATION)
+    hostname, fqdn = _hostname()
+    sha = fence["source_approved_sha"]
+    vm = _cutover_checks(job, hostname, sha)  # the final pass immediately before the first host change
+    if CUTOVER_HOST_COMMANDS is not True:
+        raise deploy.refused("cutover-host-commands-unavailable", HOST_COMMANDS)
+    restore.prepare(job, vm)
+    # set-hostname and messaging need a resolved upgrade journal; authorize leaves it awaiting handoff.
+    status = runcmd.kit_status(t)
+    if not isinstance(status, dict):
+        # Fail closed: an unreadable journal is not a resolved one.
+        raise deploy.refused("handoff-unresolved", "the destination's upgrade journal could not be read")
+    last = status.get("last-op") or {}
+    if last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
+        raise deploy.refused("handoff-unresolved", "the destination's upgrade journal is not complete (issue 83 P-E)")
+    if deploy._run(t, "sf-set-hostname", ["sfctl", "set-hostname", fqdn]).exit_code:
+        raise deploy.refused("deploy-failed", "set-hostname failed")
+    if rename_node(t, hostname) is not True:
+        raise deploy.refused("deploy-failed", "the tailnet node rename failed")
+    holders = device_holders(hostname)
+    if not holders or any(owner != t for _, name, owner in holders if name == hostname) or not any(
+            name == hostname for _, name, _ in holders):
+        raise deploy.refused("deploy-failed", "MagicDNS does not show the destination under the configured hostname")
+    job.line("MagicDNS: " + fqdn + " is " + t)
+    deploy.check_health(job)
+    # The manifest is checked before messaging goes on; cutover_at is set once messaging is on.
+    run, attempt = job.stamp()
+    manifest = dict(from_target=f, to_target=t, sha=sha, cutover_at=now().isoformat(), run_id=run, attempt=attempt,
+                    workflow_sha=job.sha)
+    if not cutover_manifest_valid(manifest, f, t):
+        raise context.WorkflowError("invalid-state", "cutover manifest malformed")
+    try:
+        if deploy._run(t, "sf-messaging-on", ["sfctl", "messaging", "on"]).exit_code:
+            raise deploy.refused("deploy-failed", "messaging on failed")
+        job.line("messaging: on")
+        deploy.check_health(job)
+    except BaseException:
+        # No cutover manifest on failure, so messaging must not stay on beside a source that may start again.
+        try:
+            off = deploy._run(t, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code == 0
+        except Exception:
+            off = False
+        if off:
+            job.line("messaging: off after a failed cutover")
+        else:
+            job.line("messaging off failed; operator must turn it off")
+            job.alert("deploy-failed", "Cutover to " + t + " failed and messaging could not be turned off. Turn it off on "
+                      + t + " before starting " + f + " again.", key="move-cutover-messaging-" + t)
+        raise
+    manifest["cutover_at"] = now().isoformat()
+    job.alert("restore-pending", CHECKLIST.format(t=t), key="move-cutover-" + run + "-" + attempt)
+    if not cutover_manifest_valid(manifest, f, t):
+        raise context.WorkflowError("invalid-state", "cutover manifest malformed")
+    emit(job, "CUTOVER", cutover_path(t), manifest)
+    job.line('NEXT set "default_target": "' + t + '" in config/instance.tfvars.json in the same review')
+    job.line("next: " + decommission_line(inputs))
+
+
+# ---------------------------------------------------------------- decommission (6.9)
+
+FENCE_RECEIPT_MATCH = ("from_target", "to_target", "vm_id", "backup", "run_id", "attempt", "workflow_sha")
+
+
+def fenced_vm(f, fence):
+    """(vm_id, vm_guid) of the fenced VM from the vault fence receipt that only the fence writes (mint identity).
+
+    The committed manifest alone is not proof of a fence: it holds only the ARM ID, which a VM rebuilt under the same
+    name keeps, so the receipt's vm_guid ties the destroy to the fenced instance."""
+    prefix = "receipts/" + f + "/"
+    name = fence["receipt_blob"]
+    try:
+        if not isinstance(name, str) or not name.startswith(prefix):
+            raise ValueError()
+        record = deploy.read_record(f, name[len(prefix):])
+        if (any(record.get(key) != fence[key] for key in FENCE_RECEIPT_MATCH) or record.get("fence_skipped") is not False
+                or config.guid(record["vm_guid"]) != record["vm_guid"]):
+            raise ValueError()
+    except (context.WorkflowError, KeyError, TypeError, ValueError, AttributeError):
+        raise deploy.refused("move-manifest-invalid", "the vault fence receipt is missing or differs from "
+                             + fence_path(f)) from None
+    return fence["vm_id"], record["vm_guid"]
+
+
+def _decommission_checks(job):
+    inputs = _start(job, "decommission", mint=True)
+    f, t = job.target, inputs["to_target"]
+    # Closed until the move host commands and a recovery hold for the destroy window exist (issue 97).
+    if TAILNET_DEVICE_HELPER is not True or CUTOVER_HOST_COMMANDS is not True:
+        raise deploy.refused("move-prerequisites-unavailable", DECOMMISSION_HOLD)
+    fence = read_manifest(fence_path(f), fence_manifest_valid, f, t)
+    if fence["fence_skipped"]:
+        # No valid cutover follows a skipped fence (cutover refuses it), and it fenced no VM.
+        raise deploy.refused("secret-rotation-unavailable", ROTATION)
+    cut = read_manifest(cutover_path(t), cutover_manifest_valid, f, t)
+    days = ops.configured(f, "decommission_after_days", 7)
+    earliest = timeguard.instant(cut["cutover_at"]) + timedelta(days=days)
+    if now() < earliest:
+        raise deploy.refused("decommission-too-early", "not before " + earliest.isoformat())
+    if config.instance().get("default_target") != t:
+        raise deploy.refused("cutover-not-effective", "commit the cutover manifest's default switch first")
+    if not all_equal(main_callers(t, job.source), cut["sha"]):
+        raise deploy.refused("destination-unauthorized", "main's four ops caller entries of " + t + " must equal the cutover SHA")
+    if fence["messaging"] != "off":
+        raise deploy.refused("move-manifest-invalid", fence_path(f))
+    job.expected_vm = fenced_vm(f, fence)
+    job.line("decommission checks passed; the ph-teardown destroy protocol follows")
+
+
+def decommission():
+    """Pre-checks under a MoveJob; the destroy protocol after it, outside any MoveJob wrapper (one alert per failure)."""
+    job = _run_phase("decommission", _decommission_checks)
+    inputs = job.inputs
+    teardown.run_destroy_protocol(job.target, inputs["backup_receipt"] or None, confirm=inputs["confirm"],
+                                  confirm_destroy=inputs["confirm_destroy"], expected_vm=job.expected_vm)

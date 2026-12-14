@@ -329,8 +329,11 @@ def restore():
     guarded(job, _restore)
 
 
-def metadata(target, blob):
-    """6.4 step 4: the backup blob's metadata, read with the restore identity."""
+def metadata(target, blob, *, source_target=None):
+    """6.4 step 4: the backup blob's metadata, read with the restore identity.
+
+    source_target (ph-move restore only): the blob is the source target's backup restored onto this target.
+    """
     try:
         value = deploy.azure.blob_properties(target, ops.account(), "backups", blob, identity="restore")
         meta = value["metadata"]
@@ -338,7 +341,7 @@ def metadata(target, blob):
         checks = ((meta.get("kit_commit"), SHA), (meta.get("recipient_fp"), DIGEST), (meta.get("backup_id"), BACKUP_ID),
                   (version, VERSION))
         if (any(not isinstance(item, str) or not re.fullmatch(pattern, item) for item, pattern in checks)
-                or meta.get("target") != target or type(length) is not int or length <= 0):
+                or meta.get("target") != (source_target or target) or type(length) is not int or length <= 0):
             raise ValueError()
         return {"kit_commit": meta["kit_commit"], "recipient_fp": meta["recipient_fp"], "backup_id": meta["backup_id"],
                 "version": version, "size": length}
@@ -509,7 +512,13 @@ def vault_custody(job, opts, account, blob, meta, recipient, staging_blob):
     return digest
 
 
-def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB):
+def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=None, next_step=None):
+    """ph-restore's restore flow; ph-vault-move verify and ph-move restore reuse it.
+
+    next_step (ph-move only) is a mapping with "prepare", "pending" and "deferred" texts that replace the ph-restore and
+    ph-deploy wording of the rebuild-required and rebuild-incomplete guidance, the restore-pending text and the deferred
+    upgrade line. The defaults leave ph-restore and ph-vault-move unchanged.
+    """
     t = job.target
     context.require_host(t)
     opts = read_inputs("restore", dispatch_phase=dispatch_phase, blob_pattern=blob_pattern)
@@ -518,7 +527,7 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB):
     # Step 1.
     vm = deploy.azure.vm_show(t)
     if vm is None:
-        raise deploy.refused("rebuild-required", "dispatch ph-restore phase=rebuild target=" + t + " first")
+        raise deploy.refused("rebuild-required", next_step["prepare"] if next_step else "dispatch ph-restore phase=rebuild target=" + t + " first")
     # Step 2.
     set_maintenance(job)
     # Step 3: the unbounded gap may leave the rebuilt host deallocated (gap 20).
@@ -527,14 +536,14 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB):
         wait_ready(t, sleep, "re-run the approved restore")
         job.line("VM started for the restore")
     # Step 4.
-    meta = metadata(t, blob)
+    meta = metadata(t, blob, source_target=source_target)
     job.line("backup " + meta["backup_id"] + " at kit " + meta["kit_commit"])
     # Step 5.
     recipient = runcmd.agent(t, "recipient")
     check_pin(t, vm, recipient)
     status, _ = runcmd.agent(t, "status")
     if status.get("current") is None:
-        raise deploy.refused("rebuild-incomplete", "complete ph-restore phase=rebuild first")
+        raise deploy.refused("rebuild-incomplete", next_step["prepare"] if next_step else "complete ph-restore phase=rebuild first")
     if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) == "backup":
         raise deploy.refused("host-initialized", "a restore never runs over a host with a backup taken since its creation")
     deliver = staged_delivery(t)
@@ -608,9 +617,9 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB):
     else:
         job.line("messaging stays off (unfence requires unfence=true and a healthy host)")
     # Step 14: gap 1 defers the upgrade; P-T has no re-authorization writer.
-    text = PENDING.format(t=t)
+    text = next_step["pending"] if next_step else PENDING.format(t=t)
     if kit != job.sha:
-        deferred = DEFERRED.format(t=t, kit=kit)
+        deferred = next_step["deferred"] if next_step else DEFERRED.format(t=t, kit=kit)
         job.line(deferred)
         text += " " + deferred[0].upper() + deferred[1:] + "."
     job.alert("restore-pending", text, key=run + "-" + attempt)

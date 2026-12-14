@@ -3778,3 +3778,195 @@ assert r['backups']['complete'] is True and r['backups']['objects'] == 1 and r['
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   vault_assert "assert load('config/instance.tfvars.json')['vault_move']['state'] == 'fencing'"
 }
+
+# PR12: config-only drill targets (target --drill) and the single-foreign-tenant guard.
+drill_edit() {
+  python3 - "$1" <<'PYDRILL'
+import json, os, sys
+from pathlib import Path
+home = Path(os.environ['SF_INSTANCE_DIR']); db = Path(os.environ['FAKE_DB'])
+def load(name): return json.loads((home / name).read_text())
+def save(name, value):
+    (home / name).parent.mkdir(parents=True, exist_ok=True)
+    (home / name).write_text(json.dumps(value))
+cloud = json.loads(db.read_text())
+exec(sys.argv[1])
+db.write_text(json.dumps(cloud))
+PYDRILL
+}
+drill_snapshot() {
+  rm -rf "${BATS_TEST_TMPDIR:?}/${1:?}" && cp -a "$SF_INSTANCE_DIR" "$BATS_TEST_TMPDIR/$1"
+}
+# Prints every path that differs between the snapshot and the instance directory (added, removed or changed).
+drill_changed() {
+  python3 - "$BATS_TEST_TMPDIR/$1" "$SF_INSTANCE_DIR" <<'PYCHANGED'
+import sys
+from pathlib import Path
+before, after = Path(sys.argv[1]), Path(sys.argv[2])
+def files(root): return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob('*') if p.is_file()}
+a, b = files(before), files(after)
+for name in sorted(set(a) | set(b)):
+    if a.get(name) != b.get(name): print(name)
+PYCHANGED
+}
+drill_refs() {
+  wp6_config ops
+  drill_edit "
+source = 'example-org/example-instance/.github/workflows/'
+v = load('config/instance.tfvars.json'); c = load('config/receipts/oidc.json')
+for file in ('ph-ops', 'ph-power', 'ph-cost-guard', 'ph-backup-verify'):
+    ref = source + file + '.yml@' + 'c' * 40
+    v['workflow_refs']['ops'][file + '-drill'] = ref
+    c['claims']['ops'][file + '-drill'] = {'job_workflow_ref': ref, 'sub': c['sub_claim_prefix'] + ':environment:ops:job_workflow_ref:' + ref, 'environment': 'ops'}
+save('config/instance.tfvars.json', v); save('config/receipts/oidc.json', c)
+save('probe-request.json', {'nonce': 'fixture-nonce', 'refs': v['workflow_refs'], 'caller_sha': 'a' * 40})
+cloud['release_shas'] = ['a' * 40, 'c' * 40]
+cloud['vm_ids'] = {'rg-example-drill': '/mock/virtualMachines/drill'}
+cloud['vm_tags'] = {'/mock/virtualMachines/drill': {'sf-approved-sha': 'c' * 40}}
+"
+}
+
+@test 'PR12 E.4 target --drill drill --apply writes only the drill target file' {
+  run trust --apply
+  [ "$status" -eq 0 ]
+  drill_snapshot before
+  : > "$CALLS"
+  run boot target --drill drill
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'DRY-RUN: write config/targets/drill.json (drill target; config only, no trust or Terraform change)'* ]]
+  [ -z "$(drill_changed before)" ]
+  run boot target --drill drill --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(drill_changed before | tr '\n' ' ')" = "config/receipts/last-bootstrap-operation.json config/targets/drill.json " ]
+  cmp "$BATS_TEST_TMPDIR/before/config/instance.tfvars.json" "$SF_INSTANCE_DIR/config/instance.tfvars.json"
+  cmp "$BATS_TEST_TMPDIR/before/bootstrap.json" "$SF_INSTANCE_DIR/bootstrap.json"
+  refute_match '^terraform |^gh |assignment create|group create' "$CALLS"
+  drill_edit "
+d = load('config/targets/drill.json'); trusted = load('config/targets/primary.json')
+assert set(d) == {'subscription_resource_id', 'resource_group_name', 'location', 'rg_managed_by', 'status', 'is_drill', 'tenant', 'client_ids',
+                  'role_home_target', 'plan_inputs', 'ops_workflow_refs'}, sorted(d)
+assert d['subscription_resource_id'] == '/subscriptions/' + os.environ['VAULT_SUB'] and d['resource_group_name'] == 'rg-example-drill'
+assert d['location'] == 'example-region' and d['rg_managed_by'] == 'trust' and d['status'] == 'active' and d['is_drill'] is True
+assert d['tenant'] == 'tenant-placeholder' and d['role_home_target'] == 'primary' and d['ops_workflow_refs'] == {}
+assert d['client_ids']['vault'] == trusted['client_ids']['vault']
+assert d['client_ids']['target'] == {k: v for k, v in trusted['client_ids']['vault'].items() if k != 'mint'}
+assert d['plan_inputs'] == {'vault': {'client_id': d['client_ids']['vault']['plan']}, 'target': {'target_client_id': d['client_ids']['vault']['plan']}}
+assert load('config/receipts/last-bootstrap-operation.json')['mode'] == 'target'
+"
+}
+
+@test 'PR12 E.4 target --drill gives a cross-tenant instance vault-tenant IDs' {
+  export CROSS_TENANT=1
+  run trust --apply
+  [ "$status" -eq 0 ]
+  : > "$CALLS"
+  run boot target --drill drill --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  refute_match 'rg-example-trust|^terraform ' "$CALLS"
+  drill_edit "
+d = load('config/targets/drill.json'); trusted = load('config/targets/primary.json')
+assert trusted['tenant'] == 'target-tenant-placeholder' and d['tenant'] == 'tenant-placeholder'
+assert d['client_ids']['target']['plan'] == trusted['client_ids']['vault']['plan'] != trusted['client_ids']['target']['plan']
+assert all(value.startswith('client-rg-example-vault-') for value in d['client_ids']['target'].values())
+"
+}
+
+@test 'PR12 E.4 target --drill refusals write nothing' {
+  run boot target --drill drill --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'run sf-bootstrap.sh trust first'* ]]
+  run trust --apply
+  [ "$status" -eq 0 ]
+  drill_snapshot before
+  : > "$CALLS"
+  run boot target --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'target mode needs --drill NAME'* ]]
+  run boot target --drill sample --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'set drill_target to sample in config/instance.tfvars.json through review first'* ]]
+  run boot target --drill drill --location other-region --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'the drill resource group is in example-region'* ]]
+  refute_match '^az ' "$CALLS"
+  [ -z "$(drill_changed before)" ]
+  drill_edit "h = load('config/targets/primary.json'); h['client_ids']['vault']['plan'] = 'client-stale'; save('config/targets/primary.json', h)"
+  run boot target --drill drill --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Live vault-tenant client IDs differ from config/targets/primary.json'* ]]
+  drill_edit "h = load('config/targets/primary.json'); h['client_ids']['vault']['plan'] = 'client-rg-example-vault-id-sf-plan'; save('config/targets/primary.json', h)"
+  drill_edit "v = load('config/instance.tfvars.json'); v['drill_target'] = 'primary'; save('config/instance.tfvars.json', v)"
+  run boot target --drill primary --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Target primary is a trust target; drill targets are config only'* ]]
+  drill_edit "v = load('config/instance.tfvars.json'); v.pop('drill_target'); v.pop('location'); save('config/instance.tfvars.json', v)"
+  run boot target --drill drill --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'run sf-bootstrap.sh trust first'* ]]
+  [ ! -e "$SF_INSTANCE_DIR/config/targets/drill.json" ]
+  refute_match '^terraform ' "$CALLS"
+}
+
+@test 'PR12 E.5 target --drill stages the drill callers from its live approved SHA' {
+  run trust --apply
+  [ "$status" -eq 0 ]
+  drill_refs
+  : > "$CALLS"
+  run boot target --drill drill --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Static caller changes staged'* ]]
+  refute_match '^terraform |assignment create|PUT repos/' "$CALLS"
+  python3 - <<'PYSTAGED'
+import os
+from pathlib import Path
+home = Path(os.environ['SF_INSTANCE_DIR'])
+for file in ('ph-ops', 'ph-power', 'ph-cost-guard', 'ph-backup-verify'):
+    text = (home / '.github/workflows' / (file + '.yml')).read_text()
+    assert '  target-drill:\n' in text and file + '.yml@' + 'c' * 40 + ' # v1.0.1' in text, text
+    assert 'target-primary' not in text
+PYSTAGED
+  drill_edit "cloud['vm_tags'] = {'/mock/virtualMachines/drill': {}}"
+  rm -r "$SF_INSTANCE_DIR/.github"
+  run boot target --drill drill --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'Target drill has no live sf-approved-sha; callers cannot be staged'* ]]
+  [ ! -e "$SF_INSTANCE_DIR/.github" ]
+}
+
+@test 'PR12 E.5 trust accepts an ops SHA approved only on the drill and still refuses a stale one' {
+  run trust --apply
+  [ "$status" -eq 0 ]
+  run boot target --drill drill --apply
+  [ "$status" -eq 0 ]
+  drill_refs
+  run trust --apply
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -E '^az vm show --ids /mock/virtualMachines/drill ' "$CALLS"
+  drill_edit "cloud['vm_tags'] = {'/mock/virtualMachines/drill': {'sf-approved-sha': 'd' * 40}}"
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Stale ops SHAs'* ]]
+  [[ "$output" == *"workflow_refs.ops.ph-ops-drill"* ]]
+}
+
+@test 'PR12 E.5 trust refuses a drill target before any Azure call' {
+  : > "$CALLS"
+  run boot trust --target drill --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example-drill --location example-region --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'drill targets are config only: use sf-bootstrap.sh target --drill NAME'* ]]
+  drill_edit "save('config/targets/sample.json', {'is_drill': True})"
+  run boot trust --target sample --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example-drill --location example-region --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'drill targets are config only: use sf-bootstrap.sh target --drill NAME'* ]]
+  refute_match '^az |^terraform ' "$CALLS"
+}
+
+@test 'PR12 E.6 a second foreign target tenant refuses before any grant' {
+  drill_edit "v = load('config/instance.tfvars.json'); v['target_tenant_id'] = 'second-tenant-placeholder'; save('config/instance.tfvars.json', v)"
+  export CROSS_TENANT=1
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Multiple foreign target tenants require an Owner-reviewed root composition'* ]]
+  refute_match 'assignment create|^terraform ' "$CALLS"
+  assert_clean
+}
