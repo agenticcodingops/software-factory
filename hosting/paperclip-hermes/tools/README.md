@@ -420,7 +420,14 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
 - `run_destroy_protocol` also serves the ph-move decommission job:
   `terraform.host_plan` accepts `ph-move.yml`/`decommission`/`production` on the
   disk destroy path (every other ph-move job still refuses), and its failures
-  are reported as `ph-move phase=decommission`.
+  are reported as `ph-move phase=decommission`. Decommission refuses
+  `move-prerequisites-unavailable` until `TAILNET_DEVICE_HELPER` and
+  `CUTOVER_HOST_COMMANDS` are set, which needs a target-scoped recovery hold for
+  the destroy window first (issue 97). It refuses a skipped fence, reads the
+  vault fence receipt, and passes the fenced VM's ID and `vmId` as
+  `expected_vm`, so the protocol refuses `vm-identity-changed` before any
+  backup or deallocation if the live or parked VM is another instance.
+  ph-teardown passes no `expected_vm`.
 
 Live acceptance (release-blocking, operator): teardown park and destroy with
 injected failures between the preparatory apply and the destroy and during

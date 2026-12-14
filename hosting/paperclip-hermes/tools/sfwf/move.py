@@ -110,6 +110,8 @@ STAGED_FETCH = "follow-up: a kit command and runcmd entry that fetch the staged 
 SOURCE_SHA = "dispatch ph-move from a caller pinned at the source's approved release"
 VAULT_MOVE = ("finish ph-vault-move first: a move cannot fence or restore while a vault move is fencing or while the "
               "source and destination select different backups accounts; nothing was changed")
+DECOMMISSION_HOLD = ("decommission opens only after the move host commands (TAILNET_DEVICE_HELPER and CUTOVER_HOST_COMMANDS) "
+                     "and a target-scoped recovery hold for the destroy window exist (issue 97); nothing was changed")
 ROTATION = "follow-up: rotate the Paperclip secrets and the messaging and bot tokens before a cutover after a skipped fence"
 CHECKLIST = ("ph-move cut over to {t}. Re-sign-in checklist: complete the Codex device-code sign-in on {t}, and renew "
              "every messaging and bot token that needs the operator; then commit the cutover manifest and the "
@@ -472,6 +474,7 @@ class MoveJob(deploy.Job):
         self.until = None
         self.source = None
         self.inputs = None
+        self.expected_vm = None
 
     def fail(self, exc):
         name = deploy.reason_of(exc)
@@ -1150,10 +1153,39 @@ def _cutover(job):
 
 # ---------------------------------------------------------------- decommission (6.9)
 
+FENCE_RECEIPT_MATCH = ("from_target", "to_target", "vm_id", "backup", "run_id", "attempt", "workflow_sha")
+
+
+def fenced_vm(f, fence):
+    """(vm_id, vm_guid) of the fenced VM from the vault fence receipt that only the fence writes (mint identity).
+
+    The committed manifest alone is not proof of a fence: it holds only the ARM ID, which a VM rebuilt under the same
+    name keeps, so the receipt's vm_guid ties the destroy to the fenced instance."""
+    prefix = "receipts/" + f + "/"
+    name = fence["receipt_blob"]
+    try:
+        if not isinstance(name, str) or not name.startswith(prefix):
+            raise ValueError()
+        record = deploy.read_record(f, name[len(prefix):])
+        if (any(record.get(key) != fence[key] for key in FENCE_RECEIPT_MATCH) or record.get("fence_skipped") is not False
+                or config.guid(record["vm_guid"]) != record["vm_guid"]):
+            raise ValueError()
+    except (context.WorkflowError, KeyError, TypeError, ValueError, AttributeError):
+        raise deploy.refused("move-manifest-invalid", "the vault fence receipt is missing or differs from "
+                             + fence_path(f)) from None
+    return fence["vm_id"], record["vm_guid"]
+
+
 def _decommission_checks(job):
     inputs = _start(job, "decommission", mint=True)
     f, t = job.target, inputs["to_target"]
+    # Closed until the move host commands and a recovery hold for the destroy window exist (issue 97).
+    if TAILNET_DEVICE_HELPER is not True or CUTOVER_HOST_COMMANDS is not True:
+        raise deploy.refused("move-prerequisites-unavailable", DECOMMISSION_HOLD)
     fence = read_manifest(fence_path(f), fence_manifest_valid, f, t)
+    if fence["fence_skipped"]:
+        # No valid cutover follows a skipped fence (cutover refuses it), and it fenced no VM.
+        raise deploy.refused("secret-rotation-unavailable", ROTATION)
     cut = read_manifest(cutover_path(t), cutover_manifest_valid, f, t)
     days = ops.configured(f, "decommission_after_days", 7)
     earliest = timeguard.instant(cut["cutover_at"]) + timedelta(days=days)
@@ -1163,8 +1195,9 @@ def _decommission_checks(job):
         raise deploy.refused("cutover-not-effective", "commit the cutover manifest's default switch first")
     if not all_equal(main_callers(t, job.source), cut["sha"]):
         raise deploy.refused("destination-unauthorized", "main's four ops caller entries of " + t + " must equal the cutover SHA")
-    if not fence["fence_skipped"] and fence["messaging"] != "off":
+    if fence["messaging"] != "off":
         raise deploy.refused("move-manifest-invalid", fence_path(f))
+    job.expected_vm = fenced_vm(f, fence)
     job.line("decommission checks passed; the ph-teardown destroy protocol follows")
 
 
@@ -1173,4 +1206,4 @@ def decommission():
     job = _run_phase("decommission", _decommission_checks)
     inputs = job.inputs
     teardown.run_destroy_protocol(job.target, inputs["backup_receipt"] or None, confirm=inputs["confirm"],
-                                  confirm_destroy=inputs["confirm_destroy"])
+                                  confirm_destroy=inputs["confirm_destroy"], expected_vm=job.expected_vm)

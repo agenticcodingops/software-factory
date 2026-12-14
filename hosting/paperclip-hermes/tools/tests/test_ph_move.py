@@ -17,6 +17,7 @@ import subprocess
 import sys
 import unittest
 from unittest import mock
+import uuid
 
 import yaml
 
@@ -1472,9 +1473,24 @@ class DecommissionTests(TeardownBase, unittest.TestCase):
         self.main_entries["sample"] = {caller: S for caller in mw.callers.CALLERS}
         self.commit(move.fence_path("demo"), mw.fence_manifest("demo", "sample", vm_id=w.vm_id()))
         self.commit(move.cutover_path("sample"), mw.cutover_manifest())
+        # Decommission stays closed until the move host commands exist; these tests open it.
+        self.patch(mock.patch.object(move, "TAILNET_DEVICE_HELPER", True))
+        self.patch(mock.patch.object(move, "CUTOVER_HOST_COMMANDS", True))
+        # The vault fence receipt the fence wrote for the live VM (only the fence writes it).
+        fence = mw.fence_manifest("demo", "sample", vm_id=w.vm_id())
+        self.records["move-fence-7-1.json"] = dict(
+            {key: fence[key] for key in ("from_target", "to_target", "vm_id", "backup", "fenced_at", "source_approved_sha",
+                                         "tailnet_node_id", "messaging", "fence_skipped", "subscription_state", "run_id",
+                                         "attempt", "workflow_sha")},
+            vm_guid=w.GUID, stop_operation_id="7-1")
 
     def decommission(self):
         return self.run_deploy(move.decommission)
+
+    def assert_closed(self, error, reason, kind="deploy-failed"):
+        self.assertEqual(deploy.reason_of(error), reason, self.stdout)
+        self.assertEqual(self.kinds(), [kind])
+        self.assertFalse([e for e in self.log if e[0] in ("command", "start", "deallocate", "tf-plan", "apply")], self.log)
 
     def kinds(self):
         return [entry[1] for entry in self.log if entry[0] == "alert"]
@@ -1484,7 +1500,8 @@ class DecommissionTests(TeardownBase, unittest.TestCase):
         real = teardown.run_destroy_protocol
         with mock.patch.object(teardown, "run_destroy_protocol", lambda *a, **k: (calls.append((a, k)), real(*a, **k))[1]):
             error = self.decommission()
-        self.assertEqual(calls, [(("demo", None), {"confirm": rw.RG, "confirm_destroy": "DESTROY demo"})])
+        self.assertEqual(calls, [(("demo", None), {"confirm": rw.RG, "confirm_destroy": "DESTROY demo",
+                                                   "expected_vm": (w.vm_id(), w.GUID)})])
         self.assertTrue([e for e in self.log if e[0] in ("vm_show", "command")])
         self.assertIsNone(error, self.stdout)
         receipt = self.records["destroy-" + KEY + ".json"]
@@ -1523,6 +1540,58 @@ class DecommissionTests(TeardownBase, unittest.TestCase):
             self.assertGreater(last_update, self.index(lambda e: e[0] in ("vm_show", "command")))
 
 
+    def test_decommission_closed_until_move_host_commands(self):
+        for flag in ("TAILNET_DEVICE_HELPER", "CUTOVER_HOST_COMMANDS"):
+            with self.subTest(flag):
+                self.setUp()
+                self.patch(mock.patch.object(move, flag, False))
+                error = self.decommission()
+                self.assert_closed(error, "move-prerequisites-unavailable")
+                self.assertIn("recovery hold", error.guidance)
+                self.assertFalse([e for e in self.log if e[0] == "vm_show"])
+
+    def test_decommission_needs_the_vault_fence_receipt(self):
+        receipt = "move-fence-7-1.json"
+        for name, change in (
+                ("missing", lambda: self.records.pop(receipt)),
+                ("another VM", lambda: self.records[receipt].update(vm_id=w.vm_id("other"))),
+                ("another backup", lambda: self.records[receipt]["backup"].update(backup_id="2" * 32)),
+                ("another run", lambda: self.records[receipt].update(run_id="8")),
+                ("another workflow SHA", lambda: self.records[receipt].update(workflow_sha=w.OTHER)),
+                ("no vm_guid", lambda: self.records[receipt].pop("vm_guid")),
+                ("skipped in the receipt", lambda: self.records[receipt].update(fence_skipped=True))):
+            with self.subTest(name):
+                self.setUp()
+                change()
+                error = self.decommission()
+                self.assert_closed(error, "move-manifest-invalid")
+                self.assertFalse([e for e in self.log if e[0] == "vm_show"])
+        with self.subTest("skipped fence"):
+            self.setUp()
+            self.commit(move.fence_path("demo"), mw.skipped_manifest("demo", "sample"))
+            error = self.decommission()
+            self.assert_closed(error, "secret-rotation-unavailable")
+            self.assertFalse([e for e in self.log if e[0] == "vm_show"])
+
+    def test_decommission_refuses_a_rebuilt_vm(self):
+        with self.subTest("live VM rebuilt under the same name"):
+            self.setUp()
+            self.vm["vmId"] = str(uuid.UUID(int=91))
+            error = self.decommission()
+            self.assert_closed(error, "vm-identity-changed", "teardown-failed")
+            self.assertNotIn("destroy-" + KEY + ".json", self.records)
+        with self.subTest("parked VM was another instance"):
+            self.setUp()
+            self.vm_present = False
+            self.inputs["backup_receipt"] = rw.BACKUP_ID
+            self.records["park-150-1.json"] = dict(target="demo", vm_id=w.vm_id(), vm_guid=str(uuid.UUID(int=92)),
+                                                   backup_id=rw.BACKUP_ID, run_id="150", attempt="1", sha=S,
+                                                   parked_at=(w.NOW - timedelta(hours=2)).isoformat())
+            error = self.decommission()
+            self.assert_closed(error, "vm-identity-changed", "teardown-failed")
+            self.assertNotIn("destroy-" + KEY + ".json", self.records)
+
+
 class DrillCleanupTests(TeardownBase, unittest.TestCase):
     def test_drill_cleanup_through_teardown(self):
         self.setup_world()
@@ -1538,6 +1607,9 @@ class DrillCleanupTests(TeardownBase, unittest.TestCase):
         self.assertEqual(Path(os.environ["GITHUB_OUTPUT"]).read_text(), "target=drill\n")
         self.assertTrue(move.drill_valid("drill"))
         self.assertIn(("ph-teardown.yml", "host", "production"), teardown.DESTROY_JOBS)
+        # The final backup belongs to the drill target and its VM, as backup.sh writes it there.
+        self.record_edit = lambda record, stored: (record.update(target="drill"), stored.update(target="drill"))
+        self.commit("config/host-drill.tfvars.json", {"vm_size": "Standard_B2as_v2", "location": "eastus"})
         self.log.clear()
         buffer = io.StringIO()
         with contextlib.redirect_stdout(buffer):
@@ -1546,9 +1618,12 @@ class DrillCleanupTests(TeardownBase, unittest.TestCase):
                 error = None
             except context.WorkflowError as exc:
                 error = exc
-        self.assertTrue([e for e in self.log if e[0] in ("vm_show", "command", "read", "list")], self.log)
-        if error is not None:
-            self.assertNotIn(deploy.reason_of(error), ("invalid-input", "invalid-request"), buffer.getvalue())
+        stdout = buffer.getvalue()
+        self.assertIsNone(error, (deploy.reason_of(error) if error else None, getattr(error, "guidance", None), stdout))
+        receipt = self.records["destroy-" + KEY + ".json"]
+        self.assertEqual((receipt["target"], receipt["destroyed"]), ("drill", True))
+        self.assertTrue([line for line in stdout.splitlines()
+                         if line.startswith('{"destroyed":true') and '"target":"drill"' in line], stdout)
 
 
 class DrillOps(Fixture, unittest.TestCase):

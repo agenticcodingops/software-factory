@@ -672,7 +672,9 @@ class DestroyTests(TeardownTestCase):
         parameters = list(inspect.signature(teardown.run_destroy_protocol).parameters.values())
         self.assertEqual([(p.name, p.kind) for p in parameters],
                          [("target", inspect.Parameter.POSITIONAL_OR_KEYWORD), ("receipt", inspect.Parameter.POSITIONAL_OR_KEYWORD),
-                          ("confirm", inspect.Parameter.KEYWORD_ONLY), ("confirm_destroy", inspect.Parameter.KEYWORD_ONLY)])
+                          ("confirm", inspect.Parameter.KEYWORD_ONLY), ("confirm_destroy", inspect.Parameter.KEYWORD_ONLY),
+                          ("expected_vm", inspect.Parameter.KEYWORD_ONLY)])
+        self.assertIsNone(parameters[-1].default)  # ph-teardown passes no expected VM
 
         def forbidden(key):
             raise AssertionError("run_destroy_protocol read a dispatch input")
