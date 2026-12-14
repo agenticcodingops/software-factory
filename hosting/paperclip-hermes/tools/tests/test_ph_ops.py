@@ -21,6 +21,8 @@ from support import Fixture, NOW, RECIPIENT, RESOURCE, stanza
 from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref
 import workflow_policy as policy
 
+VAULT_SUB = str(uuid.UUID(int=10))
+
 
 class OpsTests(Fixture, unittest.TestCase):
     def setUp(self):
@@ -779,7 +781,7 @@ class DrillCapTests(Fixture, unittest.TestCase):
     def run_named(self, entry):
         # The real ops.drill_valid: the instance drill_target names this target.
         self.setup_fixture()
-        self.values.update(drill_target="primary", vault_subscription_id="00000000-0000-0000-0000-00000000000a")
+        self.values.update(drill_target="primary", vault_subscription_id=VAULT_SUB)
         self.log.clear()
         self.started = self.now - timedelta(hours=3)
         with mock.patch.object(config, "is_drill", return_value=True), \
@@ -793,5 +795,5 @@ class DrillCapTests(Fixture, unittest.TestCase):
             self.assertNotIn(("deallocate",), self.log)
         with self.subTest("active drill record in the vault subscription and drill group: due at 3 h"):
             self.run_named({"status": "active", "is_drill": True, "resource_group_name": "rg-example-drill",
-                            "subscription_resource_id": "/subscriptions/00000000-0000-0000-0000-00000000000A"})
+                            "subscription_resource_id": "/subscriptions/" + VAULT_SUB.upper()})
             self.assertIn(("deallocate",), self.log)
