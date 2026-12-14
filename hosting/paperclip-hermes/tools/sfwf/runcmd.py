@@ -95,6 +95,16 @@ def validate(argv, mode="normal", *, canary=False):
         elif command == "upgrade":
             if len(args) != 4 or not _matches(r"[0-9a-f]{40}", args[1]) or args[2] != "--run-id" or not _matches(OP_ID, args[3]):
                 raise ValueError("invalid upgrade argv")
+        elif command == "complete-upgrade":
+            # Issue 83 P-E: ends the rollback window; deploy.complete_journal pins the calling job.
+            if len(args) != 4 or not _matches(r"[0-9a-f]{40}", args[1]) or args[2] != "--operation-id" or not _matches(r"[0-9a-f]{64}", args[3]):
+                raise ValueError("invalid complete-upgrade argv")
+        elif command == "join-receipt":
+            # Issue 83 P-F: exact flag order; the receipt carries no secret.
+            keys = ("--policy-sha256", "--applied-policy-sha256", "--run-id")
+            if len(args) != 7 or tuple(args[1::2]) != keys:
+                raise ValueError("invalid join-receipt argv")
+            _flags(args[1:], {"--policy-sha256": r"[0-9a-f]{64}", "--applied-policy-sha256": r"[0-9a-f]{64}", "--run-id": OP_ID}, keys)
         elif command in ("rollback", "recover"):
             if args != [command]:
                 _flags(args[1:], {"--point": SAFE_PATH}, ("--point",))

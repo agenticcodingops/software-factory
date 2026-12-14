@@ -225,6 +225,51 @@ else:
             runcmd.validate(["sfctl", "set-backup-credential"], "recovery")
         runcmd.validate(["sfctl", "set-backup-credential"], "recovery", canary=True)
 
+    def test_issue83_complete_upgrade_and_join_receipt_allowlist(self):
+        sha, op, digest, other = "a" * 40, "c" * 64, "d" * 64, "e" * 64
+        complete = ["complete-upgrade", sha, "--operation-id", op]
+        receipt = ["join-receipt", "--policy-sha256", digest, "--applied-policy-sha256", digest, "--run-id", "run_1"]
+        for args in (complete, receipt, receipt[:4] + [other] + receipt[5:]):
+            for head in ("sfctl", runcmd.KIT + "/sfctl"):
+                with self.subTest(head=head, args=args):
+                    command, timeout, kind = runcmd.validate([head, *args])
+                    self.assertEqual((command, timeout, kind), ([runcmd.KIT + "/sfctl", *args], 7200, "kit"))
+                    with self.assertRaises(ValueError):
+                        runcmd.validate([head, *args], "recovery")
+                    with self.assertRaises(ValueError):
+                        runcmd.validate([head, *args], "recovery", canary=True)
+        refused = [
+            complete[:1], complete[:2], complete[:3], complete + ["--operation-id", op], complete + ["--extra"],
+            ["complete-upgrade", "--operation-id", op, sha], ["complete-upgrade", sha, "--run-id", op],
+            ["complete-upgrade", sha.upper(), "--operation-id", op], ["complete-upgrade", sha, "--operation-id", op.upper()],
+            ["complete-upgrade", sha[:39], "--operation-id", op], ["complete-upgrade", sha, "--operation-id", op[:63]],
+            ["complete-upgrade", "g" * 40, "--operation-id", op], ["complete-upgrade", sha + "\n", "--operation-id", op],
+            ["complete-upgrade", sha, "--operation-id=" + op],
+            receipt[:1], receipt[:5], receipt[:3] + receipt[5:], receipt[:5] + ["--run-id"], receipt + ["--run-id", "run_2"],
+            receipt + ["--extra"], receipt[:1] + receipt[3:5] + receipt[1:3] + receipt[5:],
+            receipt[:1] + receipt[5:] + receipt[1:5], receipt[:3] + ["--policy-sha256", digest] + receipt[5:],
+            receipt[:2] + [digest.upper()] + receipt[3:], receipt[:4] + [digest.upper()] + receipt[5:],
+            receipt[:2] + [digest[:63]] + receipt[3:], receipt[:4] + [digest[:63]] + receipt[5:],
+            receipt[:2] + ["z" * 64] + receipt[3:], receipt[:6] + ["bad id"], receipt[:6] + [""], receipt[:6] + ["r" * 256],
+            ["join-receipt", "--policy-receipt", "/run/paperclip-hermes/join-policy.json"],
+        ]
+        for args in refused:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                runcmd.validate(["sfctl", *args])
+        ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
+        for args in (complete, receipt):
+            with self.subTest(protected=args[0]), self.assertRaises(ValueError):
+                runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", *args], protected=ciphertext)
+        self.assertEqual(self.calls(), [])
+        for args in (complete, receipt):
+            with self.subTest(script=args[0]):
+                self.log.write_text("")
+                self.assertEqual(runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", *args]).exit_code, 0)
+                create = self.calls()[0]
+                self.assertNotIn("--protected-parameters", create)
+                script = create[create.index("--script") + 1]
+                self.assertTrue(script.endswith('cd "$KIT"\nexec ' + runcmd.shlex.join([runcmd.KIT + "/sfctl", *args]) + "\n"), script)
+
     def test_host_initialized(self):
         created = "2026-11-30T10:00:00Z"
         before, after = "2026-11-29T10:00:00Z", "2026-11-30T10:01:00Z"
