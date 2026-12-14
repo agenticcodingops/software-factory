@@ -1069,6 +1069,7 @@ PY
 }
 
 @test 'init substitutes the release SHA, tag and source into the template callers and renovate.json' {
+  forget_source
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Merge bootstrap pull request'* ]]
@@ -1145,6 +1146,7 @@ PY
 }
 
 @test 'init keeps existing instance callers and still stages CODEOWNERS' {
+  forget_source
   python3 - <<'PY'
 import base64,json,os
 from pathlib import Path
