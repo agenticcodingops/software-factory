@@ -8,6 +8,7 @@ import ast
 from datetime import datetime, timezone
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shlex
@@ -307,11 +308,21 @@ class InstanceFixtureTests(unittest.TestCase):
             self.assertEqual(data["permissions"], {})
             self.assertEqual(job["permissions"], {"contents": "read", "pull-requests": "read", "issues": "read", "id-token": "write", "actions": "read"})
             self.assertEqual((job["runs-on"], job["timeout-minutes"]), ("ubuntu-24.04", "30"))
-            step = job["steps"][1]["with"]
-            self.assertEqual(job["steps"][0]["with"], {"persist-credentials": "false", "fetch-depth": "1"})
+            step = job["steps"][2]["with"]
+            self.assertEqual(job["steps"][1]["with"], {"persist-credentials": "false", "fetch-depth": "1"})
             self.assertEqual(step["trigger_phrase"], "/claude")
-            self.assertEqual(step["include_comments_by_actor"],
-                             "${{ join(fromJSON(vars.SF_CLAUDE_COMMENT_ACTORS || vars.SF_CLAUDE_ACTORS || '[]'), ',') }}")
+            # An empty SF_CLAUDE_COMMENT_ACTORS falls back, and an empty filter fails the job:
+            # the action reads an empty include_comments_by_actor as every comment.
+            self.assertEqual(job["env"], {"SF_COMMENT_FILTER":
+                             "${{ join(fromJSON(startsWith(vars.SF_CLAUDE_COMMENT_ACTORS, '[') && vars.SF_CLAUDE_COMMENT_ACTORS || '[]'), ',')"
+                             " || join(fromJSON(vars.SF_CLAUDE_ACTORS || '[]'), ',') }}"})
+            self.assertEqual(step["include_comments_by_actor"], "${{ env.SF_COMMENT_FILTER }}")
+            guard = job["steps"][0]["run"]
+            self.assertNotIn("${{", guard)
+            for value, refused in (("", True), (",", True), (" , ", True), ("alice", False), ("alice,bot[bot]", False)):
+                result = subprocess.run(["bash", "-c", guard], env={"SF_COMMENT_FILTER": value, "PATH": os.environ["PATH"]},
+                                        capture_output=True, text=True, check=False)
+                self.assertEqual(result.returncode != 0, refused, value)
             self.assertEqual(step["claude_code_oauth_token"], "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}")
             self.assertEqual(step["claude_args"], "--permission-mode acceptEdits")
             # Tied to this repository's own claude.yml (its Renovate bumps fail CI until the copy matches).

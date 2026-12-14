@@ -41,6 +41,12 @@ jobs:
       )
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      # The comment filter: SF_CLAUDE_COMMENT_ACTORS when it is a JSON array that joins to a
+      # non-empty list, otherwise SF_CLAUDE_ACTORS. The action reads an empty filter as "every
+      # comment", so an empty array falls back here and the first step refuses a filter that
+      # still names no login.
+      SF_COMMENT_FILTER: ${{ join(fromJSON(startsWith(vars.SF_CLAUDE_COMMENT_ACTORS, '[') && vars.SF_CLAUDE_COMMENT_ACTORS || '[]'), ',') || join(fromJSON(vars.SF_CLAUDE_ACTORS || '[]'), ',') }}
     permissions:
       contents: read
       pull-requests: read
@@ -48,6 +54,13 @@ jobs:
       id-token: write
       actions: read # Required for Claude to read CI results on PRs
     steps:
+      - name: Refuse an empty comment filter
+        run: |
+          case "$SF_COMMENT_FILTER" in
+            *[![:space:],]*) ;;
+            *) echo "::error::The comment filter names no login: set SF_CLAUDE_COMMENT_ACTORS or SF_CLAUDE_ACTORS to a JSON array of logins"; exit 1 ;;
+          esac
+
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,15 +73,17 @@ jobs:
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 
-          # The documented trigger_phrase input; the if: condition above tests the same phrase.
+          # The documented trigger_phrase input. The if: condition above is a coarser substring
+          # pre-filter: the action then requires the phrase as a word (not, for example, inside a
+          # path such as .github/workflows/claude.yml) and otherwise ends without acting.
           trigger_phrase: /claude
 
           # Only these accounts' comments reach the run's context: SF_CLAUDE_COMMENT_ACTORS
-          # when set (for example the listed accounts plus review bots in the "[bot]" form
-          # the action matches against), otherwise SF_CLAUDE_ACTORS. A bot listed only here
-          # can add comments to the context but cannot start a run.
+          # when it names a login (for example the listed accounts plus review bots in the
+          # "[bot]" form the action matches against), otherwise SF_CLAUDE_ACTORS (job env above).
+          # A bot listed only here can add comments to the context but cannot start a run.
           # https://docs.github.com/en/actions/reference/workflows-and-actions/expressions#join
-          include_comments_by_actor: ${{ join(fromJSON(vars.SF_CLAUDE_COMMENT_ACTORS || vars.SF_CLAUDE_ACTORS || '[]'), ',') }}
+          include_comments_by_actor: ${{ env.SF_COMMENT_FILTER }}
 
           # This is an optional setting that allows Claude to read CI results on PRs
           additional_permissions: |

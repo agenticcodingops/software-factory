@@ -17,8 +17,11 @@ sf-bootstrap.sh init --operator-login <login> --org <org> --instance-repo <repo>
 It resolves the release tag for that SHA, resolves it again immediately before staging, and then
 copies the template into the bootstrap PR. In every caller it replaces the placeholder reference with
 `<source>/.github/workflows/<file>` at the release SHA and its verified tag; in `renovate.json` it
-replaces the placeholder preset tag with that tag. Files that already exist in the instance are never
-overwritten, so re-running init never retargets callers. The generated `.github/CODEOWNERS` lands in
+replaces the placeholder preset with `github><source>//renovate/instance#<tag>`, the source repository
+at its verified tag. Every reusable a caller pins must exist at the release SHA, or init stages
+nothing: the callers come from the checkout init runs in, so run it from a checkout of that release.
+Files that already exist in the instance are never overwritten, so re-running init never retargets
+callers. The generated `.github/CODEOWNERS` lands in
 the same bootstrap PR; it is not shipped here.
 
 ## The ten callers
@@ -74,11 +77,13 @@ gate verifies a monitor ref only at an ops SHA that has already been handed off.
    (for example review bots in the `[bot]` form the action matches against).
 4. Add the `CLAUDE_CODE_OAUTH_TOKEN` repository secret.
 
-A run starts when a listed account writes `/claude` in a comment, review or issue on an issue or PR
-that a listed account opened. The two settings do different jobs. The `if:` gate keeps issue and PR
+A run starts when a listed account writes `/claude` as a word in a comment, review or issue on an
+issue or PR that a listed account opened (the `if:` gate is a substring pre-filter, so `/claude`
+inside a path starts a job that ends without acting). The two settings do different jobs. The `if:` gate keeps issue and PR
 bodies by other authors out of the run and stops other actors from starting runs. The comment filter
-(`SF_CLAUDE_COMMENT_ACTORS`, or `SF_CLAUDE_ACTORS` when unset) keeps other users' comments out of the
-run's context.
+(`SF_CLAUDE_COMMENT_ACTORS`, or `SF_CLAUDE_ACTORS` when it is unset, not an array or an empty list)
+keeps other users' comments out of the run's context; a filter that names no login fails the job,
+because the action reads an empty filter as every comment.
 
 ## Forks
 
