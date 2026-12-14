@@ -749,17 +749,58 @@ class FenceTests(MoveTestCase):
                     self.assertIn("outside the pre-stop backup window", str(error))
                     self.assertNotIn("FENCE MANIFEST", self.stdout)
                     self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
-        with self.subTest("invalid window refuses before the backup"):
-            self.setup_world()
-            self.holders, self.deleted = None, []
-            self.ready_fence()
-            self.values["pre_stop_backup_window_minutes"] = 0
-            error = self.run_phase("fence")
-            self.assertIsInstance(error, context.WorkflowError, self.stdout)
-            self.assertEqual((error.outcome, error.reason), ("invalid-state", "pre_stop_backup_window_minutes is not a positive number"))
-            self.assertFalse(self.has("backup.sh"))
-            self.assertNotIn("FENCE MANIFEST", self.stdout)
-            self.assertFalse([e for e in self.writes() if e.startswith(("move-fence-", "stop-", "backup-"))])
+        for window, reason in ((0, "pre_stop_backup_window_minutes is not a positive number"),
+                               (5, "pre_stop_backup_window_minutes must be more than the 5 minutes kept for the deallocation"),
+                               (3, "pre_stop_backup_window_minutes must be more than the 5 minutes kept for the deallocation")):
+            with self.subTest("invalid window refuses before the VM is touched", window=window):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                self.values["pre_stop_backup_window_minutes"] = window
+                error = self.run_phase("fence")
+                self.assertIsInstance(error, context.WorkflowError, self.stdout)
+                self.assertEqual((error.outcome, error.reason), ("invalid-state", reason))
+                self.assertFalse(self.has("backup.sh"))
+                self.assertFalse(self.has("sfctl", "messaging", "off"))
+                self.assertFalse([e for e in self.log if e[0] == "deallocate"], self.log)
+                self.assertNotIn("FENCE MANIFEST", self.stdout)
+                self.assertFalse([e for e in self.writes() if e.startswith(("move-fence-", "stop-", "backup-"))])
+
+    def test_fence_rechecks_backup_after_its_record_write(self):
+        """A backup that goes stale while its record is written is taken again; two such backups refuse."""
+        for name, slow in (("first write slow", 1), ("both writes slow", 2)):
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                real = deploy.write_record
+                writes = []
+
+                def write_record(target, kind, *args, **kwargs):
+                    result = real(target, kind, *args, **kwargs)
+                    if kind == "backup":
+                        writes.append(args[1]["backup_id"])
+                        if len(writes) <= slow:
+                            self.now += timedelta(minutes=11)  # past the 10-minute bound of the default window
+                    return result
+                with mock.patch.object(deploy, "write_record", write_record):
+                    error = self.run_phase("fence")
+                runs = [e for e in self.log if e[0] == "command" and tuple(e[1][:3]) == ("backup.sh", "--reason", "pre-stop")]
+                self.assertEqual(len(runs), 2, self.log)
+                self.assertEqual(self.power, "deallocated")
+                backup, stop = self.pre_stop_records()
+                self.assertEqual(len(backup), 2, self.records.keys())
+                if slow == 1:
+                    self.assertIsNone(error, self.stdout)
+                    self.assertEqual(len(stop), 1)
+                    self.assertEqual(sorted(b["backup_id"] for b in backup), sorted(writes))
+                    self.assertEqual(self.manifest()["backup"]["backup_id"], writes[1])
+                else:
+                    self.refused(error, "fence-backup-failed")
+                    self.assertIn("the final backup failed", str(error))
+                    self.assertEqual(stop, [])
+                    self.assertNotIn("FENCE MANIFEST", self.stdout)
+                    self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
 
     def test_fence_retakes_stale_pre_stop_backup(self):
         """A pre-stop backup older than the window before the stop is taken again once; two stale ones refuse."""

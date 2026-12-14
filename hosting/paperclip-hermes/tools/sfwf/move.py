@@ -89,6 +89,8 @@ ACTIVITY_MAX_EVENTS = 5000
 ACTIVITY_RETENTION = timedelta(days=89)
 # How far the Activity Log can lag behind an operation (as azure.py's recipient check allows).
 ACTIVITY_LAG = timedelta(minutes=30)
+# The part of pre_stop_backup_window_minutes the fence keeps for the deallocation (as ph-ops).
+DEALLOCATION_RESERVE = timedelta(minutes=5)
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
 # Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
@@ -705,34 +707,50 @@ def _within(completed_at, instant, window):
     return timedelta(0) <= elapsed <= window
 
 
-def _final_stop(job, vm):
-    """restore_power's sequence, except that a failed pre-stop backup refuses after deallocating (6.4 step 5).
-
-    As ph-ops stop (ADR 0001): the stop must fall within pre_stop_backup_window_minutes of the backup it follows, so
-    a stale backup is taken once more, and a stop outside the window refuses before any fence receipt or manifest."""
-    f = job.target
+def _backup_window(f):
+    """pre_stop_backup_window_minutes as a timedelta; it must leave more than DEALLOCATION_RESERVE for the backup."""
     try:
         window = timedelta(minutes=ops.configured(f, "pre_stop_backup_window_minutes", 15))
     except Exception:
         raise context.WorkflowError("invalid-state", "pre_stop_backup_window_minutes is not a positive number") from None
+    if window <= DEALLOCATION_RESERVE:
+        raise context.WorkflowError("invalid-state", "pre_stop_backup_window_minutes must be more than the 5 minutes "
+                                                     "kept for the deallocation")
+    return window
+
+
+def _final_stop(job, vm, window):
+    """restore_power's sequence, except that a failed pre-stop backup refuses after deallocating (6.4 step 5).
+
+    As ph-ops stop (ADR 0001): the stop must fall within pre_stop_backup_window_minutes of the backup it follows, so
+    a stale backup is taken once more, and a stop outside the window refuses before any fence receipt or manifest.
+    Freshness is checked again after the backup record is written, just before the deallocation."""
+    f = job.target
     run, attempt = job.stamp()
     op = run + "-" + attempt
     job.power = None  # cleanup never runs restore_power after this point
-    record = None
+    # As ph-ops: keep DEALLOCATION_RESERVE of the window for the deallocation itself.
+    bound = window - DEALLOCATION_RESERVE
+    record = backed = None
     for _ in (1, 2):
         record = _pre_stop_backup(f, op, vm)
-        # As ph-ops: keep 5 minutes of the window for the deallocation itself.
-        if record is None or _within(record["completed_at"], now(), max(window - timedelta(minutes=5), timedelta(0))):
+        if record is None:
             break
-        job.line("pre-stop backup " + record["backup_id"] + " leaves too little of the backup window; taking it again")
+        if not _within(record["completed_at"], now(), bound):
+            job.line("pre-stop backup " + record["backup_id"] + " leaves too little of the backup window; taking it again")
+            record = None
+            continue
+        backed = {key: record[key] for key in ops.BACKUP_FIELDS}
+        backed["pre_stop"] = True
+        deploy.write_record(f, "backup", op + "-" + backed["backup_id"], backed, create_only=True)
+        if _within(backed["completed_at"], now(), bound):
+            break
+        job.line("pre-stop backup " + backed["backup_id"] + " went stale while its record was written; taking it again")
         record = None
     if record is None:
         azure.deallocate(f)
         raise deploy.refused("fence-backup-failed", "the final backup failed; the source was deallocated and no fence "
                                                     "receipt or manifest was written")
-    backed = {key: record[key] for key in ops.BACKUP_FIELDS}
-    backed["pre_stop"] = True
-    deploy.write_record(f, "backup", op + "-" + backed["backup_id"], backed, create_only=True)
     azure.deallocate(f)
     if azure.power_state(f) != "deallocated":
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
@@ -784,7 +802,8 @@ def _fence(job):
         manifest = _fence_manifest(deploy.read_record(f, existing[0]), name)
         job.line("fence receipt found; re-printing its manifest")
         return _fence_done(job, manifest, f, t)
-    # Step 3.
+    # Step 3; the backup window is checked before the VM is touched.
+    window = _backup_window(f)
     vm = azure.vm_show(f)
     if vm is None:
         raise context.WorkflowError("invalid-state", "vm-absent")
@@ -813,7 +832,7 @@ def _fence(job):
     facts = deploy.deliver(job, vm, canary=True)
     deploy.sas_receipt(job, vm, facts)
     # Step 5.
-    backup, op = _final_stop(job, vm)
+    backup, op = _final_stop(job, vm, window)
     fenced_at = now().isoformat()
     node = None
     try:

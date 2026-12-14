@@ -445,7 +445,11 @@ the source's approved SHA from main's caller entries at main's head
 (`config.ConfigMissing`); any other read failure refuses
 `move-manifest-unreadable`. The fence and restore refuse
 `vault-move-in-progress` while a vault move is fencing or while the source and
-destination select different backups accounts (`ops.account`). Release-source
+destination select different backups accounts (`ops.account`). The fence needs
+a `pre_stop_backup_window_minutes` of more than 5 minutes
+(`move.DEALLOCATION_RESERVE`) and refuses `invalid-state` before it touches the
+VM. It checks the backup's age again after writing the backup record and just
+before the deallocation, and takes a stale backup again. Release-source
 refuses unless the final instance view shows exactly one power state,
 `deallocated`. The Tailscale seams `device_holders` and
 `delete_device` return `None` until a device helper exists, so release-source
