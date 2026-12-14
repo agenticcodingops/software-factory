@@ -1262,6 +1262,66 @@ class ReleaseCutoverTests(MoveTestCase):
                 self.assertEqual(self.deleted, [])
                 self.assertNotIn("device-delete", self.names())
 
+    def test_release_source_skipped_fence_warned_needs_source_stopped(self):
+        """A skipped fence never turned messaging off; a Warned subscription can still run the source VM."""
+        def skipped(state):
+            self.setup_world()
+            self.holders, self.deleted = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")], []
+            self.ready_release()
+            self.commit(move.fence_path("demo"), mw.skipped_manifest("demo", "sample"))
+            self.main_entries["demo"] = {caller: S for caller in mw.callers.CALLERS}
+            self.subscription = (200, {"state": state})
+        with self.subTest("Warned and running refuses"):
+            skipped("Warned")
+            self.power = "running"
+            self.refused(self.run_phase("release_source"), "source-not-fenced")
+            self.assertEqual(self.deleted, [])
+            self.assertNotIn("device-delete", self.names())
+        with self.subTest("Warned and deallocated proceeds"):
+            skipped("Warned")
+            self.power = "deallocated"
+            self.assertIsNone(self.run_phase("release_source"), self.stdout)
+            self.assertEqual(self.deleted, ["n1"])
+        with self.subTest("Disabled reads no power state"):
+            skipped("Disabled")
+            self.power = "running"
+            power = mock.Mock(side_effect=AssertionError("no VM call for a disabled subscription"))
+            self.patch(mock.patch.object(azure, "power_state", power))
+            self.assertIsNone(self.run_phase("release_source"), self.stdout)
+            power.assert_not_called()
+            self.assertEqual(self.deleted, ["n1"])
+
+    def test_release_source_waits_out_the_activity_log_lag(self):
+        """Azure often leaves the deallocated status without a time; the ProvisioningState time backs the check."""
+        fenced = datetime_of(mw.FENCED_AT)
+        cases = {
+            "operation after the fence inside the lag": (timedelta(minutes=5), [], "source-state-unknown"),
+            "operation after the fence outside the lag, start logged": (
+                timedelta(hours=2), [("start/action", timedelta(hours=2, minutes=5))], "source-started-after-fence"),
+            "no operation time at all": (None, [], "source-state-unknown"),
+        }
+        for name, (before_now, events, reason) in cases.items():
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")], []
+                self.ready_release()
+                self.now = fenced + timedelta(hours=3)
+                self.deallocated_at = None
+                self.provisioned_at = None if before_now is None else (self.now - before_now).isoformat()
+                self.activity = [self.event(op, timestamp=self.now - ago) for op, ago in events]
+                self.refused(self.run_phase("release_source"), reason)
+                self.assertEqual(self.deleted, [])
+                self.assertNotIn("device-delete", self.names())
+        with self.subTest("last operation before the fence passes"):
+            self.setup_world()
+            self.holders, self.deleted = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")], []
+            self.ready_release()
+            self.now = fenced + timedelta(minutes=10)
+            self.deallocated_at = None
+            self.provisioned_at = (fenced - timedelta(minutes=1)).isoformat()
+            self.assertIsNone(self.run_phase("release_source"), self.stdout)
+            self.assertEqual(self.deleted, ["n1"])
+
     def test_release_source_refuses_unreadable_fence_manifest(self):
         self.ready_release()
         self.unreadable.add(move.fence_path("demo"))

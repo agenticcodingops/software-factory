@@ -667,6 +667,14 @@ Cutover only tries to turn destination messaging off after a failure, and a
 `deploy-failed` alert means it could not. Confirm that destination messaging is
 off, or turn it off, before starting the old host.
 
+**No abort after release-source.** This revision does not support an abort
+once release-source has deleted the old host's tailnet device. `ph-power`
+starts the VM but does not rejoin the tailnet, and after cutover's rename the
+configured hostname can still point at the new host, so the old host is not
+reachable under it. Do not start the old host as a recovery. Keep destination
+messaging off, leave every receipt in place, and raise it with the operator.
+The recovery hold is tracked in issue #97.
+
 **Retrying the move after an abort.** The fence receipt in the vault stays and
 is the fence of record. A later fence refuses `phase-finished` while the old
 host runs, and re-prints the old manifest with the old backup once it is

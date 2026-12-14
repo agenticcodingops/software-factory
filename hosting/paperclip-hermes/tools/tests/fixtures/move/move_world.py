@@ -130,7 +130,8 @@ class MoveMixin:
                         "meterName": "B2as v2"},
                        {"retailPrice": 0.01, "unitOfMeasure": "1 Hour", "currencyCode": "USD", "productName": "Virtual Machines BS Series",
                         "meterName": "B2as v2 Spot"}]
-        self.activity, self.deallocated_at = [], FENCED_AT
+        # provisioned_at: the ProvisioningState time, which the fence's own deallocation set (not after fenced_at).
+        self.activity, self.deallocated_at, self.provisioned_at = [], FENCED_AT, FENCED_AT
         self.renamed = False
         self.endpoint = self.start_http()
 
@@ -260,7 +261,10 @@ class MoveMixin:
             status = {"code": "PowerState/" + (self.power or "deallocated")}
             if self.deallocated_at:
                 status["time"] = self.deallocated_at
-            return {"instanceView": {"statuses": [{"code": "ProvisioningState/succeeded"}, status]}}
+            provisioning = {"code": "ProvisioningState/succeeded"}
+            if self.provisioned_at:
+                provisioning["time"] = self.provisioned_at
+            return {"instanceView": {"statuses": [provisioning, status]}}
         return super().az(*args, target=target, identity=identity, side=side, timeout=timeout)
 
     # ------------------------------------------------------------ local HTTP fakes (Retail Prices, subscription read)

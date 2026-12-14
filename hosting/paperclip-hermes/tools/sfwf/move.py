@@ -87,6 +87,8 @@ STARTS = ("microsoft.compute/virtualmachines/start/action", "microsoft.compute/v
 # event cap it must stay under (the CLI's default is 50); the Activity Log keeps 90 days, so an older fence is unknown.
 ACTIVITY_MAX_EVENTS = 5000
 ACTIVITY_RETENTION = timedelta(days=89)
+# How far the Activity Log can lag behind an operation (as azure.py's recipient check allows).
+ACTIVITY_LAG = timedelta(minutes=30)
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
 # Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
@@ -964,7 +966,11 @@ def _no_start_since(f, fence):
     The Activity Log window starts at the fence's final backup, not at fenced_at: that point is after the fence's own
     start and before its stop request, so a start and deallocation that ended before fenced_at still shows. The
     fence's own deallocate/action is not in STARTS. The instance view's deallocated time stays compared with fenced_at,
-    so the fence's own deallocation never counts as a restart."""
+    so the fence's own deallocation never counts as a restart.
+
+    Azure often leaves the deallocated status without a time, so the ProvisioningState times back it: each start or
+    deallocate updates them. If the last operation finished after fenced_at and inside the Activity Log's lag, the log
+    may not show it yet, so the source's state is unknown until the lag has passed."""
     started = False
     end = now()
     since = fence["backup"]["completed_at"]
@@ -983,7 +989,7 @@ def _no_start_since(f, fence):
             started |= value.lower() in STARTS
         view = azure.az("vm", "get-instance-view", "--ids", fence["vm_id"], target=f)
         fenced_at = timeguard.instant(fence["fenced_at"])
-        powers = []
+        powers, times = [], []
         for status in view["instanceView"]["statuses"]:
             code = status.get("code")
             if not isinstance(code, str):
@@ -992,9 +998,12 @@ def _no_start_since(f, fence):
                 powers.append(code)
             if code == "PowerState/deallocated" and status.get("time"):
                 started |= timeguard.instant(status["time"]) > fenced_at
+            if (code.startswith("ProvisioningState/") or code == "PowerState/deallocated") and status.get("time"):
+                times.append(timeguard.instant(status["time"]))
     except Exception:
         raise deploy.refused("source-state-unknown", "the source's Activity Log or instance view is unreadable") from None
-    # The Activity Log lags by minutes, so this final instance view must show the source deallocated. A start between
+    # The Activity Log lags by up to ACTIVITY_LAG, so this final instance view must show the source deallocated, and an
+    # operation that finished after the fence inside that lag must wait until the log can show it. A start between
     # this read and the device delete stays possible: nothing locks out a direct Azure start. The window is seconds,
     # the source came up with messaging off from the fence, and cutover checks the hostname owner again, so we accept it.
     if len(powers) != 1:
@@ -1003,6 +1012,12 @@ def _no_start_since(f, fence):
         started = True
     if started:
         raise deploy.refused("source-started-after-fence", "the source was started after the fence")
+    if not times:
+        raise deploy.refused("source-state-unknown", "the source's instance view has no operation time")
+    latest = max(times)
+    if latest > fenced_at and end - latest < ACTIVITY_LAG:
+        raise deploy.refused("source-state-unknown",
+                             "a source operation finished after the fence inside the Activity Log lag; retry after 30 minutes")
 
 
 def _release_checks(job, fence):
@@ -1015,8 +1030,13 @@ def _release_checks(job, fence):
         if not isinstance(sha, str) or not re.fullmatch(SHA, sha) or sha != fence["source_approved_sha"]:
             raise deploy.refused("source-unauthorized", "the source's sf-approved-sha must equal the fence manifest's")
     else:
-        if subscription_state(f) not in RELEASE_STATES:
+        state = subscription_state(f)
+        if state not in RELEASE_STATES:
             raise deploy.refused("source-not-fenced", "the skipped fence needs a disabled, deleted, warned or missing subscription")
+        # A skipped fence never turned messaging off, and a Warned subscription can still run the VM. The other release
+        # states cannot run it (and their compute API may be unreachable), so only Warned reads the power state.
+        if state == "Warned" and azure.power_state(f) not in (None, "deallocated"):
+            raise deploy.refused("source-not-fenced", "after a skipped fence the source must be absent or deallocated before its device is released")
         sha = single(main_callers(f, job.source))
         if sha is None:
             raise deploy.refused("source-unauthorized", "the four ops caller entries of " + f + " on main must name one release")
