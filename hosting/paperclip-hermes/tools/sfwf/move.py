@@ -1051,6 +1051,9 @@ def _no_start_since(f, fence):
     if latest > fenced_at and end - latest < ACTIVITY_LAG:
         raise deploy.refused("source-state-unknown",
                              "a source operation finished after the fence inside the Activity Log lag; retry after 30 minutes")
+    # A restart that ended before fenced_at cannot show in the instance view, so wait until the log covers the fence too.
+    if end - fenced_at < ACTIVITY_LAG:
+        raise deploy.refused("source-state-unknown", "the fence is inside the Activity Log lag; retry after 30 minutes")
 
 
 def _release_checks(job, fence):

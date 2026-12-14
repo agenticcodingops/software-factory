@@ -1410,11 +1410,21 @@ class ReleaseCutoverTests(MoveTestCase):
                 self.refused(self.run_phase("release_source"), reason)
                 self.assertEqual(self.deleted, [])
                 self.assertNotIn("device-delete", self.names())
-        with self.subTest("last operation before the fence passes"):
+        with self.subTest("release inside the lag of the fence itself refuses"):
+            # A restart that ended before fenced_at may not be in the Activity Log yet.
             self.setup_world()
             self.holders, self.deleted = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")], []
             self.ready_release()
             self.now = fenced + timedelta(minutes=10)
+            self.deallocated_at = None
+            self.provisioned_at = (fenced - timedelta(minutes=1)).isoformat()
+            self.refused(self.run_phase("release_source"), "source-state-unknown")
+            self.assertEqual(self.deleted, [])
+        with self.subTest("last operation before the fence passes once the lag is over"):
+            self.setup_world()
+            self.holders, self.deleted = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")], []
+            self.ready_release()
+            self.now = fenced + timedelta(minutes=40)
             self.deallocated_at = None
             self.provisioned_at = (fenced - timedelta(minutes=1)).isoformat()
             self.assertIsNone(self.run_phase("release_source"), self.stdout)
