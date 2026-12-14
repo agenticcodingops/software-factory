@@ -1,4 +1,9 @@
-"""The only lint exceptions are the existing artipacked entry and scoped E1/E2."""
+"""The only lint exceptions are the existing artipacked entry and scoped E1/E2.
+
+E3 (PR13, probe P6) is absent: no committed instance template caller has a
+workflow_run, pull_request_target or workflow_call trigger, so zizmor's
+dangerous-triggers audit has nothing to report on them.
+"""
 
 from pathlib import Path
 import subprocess
@@ -33,6 +38,31 @@ class LintExceptionTests(unittest.TestCase):
                 break
             comments.append(line.strip())
         self.assertTrue(any(line.startswith("# E2:") for line in comments))
+
+    def test_template_callers_need_no_e3(self):
+        workflows = ROOT / "templates/instance/.github/workflows"
+        names = sorted(p.name for p in workflows.glob("*.yml"))
+        self.assertEqual(len(names), 10, names)
+        for name in names:
+            with self.subTest(caller=name):
+                triggers = yaml.load((workflows / name).read_text(), Loader=yaml.BaseLoader)["on"]
+                self.assertIsInstance(triggers, dict)
+                self.assertFalse({"workflow_run", "pull_request_target", "workflow_call"} & set(triggers))
+        # zizmor ignore entries match a base filename and line:
+        # https://docs.zizmor.sh/configuration/#rules-id-ignore
+        rules = yaml.safe_load((ROOT / "zizmor.yml").read_text())["rules"]
+        entries = [entry for rule in rules.values() for entry in rule["ignore"]]
+        self.assertNotIn("ph-host-monitor.yml", (ROOT / "zizmor.yml").read_text())
+        templates = {p.name: p for p in (ROOT / "templates").rglob("*") if p.is_file()}
+        for entry in entries:
+            name, line = entry.rsplit(":", 1)
+            with self.subTest(entry=entry):
+                self.assertNotIn(name, set(names))
+                if name in templates:
+                    # Only the pre-existing artipacked entry for the root claude.yml shares a
+                    # template basename; at that line the template copy has no checkout step.
+                    self.assertEqual(entry, "claude.yml:41")
+                    self.assertNotIn("checkout", templates[name].read_text().splitlines()[int(line) - 1])
 
     def test_no_inline_lint_ignores_in_any_workflow(self):
         paths = list((ROOT / ".github/workflows").glob("*.yml")) + list((ROOT / "templates").glob("**/.github/workflows/*.yml"))

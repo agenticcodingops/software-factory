@@ -110,6 +110,13 @@ def caller_text(file):
     return base64.b64decode(value).decode() if value else ''
 
 
+def release_shas():
+    """Opt-in tag flip (release_shas_after): served from the second tag listing on."""
+    if 'release_shas_after' in state and state.get('tag_reads', 0) >= 2:
+        return state['release_shas_after']
+    return state.get('release_shas', [SHA])
+
+
 def barrier_run(run_id):
     """Vault-move barrier runs created by the fake dispatch route; metadata and records follow env switches."""
     run = state['barrier_runs'][run_id]
@@ -217,6 +224,7 @@ if exe == 'gh':
     if path == 'user': out({'login': os.environ.get('GH_LOGIN', 'operator'), 'type': 'User'})
     if path == 'orgs/sample': out({'plan': {'name': os.environ.get('PLAN', 'enterprise')}})
     if path == 'orgs/sample/actions/permissions': out({'enabled_repositories': 'all', 'allowed_actions': 'all' if not os.environ.get('BAD_ACTIONS') else 'selected'})
+    if path == 'orgs/sample/actions/permissions/selected-actions': out({'patterns_allowed': json.loads(os.environ.get('ALLOWED_PATTERNS', '[]'))})
     if path.startswith('users/'): out({'id': 2 if path.endswith('second') else 1})
     if path.startswith('orgs/sample/repos'):
         out([{'name': 'instance'}])
@@ -326,6 +334,11 @@ if exe == 'gh':
             out({'number': len(state['pulls']), 'html_url': 'https://example.test/pull/1'})
         out([dict(p, number=n) for n, p in enumerate(state.get('pulls', []), 1) if p.get('head') in path])
     if '/git/ref/heads/main' in path: out({'object': {'sha': state.get('main_sha', SHA)}})
+    if method == 'GET' and re.fullmatch(r'repos/(?!sample/instance/)[^/]+/[^/]+/contents/renovate/instance\.json\?ref=[0-9a-f]{40}', path):
+        # The instance preset at a pinned release (init): this checkout's file, or a 404 when a test removes it.
+        if state.get('preset_missing'): sys.exit(4)
+        text = (Path(__file__).resolve().parents[4] / 'renovate/instance.json').read_bytes()
+        out({'type': 'file', 'encoding': 'base64', 'content': base64.b64encode(text).decode()})
     called = re.fullmatch(r'repos/(?!sample/instance/)[^/]+/[^/]+/contents/\.github/workflows/([^/?]+\.ya?ml)\?ref=[0-9a-f]{40}', path)
     if method == 'GET' and called and called[1] not in ('sf-merge-gate.yml', 'release-notes-gate.yml'):
         # Reusable workflows read at a pinned SHA: a test override (None = GitHub 404), else this
@@ -410,13 +423,15 @@ if exe == 'gh':
         out({'id': 1, 'event': 'workflow_dispatch', 'head_branch': 'main', 'head_sha': SHA,
              'referenced_workflows': [{'path': ref} for ref in sorted({r for entries in request['refs'].values() for r in entries.values() if 'sf-merge-gate.yml@' not in r})], 'path': '.github/workflows/sf-bootstrap-probe.yml', 'conclusion': 'success'})
     if path.endswith('/dispatches'): out({})
-    if '/tags?' in path: out([{'name': 'v1.0.' + str(n), 'commit': {'sha': sha}} for n, sha in enumerate(state.get('release_shas', [SHA]))])
+    if '/tags?' in path:
+        if 'release_shas_after' in state: state['tag_reads'] = state.get('tag_reads', 0) + 1
+        out([{'name': 'v1.0.' + str(n), 'commit': {'sha': sha}} for n, sha in enumerate(release_shas())])
     if '/git/ref/tags/' in path:
-        n = int(path.rsplit('.', 1)[1]); sha = state.get('release_shas', [SHA])[n]
+        n = int(path.rsplit('.', 1)[1]); sha = release_shas()[n]
         out({'object': {'type': 'tag' if state.get('annotated') else 'commit',
                         'sha': hashlib.sha1(('tag:' + sha).encode()).hexdigest() if state.get('annotated') else sha}})
     if '/git/tags/' in path:
-        commits = {hashlib.sha1(('tag:' + sha).encode()).hexdigest(): sha for sha in state.get('release_shas', [SHA])}
+        commits = {hashlib.sha1(('tag:' + sha).encode()).hexdigest(): sha for sha in release_shas()}
         out({'object': {'type': 'commit', 'sha': commits[path.rsplit('/', 1)[1]]}})
     if '/releases/tags/' in path:
         status = state.get('release_status', {}).get(path.rsplit('/', 1)[1], 200)

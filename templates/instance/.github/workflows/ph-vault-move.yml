@@ -1,0 +1,52 @@
+# ph-vault-move: thin caller of the software-factory reusable workflow ph-vault-move.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-vault-move
+run-name: ph-vault-move ${{ inputs.target }} run
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        required: true
+        type: choice
+        options:
+          - fence
+          - barrier-check
+          - switch
+          - verify
+      target:
+        required: false
+        type: string
+      blob:
+        required: false
+        type: string
+      drill:
+        required: false
+        type: boolean
+        default: false
+      unfence:
+        required: false
+        type: boolean
+        default: false
+      accept_runner_exposure:
+        required: false
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      issues: write
+      pull-requests: read
+      statuses: read
+    uses: agenticcodingops/software-factory/.github/workflows/ph-vault-move.yml@0000000000000000000000000000000000000000 # v0.0.0
+    with:
+      phase: ${{ inputs.phase }}
+      target: ${{ inputs.target }}
+      blob: ${{ inputs.blob }}
+      drill: ${{ inputs.drill == true }}
+      unfence: ${{ inputs.unfence == true }}
+      accept_runner_exposure: ${{ inputs.accept_runner_exposure == true }}

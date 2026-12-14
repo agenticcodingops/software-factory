@@ -1,0 +1,43 @@
+# ph-teardown: thin caller of the software-factory reusable workflow ph-teardown.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-teardown
+run-name: ph-teardown ${{ inputs.target }} run
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        required: false
+        type: string
+      mode:
+        required: true
+        type: choice
+        options:
+          - park
+          - destroy
+      confirm:
+        required: false
+        type: string
+      confirm_destroy:
+        required: false
+        type: string
+      backup_receipt:
+        required: false
+        type: string
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+      statuses: read
+    uses: agenticcodingops/software-factory/.github/workflows/ph-teardown.yml@0000000000000000000000000000000000000000 # v0.0.0
+    with:
+      target: ${{ inputs.target }}
+      mode: ${{ inputs.mode }}
+      confirm: ${{ inputs.confirm }}
+      confirm_destroy: ${{ inputs.confirm_destroy }}
+      backup_receipt: ${{ inputs.backup_receipt }}

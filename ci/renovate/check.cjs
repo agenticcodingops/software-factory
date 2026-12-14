@@ -22,11 +22,11 @@ function write(dir, file, value) {
   fs.mkdirSync(path.dirname(path.join(dir, file)), {recursive: true});
   fs.writeFileSync(path.join(dir, file), value);
 }
-function cliRun(dir, name, preset) {
+function cliRun(dir, name, preset, presets = [`github>agenticcodingops/software-factory//renovate/${preset}.json#v1.2.3`]) {
   // Promote only the final branch plans; full trace logs repeat the entire Terraform tree.
   const log = path.join(temporary, `${name}.jsonl`);
   const network = path.join(temporary, `${name}-network.json`);
-  write(dir, 'renovate.json', JSON.stringify({extends:[`github>agenticcodingops/software-factory//renovate/${preset}.json#v1.2.3`],
+  write(dir, 'renovate.json', JSON.stringify({extends:presets,
     logLevelRemap:[{matchMessage:'/^branches$/',newLogLevel:'debug'}]}));
   run('git', ['init','-q'], dir);
   run('git', ['add','.'], dir);
@@ -204,6 +204,43 @@ function assertPublic(events, scenario, pins, want, saveDigest = true) {
     console.log(`PASS Paperclip ${scenario}: ${update.pendingChecks ? 'held' : 'passed'}`);
   }
 }
+// The nine grouped production callers; ph-host-monitor.yml and the ops entries advance only through the handoff.
+const PRODUCTION = ['deploy','restore','vault-move','teardown','plan','tailnet-import','move','rotate-age','selftest'].map(n => `.github/workflows/ph-${n}.yml`);
+const OPS_FILES = ['ops','power','cost-guard','backup-verify'].map(n => `.github/workflows/ph-${n}.yml`);
+const templateCaller = 'templates/instance/.github/workflows/ph-deploy.yml';
+function assertTemplateUntouched(events) {
+  const deps = extracted(events).filter(d => d.packageFile === templateCaller);
+  assert.equal(deps.length, 1, 'template caller extracted once');
+  assert.ok(deps.every(d => d.skipReason === 'disabled' && d.updates.length === 0), 'template placeholder must never be bumped');
+  assert.ok(branches(events).every(b => b.upgrades.every(u => !u.packageFile.startsWith('templates/'))));
+  console.log('PASS template placeholders are disabled in this repository');
+}
+// The real template callers rendered by bootstrap's render_template, and the four ops caller
+// files as two canonical target-<name> stanzas from ops_stanza (amendment 2).
+function instanceFixture() {
+  const script = [
+    'import importlib.util, json, sys',
+    'from pathlib import Path',
+    'root = Path(sys.argv[1])',
+    "spec = importlib.util.spec_from_file_location('fixture_bootstrap', root / 'hosting/paperclip-hermes/bootstrap/bootstrap.py')",
+    'b = importlib.util.module_from_spec(spec); spec.loader.exec_module(b)',
+    'from sfwf import callers',
+    "template, sha, files = root / 'templates/instance', 'a' * 40, {}",
+    "for path in sorted((template / '.github/workflows').glob('ph-*.yml')):",
+    '    relative = path.relative_to(template).as_posix()',
+    "    files[relative] = b.render_template(relative, path.read_text(), source=callers.SOURCE, sha=sha, tag='v0.1.0')",
+    'assert len(files) == 10, sorted(files)',
+    'for caller in callers.CALLERS:',
+    "    uses = callers.SOURCE + '/.github/workflows/' + caller + '@' + sha",
+    "    text = callers.header(caller) + b.ops_stanza(caller, 'a', uses, 'v0.1.0') + b.ops_stanza(caller, 'b', uses, 'v0.1.0')",
+    "    assert [job.target for job in callers.parse(text, caller)] == ['a', 'b']",
+    "    files['.github/workflows/' + caller] = text",
+    "print(json.dumps({'files': files, 'extends': json.loads((template / 'renovate.json').read_text())['extends']}))",
+  ].join('\n');
+  const result = spawnSync('python3', ['-I', '-c', script, root], {encoding:'utf8', timeout:60000});
+  assert.equal(result.status, 0, `instance fixture helper failed: ${result.stdout}${result.stderr}`);
+  return JSON.parse(result.stdout);
+}
 function assertInstance(events) {
   const deps = extracted(events);
   const native = deps.filter(d => d.manager === 'github-actions' && d.packageName === 'agenticcodingops/software-factory');
@@ -212,10 +249,14 @@ function assertInstance(events) {
   const workflows = deps.filter(d => d.manager === 'regex' && d.depType === 'workflow');
   assert.equal(workflows.length,18);
   const prod = workflows.filter(d => d.updates.length);
-  assert.equal(prod.length,10);
-  assert.ok(prod.every(d => !/ph-(ops|power|cost-guard|backup-verify)/.test(d.packageFile)));
-  const ops = workflows.filter(d => /ph-(ops|power|cost-guard|backup-verify)/.test(d.packageFile));
+  assert.equal(prod.length,9, 'nine production callers have updates');
+  assert.deepEqual(prod.map(d => d.packageFile).sort(), [...PRODUCTION].sort());
+  const monitor = workflows.filter(d => d.packageFile === '.github/workflows/ph-host-monitor.yml');
+  assert.equal(monitor.length,1);
+  assert.ok(monitor.every(d => d.skipReason === 'disabled' && d.updates.length === 0), 'monitor must be disabled');
+  const ops = workflows.filter(d => OPS_FILES.includes(d.packageFile));
   assert.equal(ops.length,8);
+  for (const file of OPS_FILES) assert.equal(ops.filter(d => d.packageFile === file).length, 2, `${file}: two target entries`);
   assert.ok(ops.every(d => d.skipReason === 'disabled' && d.updates.length === 0));
   const plans = branches(events);
   assertMergeLabels(plans);
@@ -228,8 +269,11 @@ function assertInstance(events) {
   const minor = grouped.find(b => b.updateType === 'minor');
   assert.ok(minor.addLabels.includes('agent-merge'));
   assert.ok(!minor.addLabels.includes('needs-operator'));
-  assert.equal(minor.upgrades.length,10);
-  for (const group of grouped) assert.deepEqual(new Set(group.upgrades.map(u => u.packageFile)), new Set(['deploy','restore','vault-move','teardown','plan','tailnet-import','move','rotate-age','selftest','host-monitor'].map(n => `.github/workflows/ph-${n}.yml`)));
+  assert.equal(minor.upgrades.length,9);
+  for (const group of grouped) {
+    assert.equal(group.upgrades.length, 9);
+    assert.deepEqual(group.upgrades.map(u => u.packageFile).sort(), [...PRODUCTION].sort());
+  }
   assert.ok(minor.upgrades.every(u => u.newDigest === 'b'.repeat(40) && u.newValue === 'v0.2.0'));
   assert.match(minor.commitMessage,/^chore\(deps\): /);
   const action = plans.find(b => b.depName === 'actions/checkout' && b.updateType === 'patch');
@@ -239,7 +283,7 @@ function assertInstance(events) {
   assert.ok(actionMajor.addLabels.includes('needs-operator'));
   assert.ok(!actionMajor.addLabels.includes('agent-merge'));
   console.log('PASS Actions and instance workflow majors require operator; patch/minor allow agent merge');
-  console.log('PASS production workflow SHAs: ten non-ops callers per update stream; eight per-target ops callers excluded');
+  console.log('PASS production workflow SHAs: nine grouped non-ops callers per update stream; the monitor and eight per-target ops entries excluded');
   console.log('PASS SHA-pinned GitHub Actions remain chore(deps), agent-merge');
 }
 try {
@@ -279,6 +323,8 @@ try {
       write(dir,'.github/workflows/ph-fixture.yml', `name: Fixture\non: workflow_call\npermissions: {}\njobs:\n  check:\n    permissions: {}\n    runs-on: ubuntu-24.04\n    timeout-minutes: 5\n    steps:\n      - uses: actions/checkout@${'a'.repeat(40)} # v7.0.1\n        with:\n          persist-credentials: false\n`);
       write(dir,'.github/workflows/release-notes-gate.yml', fs.readFileSync(path.join(dir, '.github/workflows/fixture-actions.yml'), 'utf8'));
       write(dir,'.github/workflows/ci.yml', `name: CI\non: push\npermissions: {}\njobs:\n  check:\n    permissions: {}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/setup-node@${'a'.repeat(40)} # v7.0.1\n        with:\n          node-version: '24.22.3'\n`);
+      // The committed (unrendered) template caller: its placeholder is never bumped here.
+      if (scenario === 'mature') write(dir, templateCaller, fs.readFileSync(path.join(root, templateCaller), 'utf8'));
     }
     if (scenario === 'bumped') {
       const pins = readPins(dir), want = next(pins);
@@ -305,15 +351,17 @@ try {
     assert.equal(pins.paperclip.prefix, scenario === 'prefixed' ? 'v' : '');
     const events = cliRun(dir,scenario,'default');
     assertPublic(events, scenario === 'bumped' ? 'mature' : scenario, pins, want, scenario !== 'bumped');
+    if (scenario === 'mature') assertTemplateUntouched(events);
     if (scenario === 'mature') assertActionStreams(cliRun(dir, 'checkout-minor', 'default'), ['minor', 'major']);
     if (scenario === 'bumped') console.log('PASS fixtures stay valid after pins advance (runtime, provider, Paperclip, Hermes, release action)');
   }
   const dir = path.join(temporary,'instance'); fs.mkdirSync(dir);
-  for (const name of ['deploy','restore','vault-move','teardown','plan','tailnet-import','move','rotate-age','selftest','host-monitor','ops','power','cost-guard','backup-verify','ops-target-b','power-target-b','cost-guard-target-b','backup-verify-target-b']) {
-    write(dir,`.github/workflows/ph-${name}.yml`, `name: fixture\non: workflow_dispatch\npermissions: {}\njobs:\n  call:\n    permissions: {}\n    uses: agenticcodingops/software-factory/.github/workflows/ph-${name.replace('-target-b','')}.yml@${'a'.repeat(40)} # v0.1.0\n`);
-  }
+  const instance = instanceFixture();
+  assert.equal(Object.keys(instance.files).length, 14);
+  for (const [file, text] of Object.entries(instance.files)) write(dir, file, text);
   write(dir,'.github/workflows/ci.yml',`name: CI\non: push\npermissions: {}\njobs:\n  test:\n    permissions: {}\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: actions/checkout@${'a'.repeat(40)} # v7.0.1\n`);
-  assertInstance(cliRun(dir,'instance','instance'));
+  // The template's own extends at the fixture tag (Renovate reads path/name.json for github>owner/repo//path/name#tag).
+  assertInstance(cliRun(dir,'instance','instance', instance.extends.map(e => e.replace('#v0.0.0', '#v1.2.3'))));
   run(process.execPath, [path.join(__dirname,'release-please.cjs'), path.join(temporary,'digest-branch.json')], root);
   console.log('PASS merged fixture digest PR -> release-please release PR');
   fs.rmSync(temporary, {recursive:true, force:true});

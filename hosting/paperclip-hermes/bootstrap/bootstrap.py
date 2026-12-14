@@ -295,6 +295,70 @@ def codeowners_text(owners, mode):
             + ("" if mode == "carve-out" else " " + owners) + "\n")
 
 
+# The callers.parse source pattern; the release SHA and tag forms of the merge gate.
+SOURCE_REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+RELEASE_SHA = re.compile(r"[0-9a-f]{40}")
+RELEASE_TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+")
+TEMPLATE_CALLER = re.compile(r"    uses: agenticcodingops/software-factory/\.github/workflows/(ph-[a-z-]+\.yml)@0{40} # v0\.0\.0")
+# https://docs.renovatebot.com/config-presets/ (github>owner/repo//path/name#tag reads path/name.json at the tag)
+TEMPLATE_PRESET = "github>agenticcodingops/software-factory//renovate/instance#v0.0.0"
+
+
+ACTIONS_REFUSAL = "Change org Actions allowed_actions to explicitly allow the pinned source workflows"
+
+
+def template_callers():
+    """Names of the reusable workflows the template callers pin (one ph-*.yml caller each)."""
+    return sorted(path.name for path in (ROOT / "templates/instance/.github/workflows").glob("ph-*.yml"))
+
+
+def valid_source(source):
+    return (isinstance(source, str) and SOURCE_REPO.fullmatch(source) is not None
+            and all(part.strip(".") for part in source.split("/")))
+
+
+def render_template(relative, text, *, source, sha, tag):
+    """Substitute the verified release into one templates/instance file (init)."""
+    if (not valid_source(source) or not isinstance(sha, str) or not RELEASE_SHA.fullmatch(sha) or sha == "0" * 40
+            or not isinstance(tag, str) or not RELEASE_TAG.fullmatch(tag) or tag == "v0.0.0"):
+        raise ValueError("invalid release reference")
+    invalid = ValueError(f"template placeholder invalid: {relative}")
+    folder, _, name = relative.rpartition("/")
+    if folder == ".github/workflows" and re.fullmatch(r"ph-[a-z-]+\.yml", name):
+        lines = text.split("\n")
+        found = [index for index, line in enumerate(lines) if TEMPLATE_CALLER.fullmatch(line)]
+        if len(found) != 1 or TEMPLATE_CALLER.fullmatch(lines[found[0]])[1] != name:
+            raise invalid
+        lines[found[0]] = f"    uses: {source}/.github/workflows/{name}@{sha} # {tag}"
+        result = "\n".join(lines)
+        if len(re.findall(r"(?m)^ *uses: ", result)) != 1:
+            raise invalid
+    elif relative == "renovate.json":
+        try:
+            data = json.loads(text)
+        except ValueError:
+            raise invalid from None
+        if not isinstance(data, dict) or data.get("extends") != [TEMPLATE_PRESET] or text.count(TEMPLATE_PRESET) != 1:
+            raise invalid
+        result = text.replace(TEMPLATE_PRESET, f"github>{source}//renovate/instance#{tag}")
+        if json.loads(result).get("extends") != [f"github>{source}//renovate/instance#{tag}"]:
+            raise invalid
+    else:
+        return text
+    if re.search(r"0{40}", result) or "v0.0.0" in result:
+        raise invalid
+    return result
+
+
+def ops_stanza(caller, target, uses, version):
+    """One canonical target-<name> ops caller job (the sfwf/callers.py parse grammar)."""
+    from sfwf import callers
+    return (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n"
+            + "".join(f"      {key}: {level}\n" for key, level in sorted(OPS_CALLER_PERMISSIONS[caller].items()))
+            + f"    uses: {uses} # {version}\n    with:\n      target: {target}\n"
+            + "".join(f"      {key}: {value}\n" for key, value in callers.WITH[caller]))
+
+
 class Bootstrap:
     def __init__(self, args):
         self.a = args
@@ -552,6 +616,39 @@ class Bootstrap:
         template = self.gh(f"repos/{self.repo()}/actions/oidc/customization/sub")
         require(template.get("include_claim_keys") == CLAIMS and template.get("use_immutable_subject") is True,
                 "OIDC template/immutable subject readback mismatch")
+
+    def configure_environments(self, reviewers):
+        """init: OIDC subject template, environments, reviewers and main-only deployment branches (idempotent)."""
+        self.setting(f"repos/{self.repo()}/actions/oidc/customization/sub",
+                     {"use_default": False, "include_claim_keys": CLAIMS, "use_immutable_subject": True})
+        for env in sorted(set(ENV.values())):
+            body = {"deployment_branch_policy": None if env == "plan" else {"protected_branches": False, "custom_branch_policies": True}}
+            if env != "plan":
+                body["can_admins_bypass"] = False
+            if env in ("production", "restore"):
+                body.update(reviewers=[{"type": "User", "id": u} for u in reviewers],
+                            prevent_self_review=len(reviewers) >= 2)
+            self.gh(f"repos/{self.repo()}/environments/{env}", "PUT", body)
+            if env != "plan":
+                path = f"repos/{self.repo()}/environments/{env}/deployment-branch-policies"
+                branches = self.gh(path).get("branch_policies", [])
+                require(not any(b["name"] != "main" or b.get("type", "branch") != "branch" for b in branches), "Unexpected deployment branch policy")
+                if not branches:
+                    self.gh(path, "POST", {"name": "main", "type": "branch"})
+
+    def check_selected_actions(self, patterns, source, sha, exists):
+        """init: the probe and the reusable of every caller init will stage (absent on the instance's main) must be allowed."""
+        import fnmatch
+        present = set()
+        if exists:
+            try:
+                tree = self.gh(f"repos/{self.repo()}/git/trees/main?recursive=1")
+                present = set() if tree.get("truncated") else {e["path"] for e in tree.get("tree", [])}
+            except Refusal:
+                present = set()  # unreadable: every caller may be staged, so check them all
+        pinned = ["sf-oidc-probe.yml", *(n for n in template_callers() if f".github/workflows/{n}" not in present)]
+        require(all(any(fnmatch.fnmatchcase(f"{source}/.github/workflows/{name}@{sha}", p) for p in patterns) for name in pinned),
+                ACTIONS_REFUSAL)
 
     def check_environments(self, reviewers):
         for env in sorted(set(ENV.values())):
@@ -865,20 +962,29 @@ class Bootstrap:
         require(organization.get("plan", {}).get("name") == "enterprise", "Verified GitHub Enterprise required; Free/Pro/Team/unknown refused")
         policy = self.gh(f"orgs/{org}/actions/permissions")
         require(policy.get("enabled_repositories") in ("all", "selected"), "Change org Actions enabled_repositories to selected or all")
-        allowed = policy.get("allowed_actions") == "all"
+        patterns = None
         if policy.get("allowed_actions") == "selected":
-            import fnmatch
             source = self.a.source_repo or self.config.get("source_repo")
             sha = self.a.release_sha or self.config.get("release_sha")
             if source and sha:
                 patterns = self.gh(f"orgs/{org}/actions/permissions/selected-actions").get("patterns_allowed", [])
-                allowed = any(fnmatch.fnmatchcase(f"{source}/.github/workflows/sf-oidc-probe.yml@{sha}", p) for p in patterns)
-        require(allowed, "Change org Actions allowed_actions to explicitly allow the pinned source workflows")
+        require(policy.get("allowed_actions") == "all" or patterns is not None, ACTIONS_REFUSAL)
+        # The template callers and renovate.json name a published release: resolve its tag
+        # before any write (only GETs ran so far), and again just before staging (apply).
+        source = self.a.source_repo or self.config.get("source_repo")
+        sha = self.a.release_sha or self.config.get("release_sha")
+        require(source and sha, "init needs --source-repo and --release-sha naming a published vX.Y.Z release of the source repository")
+        require(valid_source(source) and isinstance(sha, str) and RELEASE_SHA.fullmatch(sha) and sha != "0" * 40,
+                "Invalid --source-repo or --release-sha")
+        tag = self.template_release(source, sha)
+        self.template_reusables(source, sha)
         reviewers = [self.gh(f"users/{u}")["id"] for u in self.cfg("reviewer").split(",")]
         require(1 <= len(reviewers) <= 6 and len(reviewers) == len(set(reviewers)), "Select one to six distinct reviewers")
         existing = self.gh(f"orgs/{org}/repos?per_page=100")
         require(len(existing) < 100, "Paginate the organization inventory before bootstrap (ambiguous repo existence)")
         matches = [r for r in existing if r["name"] == self.cfg("instance_repo")]
+        if patterns is not None:
+            self.check_selected_actions(patterns, source, sha, bool(matches))
         if not matches:
             self.gh(f"orgs/{org}/repos", "POST", {"name": self.cfg("instance_repo"), "private": True, "auto_init": True})
             if not self.a.apply:
@@ -894,14 +1000,33 @@ class Bootstrap:
                 self.gh(f"repos/{self.repo()}/branches/{repo['default_branch']}/rename", "POST", {"new_name": "main"})
                 repo = self.gh(f"repos/{self.repo()}")
             require(repo.get("default_branch") == "main", "Instance default branch must be main")
+            # Check-then-write: the tag must still be the one resolved above. Only the local render,
+            # the environment gates (which do not depend on the tag) and the config save follow.
+            try:
+                again = self.release_for_sha(source, sha)
+            except Refusal:
+                again = None
+            require(again == tag, f"Release SHA {sha}: release tag changed during init; rerun init")
+            rendered = {}
+            for path in sorted((ROOT / "templates/instance").rglob("*")):
+                if path.is_file():
+                    relative = path.relative_to(ROOT / "templates/instance").as_posix()
+                    try:
+                        rendered[relative] = render_template(relative, path.read_text(), source=source, sha=sha, tag=tag)
+                    except ValueError as exc:
+                        raise Refusal(str(exc)) from None
+            # Reviewers before any staged file: merging the bootstrap PR can start a staged caller
+            # (ph-deploy runs on push to main), and a job naming a missing environment creates it
+            # without reviewers. A readback failure here refuses before the PR exists.
+            self.configure_environments(reviewers)
+            self.check_environments(reviewers)
             self.config.update(org=org, instance_repo=self.cfg("instance_repo"), operator_login=self.cfg("operator_login"))
             for key in ("source_repo", "release_sha"):
                 if getattr(self.a, key):
                     self.config[key] = getattr(self.a, key)
             self.save("bootstrap.json", self.config)
-            for path in sorted((ROOT / "templates/instance").rglob("*")):
-                if path.is_file():
-                    self.put_file(str(path.relative_to(ROOT / "templates/instance")), path.read_text(), create_only=True)
+            for relative, content in rendered.items():
+                self.put_file(relative, content, create_only=True)
             if self.load("config/instance.tfvars.json") is None:
                 self.save("config/instance.tfvars.json", json.loads((ROOT / "templates/instance/config/instance.tfvars.json").read_text()))
         # https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository
@@ -931,23 +1056,8 @@ class Bootstrap:
             self.publish_files()
             self.first_clearance(mode, receipt)
             progress("MACHINE USER TOKEN: use a fine-grained token with Variables read-only and no Variables, Environments or Administration write; the operator confirms this with live probe P23")
-        self.setting(f"repos/{self.repo()}/actions/oidc/customization/sub",
-                     {"use_default": False, "include_claim_keys": CLAIMS, "use_immutable_subject": True})
-        for env in sorted(set(ENV.values())):
-            body = {"deployment_branch_policy": None if env == "plan" else {"protected_branches": False, "custom_branch_policies": True}}
-            if env != "plan":
-                body["can_admins_bypass"] = False
-            if env in ("production", "restore"):
-                body.update(reviewers=[{"type": "User", "id": u} for u in reviewers],
-                            prevent_self_review=len(reviewers) >= 2)
-            self.gh(f"repos/{self.repo()}/environments/{env}", "PUT", body)
-            if env != "plan":
-                path = f"repos/{self.repo()}/environments/{env}/deployment-branch-policies"
-                branches = self.gh(path).get("branch_policies", [])
-                require(not any(b["name"] != "main" or b.get("type", "branch") != "branch" for b in branches), "Unexpected deployment branch policy")
-                if not branches:
-                    self.gh(path, "POST", {"name": "main", "type": "branch"})
         if not self.a.apply:
+            self.configure_environments(reviewers)
             progress("DRY-RUN: verify environment readbacks, reviewer wait probe, then completed OIDC probes; no receipt")
             return
         self.check_environments(reviewers)
@@ -1709,6 +1819,36 @@ class Bootstrap:
                 return name
         raise Refusal(f"Ops SHA {sha}: no published non-prerelease vX.Y.Z release")
 
+    def template_release(self, source, sha):
+        """init: the tag of a published release at sha; sha is validated 40-hex by the caller."""
+        try:
+            tag = self.release_for_sha(source, sha)
+        except Refusal:
+            raise Refusal(f"Release SHA {sha}: no published non-prerelease vX.Y.Z release; init stages no template files") from None
+        require(isinstance(tag, str) and RELEASE_TAG.fullmatch(tag),
+                f"Release SHA {sha}: no published non-prerelease vX.Y.Z release; init stages no template files")
+        return tag
+
+    def template_reusables(self, source, sha):
+        """init: the callers come from this checkout, so each reusable they pin and the Renovate preset must exist at the release."""
+        # https://docs.github.com/en/rest/repos/contents#get-repository-content
+        for name in template_callers():
+            try:
+                value = self.gh(f"repos/{source}/contents/.github/workflows/{name}?ref={sha}")
+            except Refusal:
+                value = None
+            require(isinstance(value, dict) and value.get("type") == "file",
+                    f"Release SHA {sha}: .github/workflows/{name} is missing or unreadable at that release; "
+                    "run init from a checkout of the release (or retry if GitHub failed); init stages no template files")
+        # renovate.json extends github>{source}//renovate/instance#{tag}: the preset must exist at the release too.
+        try:
+            preset = self.gh(f"repos/{source}/contents/renovate/instance.json?ref={sha}")
+        except Refusal:
+            preset = None
+        require(isinstance(preset, dict) and preset.get("type") == "file",
+                f"Release SHA {sha}: renovate/instance.json is missing or unreadable at that release; "
+                "init stages no template files")
+
     def validate_source_refs(self, refs):
         for identity in ("ops", "mint", "deploy"):
             for ref in refs.get(identity, {}).values():
@@ -1931,11 +2071,7 @@ class Bootstrap:
                 del lines[current.start:current.end]
                 text = "".join(lines)
             else:
-                stanza = (f"  target-{target}:\n    if: inputs.target == '' || inputs.target == '{target}'\n    permissions:\n"
-                          + "".join(f"      {key}: {level}\n" for key, level in sorted(OPS_CALLER_PERMISSIONS[caller].items()))
-                          + f"    uses: {refs[workflow]} # {versions[caller]}\n    with:\n      target: {target}\n"
-                          + "".join(f"      {key}: {value}\n" for key, value in callers.WITH[caller]))
-                text += stanza
+                text += ops_stanza(caller, target, refs[workflow], versions[caller])
             result = parse(text)
             require((all(entry.target != target for entry in result) if removing else
                      next((entry.uses for entry in result if entry.target == target), None) == refs[workflow]),

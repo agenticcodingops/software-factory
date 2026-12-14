@@ -1,0 +1,56 @@
+# ph-deploy: thin caller of the software-factory reusable workflow ph-deploy.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-deploy
+run-name: ph-deploy ${{ inputs.target }} run
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'config/**'
+      - '!config/receipts/**'
+      - '.github/workflows/ph-deploy.yml'
+  workflow_dispatch:
+    inputs:
+      target:
+        required: false
+        type: string
+      stacks:
+        required: false
+        type: string
+        default: tailnet,host
+      allow_stale_backup:
+        required: false
+        type: boolean
+        default: false
+      override_replace:
+        required: false
+        type: boolean
+        default: false
+      override_cost:
+        required: false
+        type: boolean
+        default: false
+      finalize_handoff:
+        required: false
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+      statuses: read
+    uses: agenticcodingops/software-factory/.github/workflows/ph-deploy.yml@0000000000000000000000000000000000000000 # v0.0.0
+    with:
+      target: ${{ inputs.target }}
+      stacks: ${{ inputs.stacks }}
+      allow_stale_backup: ${{ inputs.allow_stale_backup == true }}
+      override_replace: ${{ inputs.override_replace == true }}
+      override_cost: ${{ inputs.override_cost == true }}
+      finalize_handoff: ${{ inputs.finalize_handoff == true }}

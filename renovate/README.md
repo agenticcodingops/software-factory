@@ -8,7 +8,10 @@ The root [renovate.json](../renovate.json) activates [default.json](default.json
 }
 ```
 
-Replace `vX.Y.Z` with a reviewed release tag. The instance preset inherits `./default` by
+Replace `vX.Y.Z` with a reviewed release tag. The template's `renovate.json` uses the equivalent
+form without `.json` (`github>agenticcodingops/software-factory//renovate/instance#<tag>`), which
+Renovate resolves to `renovate/instance.json` at the tag ([config presets](https://docs.renovatebot.com/config-presets/));
+`bootstrap init` requires exactly that form and substitutes the verified release tag into it. The instance preset inherits `./default` by
 [relative reference](https://docs.renovatebot.com/config-presets/#relative-preset-references), so
 both presets resolve at that same tag, then instance updates are limited to Actions and caller refs.
 Install the Mend Renovate app and apply the branch, required-workflow and release-tag payloads
@@ -106,10 +109,13 @@ this PR adds neither the credential nor an active ruleset.
 
 The instance regex customManager supplies `depType: workflow` for canonical
 `uses: ...@<sha> # vX.Y.Z` caller lines. The native manager is
-disabled for factory refs to avoid duplicate updates. Ten non-ops caller files are explicitly
-allowed, including `ph-move.yml`, `ph-rotate-age.yml`, `ph-selftest.yml` and
-`ph-host-monitor.yml`, and grouped into one PR per update stream (major and non-major stay separate). All `ph-ops*`, `ph-power*`, `ph-cost-guard*` and
+disabled for factory refs to avoid duplicate updates. Only the nine production caller files are
+explicitly allowed: `ph-deploy.yml`, `ph-restore.yml`, `ph-vault-move.yml`, `ph-teardown.yml`, `ph-plan.yml`,
+`ph-tailnet-import.yml`, `ph-move.yml`, `ph-rotate-age.yml` and `ph-selftest.yml`, grouped into one PR per update stream (major and non-major stay separate). All `ph-ops*`, `ph-power*`, `ph-cost-guard*` and
 `ph-backup-verify*` callers are disabled by file name, across both managers and every target suffix.
+`ph-host-monitor.yml` is disabled the same way: the monitor ref advances only through the deploy
+handoff's monitor follow-up, which the merge gate verifies only when its new SHA equals a handed-off
+`target-<name>` ops entry already on main; any other monitor ref change needs CODEOWNER approval.
 New caller filenames require review of the allowlist. Ops refs advance only in the approved handoff.
 Agents approve Renovate caller bumps only through `tools/sf-approve.py` and merge
 only after a fresh successful gate run. Every other `.github/**` PR needs

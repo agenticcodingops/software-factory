@@ -249,8 +249,8 @@ every identity used, including the vault identity and a cross-tenant twin. Recov
 tags do not qualify. An approved ops rollback can use an older version.
 
 The monitor changes alone, on one uses line, to a SHA and tag already present in
-an ops entry at base. It performs no Azure login. Until PR13 excludes the monitor
-from Renovate's production group, a grouped bump containing the monitor needs a
+an ops entry at base. It performs no Azure login. Renovate no longer groups the monitor
+(`renovate/instance.json` disables it), so any other monitor ref change needs a
 CODEOWNER. The handoff tool in PR8 will offer `sf-handoff.py monitor --target <T>`;
 start a fresh pull_request event (close and reopen the PR, or push) after the target's ops handoff merges, because a re-run keeps the original event's base SHA.
 

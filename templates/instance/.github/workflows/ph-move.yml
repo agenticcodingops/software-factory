@@ -1,0 +1,70 @@
+# ph-move: thin caller of the software-factory reusable workflow ph-move.yml.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations
+# bootstrap init replaces the all-zero SHA and the placeholder tag with the verified release.
+name: ph-move
+run-name: ph-move all run
+on:
+  workflow_dispatch:
+    inputs:
+      phase:
+        required: true
+        type: choice
+        options:
+          - prepare
+          - fence
+          - restore
+          - authorize
+          - release-source
+          - cutover
+          - decommission
+      from_target:
+        required: false
+        type: string
+      to_target:
+        required: false
+        type: string
+      drill_target:
+        required: false
+        type: string
+      confirm:
+        required: false
+        type: string
+      confirm_destroy:
+        required: false
+        type: string
+      backup_receipt:
+        required: false
+        type: string
+      blob:
+        required: false
+        type: string
+      drill:
+        required: false
+        type: boolean
+        default: false
+      accept_runner_exposure:
+        required: false
+        type: boolean
+        default: false
+permissions: {}
+jobs:
+  run:
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+      statuses: read
+    uses: agenticcodingops/software-factory/.github/workflows/ph-move.yml@0000000000000000000000000000000000000000 # v0.0.0
+    with:
+      phase: ${{ inputs.phase }}
+      from_target: ${{ inputs.from_target }}
+      to_target: ${{ inputs.to_target }}
+      drill_target: ${{ inputs.drill_target }}
+      confirm: ${{ inputs.confirm }}
+      confirm_destroy: ${{ inputs.confirm_destroy }}
+      backup_receipt: ${{ inputs.backup_receipt }}
+      blob: ${{ inputs.blob }}
+      drill: ${{ inputs.drill == true }}
+      accept_runner_exposure: ${{ inputs.accept_runner_exposure == true }}

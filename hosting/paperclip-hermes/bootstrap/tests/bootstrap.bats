@@ -41,6 +41,8 @@ PYENV
 boot() { bash "$bootstrap" "$@" --attempts 1 --retry-delay 0; }
 trust() { boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-example --location example-region "$@"; }
 init() { reviewed_boot init --org sample --instance-repo instance --reviewer first --probe-run 1 "$@"; }
+# init refuses without a published release (PR13); the fixture tags 'a'*40 as v1.0.0.
+released_init() { init --release-sha "$(printf 'a%.0s' {1..40})" "$@"; }
 # Simulate the operator's CODEOWNER-approved merge; bootstrap itself never merges.
 merge_bootstrap_pr() {
   python3 - <<'PYMERGE'
@@ -121,7 +123,7 @@ assert_no_secrets() {
 }
 
 @test 'single reviewer disables self-review prevention and Enterprise waits at both gates' {
-  run init --apply
+  run released_init --apply
   [ "$status" -eq 0 ]
   [[ "$output" == *'Reviewer gates verified'* ]]
   grep -E '"prevent_self_review": false' "$CALLS"
@@ -129,19 +131,19 @@ assert_no_secrets() {
 }
 
 @test 'two distinct reviewers enable self-review prevention' {
-  run reviewed_boot init --org sample --instance-repo instance --reviewer first,second --probe-run 1 --apply
+  run reviewed_boot init --org sample --instance-repo instance --reviewer first,second --probe-run 1 --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 0 ]
   grep -E '"prevent_self_review": true' "$CALLS"
 }
 
 @test 'init refuses failed protection readback and a probe that does not wait' {
   export BAD_GATE=1
-  run init --apply
+  run released_init --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'readback mismatch'* ]]
   unset BAD_GATE
   export NO_WAIT=1
-  run init --apply
+  run released_init --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'did not wait'* ]]
 }
@@ -1009,7 +1011,7 @@ PY
 @test 'admin bypass true or missing refuses init and federation' {
   for bypass in true missing; do
     export ADMIN_BYPASS="$bypass"
-    run init --apply
+    run released_init --apply
     [ "$status" -eq 1 ]
     [[ "$output" == *'admin bypass must be disabled'* ]]
     run boot tailscale --print-subject
@@ -1017,8 +1019,201 @@ PY
   done
 }
 
+template_branch() {
+  python3 - "$BATS_TEST_DIRNAME/../../../../templates/instance" "$@" <<'PY'
+import base64,json,os,sys
+from pathlib import Path
+template=Path(sys.argv[1]); d=json.loads(Path(os.environ['FAKE_DB']).read_text()); existing=sys.argv[2:]
+branch={k:base64.b64decode(v).decode() for k,v in d['branches'][d['pulls'][-1]['head']].items()}
+callers=sorted(p.name for p in (template/'.github/workflows').glob('ph-*.yml'))
+assert len(callers)==10, callers
+for name in callers:
+ path='.github/workflows/'+name; text=branch[path]
+ if path in existing:
+  assert text==base64.b64decode(d['files'][path]).decode(), path
+  continue
+ line='    uses: sample/source/.github/workflows/'+name+'@'+'a'*40+' # v1.0.0'
+ assert [l for l in text.splitlines() if l.lstrip().startswith('uses:')]==[line], text
+ original=(template/'.github/workflows'/name).read_text()
+ assert text==original.replace('    uses: agenticcodingops/software-factory/.github/workflows/'+name+'@'+'0'*40+' # v0.0.0',line), name
+assert json.loads(branch['renovate.json'])['extends']==['github>sample/source//renovate/instance#v1.0.0']
+assert branch['optional/claude.yml']==(template/'optional/claude.yml').read_text()
+assert branch['README.md']==(template/'README.md').read_text()
+assert branch['.github/CODEOWNERS'].startswith('.github/** @first\n')
+for path,text in branch.items():
+ assert '0'*40 not in text and 'v0.0.0' not in text, path
+PY
+}
+release_refusal_state() {
+  python3 - "$1" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); s=sys.argv[1]
+if s=='absent': d['release_shas']=['b'*40]
+if s=='draft': d['release_overrides']={'draft':True}
+if s=='prerelease': d['release_overrides']={'prerelease':True}
+if s=='missing-release': d['release_status']={'v1.0.0':404}
+if s=='diverged': d['compare_status']='diverged'
+if s=='flip': d['release_shas_after']=['b'*40,'a'*40]
+p.write_text(json.dumps(d))
+PY
+}
+assert_no_init_write() {
+  cmp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY' "$CALLS"
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+d=json.loads(Path(os.environ['FAKE_DB']).read_text()); assert not d.get('branches') and not d.get('pulls'), d.get('branches')
+PY
+}
+
+@test 'init substitutes the release SHA, tag and source into the template callers and renovate.json' {
+  forget_source
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Merge bootstrap pull request'* ]]
+  # Reviewers are set and read back before the bootstrap branch (which stages ph-deploy) exists.
+  env_put=$(grep -n -E -- '--method PUT repos/sample/instance/environments/production( |$)' "$CALLS" | head -1 | cut -d: -f1)
+  env_get=$(grep -n -E -- '--method GET repos/sample/instance/environments/production( |$)' "$CALLS" | head -1 | cut -d: -f1)
+  branch=$(grep -n -E -- '--method POST repos/sample/instance/git/refs( |$)' "$CALLS" | head -1 | cut -d: -f1)
+  [ -n "$env_put" ] && [ -n "$env_get" ] && [ -n "$branch" ]
+  [ "$env_put" -lt "$env_get" ] && [ "$env_get" -lt "$branch" ]
+  template_branch
+}
+
+@test 'init refuses without a tagged release before any write' {
+  local sha scenario mode
+  sha=$(printf 'a%.0s' {1..40})
+  for scenario in none absent draft prerelease missing-release diverged malformed; do
+    for mode in --dry-run --apply; do
+      python3 "$BATS_TEST_DIRNAME/fixture.py" init
+      release_refusal_state "$scenario"
+      cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+      : > "$CALLS"
+      case "$scenario" in
+        none) run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 "$mode" ;;
+        malformed) run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "${sha:0:39}" "$mode" ;;
+        *) run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" "$mode" ;;
+      esac
+      [ "$status" -eq 1 ]
+      case "$scenario" in
+        none) [[ "$output" == *'REFUSED: init needs --source-repo and --release-sha naming a published vX.Y.Z release of the source repository'* ]] ;;
+        malformed) [[ "$output" == *'REFUSED: Invalid --source-repo or --release-sha'* ]] ;;
+        *) [[ "$output" == *"REFUSED: Release SHA $sha: no published non-prerelease vX.Y.Z release; init stages no template files"* ]] ;;
+      esac
+      refute_match 'users/first' "$CALLS"
+      assert_no_init_write
+    done
+  done
+}
+
+@test 'init re-verifies the release tag immediately before staging the template' {
+  local sha
+  sha=$(printf 'a%.0s' {1..40})
+  release_refusal_state flip
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"REFUSED: Release SHA $sha: release tag changed during init; rerun init"* ]]
+  [ "$(grep -c 'tags?per_page=100' "$CALLS")" -eq 2 ]
+  assert_no_init_write
+}
+
+set_preset_missing() {
+  python3 - "$1" <<'PYPRESET'
+import json, os, sys
+from pathlib import Path
+p = Path(os.environ['FAKE_DB']); d = json.loads(p.read_text())
+if sys.argv[1] == 'yes': d['preset_missing'] = True
+else: d.pop('preset_missing', None)
+p.write_text(json.dumps(d))
+PYPRESET
+}
+
+@test 'init refuses a release without a pinned reusable or the Renovate preset before any write' {
+  local sha
+  sha=$(printf 'a%.0s' {1..40})
+  set_preset_missing yes
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+  : > "$CALLS"
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"REFUSED: Release SHA $sha: renovate/instance.json is missing or unreadable at that release; init stages no template files"* ]]
+  assert_no_init_write
+  set_preset_missing no
+  called_workflow ph-move.yml missing
+  for mode in --dry-run --apply; do
+    cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+    : > "$CALLS"
+    run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" "$mode"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED: Release SHA $sha: .github/workflows/ph-move.yml is missing or unreadable at that release; run init from a checkout of the release (or retry if GitHub failed); init stages no template files"* ]]
+    refute_match 'users/first' "$CALLS"
+    assert_no_init_write
+  done
+}
+
+@test 'init refuses a selected Actions policy that allows only the probe of the pinned workflows' {
+  local sha
+  sha=$(printf 'a%.0s' {1..40})
+  export BAD_ACTIONS=1
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/bootstrap-before.json"
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/sf-oidc-probe.yml@*"]'
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Change org Actions allowed_actions to explicitly allow the pinned source workflows'* ]]
+  assert_no_init_write
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/*@*"]'
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --dry-run
+  [[ "$output" != *'allowed_actions'* ]]
+  grep -F 'selected-actions' "$CALLS"
+  # An instance that already has every caller stages none, so only the probe must be allowed.
+  TEMPLATE_WORKFLOWS="$BATS_TEST_DIRNAME/../../../../templates/instance/.github/workflows" python3 - <<'PY'
+import base64,json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+callers=sorted(Path(os.environ['TEMPLATE_WORKFLOWS']).glob('ph-*.yml')); assert len(callers)==10, callers
+for f in callers:
+    d['files']['.github/workflows/'+f.name]=base64.b64encode(b'name: existing\n').decode()
+p.write_text(json.dumps(d))
+PY
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/sf-oidc-probe.yml@*"]'
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --dry-run
+  [[ "$output" != *'allowed_actions'* ]]
+}
+
+@test 'init opens no bootstrap PR when the production reviewer gate does not read back' {
+  forget_source
+  export BAD_GATE=1
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Reviewer protection-rule readback mismatch'* ]]
+  refute_match -- '--method POST repos/sample/instance/(git/refs|pulls)' "$CALLS"
+  refute_match -- '--method PUT repos/sample/instance/contents/' "$CALLS"
+}
+
+@test 'init keeps existing instance callers and still stages CODEOWNERS' {
+  forget_source
+  python3 - <<'PY'
+import base64,json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+text='name: ph-deploy\n# existing caller\njobs:\n  run:\n    uses: sample/source/.github/workflows/ph-deploy.yml@'+'b'*40+' # v0.9.0\n'
+d['files']['.github/workflows/ph-deploy.yml']=base64.b64encode(text.encode()).decode()
+p.write_text(json.dumps(d))
+PY
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Merge bootstrap pull request'* ]]
+  refute_match -- '--method PUT repos/sample/instance/contents/\.github/workflows/ph-deploy\.yml' "$CALLS"
+  grep -E -- '--method PUT repos/sample/instance/contents/\.github/workflows/ph-restore\.yml' "$CALLS"
+  grep -E -- '--method PUT repos/sample/instance/contents/\.github/CODEOWNERS' "$CALLS"
+  template_branch .github/workflows/ph-deploy.yml
+}
+
 @test 'init stages owned CODEOWNERS in a PR and preserves the previous gate receipt' {
-  run boot init --org sample --instance-repo instance --reviewer first --apply
+  run boot init --org sample --instance-repo instance --reviewer first --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Merge bootstrap pull request'* ]]
   python3 - <<'PY'
@@ -2705,7 +2900,7 @@ ruleset_reset() {
 }
 
 # PR5 scenarios reset to the same applied rulesets, without real GitHub access.
-carveout_boot() { boot init --source-repo sample/source --reviewer first --machine-user example-machine-user --probe-run 1 "$@"; }
+carveout_boot() { boot init --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --reviewer first --machine-user example-machine-user --probe-run 1 "$@"; }
 carveout_start() {
   forget_source
   ruleset_team
@@ -2792,7 +2987,7 @@ p.write_text(json.dumps(d))
 PY
     clearance_snapshot
     if [ "$scenario" = no-machine ]; then
-      run boot init --source-repo sample/source --reviewer first --probe-run 1 --apply
+      run boot init --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --reviewer first --probe-run 1 --apply
     else
       run carveout_boot --apply
     fi
