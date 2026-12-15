@@ -444,7 +444,10 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
    and [dangerous-triggers](https://docs.zizmor.sh/audits/#dangerous-triggers).
 3. Cut the release containing PR5, sf-merge-gate.yml and the E2 pin
    change, only when every included change is intended for that version.
-   Releases are immutable from v0.1.0, using draft then publish.
+   Immutable releases were enabled on 2026-12-14, for new releases only.
+   From then on each release is created as a draft, gets its kit assets
+   attached and is then published; v0.7.1 is the exception and has no kit
+   asset. See [releases and protection](../../../docs/ci.md#releases-and-protection).
 4. Confirm Enterprise required-workflow enforcement. Before making the gate
    required, confirm P27's collaborator-permission read with the gate job's
    GITHUB_TOKEN in a scratch instance PR; otherwise CODEOWNER approvals are ignored.

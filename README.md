@@ -55,8 +55,9 @@ testing and exceptions, see [CI, local checks and releases](docs/ci.md#local-che
 
 ## Releases and protection
 
-Releases use conventional commits and Release Please. Each `vX.Y.Z` tag carries a kit tarball and
-its SHA-256 checksum. For the token, recovery and ruleset details, see
+Releases use conventional commits and Release Please. Each `vX.Y.Z` release carries a kit tarball and
+its SHA-256 checksum, attached while the release is a draft and before it is published as an immutable
+release; v0.7.1 is the one exception and has no kit asset. For the token, recovery and ruleset details, see
 [CI, local checks and releases](docs/ci.md#releases-and-protection).
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting and public-tree identifier rules,

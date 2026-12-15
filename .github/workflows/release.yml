@@ -6,7 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing release tag to repair (defaults to the current manifest version)
+        description: >-
+          Draft release tag to attach the kit assets to and publish (defaults to the current manifest version).
+          Published releases are immutable and cannot be repaired.
         required: false
         type: string
 
@@ -22,7 +24,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
-      # Only asset upload uses GITHUB_TOKEN; Release Please uses its machine-user token.
+      # GITHUB_TOKEN lists draft releases, uploads assets and publishes the draft;
+      # Release Please uses its machine-user token for the release PR, the tag and the draft.
       contents: write
     steps:
       - name: Require a machine-user token for release PRs to trigger CI
@@ -30,7 +33,8 @@ jobs:
         env:
           RELEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
         run: test -n "$RELEASE_TOKEN"
-      - uses: googleapis/release-please-action@16a9c90856f42705d54a6fda1823352bdc62cf38 # v4.4.0
+      # release-please 17.2.0 added force-tag-creation; v4.4.1 bundles 17.3.0 (v4.4.0 bundled 17.1.3).
+      - uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
         if: github.event_name != 'workflow_dispatch'
         id: release
         with:
@@ -40,7 +44,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Select a release needing assets
+      - name: Select a draft release needing assets
         id: assets
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,37 +60,100 @@ jobs:
             echo 'Expected a release tag in vX.Y.Z format' >&2
             exit 1
           fi
-          # Listing distinguishes an absent release from a failed API request.
-          release=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" | \
-            jq -c --arg tag "$RELEASE_TAG" '.[] | select(.tag_name == $tag)')
-          if [[ -z "$release" ]]; then
-            if [[ "$EVENT_NAME" == workflow_dispatch || "$RELEASE_CREATED" == true ]]; then
-              echo 'The requested release does not exist' >&2
+          explicit=false
+          if [[ "$EVENT_NAME" == workflow_dispatch || "$RELEASE_CREATED" == true ]]; then
+            explicit=true
+          fi
+          # Listing distinguishes an absent release from a failed API request. It includes draft
+          # releases because this token has push access (contents: write); get-by-tag does not.
+          matches=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" | \
+            jq -cs --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)]')
+          count=$(jq length <<< "$matches")
+          if [[ "$count" == 0 ]]; then
+            if [[ "$explicit" == true ]]; then
+              echo "Release $RELEASE_TAG does not exist" >&2
               exit 1
             fi
             exit 0
           fi
-          asset="paperclip-hermes-kit-${RELEASE_TAG}.tar.gz"
-          if [[ "$EVENT_NAME" == workflow_dispatch || "$RELEASE_CREATED" == true ]] || \
-            ! jq -e --arg asset "$asset" \
-              'any(.assets[]; .name == $asset) and any(.assets[]; .name == ($asset + ".sha256"))' \
-              <<< "$release" > /dev/null; then
-            echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          if [[ "$count" != 1 ]]; then
+            echo "Found $count releases for $RELEASE_TAG; expected exactly one" >&2
+            exit 1
           fi
+          release=$(jq -c '.[0]' <<< "$matches")
+          asset="paperclip-hermes-kit-${RELEASE_TAG}.tar.gz"
+          if jq -e '.draft == true' <<< "$release" > /dev/null; then
+            if ! jq -e '.prerelease == false' <<< "$release" > /dev/null; then
+              echo "Draft release $RELEASE_TAG is a prerelease; refusing to publish it" >&2
+              exit 1
+            fi
+            release_id=$(jq -r '.id' <<< "$release")
+            if [[ ! "$release_id" =~ ^[0-9]+$ ]]; then
+              echo "Draft release $RELEASE_TAG has no numeric id" >&2
+              exit 1
+            fi
+            echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+            echo "id=$release_id" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A published release never receives assets here: immutable releases reject uploads.
+          if jq -e --arg asset "$asset" \
+            '(.assets // []) | any(.[]; .name == $asset) and any(.[]; .name == ($asset + ".sha256"))' \
+            <<< "$release" > /dev/null; then
+            if [[ "$explicit" == true ]]; then
+              echo "Release $RELEASE_TAG is already published; only a draft release can receive assets" >&2
+              exit 1
+            fi
+            exit 0
+          fi
+          if jq -e '.immutable == true' <<< "$release" > /dev/null; then
+            message="Release $RELEASE_TAG is published and immutable without $asset and its checksum; GitHub cannot add assets to an immutable release, so cut a new release instead"
+          else
+            message="Release $RELEASE_TAG is published without $asset and its checksum; this workflow attaches assets only to a draft release before publishing it"
+          fi
+          if [[ "$explicit" == true ]]; then
+            echo "$message" >&2
+            exit 1
+          fi
+          echo "::warning::$message"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.assets.outputs.tag != ''
         with:
           ref: refs/tags/${{ steps.assets.outputs.tag }}
           persist-credentials: false
-      - name: Attach the kit archive and checksum
+      - name: Attach the kit archive and checksum to the draft, then publish it
         if: steps.assets.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.assets.outputs.tag }}
+          RELEASE_ID: ${{ steps.assets.outputs.id }}
         run: |
           set -euo pipefail
           asset="paperclip-hermes-kit-${RELEASE_TAG}.tar.gz"
           git archive --format=tar --prefix=paperclip-hermes-kit/ HEAD:hosting/paperclip-hermes/kit | gzip -n > "$asset"
           sha256sum "$asset" > "$asset.sha256"
+          kit_digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
+          sum_digest="sha256:$(sha256sum "$asset.sha256" | cut -d ' ' -f 1)"
           gh release upload "$RELEASE_TAG" "$asset" "$asset.sha256" --clobber
+          # Each check reads the release by id, so it sees the draft and then the published release.
+          check_release() {
+            local draft="$1" state
+            state=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
+            jq -e --arg tag "$RELEASE_TAG" --arg asset "$asset" --arg kit "$kit_digest" \
+              --arg sum "$sum_digest" --argjson draft "$draft" '
+              .tag_name == $tag and .draft == $draft and .prerelease == false and
+              ([(.assets // [])[] | select(.name == $asset and .state == "uploaded" and .digest == $kit)]
+                | length) == 1 and
+              ([(.assets // [])[] | select(.name == ($asset + ".sha256") and .state == "uploaded" and .digest == $sum)]
+                | length) == 1' <<< "$state" > /dev/null
+          }
+          if ! check_release true; then
+            echo "Draft release $RELEASE_TAG does not carry both assets with the expected SHA-256 digests; not publishing" >&2
+            exit 1
+          fi
+          gh release edit "$RELEASE_TAG" --draft=false
+          if ! check_release false; then
+            echo "Release $RELEASE_TAG is not published as a non-prerelease carrying both verified assets" >&2
+            exit 1
+          fi

@@ -1,8 +1,9 @@
-"""Exercise release selection and asset creation from the actual workflow scripts."""
+"""Exercise release selection, asset creation and publishing from the actual workflow scripts."""
 
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tarfile
@@ -13,9 +14,75 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[4]
 WORKFLOW = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loader=yaml.BaseLoader)
+CONFIG = json.loads((ROOT / "release-please-config.json").read_text())
 STEPS = WORKFLOW["jobs"]["release"]["steps"]
 SELECT = next(step for step in STEPS if step.get("id") == "assets")
-UPLOAD = next(step for step in STEPS if step.get("name") == "Attach the kit archive and checksum")
+UPLOAD = next(step for step in STEPS if step.get("name", "").startswith("Attach the kit archive and checksum"))
+RELEASE_ID = 42
+IMMUTABLE = "Cannot upload assets to an immutable release"
+
+# A fake gh backed by a JSON state file: it lists releases (drafts included), reads a release
+# by id, uploads assets with GitHub's sha256 digests and publishes a draft by tag.
+FAKE_GH = """
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import sys
+
+state_path = Path(os.environ["FAKE_STATE"])
+state = json.loads(state_path.read_text())
+args = sys.argv[1:]
+with Path(os.environ["FAKE_CALLS"]).open("a") as stream:
+    stream.write(json.dumps(args) + "\\n")
+
+
+def by_tag(tag):
+    found = [release for release in state["releases"] if release["tag_name"] == tag]
+    if len(found) != 1:
+        sys.exit("release not found")
+    return found[0]
+
+
+if args[0] == "api":
+    if os.environ.get("API_FAILURE"):
+        sys.exit(1)
+    route = args[-1]
+    if re.fullmatch(r"repos/example/repo/releases\\?per_page=100", route):
+        print(json.dumps(state["releases"]))
+    elif match := re.fullmatch(r"repos/example/repo/releases/(\\d+)", route):
+        found = [release for release in state["releases"] if release.get("id") == int(match[1])]
+        if not found:
+            sys.exit("HTTP 404")
+        print(json.dumps(found[0]))
+    else:
+        sys.exit("unexpected api route " + route)
+elif args[:2] == ["release", "upload"]:
+    release = by_tag(args[2])
+    if not release["draft"] and release.get("immutable"):
+        sys.exit("HTTP 422: Cannot upload assets to an immutable release.")
+    for name in args[3:]:
+        if name == "--clobber":
+            continue
+        data = Path(name).read_bytes()
+        if os.environ.get("CORRUPT_UPLOAD"):
+            data += b"corrupt"
+        release["assets"] = [asset for asset in release["assets"] if asset["name"] != name]
+        release["assets"].append({"name": name, "state": "uploaded", "size": len(data),
+                                  "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+elif args[:2] == ["release", "edit"]:
+    release = by_tag(args[2])
+    if args[3:] != ["--draft=false"]:
+        sys.exit("unexpected edit")
+    release["draft"] = False
+    release["immutable"] = True
+    if os.environ.get("PUBLISH_AS_PRERELEASE"):
+        release["prerelease"] = True
+else:
+    sys.exit("unexpected gh command")
+state_path.write_text(json.dumps(state))
+"""
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
@@ -36,91 +103,164 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.bin = self.root / "bin"
         self.bin.mkdir()
         gh = self.bin / "gh"
-        gh.write_text("#!" + sys.executable + "\n" + """
-import json
-import os
-from pathlib import Path
-import sys
-
-if sys.argv[1] == "api":
-    if os.environ.get("API_FAILURE"):
-        sys.exit(1)
-    release = json.loads(os.environ["FAKE_RELEASE"])
-    releases = [{"tag_name": "v8.8.8", "assets": []}]
-    if release:
-        releases.append(release)
-    print(json.dumps(releases))
-elif sys.argv[1:3] == ["release", "upload"]:
-    with Path("uploads.jsonl").open("a") as stream:
-        stream.write(json.dumps(sys.argv[3:]) + "\\n")
-else:
-    sys.exit("unexpected gh command")
-""")
+        gh.write_text("#!" + sys.executable + "\n" + FAKE_GH)
         gh.chmod(0o755)
+        self.state = self.root / "state.json"
+        self.calls = self.root / "calls.jsonl"
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
                         GITHUB_OUTPUT=str(self.root / "outputs"), GH_REPO="example/repo",
+                        FAKE_STATE=str(self.state), FAKE_CALLS=str(self.calls),
                         EVENT_NAME="push", REQUESTED_TAG="", NEW_RELEASE_TAG="", RELEASE_CREATED="false")
 
     def git(self, *args):
         return subprocess.run(["git", *args], cwd=self.root, check=True, capture_output=True, text=True)
 
-    def select(self, assets=(), tag="v1.2.3", expected=0, **env):
+    def releases(self):
+        return json.loads(self.state.read_text())["releases"]
+
+    def gh_calls(self, verb):
+        if not self.calls.exists():
+            return []
+        return [call for call in map(json.loads, self.calls.read_text().splitlines()) if call[:2] == ["release", verb]]
+
+    def select(self, assets=(), tag="v1.2.3", draft=True, immutable=False, prerelease=False, extra=(),
+               expected=0, **env):
         self.env.update(env)
-        self.env["FAKE_RELEASE"] = json.dumps(
-            {"tag_name": tag, "assets": [{"name": name} for name in assets]} if tag else None)
+        releases = [{"id": 7, "tag_name": "v8.8.8", "draft": False, "prerelease": False, "assets": []}, *extra]
+        if tag:
+            releases.append({"id": RELEASE_ID, "tag_name": tag, "draft": draft, "prerelease": prerelease,
+                             "immutable": immutable and not draft,
+                             "assets": [{"name": name, "state": "uploaded", "digest": None} for name in assets]})
+        self.state.write_text(json.dumps({"releases": releases}))
         output = self.root / "outputs"
         output.write_text("")
         result = subprocess.run(["bash", "-c", SELECT["run"]], cwd=self.root,
                                 env=self.env, capture_output=True, text=True)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
-        return output.read_text().removeprefix("tag=").strip()
+        self.result = result
+        lines = dict(line.split("=", 1) for line in output.read_text().splitlines())
+        if lines:
+            self.assertEqual(lines["id"], str(RELEASE_ID))
+        return lines.get("tag", "")
 
-    def upload(self, tag):
+    def upload(self, tag, expected=0, **env):
         checkout = next(step for step in STEPS if step.get("with", {}).get("ref", "").startswith("refs/tags/"))
         self.assertEqual(checkout["with"]["ref"], "refs/tags/${{ steps.assets.outputs.tag }}")
         self.assertEqual(checkout["if"], "steps.assets.outputs.tag != ''")
         self.assertEqual(UPLOAD["if"], checkout["if"])
         self.assertEqual(UPLOAD["env"]["RELEASE_TAG"], "${{ steps.assets.outputs.tag }}")
+        self.assertEqual(UPLOAD["env"]["RELEASE_ID"], "${{ steps.assets.outputs.id }}")
         self.git("checkout", "--force", "--detach", "refs/tags/" + tag)
-        subprocess.run(["bash", "-c", UPLOAD["run"]], cwd=self.root,
-                       env=dict(self.env, RELEASE_TAG=tag), check=True, capture_output=True)
+        result = subprocess.run(["bash", "-c", UPLOAD["run"]], cwd=self.root,
+                                env=dict(self.env, RELEASE_TAG=tag, RELEASE_ID=str(RELEASE_ID), **env),
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
+        self.result = result
         asset = "paperclip-hermes-kit-" + tag + ".tar.gz"
         with tarfile.open(self.root / asset) as archive:
             self.assertEqual(archive.extractfile("paperclip-hermes-kit/fixture.txt").read(), b"tagged kit\n")
         subprocess.run(["sha256sum", "-c", asset + ".sha256"], cwd=self.root, check=True, capture_output=True)
-        calls = [json.loads(line) for line in (self.root / "uploads.jsonl").read_text().splitlines()]
-        self.assertEqual(calls[-1], [tag, asset, asset + ".sha256", "--clobber"])
+        self.assertEqual(self.gh_calls("upload")[-1], ["release", "upload", tag, asset, asset + ".sha256", "--clobber"])
+        return next(release for release in self.releases() if release["id"] == RELEASE_ID)
 
-    def test_new_release_uploads_tagged_archive(self):
+    def assert_published_with_assets(self, release, tag):
+        asset = "paperclip-hermes-kit-" + tag + ".tar.gz"
+        self.assertIs(release["draft"], False)
+        self.assertIs(release["prerelease"], False)
+        self.assertEqual(sorted(item["name"] for item in release["assets"]), [asset, asset + ".sha256"])
+        self.assertEqual(self.gh_calls("edit"), [["release", "edit", tag, "--draft=false"]])
+        calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+        self.assertLess(calls.index(self.gh_calls("upload")[-1]), calls.index(self.gh_calls("edit")[0]))
+
+    def test_config_creates_tagged_draft_releases(self):
+        package = CONFIG["packages"]["."]
+        self.assertIs(package["draft"], True)
+        self.assertIs(package["force-tag-creation"], True)
+        action = next(step for step in STEPS if step.get("id") == "release")
+        self.assertRegex(action["uses"], r"^googleapis/release-please-action@[0-9a-f]{40}$")
+        text = (ROOT / ".github/workflows/release.yml").read_text()
+        version = re.search(re.escape(action["uses"]) + r" # v(\d+)\.(\d+)\.(\d+)$", text, re.M)
+        # force-tag-creation arrived in release-please 17.2.0; action v4.4.0 bundled 17.1.3, v4.4.1 bundles 17.3.0.
+        self.assertGreaterEqual(tuple(map(int, version.groups())), (4, 4, 1))
+        self.assertNotIn("16a9c90856f42705d54a6fda1823352bdc62cf38", text)
+
+    def test_new_draft_release_gets_assets_then_is_published(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
         self.assertEqual(tag, "v1.2.3")
-        self.upload(tag)
+        self.assert_published_with_assets(self.upload(tag), tag)
 
-    def test_dispatch_repairs_existing_release_idempotently(self):
-        tag = self.select(tag="v1.0.0", EVENT_NAME="workflow_dispatch", REQUESTED_TAG="v1.0.0",
-                          assets=("paperclip-hermes-kit-v1.0.0.tar.gz", "paperclip-hermes-kit-v1.0.0.tar.gz.sha256"))
-        self.assertEqual(tag, "v1.0.0")
-        self.upload(tag)
-        self.upload(tag)
-        self.assertEqual(len((self.root / "uploads.jsonl").read_text().splitlines()), 2)
+    def test_published_immutable_release_without_assets_is_refused(self):
+        asset = "paperclip-hermes-kit-v1.2.3.tar.gz"
+        for env in (dict(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true"),
+                    dict(EVENT_NAME="workflow_dispatch", REQUESTED_TAG="v1.2.3")):
+            for assets in ((), (asset,), (asset + ".sha256",)):
+                with self.subTest(env=env, assets=assets):
+                    self.assertEqual(self.select(assets=assets, draft=False, immutable=True, expected=1, **env), "")
+                    self.assertIn("immutable", self.result.stderr)
+                    self.assertIn("cut a new release", self.result.stderr)
+        self.assertEqual(self.gh_calls("upload"), [])
+        self.assertEqual(self.gh_calls("edit"), [])
+
+    def test_push_warns_about_published_release_without_assets(self):
+        self.env.update(EVENT_NAME="push", REQUESTED_TAG="", NEW_RELEASE_TAG="", RELEASE_CREATED="false")
+        self.assertEqual(self.select(draft=False, immutable=True), "")
+        self.assertIn("::warning::Release v1.2.3 is published and immutable", self.result.stdout)
+        self.assertEqual(self.select(draft=False, immutable=False), "")
+        self.assertIn("only to a draft release", self.result.stdout)
+        self.assertEqual(self.gh_calls("upload"), [])
+
+    def test_dispatch_repairs_a_draft_release(self):
+        asset = "paperclip-hermes-kit-v1.0.0.tar.gz"
+        for assets in ((), (asset,), (asset, asset + ".sha256")):
+            with self.subTest(assets=assets):
+                self.calls.unlink(missing_ok=True)
+                tag = self.select(tag="v1.0.0", EVENT_NAME="workflow_dispatch", REQUESTED_TAG="v1.0.0", assets=assets)
+                self.assertEqual(tag, "v1.0.0")
+                self.assert_published_with_assets(self.upload(tag), tag)
         for step in STEPS:
             if step.get("id") == "release" or "RELEASE_TOKEN" in step.get("env", {}):
                 self.assertEqual(step["if"], "github.event_name != 'workflow_dispatch'")
+        self.assertIn("Published releases are immutable", WORKFLOW["on"]["workflow_dispatch"]["inputs"]["tag"]["description"])
+
+    def test_dispatch_refuses_a_complete_published_release(self):
+        asset = "paperclip-hermes-kit-v1.2.3.tar.gz"
+        self.select(draft=False, immutable=True, assets=(asset, asset + ".sha256"),
+                    EVENT_NAME="workflow_dispatch", expected=1)
+        self.assertIn("only a draft release can receive assets", self.result.stderr)
 
     def test_dispatch_defaults_to_current_version(self):
         self.assertEqual(self.select(EVENT_NAME="workflow_dispatch"), "v1.2.3")
 
-    def test_existing_release_missing_assets_is_repaired(self):
-        asset = "paperclip-hermes-kit-v1.2.3.tar.gz"
-        for assets in ((), (asset,), (asset + ".sha256",)):
-            with self.subTest(assets=assets):
-                tag = self.select(assets=assets)
-                self.assertEqual(tag, "v1.2.3")
-                self.upload(tag)
+    def test_push_finishes_a_leftover_draft(self):
+        tag = self.select()
+        self.assertEqual(tag, "v1.2.3")
+        self.assert_published_with_assets(self.upload(tag), tag)
 
-    def test_complete_existing_release_is_skipped(self):
+    def test_corrupt_upload_is_not_published(self):
+        tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+        release = self.upload(tag, expected=1, CORRUPT_UPLOAD="true")
+        self.assertIn("not publishing", self.result.stderr)
+        self.assertIs(release["draft"], True)
+        self.assertEqual(self.gh_calls("edit"), [])
+
+    def test_publication_is_verified(self):
+        tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+        self.upload(tag, expected=1, PUBLISH_AS_PRERELEASE="true")
+        self.assertIn("is not published as a non-prerelease", self.result.stderr)
+
+    def test_prerelease_draft_is_refused(self):
+        self.select(prerelease=True, RELEASE_CREATED="true", expected=1)
+        self.assertIn("prerelease", self.result.stderr)
+
+    def test_duplicate_releases_for_a_tag_are_refused(self):
+        duplicate = {"id": 43, "tag_name": "v1.2.3", "draft": True, "prerelease": False, "assets": []}
+        self.select(extra=(duplicate,), expected=1)
+        self.assertIn("expected exactly one", self.result.stderr)
+
+    def test_complete_published_release_is_skipped(self):
         asset = "paperclip-hermes-kit-v1.2.3.tar.gz"
-        self.assertEqual(self.select(assets=(asset, asset + ".sha256")), "")
+        self.assertEqual(self.select(draft=False, immutable=True, assets=(asset, asset + ".sha256")), "")
+        self.assertNotIn("::warning::", self.result.stdout)
 
     def test_absent_current_release_is_skipped(self):
         self.assertEqual(self.select(tag=None), "")
