@@ -74,7 +74,6 @@ ACL_ADDRESS = "module.tailnet.tailscale_acl.this"
 JOIN_RECEIPT_PATH = "/run/paperclip-hermes/join-policy.json"
 JOIN_RECEIPT_JOBS = frozenset(azure.PIN_JOBS)
 POLICY_UNVERIFIED = "the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)"
-NOTICE_PE = "NOTICE journal completion needs a kit command (follow-up); later upgrades of {target} refuse until it lands"
 
 
 def now():

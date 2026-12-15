@@ -1129,7 +1129,7 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": S}])
         self.assertIn(("owner-trust-step", "demo", S), self.alerts)
         self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
-        self.assertIn(deploy.NOTICE_PE.format(target="demo"), self.stdout)
+        self.assertIn("journal completion for a move destination is owned by the cutover follow-up (issues 97-99)", self.stdout)
         self.assertIn("next: dispatch ph-move phase=release-source from_target=primary to_target=demo", self.stdout)
 
     def test_authorize_refuses_when_pre_upgrade_backup_fails(self):

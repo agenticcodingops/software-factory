@@ -93,6 +93,9 @@ ACTIVITY_RETENTION = timedelta(days=89)
 ACTIVITY_LAG = timedelta(minutes=30)
 # The part of pre_stop_backup_window_minutes the fence keeps for the deallocation (as ph-ops).
 DEALLOCATION_RESERVE = timedelta(minutes=5)
+# Issue 83 added the kit command (sfctl complete-upgrade); a move destination's completion stays with the cutover follow-up.
+MOVE_JOURNAL_NOTICE = "journal completion for a move destination is owned by the cutover follow-up (issues 97-99)"
+
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
 # Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
@@ -983,7 +986,7 @@ def _authorize(job):
     azure.set_protocol_tags(t, {"sf-approved-sha": sha})
     deploy.tag_readback(t, {"sf-approved-sha": sha})
     job.line("sf-approved-sha published on " + t + ": " + sha)
-    job.line(deploy.NOTICE_PE.format(target=t))
+    job.line(MOVE_JOURNAL_NOTICE)
     _handoff(job, inputs, sha, tag)
 
 
