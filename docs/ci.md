@@ -108,11 +108,37 @@ See the [plan guard mutation notes](../ci/plan-guard-mutation.md) for the equiva
 
 Use conventional commits such as `feat(ci): add checks` and `fix(deps): update a provider`.
 Release Please starts at `v0.1.0`, maintains a release PR and changelog, and creates `vX.Y.Z` tags
-when a release PR merges to `main`. The release workflow attaches a kit tarball and SHA-256 checksum.
-Push runs also repair missing archive or checksum assets on the current version's existing release.
-To rebuild both assets, dispatch **Release** on `main`, optionally supplying an existing `vX.Y.Z` tag;
-the default is the current manifest version. Recovery checks out that tag and replaces both assets
-with `--clobber`, without invoking Release Please or requiring its machine-user token.
+when a release PR merges to `main`. The repository uses GitHub immutable releases (enabled 2026-12-14,
+for new releases only): once a release is published, no asset can be added or replaced. So
+`release-please-config.json` sets `"draft": true`, and Release Please creates the release as a
+**draft**. It also sets `"force-tag-creation": true`, which makes Release Please create the `vX.Y.Z`
+tag with its machine-user token at once; GitHub creates no tag for a draft until it is published, and
+without the tag later release PRs cannot find the previous release. `force-tag-creation` needs
+release-please 17.2.0 or later, so the action is pinned at v4.4.1, which bundles 17.3.0 (v4.4.0
+bundled 17.1.3).
+
+The release workflow then finds the draft through the releases list (drafts are listed only to a
+token with push access, here `GITHUB_TOKEN` with `contents: write`), checks out the tag, builds the
+kit tarball with `git archive ... | gzip -n` and its SHA-256 checksum file, and uploads both to the
+draft. It reads the release back by id and requires both assets with the GitHub `sha256:` digests of
+the files it built. Only then does it publish the draft with `gh release edit <tag> --draft=false`, and
+it reads the release back again to confirm it is published, not a prerelease, and still carries both
+assets. A failure at any point leaves an unpublished draft, which consumers cannot see: bootstrap,
+`trust` and `ref-bump-check` accept only a published, non-draft, non-prerelease `vX.Y.Z` release.
+
+Push runs also finish a draft left for the current manifest version by an earlier failed run. To
+finish a draft by hand, dispatch **Release** on `main`, optionally supplying its `vX.Y.Z` tag; the
+default is the current manifest version. Recovery replaces both assets on the draft with `--clobber`
+and publishes it, without invoking Release Please or requiring its machine-user token. A published
+release cannot be repaired: the workflow refuses a published release, and names an immutable one, rather
+than failing on GitHub's upload error. A dispatch or a new release fails with that message; an ordinary
+push run only warns, so `main` stays green until the next release.
+
+**v0.7.1 has no kit asset.** Immutable releases were enabled after v0.7.0, while the workflow still
+published the release before uploading its assets, so the upload for v0.7.1 failed with
+`HTTP 422: Cannot upload assets to an immutable release` and
+`paperclip-hermes-kit-v0.7.1.tar.gz` and its checksum can never be attached. Use the next release's
+kit, or build the archive from the `v0.7.1` tag with the same `git archive` command.
 
 Release Please requires an operator-provisioned **machine-user** `RELEASE_PLEASE_TOKEN` with repository contents
 and pull-request write access. A machine-user token lets the release PR trigger CI, as required by
