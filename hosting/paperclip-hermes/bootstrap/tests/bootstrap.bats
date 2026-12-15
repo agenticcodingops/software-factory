@@ -1273,6 +1273,10 @@ assert path not in d['files'] and path in d['branches'][head]
 if kind=='differs':
  # The branch holds another caller, as one made by an earlier version from a later main would.
  d['branches'][head][path]=base64.b64encode(race.encode()).decode()
+elif kind=='reverted':
+ # The merge base already holds the desired copy and the branch changed it: the PUT would restore the base's copy.
+ d['fork_files'][head][path]=d['branches'][head][path]
+ d['branches'][head][path]=base64.b64encode(race.encode()).decode()
 else:
  # The branch inherited the caller from the later main it forked from; main has since removed it.
  d['fork_files'][head][path]=d['branches'][head][path]
@@ -1285,7 +1289,12 @@ PY
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *"REFUSED: Bootstrap branch $STALE_BRANCH holds $stale_path without proposing the template file; delete branch $STALE_BRANCH (closing its pull request) and rerun the same command"* ]]
-  refute_match -- "--method PUT repos/sample/instance/contents/" "$CALLS"
+  if [[ $1 == reverted ]]; then
+    # The write restored the merge base's copy; the final proposal check refuses before any pull request.
+    grep -E -- "--method PUT repos/sample/instance/contents/${stale_path//./\\.}" "$CALLS"
+  else
+    refute_match -- "--method PUT repos/sample/instance/contents/" "$CALLS"
+  fi
   refute_match -- "--method POST repos/sample/instance/pulls" "$CALLS"
 }
 
@@ -1305,6 +1314,10 @@ PY
 
 @test '#108 init refuses an existing bootstrap branch that inherits an equal CODEOWNERS instead of proposing it' {
   stale_branch_init inherited .github/CODEOWNERS
+}
+
+@test '#108 init refuses when restoring CODEOWNERS on a reused branch would leave the pull request without it' {
+  stale_branch_init reverted .github/CODEOWNERS
 }
 
 @test '#108 init revalidates a nothing-to-stage decision against the live main before writing the first clearance' {

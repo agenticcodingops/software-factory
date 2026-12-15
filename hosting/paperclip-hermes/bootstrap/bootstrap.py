@@ -1174,6 +1174,15 @@ class Bootstrap:
             if self.a.apply:
                 require(base64.b64decode(self.gh(f"{endpoint}/contents/{path}?ref={branch}")["content"]) == base64.b64decode(encoded),
                         "Bootstrap PR file readback mismatch")
+        if exists:
+            # A write can restore the merge base's copy and drop the file from the PR's diff, so check the final
+            # proposal: every staged file must still be a change relative to the merge base with main.
+            changed = self.gh(f"{endpoint}/compare/main...{branch}").get("files")
+            require(isinstance(changed, list) and len(changed) < 300, "Bootstrap PR comparison incomplete")
+            status = {f.get("filename"): f.get("status") for f in changed if isinstance(f, dict)}
+            for path in files:
+                require(status.get(path) == "added" if path in create_only else status.get(path) in ("added", "modified"),
+                        stale.format(branch=branch, path=path))
         pulls = self.gh(f"{endpoint}/pulls?state=open&head={self.cfg('org')}:{branch}&base=main")
         if not pulls:
             self.gh(f"{endpoint}/pulls", "POST", {"title": "chore: configure operator bootstrap", "head": branch, "base": "main",
