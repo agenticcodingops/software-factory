@@ -27,6 +27,7 @@ https://docs.python.org/3/library/signal.html
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 import ipaddress
 import json
 import math
@@ -60,9 +61,19 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "port-scan-open": "port-scan-open", "rollback-failed": "rollback-failed", "recipient-mismatch": "recipient-mismatch",
           "recipient-unproven": "recipient-unproven", "agent-unavailable": "agent-unavailable",
           "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed",
-          "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed"}
+          "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed",
+          "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed"}
 # Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
 COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
+# Issue 83 P-F: how the applied tailnet policy is read back (Q-D live probe, tailscale provider 0.30.0). "bytes" requires
+# before.acl to hash to the linted policy; "noop-and-committed-hash" (reviewed fallback if the provider normalises the
+# HuJSON) requires a whole-stack no-op plan of the committed policy whose hash equals the linted one.
+ACL_READBACK = "bytes"
+ACL_ADDRESS = "module.tailnet.tailscale_acl.this"
+# Issue 83 P-F: the host receipt path (kit join-receipt; /run is tmpfs) and the verified jobs that may ask for it.
+JOIN_RECEIPT_PATH = "/run/paperclip-hermes/join-policy.json"
+JOIN_RECEIPT_JOBS = frozenset(azure.PIN_JOBS)
+POLICY_UNVERIFIED = "the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)"
 NOTICE_PE = "NOTICE journal completion needs a kit command (follow-up); later upgrades of {target} refuse until it lands"
 
 
@@ -126,6 +137,8 @@ class Job:
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
         self.alert_key = "deploy"
+        # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
+        self.policy_sha256, self.applied_policy_sha256 = None, None
 
     def line(self, text):
         self.lines.append(text)
@@ -500,6 +513,60 @@ def apply_tailnet(job, *, first_install=False):
     except context.WorkflowError as exc:
         raise refused("deploy-failed", "tailnet apply: " + reason_of(exc)) from None
     job.line("tailnet applied")
+    if first_install:
+        # Issue 83 P-F: outside the try above, which would rewrite the reason to deploy-failed.
+        verify_applied_policy(job)
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _hex64(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def verify_applied_policy(job):
+    """Issue 83 P-F: a second, never-applied tailnet plan proves the live policy is the linted one (no diff anywhere)."""
+    t = job.target
+    job.applied_policy_sha256 = None
+    try:
+        variables, imports = tailnet_variables(issue_join_key=False)
+        with tailnet_environment(), tailnet_stack(t, imports) as directory:
+            saved = terraform._saved_plan(directory, variables, target=t, identity="deploy", side="vault")
+            try:
+                terraform._guard(saved)
+                data = saved.data
+            finally:
+                saved.close()
+        committed = variables.get("policy")
+        if not isinstance(committed, str) or not committed.isascii() or not plan.no_diff(data):
+            raise ValueError("diff or committed policy")
+        matches = [r for r in data["resource_changes"] if isinstance(r, dict) and r.get("address") == ACL_ADDRESS]
+        if len(matches) != 1 or not isinstance(matches[0].get("change"), dict):
+            raise ValueError("acl resource")
+        change = matches[0]["change"]
+        before = change.get("before")
+        if change.get("before_unknown") or not isinstance(before, dict):
+            raise ValueError("acl before")
+        live = before.get("acl")
+        if not isinstance(live, str) or not live.isascii():
+            raise ValueError("acl value")
+        expected = job.policy_sha256
+        if not _hex64(expected) or _sha256(committed) != expected:
+            raise ValueError("lint hash")
+        if ACL_READBACK == "bytes":
+            if _sha256(live) != expected:
+                raise ValueError("acl bytes")
+            applied = _sha256(live)
+        elif ACL_READBACK == "noop-and-committed-hash":
+            applied = _sha256(committed)
+        else:
+            raise ValueError("readback mode")
+    except Exception:
+        raise refused("tailnet-policy-unverified", POLICY_UNVERIFIED) from None
+    job.applied_policy_sha256 = applied
+    job.line("tailnet policy verified (" + ACL_READBACK + ")")
 
 
 def join_key(job, recipient):
@@ -562,22 +629,26 @@ def costs(target):
         return None, [target + ": headroom/projected spending-limit date unavailable: cost read"]
 
 
-def policy_lint():
+def policy_lint(job):
+    """Lint the committed policy; issue 83 P-F: a pass records the SHA-256 of the linted bytes on the job."""
+    job.policy_sha256 = None
     try:
         policy = plan.read_file(context.trusted_config_sha(), "config/tailnet/policy.hujson").decode("ascii")
         operator = plan.instance_setting("operator_login")
         with tempfile.TemporaryDirectory(prefix="sf-policy-") as directory:
             path = Path(directory) / "policy.hujson"
             path.write_text(policy, encoding="ascii")
-            return terraform.policy_lint("enforcing", policy=path, operator=operator)
+            result = terraform.policy_lint("enforcing", policy=path, operator=operator)
     except Exception:
         raise refused("policy-lint-failed", "fix config/tailnet/policy.hujson on main") from None
+    job.policy_sha256 = _sha256(policy)
+    return result
 
 
 def guards(job, opts):
     """Guards 1-4 of 6.4; returns the cost lines guard 6 prints."""
     t = job.target
-    policy_lint()
+    policy_lint(job)
     job.line("policy-lint: enforcing passed")
     instance = config.instance()
     if "not_before" in instance:
@@ -1125,9 +1196,32 @@ def pin(job, result, digest):
             sleep(60)
 
 
-def join_receipt(target):
-    """P-F: no allowlisted run command places or reads the join-tailnet policy receipt on the host."""
-    return None
+def join_receipt(job):
+    """Issue 83 P-F: re-verify the applied policy, then have the host write its single-use join-tailnet policy receipt.
+
+    Returns the receipt path, or None when this job may not ask for one or the host writer fails (the caller refuses
+    tailnet-join-receipt-unavailable before any join key is minted). A failed readback raises tailnet-policy-unverified.
+    """
+    t = job.target
+    if context.job() not in JOIN_RECEIPT_JOBS:
+        return None
+    verify_applied_policy(job)  # rule 18: an install can spend an hour between the apply and the join
+    h = job.policy_sha256
+    if not _hex64(h) or job.applied_policy_sha256 != h:
+        return None
+    run, attempt = job.stamp()
+    try:
+        result = _run(t, "sf-join-receipt", ["sfctl", "join-receipt", "--policy-sha256", h, "--applied-policy-sha256", h,
+                                             "--run-id", run + "-" + attempt])
+    except runcmd.RunCommandTransportError:
+        job.transport_failed = True
+        return None
+    except (context.WorkflowError, ValueError):
+        return None
+    if runcmd.json_line(result) != {"path": JOIN_RECEIPT_PATH, "policy_sha256": h}:
+        return None
+    job.line("join-tailnet policy receipt written")
+    return JOIN_RECEIPT_PATH
 
 
 def first_install(job, opts, vm, names, directory, variables, source, tag, path):
@@ -1189,11 +1283,11 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
     except envelope.RecipientMismatch:
         raise refused("recipient-mismatch", "approved rebuild required") from None
     if "joined" not in done:
-        key = join_key(job, recipient)
-        receipt_path = join_receipt(t)
+        # Issue 83 P-F: the receipt before the key, so a failed writer leaves no unusable preauthorized key in state.
+        receipt_path = join_receipt(job)
         if receipt_path is None:
-            raise refused("tailnet-join-receipt-unavailable",
-                          "follow-up: a host writer for the join-tailnet policy receipt (P-F); the install is resumable")
+            raise refused("tailnet-join-receipt-unavailable", "the host receipt writer failed; the install is resumable")
+        key = join_key(job, recipient)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")

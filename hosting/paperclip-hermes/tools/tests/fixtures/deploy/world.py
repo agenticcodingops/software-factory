@@ -131,6 +131,10 @@ class DeployWorld:
         self.hooks = {}
         self.prereq_rc = 0
         self.plan_override = None
+        # Issue 83 P-F: the committed policy (plan.read_file), the live ACL a tailnet plan reads back, its actions,
+        # extra resource changes in every tailnet plan, and the host receipt writer's behaviour.
+        self.policy_text, self.acl_live, self.acl_actions, self.tailnet_extra = "{}\n", "{}\n", ["no-op"], []
+        self.receipt_mode = None
         # The VM, its tags and its host state: an initialized host at OLD by default.
         self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example"}
         self.vm_present, self.in_state = True, True
@@ -184,7 +188,7 @@ class DeployWorld:
             (config, "instance", lambda: copy.deepcopy(self.values)), (config, "load", self.config_load),
             (config, "target", self.config_target),
             (config, "host", lambda t: {"resource_group_name": "rg-example", "subscription_id": SUBSCRIPTION}),
-            (plan, "read_file", lambda sha, path: b"{}\n"), (plan, "instance_setting", lambda name: "example-owner"),
+            (plan, "read_file", lambda sha, path: self.policy_text.encode("ascii")), (plan, "instance_setting", lambda name: "example-owner"),
             (terraform, "policy_lint", self.policy_lint), (terraform, "tf", self.tf),
             (terraform, "_environment", lambda target, identity, side: dict(os.environ)),
             (terraform, "subprocess", _Subprocess(self)),
@@ -377,14 +381,18 @@ class DeployWorld:
         yield path
 
     def tailnet_variables(self, *, issue_join_key):
-        return {"mode": self.values["mode"], "hardening_applied": self.values["hardening_applied"], "issue_join_key": issue_join_key}, ""
+        return {"mode": self.values["mode"], "hardening_applied": self.values["hardening_applied"], "issue_join_key": issue_join_key,
+                "policy": self.policy_text}, ""
 
     def vm_resource(self, actions, before, after):
         return {"address": VM_ADDRESS, "type": "azapi_resource", "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}}}
 
     def plan_for(self, kind, variables, speculative):
         if kind == "tailnet":
-            return {"format_version": "1.2", "complete": True, "resource_changes": []}
+            acl = {"address": "module.tailnet.tailscale_acl.this", "type": "tailscale_acl",
+                   "change": {"actions": list(self.acl_actions), "before": {"acl": self.acl_live}, "after": {"acl": variables.get("policy")},
+                              "after_unknown": {}}}
+            return {"format_version": "1.2", "complete": True, "resource_changes": [acl] + copy.deepcopy(self.tailnet_extra)}
         if isinstance(self.plan_override, list):
             if self.plan_override:
                 return copy.deepcopy(self.plan_override.pop(0))
@@ -540,6 +548,26 @@ class DeployWorld:
             self.kit["last-backup"] = record
             self.records[record["backup_id"] + ".json"] = copy.deepcopy(record)
             return self.result(0)
+        if argv[:2] == ["sfctl", "join-receipt"]:
+            # Issue 83 P-F: the kit writes /run/paperclip-hermes/join-policy.json and prints one JSON line.
+            self.hook("join-receipt")
+            mode = self.receipt_mode
+            if mode == "exit":
+                return self.result(1, "", "error: fixture receipt refused\n")
+            if mode == "transport":
+                raise runcmd.RunCommandTransportError("fixture")
+            line = {"path": "/run/paperclip-hermes/join-policy.json", "policy_sha256": argv[3]}
+            if mode == "wrong-path":
+                line["path"] = "/tmp/join-policy.json"
+            elif mode == "wrong-hash":
+                line["policy_sha256"] = "0" * 64
+            elif mode == "extra":
+                line["extra"] = True
+            elif mode == "two-lines":
+                return self.result(0, json.dumps(line) + "\n" + json.dumps(line) + "\n")
+            elif mode == "not-json":
+                return self.result(0, "receipt written\n")
+            return self.result(0, json.dumps(line) + "\n")
         if argv[:2] == ["sfctl", "join-tailnet"]:
             return self.result(0)
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):

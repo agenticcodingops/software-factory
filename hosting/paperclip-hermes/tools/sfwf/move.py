@@ -583,7 +583,7 @@ def _prepare(job):
         raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT)
     if inputs["drill"] and restore.staged_delivery(t) is None:
         raise deploy.refused("restore-fetch-unavailable", STAGED_FETCH)
-    deploy.policy_lint()
+    deploy.policy_lint(job)
     job.line("policy-lint: enforcing passed")
     variables = config.load("config/host-" + t + ".tfvars.json")
     if variables.get("parked", False) is not False:
@@ -636,7 +636,7 @@ def _prepare(job):
     # Step 8: carry-forward, then PR8 P-F before any join key is minted (defence in depth behind JOIN_RECEIPT_WRITER).
     recipient = runcmd.agent(t, "recipient")
     restore.check_pin(t, vm, recipient)
-    path = deploy.join_receipt(t)
+    path = deploy.join_receipt(job)
     if path is None:
         raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT_LATE)
     key = deploy.join_key(job, recipient)

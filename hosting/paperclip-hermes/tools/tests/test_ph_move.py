@@ -551,6 +551,29 @@ class PrepareTests(MoveTestCase):
             self.assertEqual(error.guidance, move.JOIN_RECEIPT_LATE)
             self.assertNotIn("join-key-output", self.names())
             self.assertFalse(self.has("sfctl", "join-tailnet"))
+        with self.subTest("flag True: the real deploy.join_receipt(job) under the verified prepare job"):
+            # Issue 83 P-F call-site signatures only; JOIN_RECEIPT_WRITER itself stays False (tripwire, issues 97-99).
+            self.setup_world()
+            self.ready_prepare()
+            self.real_join = True
+            self.assertIsNone(self.run_phase("prepare"), self.stdout)
+            digest = deploy._sha256(self.policy_text)
+            receipt = self.command_index("sfctl", "join-receipt", "--policy-sha256", digest, "--applied-policy-sha256", digest)
+            first_sfctl = self.index(lambda e: e[0] == "command" and e[1][0] == "sfctl")
+            key = self.index(lambda e: e[0] == "join-key-output")
+            join = self.command_index("sfctl", "join-tailnet", "--policy-receipt", deploy.JOIN_RECEIPT_PATH)
+            self.assert_order(self.command_index("sf-host-agent", "fetch"), receipt, key, join)
+            self.assertEqual(first_sfctl, receipt)
+            self.assertEqual(self.stdout.count("tailnet policy verified (bytes)"), 2)
+        with self.subTest("flag True: a failing host writer refuses before any join key"):
+            self.setup_world()
+            self.ready_prepare()
+            self.real_join, self.receipt_mode = True, "exit"
+            error = self.run_phase("prepare")
+            self.refused(error, "tailnet-join-receipt-unavailable")
+            self.assertEqual(error.guidance, move.JOIN_RECEIPT_LATE)
+            self.assertNotIn("join-key-output", self.names())
+            self.assertFalse(self.has("sfctl", "join-tailnet"))
         with self.subTest("tailnet-not-hardened before the apply"):
             self.setup_world()
             self.ready_prepare()

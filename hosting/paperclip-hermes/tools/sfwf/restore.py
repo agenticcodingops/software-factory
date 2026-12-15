@@ -243,7 +243,7 @@ def _rebuild(job):
     context.require_host(t)
     opts = read_inputs("rebuild")
     job.sha = selfref.verify()["workflow_sha"]
-    deploy.policy_lint()
+    deploy.policy_lint(job)
     job.line("policy-lint: enforcing passed")
     rg = resource_group(t)
     variables = config.load("config/host-" + t + ".tfvars.json")
@@ -305,10 +305,9 @@ def _rebuild(job):
     recipient = runcmd.agent(t, "recipient")
     check_pin(t, vm, recipient)
     # Step 10 (P-F): checked before the key is minted, so no unusable preauthorized key is left in state.
-    path = deploy.join_receipt(t)
+    path = deploy.join_receipt(job)
     if path is None:
-        raise deploy.refused("tailnet-join-receipt-unavailable",
-                             "follow-up: a host writer for the join-tailnet policy receipt (P-F); the rebuild is resumable")
+        raise deploy.refused("tailnet-join-receipt-unavailable", "the host receipt writer failed; the rebuild is resumable")
     # Step 11.
     key = deploy.join_key(job, recipient)
     check_pin(t, vm, recipient)  # rule 18: re-checked immediately before the delivery

@@ -709,7 +709,7 @@ class UpgradeTests(DeployTestCase):
 
     def test_first_install_not_blocked(self):
         self.first_install_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         self.assertNotIn("handoff-unresolved", self.stdout)
         self.at("pin")
         self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only")
@@ -836,7 +836,7 @@ class FirstInstallTests(DeployTestCase):
         self.data_disk = "mounted-existing"
 
     def test_first_install_pins_after_create_before_delivery(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         create, pin = self.at("apply", "host"), self.at("pin")
         self.assertLess(create, pin)
         self.assertLess(pin, self.at("command", "sf-host-agent", "fetch"))
@@ -860,7 +860,7 @@ class FirstInstallTests(DeployTestCase):
             return [e for e in self.log if e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")]
         with self.subTest("cloud-init finishes on the third read"):
             self.cloud_init_modes = ["running", "running"]
-            self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.ok(self.run_deploy())
             self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 2)
             self.assertEqual(self.names().count("pin"), 1)
             self.assertLess(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")), self.at("pin"))
@@ -893,14 +893,14 @@ class FirstInstallTests(DeployTestCase):
                 self.maintenance_cleared()
 
     def test_first_install_order_through_agent(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         order = [self.at("apply", "host"), self.at("write", "install-" + w.NEW_GUID + ".json"),
                  self.at("command", "sf-host-agent", "status"), self.at("command", "sf-host-agent", "recipient"),
                  self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only"), self.at("sas"),
                  self.at("command", "sfctl", "set-backup-credential"), self.at("encrypt", "join-key")]
         self.assertEqual(order, sorted(order), self.log)
         self.assertFalse([e for e in self.log[:order[4]] if e[0] == "command" and e[1][0] == "sfctl"])
-        self.absent("command", "sfctl", "join-tailnet")
+        self.assertLess(order[-1], self.at("command", "sfctl", "join-tailnet"))
         self.maintenance_cleared()
         self.absent("deallocate")
         self.assertEqual(self.power, "running")
@@ -923,7 +923,7 @@ class FirstInstallTests(DeployTestCase):
         start = len(self.log)
         self.resume_world()
         self.state_custom_data = False  # AVM state omits the write-only value
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         second = self.log[start:]
         self.assertIn("guard 5: no recorded custom_data", self.stdout)
         plans = [e for e in second if e[0] == "plan" and e[1] == "host"]
@@ -960,7 +960,7 @@ class FirstInstallTests(DeployTestCase):
                 self.assertFalse(any(e[0] == "command" and e[1][:2] == ("sfctl", "set-backup-credential") for e in second))
 
     def test_render_record_written_before_apply(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         render = self.index(lambda e: e[0] == "write" and e[1].startswith("render-200-1"))
         self.assertNotEqual(render, -1)
         self.assertLess(render, self.at("apply", "host"))
@@ -973,9 +973,10 @@ class FirstInstallTests(DeployTestCase):
         self.maintenance_cleared()
         start = len(self.log)
         self.resume_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         second = self.log[start:]
-        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) != {"sf-maintenance-until"}])
+        # Only maintenance writes and the final approved-SHA write (the install now completes): the pin is kept.
+        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) not in ({"sf-maintenance-until"}, {"sf-approved-sha"})])
         self.assertIn("recipient pin: kept", self.stdout)
         self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
         self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only", start=start)
@@ -988,7 +989,7 @@ class FirstInstallTests(DeployTestCase):
         self.assertIn("install-phase-" + w.NEW_GUID + "-fetched.json", self.records)
         start = len(self.log)
         self.resume_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         second = self.log[start:]
         self.assertIn("recipient pin: kept", self.stdout)
         self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
@@ -996,7 +997,8 @@ class FirstInstallTests(DeployTestCase):
         self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] == ("sf-host-agent", "fetch")])
         self.at("command", "sf-host-agent", "status", start=start)
         self.at("command", "sfctl", "set-backup-credential", start=start)
-        self.assertNotIn("sf-approved-sha", self.tags)
+        self.assertLess(self.at("command", "backup.sh", start=start), self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1]))
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
 
     def test_first_install_resume_consistency_checks(self):
         phase = "install-phase-" + w.NEW_GUID + "-"
@@ -1046,8 +1048,7 @@ class FirstInstallTests(DeployTestCase):
             self.fresh()
             self.first_install_world()
             self.hooks["backup"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER})
-            with mock.patch.object(deploy, "join_receipt", lambda target: "/var/lib/software-factory/join-policy.json"):
-                self.refused(self.run_deploy(), "tags-changed")
+            self.refused(self.run_deploy(), "tags-changed")
             self.assertEqual(self.approved_writes(), [])
             self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
             self.assertEqual(self.manifests(), [])
@@ -1067,7 +1068,7 @@ class FirstInstallTests(DeployTestCase):
         self.assertIn("recipient-unproven", self.alert_kinds())
 
     def test_first_install_confirms_no_vm_and_renders_for_new_vm(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         show, state, disks = self.at("vm_show"), self.at("state-list"), self.at("disk-list")
         guard = self.at("plan", "host")
         self.assertLess(max(show, state, disks), guard)
@@ -1105,7 +1106,7 @@ class FirstInstallTests(DeployTestCase):
         self.assertIn("deploy-failed", self.alert_kinds())
         start = len(self.log)
         self.resume_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         self.at("join-key-output", start=start)
         self.at("encrypt", "join-key", start=start)
         self.assertFalse([e for e in self.log[start:] if e[0] == "sas"])  # delivered once, in run 1
@@ -1163,8 +1164,7 @@ class FirstInstallTests(DeployTestCase):
     def test_install_records(self):
         receipt = "install-" + w.NEW_GUID + ".json"
         with self.subTest("fresh apply, phases after effects, install-complete after the readback"):
-            with mock.patch.object(deploy, "join_receipt", lambda target: "/var/lib/software-factory/join-policy.json"):
-                self.ok(self.run_deploy())
+            self.ok(self.run_deploy())
             self.assertLess(self.at("apply", "host"), self.at("write", receipt))
             phase = "install-phase-" + w.NEW_GUID + "-"
             effects = {"pinned": self.at("pin"), "fetched": self.at("command", "sf-host-agent", "fetch"),
@@ -1185,7 +1185,7 @@ class FirstInstallTests(DeployTestCase):
                 self.run_deploy()
             start = len(self.log)
             self.resume_world()
-            self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.ok(self.run_deploy())
             self.assertFalse([e for e in self.log[start:] if e[:2] == ("write", receipt)])
             self.assertEqual(self.records[receipt]["custom_data"], w.CUSTOM_FRESH)
         with self.subTest("a differing record stops"):
@@ -1202,6 +1202,207 @@ class FirstInstallTests(DeployTestCase):
             self.fresh()
             self.ok(self.run_deploy())
             self.assertEqual(self.log[self.at("plan", "host")], ("plan", "host", "installed", False, False, "deploy", "target"))
+
+
+class JoinReceiptTests(DeployTestCase):
+    """Issue 83 P-F (brief 6.3, acceptance D.13): the applied-policy readback and the host join-tailnet policy receipt."""
+
+    def setUp(self):
+        super().setUp()
+        self.first_install_world()
+
+    def tailnet_plans(self, start=0):
+        return [i for i, e in enumerate(self.log) if i >= start and e[:2] == ("plan", "tailnet")]
+
+    def receipts(self):
+        return [e for e in self.log if e[0] == "command" and e[1][:2] == ("sfctl", "join-receipt")]
+
+    def assert_no_receipt_or_key(self):
+        self.absent("command", "sfctl", "join-receipt")
+        self.absent("join-key-output")
+        self.absent("encrypt", "join-key")
+        self.absent("command", "sfctl", "join-tailnet")
+        self.assertNotIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+
+    def assert_stopped_cleanly(self):
+        self.maintenance_cleared()
+        self.absent("deallocate")
+        self.assertEqual(self.power, "running")
+        self.assertEqual(self.approved_writes(), [])
+
+    def test_first_install_writes_receipt_before_key(self):
+        self.ok(self.run_deploy())
+        digest = deploy._sha256(self.policy_text)
+        lint, apply = self.at("policy-lint", "enforcing"), self.at("apply", "tailnet")
+        plans = self.tailnet_plans()
+        receipt = self.at("command", "sfctl", "join-receipt")
+        order = [lint, plans[0], apply, plans[1], self.at("apply", "host"), plans[2], receipt, self.at("join-key-output"),
+                 self.at("encrypt", "join-key"), self.at("command", "sfctl", "join-tailnet", "--policy-receipt", deploy.JOIN_RECEIPT_PATH),
+                 self.at("write", "install-phase-" + w.NEW_GUID + "-joined.json")]
+        self.assertEqual(order, sorted(order), self.log)
+        # The join-key plan (issue_join_key) is the only tailnet plan after the receipt; the readbacks never apply.
+        self.assertEqual(len(plans), 4)
+        self.assertEqual(self.names().count("apply"), 3)  # tailnet, host and the join-key apply
+        self.assertEqual(self.receipts(), [("command", ("sfctl", "join-receipt", "--policy-sha256", digest, "--applied-policy-sha256",
+                                                        digest, "--run-id", w.RUN + "-" + w.ATTEMPT),
+                                            {"protected": False, "canary": False, "name": "sf-join-receipt"})])
+        self.assertEqual(self.stdout.count("tailnet policy verified (bytes)"), 2)
+        self.assertIn("join-tailnet policy receipt written", self.stdout)
+        summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        for text in (self.stdout, summary, json.dumps(self.receipts())):
+            self.assertNotIn("tskey-auth-fixture-secret", text)
+
+    def test_receipt_writer_failures(self):
+        for mode in ("exit", "transport", "wrong-path", "wrong-hash", "extra", "two-lines", "not-json"):
+            with self.subTest(mode=mode):
+                self.fresh()
+                self.first_install_world()
+                self.receipt_mode = mode
+                error = self.run_deploy()
+                self.refused(error, "tailnet-join-receipt-unavailable")
+                self.assertIn("the host receipt writer failed; the install is resumable", str(error.guidance))
+                self.assertEqual(len(self.receipts()), 1)
+                self.absent("join-key-output")
+                self.absent("encrypt", "join-key")
+                self.absent("command", "sfctl", "join-tailnet")
+                self.assertNotIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+                self.at("alert", "deploy-failed", w.NEW)
+                self.assert_stopped_cleanly()
+                # Resumable: the next run with a working writer completes the install.
+                self.new_run()
+                self.resume_render, self.data_disk, self.receipt_mode = self.fresh_render, "mounted-existing", None
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", "join-tailnet")
+                self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+
+    def test_policy_unverified_before_any_receipt_or_key(self):
+        read = {"address": "module.tailnet.data.tailscale_devices.all", "type": "tailscale_devices", "mode": "data",
+                "change": {"actions": ["read"], "before": None, "after": {}, "after_unknown": {}}}
+        cases = {
+            "diff on tailscale_acl": lambda: setattr(self, "acl_actions", ["update"]),
+            "a read action on a data source": lambda: self.tailnet_extra.append(read),
+            "before.acl bytes differ": lambda: setattr(self, "acl_live", "{ }\n"),
+            "before.acl not a string": lambda: setattr(self, "acl_live", {"acls": []}),
+            "before.acl not ASCII": lambda: setattr(self, "acl_live", "{}\u00a0\n"),
+            "lint hash differs": self.change_policy_after_lint,
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                change()
+                error = self.run_deploy()
+                self.refused(error, "tailnet-policy-unverified")
+                self.assertEqual(error.guidance, deploy.POLICY_UNVERIFIED)
+                self.absent("apply", "host")
+                self.absent("pin")
+                self.assert_no_receipt_or_key()
+                self.at("alert", "deploy-failed", w.NEW)
+                self.assertEqual(self.approved_writes(), [])
+        with self.subTest("the live policy changes between the apply and the join"):
+            self.fresh()
+            self.first_install_world()
+            self.hooks["applied-host"] = lambda: setattr(self, "acl_live", "{\"acls\": []}\n")
+            error = self.run_deploy()
+            self.refused(error, "tailnet-policy-unverified")
+            self.at("apply", "host")
+            self.at("pin")
+            self.assert_no_receipt_or_key()
+            self.at("alert", "deploy-failed", w.NEW)
+            self.assert_stopped_cleanly()
+
+    def change_policy_after_lint(self):
+        """The committed policy read for the tailnet plans differs from the bytes the lint passed."""
+        def lint(mode, **kwargs):
+            self.log.append(("policy-lint", mode))
+            self.policy_text = "{\"acls\": []}\n"
+        self.patch(mock.patch.object(w.terraform, "policy_lint", lint))
+
+    def test_acl_readback_modes(self):
+        with self.subTest("noop-and-committed-hash accepts normalised bytes with a no-op plan"):
+            self.acl_live = "{\n}\n"
+            with mock.patch.object(deploy, "ACL_READBACK", "noop-and-committed-hash"):
+                self.ok(self.run_deploy())
+            self.assertEqual(self.stdout.count("tailnet policy verified (noop-and-committed-hash)"), 2)
+            self.at("command", "sfctl", "join-receipt", "--policy-sha256", deploy._sha256(self.policy_text))
+        with self.subTest("bytes refuses the same normalised bytes"):
+            self.fresh()
+            self.first_install_world()
+            self.acl_live = "{\n}\n"
+            self.refused(self.run_deploy(), "tailnet-policy-unverified")
+        for mode, change in (("noop-and-committed-hash", lambda: setattr(self, "acl_actions", ["update"])),
+                             ("noop-and-committed-hash", self.change_policy_after_lint),
+                             ("unknown-mode", lambda: None)):
+            with self.subTest(mode=mode):
+                self.fresh()
+                self.first_install_world()
+                change()
+                with mock.patch.object(deploy, "ACL_READBACK", mode):
+                    self.refused(self.run_deploy(), "tailnet-policy-unverified")
+                self.assert_no_receipt_or_key()
+        with self.subTest("the shipped mode"):
+            self.assertEqual(deploy.ACL_READBACK, "bytes")
+
+    def test_wrong_verified_job_sends_no_receipt(self):
+        self.assertEqual(deploy.JOIN_RECEIPT_JOBS, frozenset(w.azure.PIN_JOBS))
+        for job in (("ph-deploy.yml", "deploy", "plan"), ("ph-deploy.yml", "other", "production"),
+                    ("ph-ops.yml", "start", "production"), ("ph-move.yml", "authorize", "production"),
+                    ("ph-restore.yml", "restore", "restore")):
+            with self.subTest(job=job):
+                self.fresh()
+                self.first_install_world()
+                deploy_job = deploy.Job(w.TARGET, "ph-deploy.yml")
+                deploy_job.policy_sha256 = deploy_job.applied_policy_sha256 = deploy._sha256(self.policy_text)
+                with mock.patch.object(deploy.context, "job", lambda: job):
+                    self.assertIsNone(deploy.join_receipt(deploy_job))
+                self.assertEqual(self.log, [])
+        with self.subTest("an end-to-end run whose verified job is outside the pin"):
+            self.fresh()
+            self.first_install_world()
+            with mock.patch.object(deploy, "JOIN_RECEIPT_JOBS", frozenset()):
+                self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.assert_no_receipt_or_key()
+            self.assertEqual(len(self.tailnet_plans()), 2)  # the apply and its readback; no readback for a refused job
+
+    def test_evidence_mismatch_returns_none(self):
+        job = deploy.Job(w.TARGET, "ph-deploy.yml")
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.policy_lint(job)
+        self.assertEqual(job.policy_sha256, deploy._sha256(self.policy_text))
+        with mock.patch.object(deploy, "verify_applied_policy", lambda job: setattr(job, "applied_policy_sha256", "0" * 64)):
+            self.assertIsNone(deploy.join_receipt(job))
+        with mock.patch.object(deploy, "verify_applied_policy", lambda job: None):
+            job.policy_sha256 = job.applied_policy_sha256 = "A" * 64
+            self.assertIsNone(deploy.join_receipt(job))
+        self.assertFalse(self.receipts())
+        with self.subTest("a failed lint leaves no evidence"):
+            self.failing.add("policy-lint")
+            job.policy_sha256 = "a" * 64
+            with self.assertRaises(context.WorkflowError):
+                deploy.policy_lint(job)
+            self.assertIsNone(job.policy_sha256)
+
+    def test_resume_after_joined_sends_no_receipt_or_key(self):
+        real, stopped = self.host_command, []
+
+        def stop_at_bootstrap(argv, protected):
+            if argv[0] == "bash" and argv[1].endswith("/bootstrap.sh") and not stopped:
+                stopped.append(1)
+                raise KeyboardInterrupt()
+            return real(argv, protected)
+        with mock.patch.object(self, "host_command", stop_at_bootstrap):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+        self.assertIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+        start = len(self.log)
+        self.new_run()
+        self.resume_render = self.fresh_render
+        self.data_disk = "mounted-existing"
+        self.ok(self.run_deploy())
+        second = self.log[start:]
+        self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] in (("sfctl", "join-receipt"), ("sfctl", "join-tailnet"))])
+        self.assertNotIn(("join-key-output",), second)
+        self.assertFalse([e for e in second if e[:2] == ("encrypt", "join-key")])
 
 
 class PlanGuardFixturesTestCase(unittest.TestCase):
@@ -1529,7 +1730,7 @@ class HandoffStateTests(DeployTestCase):
 
     def test_new_reasons_open_deploy_failed_alerts(self):
         # Issue 83 (critic correction 1): Job.fail alerts only mapped reasons; the key is job.sha for ph-deploy.
-        for reason in ("rollback-handoff-pending", "handoff-finalized"):
+        for reason in ("rollback-handoff-pending", "handoff-finalized", "tailnet-policy-unverified", "tailnet-join-receipt-unavailable"):
             with self.subTest(reason=reason):
                 self.fresh()
                 self.assertEqual(deploy.ALERTS[reason], "deploy-failed")
