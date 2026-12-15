@@ -63,6 +63,8 @@ PLAINTEXT = b"fixture backup archive\n"
 CIPHERTEXT = HEADER + b"-> " + BACKUP_RECIPIENT.encode() + b"\n" + base64.b64encode(PLAINTEXT) + b"\n"
 DELIVERED = "/run/paperclip-hermes/restore.tar.age"
 JOIN_RECEIPT = "/run/paperclip-hermes/join-policy.json"
+# Issue 83 P-S: the agent's verified checkout of a SHA (sf-host-agent fetch without --prepare-only).
+VERSIONED = "/opt/software-factory/kit-{}/hosting/paperclip-hermes/kit"
 VM_TYPE = "Microsoft.Compute/virtualMachines@2024-07-01"
 NIC = 'module.host.module.vm[0].azapi_resource.network_interface["nic"]'
 NSG = "module.host.module.nsg[0].azapi_resource.this"
@@ -131,6 +133,8 @@ class RestoreWorld(w.DeployWorld):
         self.age_keys = {BACKUP_FP: {"recipient": BACKUP_RECIPIENT, "version_uri": VERSION_URI, "enabled": True, "operation": "init"}}
         self.deliveries = []
         self.deliver_path = DELIVERED
+        # Issue 83 P-S knobs (use_staged_fetch): edits to the agent's verify-fetch result and the fetch-staged line.
+        self.verify_edit, self.staged_mode, self.staged_edit = None, None, None
         old = copy.deepcopy(azure.LOGINS)
         self.addCleanup(lambda: (azure.LOGINS.clear(), azure.LOGINS.update(old)))
         azure.LOGINS[(TARGET, "deploy", "target")] = {"client_id": DEPLOY_ID, "directory": str(self.directory)}
@@ -235,6 +239,24 @@ class RestoreWorld(w.DeployWorld):
         return value
 
     def host_command(self, argv, protected):
+        if argv[:2] == ["sf-host-agent", "fetch"] and len(argv) == 3:
+            # The agent verifies a checkout without activating it.
+            self.hook("agent-verify")
+            if not self.agent_present:
+                return self.result(127)
+            value = {"fetched": argv[2], "path": VERSIONED.format(argv[2])}
+            if self.verify_edit:
+                self.verify_edit(value)
+            return self.result(0, json.dumps(value))
+        if argv[1:2] == ["fetch-staged"]:
+            self.hook("fetch-staged")
+            if self.staged_mode == "exit":
+                return self.result(1, "", "error: fixture fetch refused\n")
+            line = {"path": restore.STAGED_DIR + "/" + option(argv, "--name") + ".tar.age", "sha256": option(argv, "--sha256"),
+                    "size": len(self.staged[STAGING_BLOB]["data"])}
+            if self.staged_edit:
+                return self.result(0, self.staged_edit(line))
+            return self.result(0, json.dumps(line) + "\n")
         if argv[:2] == ["sfctl", "restore-key-ephemeral"]:
             self.hook("ephemeral")
             return self.result(self.ephemeral_exit, self.ephemeral_out)
@@ -252,6 +274,11 @@ class RestoreWorld(w.DeployWorld):
     def sas(self, target, account, container, *, expires, now, permissions="acw", identity=None):
         self.hook("sas")
         self.log.append(("sas", permissions, identity, account, container, (expires - now).total_seconds()))
+        return w.SAS_SECRET
+
+    def read_sas(self, target, account, blob, *, expires, now, identity):
+        self.hook("read-sas")
+        self.log.append(("read-sas", identity, account, blob, (expires - now).total_seconds()))
         return w.SAS_SECRET
 
     def encrypt(self, plaintext, recipient, *, binary):
@@ -346,6 +373,11 @@ class RestoreWorld(w.DeployWorld):
 
     def use_delivery(self):
         self.patch(mock.patch.object(restore, "staged_delivery", lambda target: self.deliver))
+
+    def use_staged_fetch(self):
+        """Issue 83 P-S with restore.STAGED_FETCH patched True: the real restore.fetch_staged over these fakes."""
+        self.patch(mock.patch.object(restore, "STAGED_FETCH", True))
+        self.patch(mock.patch.object(azure, "blob_read_sas", self.read_sas))
 
     def age_calls(self):
         path = self.directory / "age-calls.jsonl"

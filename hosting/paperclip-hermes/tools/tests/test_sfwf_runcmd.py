@@ -270,6 +270,64 @@ else:
                 script = create[create.index("--script") + 1]
                 self.assertTrue(script.endswith('cd "$KIT"\nexec ' + runcmd.shlex.join([runcmd.KIT + "/sfctl", *args]) + "\n"), script)
 
+    def test_issue83_fetch_staged_allowlist(self):
+        sha, digest = "b" * 40, "d" * 64
+        versioned = "/opt/software-factory/kit-" + sha + "/hosting/paperclip-hermes/kit/sfctl"
+        staged = ["fetch-staged", "--account", "examplestaging", "--name", "demo-100-1", "--sha256", digest]
+        for head, expected in (("sfctl", runcmd.KIT + "/sfctl"), (runcmd.KIT + "/sfctl", runcmd.KIT + "/sfctl"), (versioned, versioned)):
+            with self.subTest(head=head):
+                self.assertEqual(runcmd.validate([head, *staged]), ([expected, *staged], 7200, "kit"))
+                for mode, canary in (("recovery", False), ("recovery", True)):
+                    with self.assertRaises(ValueError):
+                        runcmd.validate([head, *staged], mode, canary=canary)
+        refused = [
+            staged[:1], staged[:5], staged + ["--extra"], staged + ["--sha256", digest], staged[:1] + staged[3:5] + staged[1:3] + staged[5:],
+            staged[:5] + staged[5:6] + [digest.upper()], staged[:6] + [digest[:63]], staged[:6] + ["z" * 64],
+            staged[:2] + ["Examplestaging"] + staged[3:], staged[:2] + ["ab"] + staged[3:], staged[:2] + ["a" * 25] + staged[3:],
+            staged[:4] + ["Demo-100-1"] + staged[5:], staged[:4] + ["demo-100"] + staged[5:], staged[:4] + ["demo-x-1"] + staged[5:],
+            staged[:4] + ["../demo-100-1"] + staged[5:], staged[:4] + ["demo-100-1\n"] + staged[5:],
+            staged[:3] + ["--name=demo-100-1"] + staged[5:],
+        ]
+        for args in refused:
+            for head in ("sfctl", versioned):
+                with self.subTest(head=head, args=args), self.assertRaises(ValueError):
+                    runcmd.validate([head, *args])
+        for head in ("/opt/software-factory/kit-" + sha.upper() + "/hosting/paperclip-hermes/kit/sfctl",
+                     "/opt/software-factory/kit-" + sha[:39] + "/hosting/paperclip-hermes/kit/sfctl",
+                     "/opt/software-factory/kit-" + sha + "/hosting/paperclip-hermes/kit/../kit/sfctl",
+                     "/opt/software-factory/current/../kit-" + sha + "/hosting/paperclip-hermes/kit/sfctl",
+                     "/opt/software-factory/kit-" + sha + "/hosting/paperclip-hermes/kit/restore.sh"):
+            with self.subTest(head=head), self.assertRaises(ValueError):
+                runcmd.validate([head, *staged])
+        for args in (["status"], ["health"], ["restore-key-ephemeral"], ["upgrade", sha, "--run-id", "run_1"], ["messaging", "off"],
+                     ["join-tailnet", "--policy-receipt", "/run/policy.json"], ["set-backup-credential"]):
+            with self.subTest(versioned=args[0]), self.assertRaises(ValueError):
+                runcmd.validate([versioned, *args])
+        ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
+        for head in ("sfctl", versioned):
+            with self.subTest(unprotected=head), self.assertRaises(ValueError):
+                runcmd.RunCommand("demo", "sf-fixture").run([head, *staged])
+        self.assertEqual(self.calls(), [])
+        kit = self.root / "kit"
+        kit.mkdir()
+        (kit / "sfctl").write_text('#!/bin/sh\npwd > where\nprintf "%s\\n" "$@" > args\ncat > received\n')
+        (kit / "sfctl").chmod(0o755)
+        for head, home in (("sfctl", runcmd.KIT), (versioned, versioned.rsplit("/", 1)[0])):
+            with self.subTest(script=head):
+                self.log.write_text("")
+                runcmd.RunCommand("demo", "sf-fixture").run([head, *staged], protected=ciphertext)
+                create = self.calls()[0]
+                script = create[create.index("--script") + 1]
+                self.assertTrue(script.startswith("set -eu\nKIT=" + runcmd.shlex.quote(home) + '\ncd "$KIT"\n'), script)
+                self.assertTrue(script.endswith(" | base64 --decode | " + runcmd.shlex.join([head if head != "sfctl" else runcmd.KIT + "/sfctl", *staged]) + "\n"), script)
+                parameters = json.loads(create[create.index("--protected-parameters") + 1])
+                env = dict(os.environ, **{item["name"]: item["value"] for item in parameters})
+                result = subprocess.run(["bash", "-c", script.replace(home, str(kit))], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((kit / "received").read_bytes(), ciphertext.data)
+                self.assertEqual((kit / "where").read_text().strip(), str(kit))
+                self.assertEqual((kit / "args").read_text().splitlines(), staged)
+
     def test_host_initialized(self):
         created = "2026-11-30T10:00:00Z"
         before, after = "2026-11-29T10:00:00Z", "2026-11-30T10:01:00Z"

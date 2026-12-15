@@ -699,6 +699,20 @@ def join_receipt(policy_sha256, applied_policy_sha256, run_id):
     return record
 
 
+def fetch_staged(account, name, sha256):
+    # Issue 83 P-S: only inside a staged restore, whose ephemeral identity
+    # (restore-key-ephemeral) decrypts the staged archive. The read SAS arrives
+    # only on stdin, encrypted to the delivery key; never on argv, env or logs.
+    if (not re.fullmatch(r'[a-z0-9]{3,24}', account) or not re.fullmatch(r.STAGED_NAME, name)
+            or not re.fullmatch(r'[0-9a-f]{64}', sha256)):
+        r.fail('Invalid staged archive arguments')
+    r.private_file(r.LOCK_DIR / 'restore.key')
+    url = r.read_sas_url(decrypt_input().strip(), account, name)
+    result = r.download_staged(url, name, sha256)
+    print(json.dumps(result, separators=(',', ':')))
+    return result
+
+
 def complete_upgrade(sha, operation_id):
     # Issue 83 P-E: end the rollback window of a healthy, handed-off upgrade.
     # Nothing is pruned; the rollback point stays until a later cleanup.
@@ -796,6 +810,10 @@ def main():
     cmd = sub.add_parser('complete-upgrade')
     cmd.add_argument('sha')
     cmd.add_argument('--operation-id', required=True)
+    cmd = sub.add_parser('fetch-staged')
+    cmd.add_argument('--account', required=True)
+    cmd.add_argument('--name', required=True)
+    cmd.add_argument('--sha256', required=True)
     cmd = sub.add_parser('join-receipt')
     cmd.add_argument('--policy-sha256', required=True)
     cmd.add_argument('--applied-policy-sha256', required=True)
@@ -927,6 +945,8 @@ def main():
             complete_upgrade(args.sha, args.operation_id)
         elif args.command == 'join-receipt':
             join_receipt(args.policy_sha256, args.applied_policy_sha256, args.run_id)
+        elif args.command == 'fetch-staged':
+            fetch_staged(args.account, args.name, args.sha256)
     return 0
 
 

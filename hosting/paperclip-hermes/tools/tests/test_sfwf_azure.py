@@ -642,6 +642,35 @@ class AzureBaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             azure.set_maintenance("demo", now + timedelta(hours=3), now=now)
 
+    def test_blob_read_sas_is_one_staging_blob_read_only(self):
+        # Issue 83 P-S: a read SAS for exactly one restore-staging blob, at most 1 h.
+        now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        with mock.patch.object(azure, "az", return_value="sas") as run:
+            self.assertEqual(azure.blob_read_sas("demo", "examplestaging", "restore/demo-100-1", expires=now + timedelta(hours=1),
+                                                 now=now, identity="restore"), "sas")
+        self.assertEqual(run.call_args.args, ("storage", "blob", "generate-sas", "--account-name", "examplestaging",
+                                              "--container-name", "restore-staging", "--name", "restore/demo-100-1",
+                                              "--auth-mode", "login", "--as-user", "--https-only", "--permissions", "r",
+                                              "--expiry", "2026-11-30T13:00Z"))
+        self.assertEqual(run.call_args.kwargs, {"target": "demo", "identity": "restore", "side": "vault"})
+        refused = {
+            "over 1 h": ("examplestaging", "restore/demo-100-1", now + timedelta(hours=1, seconds=1)),
+            "past": ("examplestaging", "restore/demo-100-1", now),
+            "account": ("Examplestaging", "restore/demo-100-1", now + timedelta(hours=1)),
+            "short account": ("ab", "restore/demo-100-1", now + timedelta(hours=1)),
+            "other prefix": ("examplestaging", "backups/demo-100-1", now + timedelta(hours=1)),
+            "no prefix": ("examplestaging", "demo-100-1", now + timedelta(hours=1)),
+            "container scope": ("examplestaging", "", now + timedelta(hours=1)),
+            "wildcard": ("examplestaging", "restore/*", now + timedelta(hours=1)),
+            "uppercase name": ("examplestaging", "restore/Demo-100-1", now + timedelta(hours=1)),
+            "nested": ("examplestaging", "restore/demo-100-1/x", now + timedelta(hours=1)),
+            "traversal": ("examplestaging", "restore/../demo-100-1", now + timedelta(hours=1)),
+            "not a string": ("examplestaging", None, now + timedelta(hours=1)),
+        }
+        for case, (account, blob, expires) in refused.items():
+            with self.subTest(case=case), mock.patch.object(azure, "az") as run, self.assertRaises(ValueError):
+                azure.blob_read_sas("demo", account, blob, expires=expires, now=now, identity="restore")
+            run.assert_not_called()
 
 class ClearRecoveryTagsTests(unittest.TestCase):
     """Issue 83 P-L: the writer-checked recovery-tag remover over a stubbed Azure CLI."""

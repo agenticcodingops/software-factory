@@ -15,6 +15,8 @@ ARM_VM = r"(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]+/
 SAFE_PATH = r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+"
 NAME = r"[a-z0-9][a-z0-9-]{0,30}"
 OP_ID = r"[A-Za-z0-9_-]{1,255}"
+# Issue 83 P-S: the agent-verified checkout of the workflow SHA, which may differ from the activated kit.
+VERSIONED_SFCTL = r"/opt/software-factory/kit-[0-9a-f]{40}/hosting/paperclip-hermes/kit/sfctl"
 
 
 class RunCommandTransportError(RuntimeError):
@@ -82,11 +84,14 @@ def validate(argv, mode="normal", *, canary=False):
         if mode == "recovery":
             raise ValueError("initialization refused in recovery")
         return argv, 7200, "kit"
-    if argv[0] in ("sfctl", KIT + "/sfctl"):
+    versioned = _matches(VERSIONED_SFCTL, argv[0])
+    if argv[0] in ("sfctl", KIT + "/sfctl") or versioned:
         args = argv[1:]
         if not args:
             raise ValueError("sfctl command required")
         command = args[0]
+        if versioned and command != "fetch-staged":
+            raise ValueError("a versioned kit runs only fetch-staged")
         if mode == "recovery" and command not in ("status", "health", "set-backup-credential", "rollback", "recover"):
             raise ValueError("command refused in recovery")
         if command in ("status", "health", "configure-host", "set-backup-credential", "restore-key-ephemeral"):
@@ -99,6 +104,13 @@ def validate(argv, mode="normal", *, canary=False):
             # Issue 83 P-E: ends the rollback window; deploy.complete_journal pins the calling job.
             if len(args) != 4 or not _matches(r"[0-9a-f]{40}", args[1]) or args[2] != "--operation-id" or not _matches(r"[0-9a-f]{64}", args[3]):
                 raise ValueError("invalid complete-upgrade argv")
+        elif command == "fetch-staged":
+            # Issue 83 P-S: exact flag order; the read SAS arrives only as a protected ciphertext.
+            keys = ("--account", "--name", "--sha256")
+            if len(args) != 7 or tuple(args[1::2]) != keys:
+                raise ValueError("invalid fetch-staged argv")
+            _flags(args[1:], {"--account": r"[a-z0-9]{3,24}", "--name": NAME + r"-[0-9]{1,20}-[0-9]{1,6}",
+                              "--sha256": r"[0-9a-f]{64}"}, keys)
         elif command == "join-receipt":
             # Issue 83 P-F: exact flag order; the receipt carries no secret.
             keys = ("--policy-sha256", "--applied-policy-sha256", "--run-id")
@@ -118,7 +130,7 @@ def validate(argv, mode="normal", *, canary=False):
             _flags(args[1:], {"--policy-receipt": SAFE_PATH}, ("--policy-receipt",))
         else:
             raise ValueError("sfctl command refused")
-        return [KIT + "/sfctl", *args], 7200, "kit"
+        return [argv[0] if versioned else KIT + "/sfctl", *args], 7200, "kit"
     if argv[0] in ("backup.sh", KIT + "/backup.sh"):
         if mode == "recovery":
             if len(argv) not in (5, 9) or argv[1:4] != ["--reason", "pre-stop", "--stop-operation-id"] or not _matches(OP_ID, argv[4]):
@@ -153,7 +165,8 @@ class RunCommand:
         command, timeout, kind = validate(argv, self.mode, canary=canary)
         if protected is not None and not isinstance(protected, envelope.Ciphertext):
             raise ValueError("protected parameters accept only Ciphertext")
-        accepts = command[:2] in ([KIT + "/sfctl", "set-backup-credential"], [KIT + "/sfctl", "join-tailnet"])
+        accepts = (command[:2] in ([KIT + "/sfctl", "set-backup-credential"], [KIT + "/sfctl", "join-tailnet"])
+                   or kind == "kit" and command[0].endswith("/sfctl") and command[1] == "fetch-staged")
         if (protected is not None) != accepts:
             raise ValueError("ciphertext required only for delivery commands")
         from . import azure, config
@@ -165,7 +178,8 @@ class RunCommand:
                   "--vm-name", vm["id"].rsplit("/", 1)[1], "--name", self.name]
         script = "set -eu\n"
         if kind == "kit":
-            script += "KIT=" + shlex.quote(KIT) + '\ncd "$KIT"\n'
+            home = command[0].rsplit("/", 1)[0] if _matches(VERSIONED_SFCTL, command[0]) else KIT
+            script += "KIT=" + shlex.quote(home) + '\ncd "$KIT"\n'
         if protected:
             script += 'printf \'%s\' "$ciphertext" | base64 --decode | ' + shlex.join(command) + "\n"
             if canary:

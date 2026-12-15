@@ -2186,3 +2186,62 @@ def test_join_tailnet_consumes_receipt_only_after_successful_join():
     with patch.object(c, 'decrypt_input') as decrypt, pytest.raises(r.RecoveryError):
         c.join_tailnet(path)
     decrypt.assert_not_called()
+
+
+# Issue 83 P-S: sfctl fetch-staged places the staged archive from a SAS read only from stdin.
+STAGED = ['fetch-staged', '--account', 'examplestaging', '--name', 'demo-100-1', '--sha256', 'a' * 64]
+
+
+def staged_command(argv=STAGED, url='https://examplestaging.blob.core.windows.net/fixture'):
+    placed = {'path': '/data/restore-staged/demo-100-1.tar.age', 'sha256': 'a' * 64, 'size': 10}
+    with patch.object(sys, 'argv', ['sfctl', *argv]), patch.object(r, 'locked', __import__('contextlib').nullcontext), \
+         patch.object(r.signal, 'signal'), patch.object(c, 'decrypt_input', return_value=url + '\n') as decrypt, \
+         patch.object(r, 'read_sas_url', side_effect=lambda value, account, name: value) as check, \
+         patch.object(r, 'download_staged', return_value=placed) as download:
+        try:
+            return c.main(), decrypt, check, download
+        except (r.RecoveryError, SystemExit) as error:
+            return error, decrypt, check, download
+
+
+def test_fetch_staged_requires_the_staged_restore_identity(capsys):
+    error, decrypt, _, download = staged_command()
+    assert isinstance(error, r.RecoveryError)
+    decrypt.assert_not_called()
+    download.assert_not_called()
+    assert capsys.readouterr().out == ''
+
+
+def test_fetch_staged_reads_the_url_only_from_stdin(capsys):
+    url = 'https://examplestaging.blob.core.windows.net/restore-staging/restore/demo-100-1?sig=' + secrets.token_hex(8)
+    with patch.object(r, 'private_file') as private:
+        code, decrypt, check, download = staged_command(url=url)
+    assert code == 0
+    assert private.call_args.args[0] == r.LOCK_DIR / 'restore.key'
+    decrypt.assert_called_once_with()
+    check.assert_called_once_with(url, 'examplestaging', 'demo-100-1')
+    download.assert_called_once_with(url, 'demo-100-1', 'a' * 64)
+    lines = capsys.readouterr().out.splitlines()
+    assert [json.loads(line) for line in lines] == [{'path': '/data/restore-staged/demo-100-1.tar.age', 'sha256': 'a' * 64, 'size': 10}]
+    assert url not in ' '.join(sys.argv)
+
+
+@pytest.mark.parametrize('argv', [
+    STAGED[:5] + ['--sha256', 'A' * 64], STAGED[:5] + ['--sha256', 'a' * 63], STAGED[:1] + ['--account', 'Example'] + STAGED[3:],
+    STAGED[:3] + ['--name', 'Demo-100-1'] + STAGED[5:], STAGED[:3] + ['--name', 'demo-100'] + STAGED[5:], STAGED[:5]])
+def test_fetch_staged_refuses_bad_arguments_before_reading_stdin(argv):
+    with patch.object(r, 'private_file'):
+        error, decrypt, _, download = staged_command(argv)
+    assert isinstance(error, (r.RecoveryError, SystemExit))
+    decrypt.assert_not_called()
+    download.assert_not_called()
+
+
+def test_fetch_staged_runs_under_the_operation_lock():
+    lock = MagicMock()
+    entered = []
+    with patch.object(sys, 'argv', ['sfctl', *STAGED]), patch.object(r, 'locked', lock), patch.object(r.signal, 'signal'), \
+         patch.object(c, 'fetch_staged', side_effect=lambda *args: entered.append(lock.return_value.__enter__.called)):
+        assert c.main() == 0
+    assert entered == [True]
+    assert lock.return_value.__exit__.called
