@@ -668,6 +668,56 @@ class DestroyTests(TeardownTestCase):
             self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "deleted")
             self.assertNotIn(("teardown-failed", w.TARGET, "device-" + KEY), self.alerts)
 
+    def test_recorded_device_delete_behind_flag(self):
+        # Issue 83 P-U (brief 6.8 item 5, acceptance F).
+        device_key = ("teardown-failed", w.TARGET, "device-" + KEY)
+        with self.subTest("flag False never calls the helper"):
+            self.destroy_inputs()
+            self.patch(mock.patch("sfwf.tailscale.delete_recorded", side_effect=AssertionError("helper called")))
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
+            self.assertIn("NOTICE the tailnet device of demo needs deletion by the operator (P-U follow-up)", self.stdout)
+        with self.subTest("deleted"):
+            self.fresh()
+            self.destroy_inputs()
+            self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
+            self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value="deleted"))
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "deleted")
+            self.assertNotIn(device_key, self.alerts)
+            self.assertIn("tailnet device: deleted", self.stdout)
+        for reason in ("no-node-record", "device-unverified", "delete-refused", "delete-unverified", "helper-failed"):
+            with self.subTest(reason):
+                self.fresh()
+                self.destroy_inputs()
+                self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
+                self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value=reason))
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
+                self.assertIn("NOTICE the tailnet device of demo needs deletion by the operator (device delete: " + reason + ")",
+                              self.stdout)
+                self.assertIn(device_key, self.alerts)
+                self.assertIn(reason, self.alerts[device_key]["text"])
+        with self.subTest("a raising helper is helper-failed, never the disk-gone branch"):
+            self.fresh()
+            self.destroy_inputs()
+            self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
+            self.patch(mock.patch("sfwf.tailscale.delete_recorded", side_effect=RuntimeError("bearer fixture-secret")))
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
+            self.assertIn("helper-failed", self.alerts[device_key]["text"])
+            self.assertNotIn(("teardown-failed", w.TARGET, KEY), self.alerts)
+            self.assertNotIn("fixture-secret", self.stdout + str(self.alerts))
+        with self.subTest("an unknown outcome is operator-pending without a reason"):
+            self.fresh()
+            self.destroy_inputs()
+            self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
+            self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value="token fixture-secret"))
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
+            self.assertIn("NOTICE the tailnet device of demo needs deletion by the operator (P-U follow-up)", self.stdout)
+            self.assertNotIn("fixture-secret", self.stdout + str(self.alerts))
+
     def test_run_destroy_protocol_is_reusable(self):
         parameters = list(inspect.signature(teardown.run_destroy_protocol).parameters.values())
         self.assertEqual([(p.name, p.kind) for p in parameters],

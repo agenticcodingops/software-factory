@@ -170,6 +170,15 @@ class RebuildTests(RestoreTestCase):
                 self.assertIn("restore-failed", self.alert_kinds())
                 self.assert_lapse()
 
+    def test_rebuild_does_not_record_the_tailnet_node(self):
+        # Issue 83 P-U (brief 6.8 item 2): the rebuild job has no mint identity, so it records no node.
+        self.rebuild_ready()
+        self.join_stdout = json.dumps({"tailnet_node_id": "nExample1CNTRL", "dns_name": "example.example.ts.net"}) + "\n"
+        error = self.run_deploy(restore.rebuild)
+        self.assertIsNone(error, self.stdout)
+        self.assertIn("tailnet node: unrecorded (rebuild job has no mint)", self.stdout)
+        self.assertFalse([name for name in self.records if name.startswith("tailnet-node-")])
+
     def test_rebuild_writes_receipt_before_key(self):
         # Issue 83 P-F: readback < join-receipt < join-key < join-tailnet, all under the verified rebuild job.
         self.absent()

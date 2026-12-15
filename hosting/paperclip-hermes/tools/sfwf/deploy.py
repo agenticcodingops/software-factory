@@ -497,9 +497,8 @@ def host_stack(target):
         yield directory
 
 
-@contextmanager
-def tailnet_environment():
-    """Production federation matcher (plan.tailnet_environment matches the plan environment only)."""
+def tailnet_federation():
+    """Production federation matcher (plan.tailnet_environment matches the plan environment only): (client_id, audience)."""
     verified = selfref.verify()["workflow_ref"]
     try:
         values = config.load("config/tailnet/federation.json")
@@ -508,8 +507,14 @@ def tailnet_environment():
             raise ValueError()
     except (config.ConfigError, ValueError, AttributeError):
         raise context.WorkflowError("instance-setting-missing", "tailnet.federation") from None
+    return matches[0]["client_id"], matches[0]["audience"]
+
+
+@contextmanager
+def tailnet_environment():
+    client_id, audience = tailnet_federation()
     # https://registry.terraform.io/providers/tailscale/tailscale/0.30.0/docs
-    with plan.environment(TAILSCALE_OAUTH_CLIENT_ID=matches[0]["client_id"], TAILSCALE_AUDIENCE=matches[0]["audience"]):
+    with plan.environment(TAILSCALE_OAUTH_CLIENT_ID=client_id, TAILSCALE_AUDIENCE=audience):
         yield
 
 
@@ -1314,6 +1319,27 @@ def join_receipt(job):
     return JOIN_RECEIPT_PATH
 
 
+# Issue 83 P-U: the joined node, as sfctl join-tailnet reports it (best effort); teardown deletes only recorded nodes.
+TAILNET_NODE_ID = r"[A-Za-z0-9_-]{1,64}"
+TAILNET_DNS_NAME = r"[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net"
+
+
+def record_tailnet_node(job, vm, result):
+    """Record the tailnet node of this VM with mint; an absent or invalid node line records nothing."""
+    line = runcmd.json_line(result)
+    if (line is None or set(line) != {"tailnet_node_id", "dns_name"}
+            or not isinstance(line["tailnet_node_id"], str) or not re.fullmatch(TAILNET_NODE_ID, line["tailnet_node_id"])
+            or not isinstance(line["dns_name"], str) or not re.fullmatch(TAILNET_DNS_NAME, line["dns_name"])):
+        job.line("tailnet node: unrecorded")
+        return False
+    run, attempt = job.stamp()
+    guid = vm["vmId"]
+    write_record(job.target, "tailnet-node", guid, dict(vm_id=guid, node_id=line["tailnet_node_id"], dns_name=line["dns_name"],
+                                                        run_id=run, attempt=attempt), compare=("vm_id", "node_id"))
+    job.line("tailnet node: recorded")
+    return True
+
+
 def first_install(job, opts, vm, names, directory, variables, source, tag, path):
     t, sha = job.target, job.sha
     if opts["stacks"] != STACKS:
@@ -1381,6 +1407,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")
+        record_tailnet_node(job, vm, result_join)
         write_phase(job, guid, "joined")
     if "initialized" not in done:
         result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])

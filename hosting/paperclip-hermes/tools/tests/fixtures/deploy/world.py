@@ -137,6 +137,8 @@ class DeployWorld:
         # extra resource changes in every tailnet plan, and the host receipt writer's behaviour.
         self.policy_text, self.acl_live, self.acl_actions, self.tailnet_extra = "{}\n", "{}\n", ["no-op"], []
         self.receipt_mode = None
+        # Issue 83 P-U: the stdout of sfctl join-tailnet (the best-effort tailnet node line).
+        self.join_stdout = ""
         # The VM, its tags and its host state: an initialized host at OLD by default.
         self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example"}
         self.vm_present, self.in_state = True, True
@@ -583,7 +585,7 @@ class DeployWorld:
                 return self.result(0, "receipt written\n")
             return self.result(0, json.dumps(line) + "\n")
         if argv[:2] == ["sfctl", "join-tailnet"]:
-            return self.result(0)
+            return self.result(0, self.join_stdout)
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):
             return self.result(0)
         raise AssertionError("unexpected run command " + " ".join(argv))

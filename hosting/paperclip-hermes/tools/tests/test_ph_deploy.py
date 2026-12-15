@@ -1405,6 +1405,64 @@ class JoinReceiptTests(DeployTestCase):
         self.assertFalse([e for e in second if e[:2] == ("encrypt", "join-key")])
 
 
+class TailnetNodeTests(DeployTestCase):
+    """Issue 83 P-U (brief 6.8 item 2, acceptance D.15): the first install records the joined tailnet node."""
+
+    NODE = {"tailnet_node_id": "nExample1CNTRL", "dns_name": "example.example.ts.net"}
+
+    def setUp(self):
+        super().setUp()
+        self.first_install_world()
+
+    def record_name(self):
+        return "tailnet-node-" + w.NEW_GUID + ".json"
+
+    def test_node_record_written_before_joined(self):
+        self.join_stdout = json.dumps(self.NODE) + "\n"
+        self.ok(self.run_deploy())
+        install = self.records["install-" + w.NEW_GUID + ".json"]
+        self.assertEqual(self.records[self.record_name()],
+                         {"vm_id": w.NEW_GUID, "node_id": "nExample1CNTRL", "dns_name": "example.example.ts.net",
+                          "run_id": install["run_id"], "attempt": install["attempt"]})
+        order = [self.at("command", "sfctl", "join-tailnet"), self.at("write", self.record_name(), "mint"),
+                 self.at("write", "install-phase-" + w.NEW_GUID + "-joined.json")]
+        self.assertEqual(order, sorted(order), self.log)
+        self.assertIn("tailnet node: recorded", self.stdout)
+        self.assertNotIn("tailnet node: unrecorded", self.stdout)
+
+    def test_missing_or_invalid_node_line_is_unrecorded(self):
+        for name, stdout in (("missing", ""), ("not json", "joined\n"),
+                             ("extra key", json.dumps(dict(self.NODE, extra=True)) + "\n"),
+                             ("bad node id", json.dumps(dict(self.NODE, tailnet_node_id="../x")) + "\n"),
+                             ("bad dns name", json.dumps(dict(self.NODE, dns_name="example.example.com")) + "\n"),
+                             ("two lines", (json.dumps(self.NODE) + "\n") * 2)):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.join_stdout = stdout
+                self.ok(self.run_deploy())
+                self.assertIn("tailnet node: unrecorded", self.stdout)
+                self.assertNotIn(self.record_name(), self.records)
+                self.assertIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+                self.assertIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+
+    def test_equal_record_is_a_no_op(self):
+        self.join_stdout = json.dumps(self.NODE) + "\n"
+        self.records[self.record_name()] = {"vm_id": w.NEW_GUID, "node_id": "nExample1CNTRL",
+                                            "dns_name": "example.example.ts.net", "run_id": "99", "attempt": "1"}
+        self.ok(self.run_deploy())
+        self.absent("write", self.record_name())
+        self.assertEqual(self.records[self.record_name()]["run_id"], "99")
+
+    def test_different_node_id_disagrees(self):
+        self.join_stdout = json.dumps(self.NODE) + "\n"
+        self.records[self.record_name()] = {"vm_id": w.NEW_GUID, "node_id": "nOther1CNTRL",
+                                            "dns_name": "example.example.ts.net", "run_id": "99", "attempt": "1"}
+        self.refused(self.run_deploy(), "install-records-disagree")
+        self.assertNotIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+        self.assertEqual(self.approved_writes(), [])
+
+
 class ReauthorizeTests(DeployTestCase):
     """Issue 83 P-T (brief 6.7, acceptance D.14): re-authorizing a restored VM behind deploy.REAUTHORIZE_RESTORED."""
 

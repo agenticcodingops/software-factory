@@ -520,7 +520,8 @@ def test_join_valid_evidence_uses_file_key_and_serve(tmp_path):
     assert '--ssh' in command and '--advertise-tags=tag:pcpilot' in command
     assert any(arg.startswith('--auth-key=file:/run/') for arg in command)
     assert key not in repr(run.call_args_list)
-    assert '--https=9443' in run.call_args.args[0]
+    assert '--https=9443' in run.call_args_list[-2].args[0]
+    assert run.call_args.args[0] == ['tailscale', 'status', '--json']
 
 
 def test_restore_verify_only_checks_without_creating_project(tmp_path):
@@ -2181,11 +2182,57 @@ def test_join_tailnet_consumes_receipt_only_after_successful_join():
     with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
          patch.object(r, 'run', return_value='') as run, patch.object(r, 'Compose', return_value=stack):
         c.join_tailnet(path)
-    assert [call.args[0][:2] for call in run.call_args_list] == [['tailscale', 'up'], ['tailscale', 'serve']]
+    assert [call.args[0][:2] for call in run.call_args_list] == [['tailscale', 'up'], ['tailscale', 'serve'],
+                                                                  ['tailscale', 'status']]
     assert not path.exists()
     with patch.object(c, 'decrypt_input') as decrypt, pytest.raises(r.RecoveryError):
         c.join_tailnet(path)
     decrypt.assert_not_called()
+
+
+# Issue 83 P-U: after a successful join the host reports its tailnet node, best effort.
+def join_with_status(status, capsys):
+    receipt_command()
+    path = r.LOCK_DIR / 'join-policy.json'
+    capsys.readouterr()
+    stack = MagicMock()
+    stack.services.return_value = ['paperclip']
+
+    def fake(args, **kwargs):
+        if args[:2] == ['tailscale', 'status']:
+            assert args == ['tailscale', 'status', '--json']
+            if isinstance(status, Exception):
+                raise status
+            return status
+        return ''
+
+    with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
+         patch.object(r, 'run', side_effect=fake) as run, patch.object(r, 'Compose', return_value=stack):
+        c.join_tailnet(path)
+    assert [call.args[0][:2] for call in run.call_args_list][-1] == ['tailscale', 'status']
+    assert not path.exists()
+    return capsys.readouterr().out
+
+
+def test_join_tailnet_prints_the_node_line(capsys):
+    status = json.dumps({'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'example.example.ts.net.', 'HostName': 'example'}})
+    out = join_with_status(status, capsys)
+    assert [json.loads(line) for line in out.splitlines()] == [
+        {'tailnet_node_id': 'nExample1CNTRL', 'dns_name': 'example.example.ts.net'}]
+
+
+@pytest.mark.parametrize('status', [
+    r.RecoveryError('Command failed: tailscale (exit 1)'), '', 'not json', '[]', json.dumps({}),
+    json.dumps({'Self': None}), json.dumps({'Self': {'DNSName': 'example.example.ts.net.'}}),
+    json.dumps({'Self': {'ID': '../x', 'DNSName': 'example.example.ts.net.'}}),
+    json.dumps({'Self': {'ID': 7, 'DNSName': 'example.example.ts.net.'}}),
+    json.dumps({'Self': {'ID': 'n' * 65, 'DNSName': 'example.example.ts.net.'}}),
+    json.dumps({'Self': {'ID': 'nExample1CNTRL'}}),
+    json.dumps({'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'Example.example.ts.net.'}}),
+    json.dumps({'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'example.example.com.'}}),
+    json.dumps({'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'example.ts.net'}})])
+def test_join_tailnet_node_line_is_best_effort(status, capsys):
+    assert join_with_status(status, capsys) == ''
 
 
 # Issue 83 P-S: sfctl fetch-staged places the staged archive from a SAS read only from stdin.

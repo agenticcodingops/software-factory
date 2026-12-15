@@ -10,11 +10,11 @@ import urllib.request
 AUDIENCE = "api://AzureADTokenExchange"
 
 
-def request_token():
+def request_token(audience=AUDIENCE):
     # https://docs.github.com/en/actions/reference/security/oidc
     url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
     separator = "&" if "?" in url else "?"
-    request = urllib.request.Request(url + separator + urllib.parse.urlencode({"audience": AUDIENCE}),
+    request = urllib.request.Request(url + separator + urllib.parse.urlencode({"audience": audience}),
         headers={"Authorization": "Bearer " + os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:

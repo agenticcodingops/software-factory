@@ -675,6 +675,27 @@ def join_tailnet(receipt):
     # Issue 83 P-F: a receipt is single use. A failed join leaves it for the
     # rerun; a successful one consumes it, so a later join needs a new receipt.
     Path(receipt).unlink(missing_ok=True)
+    print_tailnet_node()
+
+
+def print_tailnet_node():
+    # Issue 83 P-U: best effort. The workflow records this node so a destroy
+    # can delete exactly this device. The status field names are unverified
+    # (live probe Q-F), so a missing or malformed value prints nothing and
+    # never fails the join; no record simply means no automatic delete.
+    try:
+        status = json.loads(r.run(['tailscale', 'status', '--json']))
+        node = status['Self']['ID']
+        name = status['Self']['DNSName']
+        if not isinstance(node, str) or not isinstance(name, str):
+            return
+        name = name[:-1] if name.endswith('.') else name
+        if (not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', node)
+                or not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net', name)):
+            return
+    except Exception:
+        return
+    print(json.dumps({'tailnet_node_id': node, 'dns_name': name}, separators=(',', ':')))
 
 
 def join_receipt(policy_sha256, applied_policy_sha256, run_id):
