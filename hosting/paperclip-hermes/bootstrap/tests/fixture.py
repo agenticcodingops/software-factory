@@ -268,6 +268,13 @@ if exe == 'gh':
         entries = state.get('history', {}).get(name, [])
         page = int(path.split('&page=')[1]) if '&page=' in path else 1
         out([{'sha': sha} for sha in entries[(page-1)*100:page*100]])
+    if path.startswith('repos/sample/instance/compare/main...sf-bootstrap-'):
+        # A bootstrap branch against main: its changes since the fork point (fork_files) that the branch was created at.
+        branch = path.split('...')[1]
+        if branch not in state.get('branches', {}): sys.exit(4)
+        mine, fork = state['branches'][branch], state.get('fork_files', {}).get(branch, {})
+        changed = [{'filename': k, 'status': 'added' if k not in fork else 'modified'} for k in sorted(mine) if fork.get(k) != mine[k]]
+        out({'status': 'diverged', 'files': changed + [{'filename': k, 'status': 'removed'} for k in sorted(set(fork) - set(mine))]})
     if path.startswith('repos/sample/instance/compare/') and 'instance_compare' in state:
         key = path.split('/compare/')[1].split('?')[0]
         out(state['instance_compare'][key])
@@ -326,7 +333,8 @@ if exe == 'gh':
         elif value['sha'] == state.get('main_sha', SHA): base = state['files']
         else: sys.exit(4)  # GitHub 422: unknown commit
         state.setdefault('branches', {})[value['ref'].removeprefix('refs/heads/')] = dict(base)
-        state.setdefault('branch_bases', {})[value['ref'].removeprefix('refs/heads/')] = value['sha']; out({})
+        state.setdefault('branch_bases', {})[value['ref'].removeprefix('refs/heads/')] = value['sha']
+        state.setdefault('fork_files', {})[value['ref'].removeprefix('refs/heads/')] = dict(base); out({})
     if '/git/trees/' in path:
         branch = path.split('/git/trees/')[1].split('?')[0]
         if branch in state.get('commits', {}):

@@ -1253,31 +1253,87 @@ PY
   grep -E -- '--method PUT repos/sample/instance/contents/\.github/workflows/ph-restore\.yml' "$CALLS"
 }
 
-@test '#108 init never replaces a create-only file that an existing bootstrap branch already holds' {
+# A bootstrap branch left by an earlier run, then rerun: init must refuse and name the branch to delete.
+stale_branch_init() {
   forget_source
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Merge bootstrap pull request'* ]]
-  # The branch now holds a different caller (as one created by an earlier version from a later main would).
-  python3 - "$RACE_CALLER" "$(race_caller_text)" <<'PY'
+  # A rerun on the branch it just made proposes the same files and refuses nothing.
+  run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Merge bootstrap pull request'* ]]
+  STALE_BRANCH=$(python3 - "$RACE_CALLER" "$(race_caller_text)" "$1" <<'PY'
 import base64,json,os,sys
 from pathlib import Path
+path,race,kind=sys.argv[1],sys.argv[2]+'\n',sys.argv[3]
 p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); head=d['pulls'][-1]['head']
-d['branches'][head][sys.argv[1]]=base64.b64encode((sys.argv[2]+'\n').encode()).decode()
-assert sys.argv[1] not in d['files']
+assert path not in d['files']
+if kind=='differs':
+ # The branch holds another caller, as one made by an earlier version from a later main would.
+ d['branches'][head][path]=base64.b64encode(race.encode()).decode()
+else:
+ # The branch inherited the caller from the later main it forked from; main has since removed it.
+ d['fork_files'][head][path]=d['branches'][head][path]
 p.write_text(json.dumps(d))
+print(head)
 PY
+)
+  [[ "$STALE_BRANCH" == sf-bootstrap-* ]]
   : > "$CALLS"
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
-  [[ "$output" == *"NOTICE $RACE_CALLER already exists on sf-bootstrap-"* ]]
-  refute_match -- "--method PUT repos/sample/instance/contents/$RACE_CALLER" "$CALLS"
+  [[ "$output" == *"REFUSED: Bootstrap branch $STALE_BRANCH holds $RACE_CALLER without proposing the template file; delete branch $STALE_BRANCH (closing its pull request) and rerun the same command"* ]]
+  refute_match -- "--method PUT repos/sample/instance/contents/" "$CALLS"
+  refute_match -- "--method POST repos/sample/instance/pulls" "$CALLS"
+}
+
+@test '#108 init refuses an existing bootstrap branch whose create-only file differs from the template' {
+  stale_branch_init differs
   python3 - "$RACE_CALLER" "$(race_caller_text)" <<'PY'
 import base64,json,os,sys
 from pathlib import Path
 d=json.loads(Path(os.environ['FAKE_DB']).read_text()); head=d['pulls'][-1]['head']
 assert base64.b64decode(d['branches'][head][sys.argv[1]]).decode()==sys.argv[2]+'\n'
 PY
+}
+
+@test '#108 init refuses an existing bootstrap branch that inherits a create-only file instead of proposing it' {
+  stale_branch_init inherited
+}
+
+@test '#108 init revalidates a nothing-to-stage decision against the live main before writing the first clearance' {
+  carveout_start
+  carveout_main
+  cp "$FAKE_DB" "$BATS_TEST_TMPDIR/merged-cloud"
+  cp -a "$SF_INSTANCE_DIR" "$BATS_TEST_TMPDIR/merged-private"
+  for scenario in codeowners receipt unrelated; do
+    cp "$BATS_TEST_TMPDIR/merged-cloud" "$FAKE_DB"
+    rm -rf "$SF_INSTANCE_DIR"
+    cp -a "$BATS_TEST_TMPDIR/merged-private" "$SF_INSTANCE_DIR"
+    # A reviewed commit lands on main just after init pins its snapshot; it changes a merge-control file, or not.
+    python3 - "$scenario" <<'PY'
+import base64,json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); s=sys.argv[1]
+name={'codeowners':'.github/CODEOWNERS','receipt':'config/receipts/rulesets.json','unrelated':'docs/notes.md'}[s]
+d['race_main']={'sha':'e'*40,'files':{name:base64.b64encode(b'changed on main during init\n').decode()}}
+p.write_text(json.dumps(d))
+PY
+    : > "$CALLS"
+    run carveout_boot --apply
+    python3 -c "import json,os; d=json.load(open(os.environ['FAKE_DB'])); assert d['main_sha']=='e'*40 and 'race_main' not in d"
+    refute_match -- "--method PUT repos/sample/instance/contents/" "$CALLS"
+    if [ "$scenario" = unrelated ]; then
+      [ "$status" -eq 0 ]
+      [[ "$output" == *'CLEARANCE written '* ]]
+      python3 -c "import json,os; d=json.load(open(os.environ['FAKE_DB'])); assert json.loads(d['variables']['SF_MERGE_GATE_CLEARANCE']['value'])['anchor']=='e'*40"
+    else
+      [ "$status" -eq 1 ]
+      [[ "$output" == *'REFUSED: main changed a bootstrap-managed file after bootstrap checked it; rerun the same command'* ]]
+      python3 -c "import json,os; assert not json.load(open(os.environ['FAKE_DB']))['variables']"
+    fi
+  done
 }
 
 @test 'init stages owned CODEOWNERS in a PR and preserves the previous gate receipt' {

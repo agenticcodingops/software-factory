@@ -56,8 +56,13 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    Template, CODEOWNERS and probe changes are committed to a deterministic branch
    and opened as a PR. Bootstrap compares every staged file with one pinned main
    commit and creates the branch from that commit, so a file that lands on main
-   after the check makes the PR conflict instead of being replaced; on an existing
-   branch, a template file it already holds is left as it is. For example, from
+   after the check makes the PR conflict instead of being replaced. When nothing
+   needs staging but main has moved since that commit, bootstrap re-checks every
+   file at the new head and refuses (rerun) if CODEOWNERS, the rulesets receipt or
+   a template file changed; the first clearance is anchored only at the re-checked
+   head. An existing bootstrap branch whose copy of a template file differs from
+   the template, or was inherited from an older main instead of added by the
+   branch, is refused with the branch name to delete before rerunning. For example, from
    `sf-bootstrap.sh init --operator-login <login> --org <org> --instance-repo <repo> --reviewer <login> --source-repo agenticcodingops/software-factory --release-sha <sha> --apply`.
    Merging that PR starts a push ph-deploy run (the template's push filter includes the
    caller): on a fresh instance it refuses `default-target-missing` and raises one
@@ -782,7 +787,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | Secrets never in argv/output/disk | `age-key vault custody...`, `operator custody...`, `restore-assist streams...`, `vault keys copy...`, `tailscale federates...` and injected-failure tests |
 | One/two reviewers | `single reviewer disables...`, `two distinct reviewers enable...` |
 | Instance template substituted from a verified release | `init substitutes the release SHA, tag and source into the template callers and renovate.json`, `init refuses without a tagged release before any write`, `init re-verifies the release tag immediately before staging the template`, `init keeps existing instance callers and still stages CODEOWNERS` |
-| Create-only enforced at the bootstrap branch base (#108) | `#108 init bases the bootstrap branch on the commit it checked, so a caller added on main meanwhile is not replaced`, `#108 init never replaces a create-only file that an existing bootstrap branch already holds` |
+| Create-only enforced at the bootstrap branch base (#108) | `#108 init bases the bootstrap branch on the commit it checked, so a caller added on main meanwhile is not replaced`, `#108 init refuses an existing bootstrap branch whose create-only file differs from the template`, `#108 init refuses an existing bootstrap branch that inherits a create-only file instead of proposing it`, `#108 init revalidates a nothing-to-stage decision against the live main before writing the first clearance` |
 | Unsupported/unknown capability and invalid Actions policy | `init refuses Free Pro Team...`, `init reports only the wrong...` |
 | Protection-rule readback and reviewer wait | `init refuses failed protection...`, `single reviewer disables...` |
 | Spending-limited same-subscription refusal | `spending-limited same-subscription vault...` |

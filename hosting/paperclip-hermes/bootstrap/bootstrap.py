@@ -376,6 +376,7 @@ class Bootstrap:
         self.pending_files = {}
         self.create_only = set()
         self.publish_base = None
+        self.checked_files = {}
 
     def load(self, name, default=None):
         path = self.home / name
@@ -811,7 +812,7 @@ class Bootstrap:
         self.config["clearance_initialized"] = True
         self.save("bootstrap.json", self.config)
 
-    def first_clearance(self, mode, receipt):
+    def first_clearance(self, mode, receipt, anchor=None):
         old = next((v for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), None)
         if old is not None:
             progress("NOTICE SF_MERGE_GATE_CLEARANCE exists; replace it only with sf-bootstrap.sh gate-clear")
@@ -824,6 +825,8 @@ class Bootstrap:
             return
         self.no_clearance_shadow()
         head = self.head_sha()
+        # The anchor must be the commit at which CODEOWNERS and the rulesets receipt were last verified (issue #108).
+        require(anchor in (None, head), "main moved after bootstrap verified CODEOWNERS and the rulesets receipt; rerun the same command")
         require(not gate.latch_statuses(self.repo(), head, lambda path: self.gh(path.lstrip("/"))),
                 "the new anchor carries a latch status; wait for the next commit")
         text = self.clearance_value(mode, head, receipt)
@@ -1055,8 +1058,8 @@ class Bootstrap:
             mode = "carve-out" if merge_mode == "required-workflow" else "operator-only"
             owners = " ".join("@" + u for u in self.cfg("reviewer").split(","))
             self.put_file(".github/CODEOWNERS", codeowners_text(owners, mode))
-            self.publish_files()
-            self.first_clearance(mode, receipt)
+            anchor = self.publish_files()
+            self.first_clearance(mode, receipt, anchor)
             progress("MACHINE USER TOKEN: use a fine-grained token with Variables read-only and no Variables, Environments or Administration write; the operator confirms this with live probe P23")
         if not self.a.apply:
             self.configure_environments(reviewers)
@@ -1088,28 +1091,44 @@ class Bootstrap:
         require(gate.valid_sha(ref), "Main SHA unreadable")
         require(self.publish_base in (None, ref), "Internal error: bootstrap files compared at different main commits")
         self.publish_base = ref
-        endpoint = f"repos/{self.repo()}/contents/{path}"
+        self.checked_files[path] = (content, create_only)
+        if self.needs_staging(path, content, create_only, ref):
+            self.pending_files[path] = base64.b64encode(content.encode()).decode()
+            if create_only:
+                self.create_only.add(path)
+
+    def needs_staging(self, path, content, create_only, ref):
         # Listing parent directories avoids interpreting any API failure as 404.
         entries = self.gh(f"repos/{self.repo()}/git/trees/{ref}?recursive=1")
         require(not entries.get("truncated"), "Repository tree is truncated")
         old = next((v for v in entries["tree"] if v["path"] == path), None)
         if old and create_only:
-            return
-        encoded = base64.b64encode(content.encode()).decode()
+            return False
         if old:
-            current = self.gh(endpoint + f"?ref={ref}")
+            current = self.gh(f"repos/{self.repo()}/contents/{path}?ref={ref}")
             if base64.b64decode(current["content"]) == content.encode():
-                return
-        self.pending_files[path] = encoded
-        if create_only:
-            self.create_only.add(path)
+                return False
+        return True
 
     def publish_files(self):
-        """Stage a deterministic PR and resume only once its contents are on main."""
+        """Stage a deterministic PR and resume only once its contents are on main.
+
+        With nothing to stage, return the main commit at which every checked file is verified."""
         files, base, create_only = self.pending_files, self.publish_base, self.create_only
-        self.pending_files, self.publish_base, self.create_only = {}, None, set()
+        checked = self.checked_files
+        self.pending_files, self.publish_base, self.create_only, self.checked_files = {}, None, set(), {}
         if not files:
-            return
+            if not checked:
+                return None
+            # Nothing staged is a decision made at the pinned commit. If main has moved since, a reviewed
+            # change to CODEOWNERS or the rulesets receipt may have landed: the decision holds only if every
+            # checked file still needs nothing at the live head, which then becomes the anchor (issue #108).
+            head = self.gh(f"repos/{self.repo()}/git/ref/heads/main")["object"]["sha"]
+            require(gate.valid_sha(head), "Main SHA unreadable")
+            if head != base:
+                require(not any(self.needs_staging(path, content, once, head) for path, (content, once) in sorted(checked.items())),
+                        "main changed a bootstrap-managed file after bootstrap checked it; rerun the same command")
+            return head
         require(gate.valid_sha(base), "Main SHA unreadable")
         branch = "sf-bootstrap-" + digest(pack(files))[:20]
         endpoint = f"repos/{self.repo()}"
@@ -1124,16 +1143,27 @@ class Bootstrap:
         tree = self.gh(f"{endpoint}/git/trees/{branch}?recursive=1")
         require(not tree.get("truncated"), "Bootstrap PR tree is truncated")
         entries = {e["path"]: e for e in tree["tree"]}
+        added = set()
+        if exists and create_only & entries.keys():
+            # A branch left by an earlier run may be based on a later main that held a create-only file
+            # which main has since removed: that copy is inherited, not proposed, so merging would not
+            # restore it. Only a file the branch adds relative to its merge base with main counts.
+            # https://docs.github.com/en/rest/commits/commits#compare-two-commits
+            changed = self.gh(f"{endpoint}/compare/main...{branch}").get("files")
+            require(isinstance(changed, list) and len(changed) < 300, "Bootstrap PR comparison incomplete")
+            added = {f.get("filename") for f in changed if isinstance(f, dict) and f.get("status") == "added"}
         for path, encoded in files.items():
             body = {"message": "chore: configure operator bootstrap", "content": encoded, "branch": branch}
             if path in entries:
                 current = self.gh(f"{endpoint}/contents/{path}?ref={branch}")
-                if base64.b64decode(current["content"]) == base64.b64decode(encoded):
-                    continue
+                same = base64.b64decode(current["content"]) == base64.b64decode(encoded)
                 if path in create_only:
-                    # A branch left by an earlier run can be based on a later main that has this file:
-                    # create-only never replaces it, on main or on the branch.
-                    progress(f"NOTICE {path} already exists on {branch}; the create-only template file is not staged")
+                    # Create-only never replaces a file, on main or on the branch (issue #108).
+                    require(same and path in added,
+                            f"Bootstrap branch {branch} holds {path} without proposing the template file; "
+                            f"delete branch {branch} (closing its pull request) and rerun the same command")
+                    continue
+                if same:
                     continue
                 body["sha"] = entries[path]["sha"]
             self.gh(f"{endpoint}/contents/{path}", "PUT", body)
