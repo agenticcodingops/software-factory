@@ -189,6 +189,22 @@ class WorkflowGitTests(unittest.TestCase):
                 self.assertTrue(any("rule " + rule + ":" in item for item in found), found)
 
 
+# ---------------------------------------------------------------- H: flags tripwire (issue 83)
+
+class FlagsTripwireTests(unittest.TestCase):
+    def test_dormant_flags_stay_false(self):
+        move_flags = "move.py flag stays False until issues 97, 98 and 99 close"
+        operator_flag = "issue 83 flag stays False until its operator step is done and a reviewed PR flips it"
+        for module, name, message in ((move, "TAILNET_DEVICE_HELPER", move_flags),
+                                      (move, "CUTOVER_HOST_COMMANDS", move_flags),
+                                      (move, "JOIN_RECEIPT_WRITER", move_flags),
+                                      (restore, "STAGED_FETCH", operator_flag),
+                                      (deploy, "REAUTHORIZE_RESTORED", operator_flag),
+                                      (teardown, "DEVICE_DELETE", operator_flag)):
+            with self.subTest(flag=module.__name__ + "." + name):
+                self.assertIs(getattr(module, name), False, module.__name__ + "." + name + ": " + message)
+
+
 # ---------------------------------------------------------------- shared world
 
 class MoveTestCase(World, unittest.TestCase):
