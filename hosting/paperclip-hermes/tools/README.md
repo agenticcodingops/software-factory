@@ -50,7 +50,7 @@ Targets use the bootstrap schema: `subscription_resource_id`,
 ## Static caller grammar
 
 Run names follow `ph-<op> <target|all|push> <action|run>`, and an automatic
-ph-power stop appends ` session-<start run id>`; displayed job names
+ph-power stop appends a space and `session-<start run id>`; displayed job names
 follow `<caller job> / <called job>`, for example `target-demo / host`,
 `run / host` and `target-demo / rebuild`.
 
