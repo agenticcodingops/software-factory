@@ -48,6 +48,76 @@ confirm the UTC times against it.
 The ops-plane callers (`ph-ops`, `ph-power`, `ph-cost-guard`, `ph-backup-verify`) are not shipped
 here: bootstrap stages them per target, one job per target, when it federates that target.
 
+## Importing the tailnet baseline
+
+`ph-tailnet-import` pushes no branch and opens no pull request: its job holds `contents: read`
+only. It reads the live tailnet policy and settings, proves with a second read-only plan that they
+reproduce with no resource diff, and publishes the two baseline files with their SHA-256 hashes in
+the run's job summary. The operator or an agent (the machine user) then opens the baseline PR from
+that summary. Do this once the bootstrap is complete (including `tailscale --apply` and
+`rulesets --apply`), and again after a break-glass console edit.
+
+1. Dispatch `ph-tailnet-import` on the default branch, from the Actions tab or with
+   `gh workflow run ph-tailnet-import.yml --ref main`. A failed run publishes no files: fix the
+   reason in its summary and run it again.
+2. Open the successful run's summary. It starts with
+   `Create branch sf/tailnet-import with exactly these two files`, then shows
+   `config/tailnet/import.json` and `config/tailnet/policy.hujson`, each as a line
+   `<path> SHA-256 <hex>` followed by a fenced block holding the file. The fence is three or more
+   backticks, longer than any fence-like line inside the live policy, so a block ends only at a
+   fence of the same length.
+3. Create the branch in the instance repository itself, not a fork, from the current default
+   branch:
+
+   ```sh
+   git fetch origin
+   git switch -c sf/tailnet-import origin/main
+   mkdir -p config/tailnet
+   ```
+
+4. Write each file with exactly the lines between its two fence lines: no fence lines, nothing
+   added, trimmed or reformatted, ASCII only. The code block's copy button keeps the text. The
+   summary always ends a block with a newline; `import.json` really ends with one, while
+   `policy.hujson` ends with one only if the live policy does, which step 5 settles.
+5. Commit, then check the committed bytes, not the working files, so line-ending conversion on
+   checkout (`core.autocrlf` on Windows) cannot hide a difference:
+
+   ```sh
+   git add config/tailnet/import.json config/tailnet/policy.hujson
+   git commit -m "chore(tailnet): import the live tailnet baseline"
+   git show HEAD:config/tailnet/import.json | sha256sum
+   git show HEAD:config/tailnet/policy.hujson | sha256sum
+   git diff --name-only origin/main HEAD
+   ```
+
+   Each hash must equal the one on that file's summary line. A copy often gains or loses the final
+   newline, so fix a mismatch from the committed blob, never from the working file: those commands
+   work whatever line endings the checkout uses (`truncate` on a working file is not enough on
+   Windows, because a file that ends in `\r\n` keeps a lone `\r`). If the policy hash differs, the
+   live policy most likely has no final newline: remove it. If the `import.json` hash differs, make
+   it end with exactly one newline. Run only the line for the file that differs:
+
+   ```sh
+   git show HEAD:config/tailnet/policy.hujson | perl -0777 -pe 's/\n\z//' > config/tailnet/policy.hujson
+   git show HEAD:config/tailnet/import.json | perl -0777 -pe 's/\n*\z/\n/' > config/tailnet/import.json
+   ```
+
+   Then `git add` both files, `git commit --amend --no-edit`, and run the checks again. If a hash
+   still differs, recreate that file from the summary. The last command must list only
+   those two paths: `ph-plan` treats a PR as the baseline only when its head branch is
+   `sf/tailnet-import` in this repository and it changes nothing else.
+6. Push the branch (`git push origin sf/tailnet-import`) and open the PR to the default branch
+   (`gh pr create --base main --head sf/tailnet-import`). The operator or the agent opens it; the
+   operator reviews and merges it as CODEOWNER, as for every `config/**` change.
+7. `ph-plan` on the PR is the authority, not the hashes. It reads the live tailnet again, requires
+   the PR's files to plan with no resource diff and runs policy-lint in report-only mode, listing
+   findings without blocking. If the live policy or settings changed after the import run, or a
+   byte differs, it fails: run `ph-tailnet-import` again and replace the branch's files. Merging
+   the baseline applies nothing, grants nothing and joins no host.
+8. The operator-reviewed hardening PR comes next (ADR 0001, "Tailscale", step 2). It must pass
+   policy-lint in enforcing mode, and its approved apply must land, before any host joins the
+   tailnet.
+
 ## Pushes that start a deploy
 
 `ph-deploy.yml`'s push filter includes the caller itself, so two merges start a push deploy:

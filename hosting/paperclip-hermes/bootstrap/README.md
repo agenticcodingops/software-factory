@@ -169,6 +169,14 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    tag ownership, finish the separate hardening PR and retry. `tailscale
    --print-subject` (or top-level `--print-subject`) prints claims, scopes and tags
    for the console path without reading an API token.
+   Bootstrap imports no tailnet baseline either. Once bootstrap is complete,
+   dispatch `ph-tailnet-import`: it publishes the two baseline files and their
+   SHA-256 hashes in its job summary and pushes nothing. The operator or an agent
+   creates the branch `sf/tailnet-import` from that summary, checks the hashes and
+   opens the baseline PR, which `ph-plan` re-verifies against the live tailnet
+   (steps: the instance template README, "Importing the tailnet baseline"). The
+   operator-reviewed hardening PR must then pass enforcing policy-lint and be
+   applied before any host joins.
 6. `rulesets --source-repo SOURCE --release-sha SHA --release-team SLUG --apply`
    (`--source-repo` only before `bootstrap.json` records `source_repo`; a different value is refused)
    manages public-repo, org-merge-gate, instance-repo, org-release-notes-gate and
