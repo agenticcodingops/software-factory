@@ -348,6 +348,15 @@ Other commands:
   handoff `complete` (issue 83 P-E); see "Upgrade recovery" below.
 - `join-receipt --policy-sha256 <hex64> --applied-policy-sha256 <hex64> --run-id <id>`:
   writes the join-tailnet policy receipt (issue 83 P-F); see below.
+- `fetch-staged --account <name> --name <blob> --sha256 <hex64>`: issue 83 P-S,
+  implemented but disabled until the operator steps under "Restore on a
+  prepared fresh host" are done (the workflow calls it only while
+  `restore.STAGED_FETCH` is True). Inside a staged restore (a private
+  `restore.key` must exist) it reads a 1 h read SAS for one `restore-staging`
+  blob from envelope ciphertext on stdin, downloads that blob with GET only (no
+  proxy, no redirect), checks its SHA-256 and saves it root-only as
+  `/data/restore-staged/<blob>.tar.age`. An identical rerun is a no-op; it
+  prints one JSON line with the path, hash and size, and never prints the SAS.
 
 `join-tailnet.sh --policy-receipt <path>` consumes envelope ciphertext on stdin.
 Before decrypting, it requires a root-only receipt that records reviewed,
@@ -366,7 +375,12 @@ touching an existing receipt. Otherwise it atomically writes
 and `issued_at`) and prints one JSON line with that path and the policy hash.
 `/run` is tmpfs, so the receipt never survives a reboot and is never in a
 backup. It is single use: a successful `join-tailnet` (including Serve) deletes
-it, and a failed `tailscale up` leaves it for the rerun. Trust model: the host
+it, and a failed `tailscale up` leaves it for the rerun. After a successful join
+`join-tailnet` also prints, best effort, one JSON line with the node ID and
+MagicDNS name from `tailscale status --json` (issue 83 P-U); the first-install
+workflow records it so a destroy can delete exactly that device once
+`teardown.DEVICE_DELETE` is enabled. A missing or malformed value prints nothing
+and never fails the join. Trust model: the host
 cannot verify the tailnet policy before it joins, so the receipt is the approved
 workflow's attestation. Anyone who can create run commands is already root on
 the host, so the receipt is a procedural interlock, not a boundary against root. Join uses Tailscale SSH,
@@ -1080,6 +1094,17 @@ networks or volumes. Use a different project name only for a deliberately
 separate drill. Download the newest encrypted blob with an operator-supplied,
 one-day Read/List user-delegation SAS on the operator device. The read SAS never
 reaches the host, the scripts or any container mount.
+
+The approved `ph-restore` workflow has an implemented but disabled exception
+(issue 83 P-S). While `restore.STAGED_FETCH` is True, the workflow encrypts a
+1 h read SAS for the one staged blob (already re-encrypted to the ephemeral
+restore identity, so it reaches no plaintext) to the host's delivery key, and
+`sfctl fetch-staged` downloads that blob to `/data/restore-staged`. The flag
+stays False until the operator accepts that the read SAS reaches the host as
+ciphertext and live probes confirm the restore identity's blob-scoped
+user-delegation SAS, the staged directory under the host agent's data-mount
+checks, and `sfctl messaging off` after a restore; a reviewed PR then flips it.
+Until then the statement above holds for the workflow too.
 
 Set RESTORE_HOSTNAME to the destination host's actual MagicDNS FQDN in your private shell.
 Generate a one-use restore identity on the host. The command returns only its

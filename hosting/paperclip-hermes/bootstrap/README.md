@@ -567,7 +567,9 @@ it with `delegation_probe=true`).
    `accept_runner_exposure=true` under vault custody) onto a rebuilt or drill
    target; verify never restores over an initialized host. It prints a
    `VERIFY MANIFEST` line; commit it as `config/receipts/vault-move-verify-<t>.json`
-   through review. Live verify is blocked until issue 83's restore gaps land.
+   through review. Live verify is blocked while `restore.STAGED_FETCH` is False:
+   issue 83's staged fetch (P-S) is implemented, disabled until its operator
+   step, and verify refuses `restore-fetch-unavailable` until then.
 9. Post-switch source check: `sf-bootstrap.sh vault-move --phase backups` (dry run
    after the switch). Continue only on `SOURCE QUIESCENT`; a `POST-BARRIER` or
    `UNCOPIED` line means a source object changed after the barrier.
@@ -692,15 +694,16 @@ it touches. Workflows never push: prepare, fence and cutover print manifests
 `move-cutover-<new>.json`) that you commit through review.
 
 **Never do:** do not run a live fence, or any real-move phase after prepare, until
-issue 83's staged fetch, the move's wiring to the kit's join-receipt writer and
-upgrade journal completion (P-E; the kit commands exist, the move does not call
-them yet), a Tailscale device helper and a tailnet node rename command have
-landed, and a prepare has completed and its manifest is committed. The fence
+issue 83's staged fetch is enabled (P-S: implemented, disabled while
+`restore.STAGED_FETCH` is False until its operator step), the move's wiring to
+the kit's join-receipt writer and upgrade journal completion (P-E; the kit
+commands exist, the move does not call them yet), a Tailscale device helper and
+a tailnet node rename command have landed, and a prepare has completed and its manifest is committed. The fence
 enforces this (`move-prerequisites-unavailable`). At this release no move runs
 end to end. While `move.JOIN_RECEIPT_WRITER` is False (issues 97, 98, 99),
 prepare refuses `tailnet-join-receipt-unavailable` before it changes anything,
 so it creates and starts no VM. A drill prepare also refuses `restore-fetch-unavailable`
-before any change until the staged fetch lands.
+before any change while `restore.STAGED_FETCH` is False.
 
 Prerequisites: an instance `ph-move.yml` caller pinned at the release to
 authorize; its workflow refs (mint: production; deploy: production and restore;
@@ -793,8 +796,9 @@ foreign tenant.
    inputs. Prepare refuses when the drill's cost headroom cannot be read. Prepare
    refuses before any change, so no drill VM is created or started:
    `tailnet-join-receipt-unavailable` while `move.JOIN_RECEIPT_WRITER` is False
-   (issues 97, 98, 99), and `restore-fetch-unavailable` until the staged fetch
-   lands. Restore also refuses `restore-fetch-unavailable`.
+   (issues 97, 98, 99), and `restore-fetch-unavailable` while
+   `restore.STAGED_FETCH` is False. Restore also refuses
+   `restore-fetch-unavailable`.
 4. `sf-bootstrap.sh target --drill drill --apply` again, to stage the drill's ops
    callers, and merge them. ph-ops then runs there and stops the drill host after
    3 h of uptime.
