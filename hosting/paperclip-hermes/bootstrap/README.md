@@ -311,27 +311,85 @@ alert. The handoff is then, per release and per target, in this order:
 4. Move ph-host-monitor to the release the same way:
    `python3 hosting/paperclip-hermes/tools/sf-handoff.py monitor --repo OWNER/NAME --target T --apply`.
 5. Dispatch `ph-deploy` with `target=T finalize_handoff=true` and approve it. It
-   verifies that the four ops entries of the target are at the approved SHA and the
-   host is healthy, then resolves `owner-trust-step` and the `handoff-*` alerts. It
-   writes no tag.
+   verifies that the four ops entries of the target are at the approved SHA, that
+   the host is healthy and that the journal's candidate is the approved SHA. It
+   then removes `sf-recovery-sha` and `sf-recovery-until` through the
+   writer-checked `azure.clear_recovery_tags` (issue 83 P-L; it re-reads the
+   tags, the four entries at main's live head (not the dispatch commit, so a
+   rollback manifest merged while the run waited refuses `tags-changed`) and
+   health right before the delete and reads the tags back), then completes the
+   upgrade journal with `sfctl complete-upgrade` and reads it back (P-E). Every
+   finalize, with or without recovery tags, re-reads the four entries at main's
+   live head before the completion and refuses `tags-changed` unless all four
+   still name the approved SHA. With no recovery tags that refusal writes
+   nothing; with recovery tags it comes after their removal, so the tags may
+   already be gone and the journal still awaits handoff. Only then does it resolve
+   `owner-trust-step`, the `handoff-*` alerts and two `deploy-failed` keys: a
+   failed earlier finalize's (finalize runs key their alerts
+   `finalize-<sha>`) and the pre-PR14 `recovery-tags-<sha>` key. It never
+   closes a `deploy-failed` alert keyed to the bare approved SHA (a reapply's
+   host apply or port scan failure), which finalize does not prove fixed. A
+   failed finalize leaves all of them open. A stop between the
+   two steps leaves no tags and a journal still awaiting handoff; rerun finalize
+   to complete it. A partial state with only `sf-recovery-until` left (one lost
+   delete) is removed the same way. After a first install (no upgrade journal), or once a backup
+   has overwritten a completed journal, finalize requires no recovery tags and
+   proves the approved kit through the host agent's `current` SHA; a rerun is a
+   clean no-op. An unreadable `sfctl status` (non-zero exit or not exactly one
+   JSON object) refuses `finalize-unverified`; it never counts as "no journal".
 
-Known limits (follow-ups, both fail closed):
-
-- P-E: no allowlisted kit command completes the upgrade journal yet, so the
-  journal stays at `healthy-awaiting-handoff`. `finalize_handoff` prints a `NOTICE`
-  and a later upgrade of that target refuses `previous-upgrade-unresolved` until the
-  kit follow-up lands.
-- P-L: no writer-checked helper removes the recovery tags yet. `finalize_handoff`
-  and rollback stop before removal with a `NOTICE` and a `deploy-failed` alert
-  (key `recovery-tags-<sha>`); later upgrades of the target refuse
-  `handoff-unresolved`, and ph-ops raises `handoff-expired` for it.
+Known limit (fails closed): if the host turns unhealthy after the recovery tags
+are removed and before `sfctl complete-upgrade`, that finalize run refuses
+`deploy-failed` (journal completion failed); a rerun refuses
+`finalize-unverified` while the host stays unhealthy, and the next upgrade
+dispatch refuses `previous-upgrade-unresolved` with guidance to dispatch
+`finalize_handoff=true` at the approved SHA. Rerun finalize once the host is
+healthy again. With no recovery tags no workflow can roll it back (the kit
+could, by hand); if the host never recovers, the remedy is
+`ph-teardown mode=park` plus `ph-restore`.
 
 Rollback is an approved `ph-deploy` run at the previous release (the recovery SHA)
 before `sf-recovery-until` passes: `sfctl rollback`, health, `sf-approved-sha`
-restored and read back; if the forward handoff already merged, it emits a manifest
-for the recovery SHA, handed off with the same steps but with `--manifest FILE` (the
-saved `SF_HANDOFF_MANIFEST=` value): the rollback run itself ends refused at the
-recovery-tag removal (P-L), and `--run-id` accepts only a successful run.
+restored and read back. Its end states:
+
+- The four caller entries are already at the recovery SHA (the forward handoff
+  never merged): it removes the recovery tags with the same health re-check and
+  readback, resolves the stale forward `owner-trust-step` alert and succeeds.
+- The forward handoff already merged: it emits a manifest for the recovery SHA and
+  stops refused `rollback-handoff-pending`, keeping the recovery tags. Hand the
+  manifest off with the same steps but with `--manifest FILE` (the saved
+  `SF_HANDOFF_MANIFEST=` value); `--run-id` accepts only a successful run. Then
+  re-dispatch `ph-deploy` at the recovery SHA without `finalize_handoff` (the
+  rollback manifest's summary says so) to clear the recovery tags. That
+  rerun only removes authority and runs no `sfctl rollback`, so it is allowed
+  after `sf-recovery-until`; a rollback that still needs the kit rollback
+  refuses `recovery-expired` after the deadline. After the removal it resolves
+  the `owner-trust-step`, `deploy-failed` and `rollback-failed` alerts keyed to
+  the recovery SHA that the `rollback-handoff-pending` run or a failed clean-up
+  opened. If that run stops after the
+  removal and before those alerts close, the next dispatch at the recovery SHA
+  re-applies it and closes them after the port scan (no tag write, no
+  `sfctl rollback`).
+
+An unhealthy host at the re-check before the removal stops the rollback
+clean-up refused `rollback-failed` (alerted) with the recovery tags kept.
+
+Known limit (fails closed), first upgrade from a pre-PR14 release (v0.7.x): a
+rollback runs the `ph-deploy` code at the recovery SHA, so rolling back to a
+v0.7.x release runs the old clean-up, which still stops at "Recovery tag removal
+needs a writer-checked azure.py helper" (a `deploy-failed` alert keyed
+`recovery-tags-<sha>`). The recovery tags stay, and every later dispatch at
+another SHA refuses `handoff-unresolved`, a forward upgrade to a PR14 or later
+release included. The way out is an operator step: confirm that the four ops
+caller entries at main's head all name `sf-approved-sha` (the recovery SHA) and
+that the host is healthy, then remove `sf-recovery-sha` and `sf-recovery-until`
+by hand and close that alert. The next upgrade is then an ordinary upgrade.
+
+If recovery tags are still present beside a completed journal (for example
+after a manual `sfctl complete-upgrade`), a dispatch at the recovery SHA refuses
+`handoff-finalized` and runs no `sfctl rollback`. After a normal finalize no
+recovery SHA exists, and going back to the previous release is an ordinary
+upgrade.
 
 Operator actions this release depends on (never run by agents):
 
@@ -634,13 +692,14 @@ it touches. Workflows never push: prepare, fence and cutover print manifests
 `move-cutover-<new>.json`) that you commit through review.
 
 **Never do:** do not run a live fence, or any real-move phase after prepare, until
-issue 83's join-receipt writer, staged fetch and upgrade journal completion
-(P-E), a Tailscale device helper and a tailnet node rename command have landed,
-and a prepare has completed and its manifest is committed. The fence
+issue 83's staged fetch, the move's wiring to the kit's join-receipt writer and
+upgrade journal completion (P-E; the kit commands exist, the move does not call
+them yet), a Tailscale device helper and a tailnet node rename command have
+landed, and a prepare has completed and its manifest is committed. The fence
 enforces this (`move-prerequisites-unavailable`). At this release no move runs
-end to end. Until issue 83's join-receipt writer lands, prepare refuses
-`tailnet-join-receipt-unavailable` before it changes anything, so it creates
-and starts no VM. A drill prepare also refuses `restore-fetch-unavailable`
+end to end. While `move.JOIN_RECEIPT_WRITER` is False (issues 97, 98, 99),
+prepare refuses `tailnet-join-receipt-unavailable` before it changes anything,
+so it creates and starts no VM. A drill prepare also refuses `restore-fetch-unavailable`
 before any change until the staged fetch lands.
 
 Prerequisites: an instance `ph-move.yml` caller pinned at the release to
@@ -660,8 +719,8 @@ Real move, in order:
    `config/host-NEW.tfvars.json` and `bootstrap.json` `backends.host-NEW` through
    review.
 2. `dispatch ph-move phase=prepare from_target=OLD to_target=NEW` and approve it
-   (production). Until issue 83's writer lands it refuses
-   `tailnet-join-receipt-unavailable` before any change; once it completes,
+   (production). While `move.JOIN_RECEIPT_WRITER` is False (issues 97, 98, 99)
+   it refuses `tailnet-join-receipt-unavailable` before any change; once it completes,
    commit the printed prepare manifest.
 3. `dispatch ph-move phase=fence from_target=OLD to_target=NEW` (production), only
    once the never-do conditions above hold. It turns the old host's messaging
@@ -683,8 +742,9 @@ Real move, in order:
    ID, and refuses `device-ambiguous` otherwise.
 7. `dispatch ph-move phase=cutover from_target=OLD to_target=NEW` (production). It
    refuses `tailnet-device-list-unavailable` until a Tailscale device helper
-   exists, and `cutover-host-commands-unavailable` until the journal completion
-   and node rename commands exist. Afterwards commit the cutover manifest and
+   exists, and `cutover-host-commands-unavailable` while `move.CUTOVER_HOST_COMMANDS`
+   is False: the kit's journal completion exists, but the move's wiring to it
+   and the node rename command do not yet (issues 97, 98, 99). Afterwards commit the cutover manifest and
    `default_target`, and do the re-sign-ins on the checklist issue.
 8. After N days (default 7), once the cutover manifest and `default_target` are
    committed: `dispatch ph-move phase=decommission from_target=OLD to_target=NEW confirm=OLD_RG confirm_destroy=DESTROY OLD`
@@ -730,11 +790,11 @@ foreign tenant.
    `Standard_B2as_v2`) and `backends.host-drill`.
 3. `dispatch ph-move phase=prepare from_target=OLD drill=true drill_target=drill`,
    then `phase=restore` with `blob=BLOB` and `phase=authorize`, with the same
-   inputs. Prepare refuses when the drill's cost headroom cannot be read. Until
-   issue 83's writer and staged fetch land, prepare refuses before any change,
-   so no drill VM is created or started: `tailnet-join-receipt-unavailable`
-   until the writer lands, and `restore-fetch-unavailable` until the staged
-   fetch lands. Restore also refuses `restore-fetch-unavailable`.
+   inputs. Prepare refuses when the drill's cost headroom cannot be read. Prepare
+   refuses before any change, so no drill VM is created or started:
+   `tailnet-join-receipt-unavailable` while `move.JOIN_RECEIPT_WRITER` is False
+   (issues 97, 98, 99), and `restore-fetch-unavailable` until the staged fetch
+   lands. Restore also refuses `restore-fetch-unavailable`.
 4. `sf-bootstrap.sh target --drill drill --apply` again, to stage the drill's ops
    callers, and merge them. ph-ops then runs there and stops the drill host after
    3 h of uptime.

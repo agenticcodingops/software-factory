@@ -147,12 +147,16 @@ def apply(files, target, sha, tag, source):
     return result
 
 
-def summary(manifest_bytes, deadline, *, repo="OWNER/NAME", run_id="RUN_ID"):
+def summary(manifest_bytes, deadline, *, repo="OWNER/NAME", run_id="RUN_ID", rollback=False):
     """Markdown for the job summary and the owner-trust-step alert (6.5 step 11).
 
-    run_id None: the emitting run ends refused (a rollback stops at the recovery-tag
-    removal), and sf-handoff.py --run-id accepts only a successful run, so the text
-    names the saved manifest (--manifest FILE) instead.
+    run_id None: the emitting run ends refused (a rollback run ends refused
+    rollback-handoff-pending while the forward handoff is merged), and sf-handoff.py
+    --run-id accepts only a successful run, so the text names the saved manifest
+    (--manifest FILE) instead.
+
+    rollback True: the last step is a plain ph-deploy dispatch at the recovery SHA;
+    finalize_handoff refuses a rolled-back journal (issue 83 P-L).
     """
     fields = load(manifest_bytes)
     target, tag = fields["target"], fields["tag"]
@@ -166,6 +170,11 @@ def summary(manifest_bytes, deadline, *, repo="OWNER/NAME", run_id="RUN_ID"):
     else:
         command = ("`python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo " + repo + " --run-id " + str(run_id)
                    + " --apply`\n\n")
+    if rollback:
+        final_step = ("Then dispatch `ph-deploy` with `target=" + target + "` (no finalize_handoff); the run at the "
+                      "recovery SHA removes the recovery tags, also after the deadline.\n\n")
+    else:
+        final_step = "Then dispatch `ph-deploy` with `target=" + target + " finalize_handoff=true`.\n\n"
     # Written as "<path> at <sha>": the text carries no at-sign, so it can never form a mention.
     refs = "\n".join("- `" + fields["source"] + "/.github/workflows/" + caller + "` at `" + fields["sha"] + "` (" + tag + ")"
                      for caller in callers.CALLERS)
@@ -182,5 +191,5 @@ def summary(manifest_bytes, deadline, *, repo="OWNER/NAME", run_id="RUN_ID"):
         "base SHA.\n\n"
         "After the handoff PR merges:\n\n"
         "`python3 hosting/paperclip-hermes/tools/sf-handoff.py monitor --repo " + repo + " --target " + target + " --apply`\n\n"
-        "Then dispatch `ph-deploy` with `target=" + target + " finalize_handoff=true`.\n\n"
+        + final_step +
         "The manifest is the job's `SF_HANDOFF_MANIFEST=` log line and its job summary block.\n")

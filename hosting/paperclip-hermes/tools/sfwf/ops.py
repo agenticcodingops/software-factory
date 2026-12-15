@@ -1007,7 +1007,7 @@ def recover(run):
     interrupted = (service_unresolved or op.get("operation") == "upgrade"
                    and op.get("phase") in RECOVERY_PHASES - {"healthy-awaiting-handoff"})
     if op.get("phase") == "healthy-awaiting-handoff" and not service_unresolved:
-        run.lines.append("recover: healthy-awaiting-handoff; awaiting reviewed caller handoff")
+        run.lines.append("recover: healthy-awaiting-handoff; awaiting reviewed caller handoff, then ph-deploy finalize_handoff=true")
     elif interrupted and host_initialized(run.state) and opscheck.allowed(run.mode, "recover"):
         result = run.long("sf-recover", ["sfctl", "recover"])
         if result is None or result.exit_code:

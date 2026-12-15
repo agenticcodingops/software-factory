@@ -154,13 +154,48 @@ class RebuildTests(RestoreTestCase):
         self.assertIn("agent-unavailable", self.alert_kinds())
 
     def test_rebuild_stops_without_join_receipt(self):
+        # Issue 83 P-F: the real writer fails on the host; same reason, no key, restore-failed alert.
+        for mode in ("exit", "wrong-hash"):
+            with self.subTest(mode=mode):
+                self.fresh()
+                self.absent()
+                self.real_join, self.receipt_mode = True, mode
+                error = self.run_deploy(restore.rebuild)
+                self.assertEqual(self.reason(error), "tailnet-join-receipt-unavailable")
+                self.assertEqual(error.guidance, "the host receipt writer failed; the rebuild is resumable")
+                self.assertEqual(len([e for e in self.log if e[0] == "apply" and e[1] == "tailnet"]), 1)
+                self.assertGreaterEqual(self.command_index("sfctl", "join-receipt"), 0)
+                self.assertNotIn("join-key-output", self.names())
+                self.assertLess(self.command_index("sfctl", "join-tailnet"), 0)
+                self.assertIn("restore-failed", self.alert_kinds())
+                self.assert_lapse()
+
+    def test_rebuild_writes_receipt_before_key(self):
+        # Issue 83 P-F: readback < join-receipt < join-key < join-tailnet, all under the verified rebuild job.
         self.absent()
+        self.real_join = True
         error = self.run_deploy(restore.rebuild)
-        self.assertEqual(self.reason(error), "tailnet-join-receipt-unavailable")
-        self.assertEqual(len([e for e in self.log if e[0] == "apply" and e[1] == "tailnet"]), 1)
-        self.assertNotIn("join-key-output", self.names())
-        self.assertIn("restore-failed", self.alert_kinds())
-        self.assert_lapse()
+        self.assertIsNone(error, self.stdout)
+        digest = deploy._sha256(self.policy_text)
+        plans = [i for i, e in enumerate(self.log) if e[:2] == ("plan", "tailnet")]
+        apply = self.index(lambda e: e[0] == "apply" and e[1] == "tailnet")
+        receipt = self.command_index("sfctl", "join-receipt", "--policy-sha256", digest, "--applied-policy-sha256", digest,
+                                     "--run-id", w.RUN + "-" + w.ATTEMPT)
+        key = self.index(lambda e: e[0] == "join-key-output")
+        join = self.command_index("sfctl", "join-tailnet", "--policy-receipt", deploy.JOIN_RECEIPT_PATH)
+        self.assert_order(plans[0], apply, plans[1], plans[2], receipt, plans[3], key, join)
+        self.assertEqual(len(plans), 4)
+        self.assertFalse(self.log[receipt][2]["protected"])
+        self.assertEqual(self.stdout.count("tailnet policy verified (bytes)"), 2)
+        with self.subTest("a readback diff refuses before any receipt or key"):
+            self.fresh()
+            self.absent()
+            self.real_join, self.acl_live = True, "{ }\n"
+            error = self.run_deploy(restore.rebuild)
+            self.assertEqual(self.reason(error), "tailnet-policy-unverified")
+            self.assertLess(self.command_index("sfctl", "join-receipt"), 0)
+            self.assertNotIn("join-key-output", self.names())
+            self.assertIn("restore-failed", self.alert_kinds())
 
     def test_rebuild_interrupted_after_replace_resumes(self):
         for tag in ("ABSENT", "STALE"):
@@ -628,7 +663,7 @@ class RestoreSourceTests(unittest.TestCase):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     with self.subTest(file=name, string="sf-restore-pending"):
                         self.assertNotIn("sf-restore-pending", node.value)
-            for forbidden in ("set_protocol_tags", "_write_tags"):
+            for forbidden in ("set_protocol_tags", "_write_tags", "clear_recovery_tags", "_delete_tags"):
                 with self.subTest(file=name, call=forbidden):
                     self.assertNotIn(forbidden, calls)
             if name == "restore.py":

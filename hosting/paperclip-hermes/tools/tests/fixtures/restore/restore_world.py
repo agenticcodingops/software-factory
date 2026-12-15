@@ -45,6 +45,7 @@ CONTRACT_CUSTOM = base64.b64encode((HERE.parent / "host-cloud-init.yaml").read_b
 REAL_PIN = azure.pin_recipient
 REAL_RUN_COMMAND = runcmd.RunCommand
 REAL_GUARD = terraform._guard
+REAL_JOIN_RECEIPT = deploy.join_receipt
 STAGING = restore.STAGING_CONTAINER
 STAGING_BLOB = "restore/" + TARGET + "-" + RUN + "-" + ATTEMPT
 BACKUP_ID = "1" * 32
@@ -118,7 +119,8 @@ class RestoreWorld(w.DeployWorld):
         self.values.update(custody="operator")
         self.fresh_render = self.resume_render = CONTRACT_CUSTOM
         self.creating_event, self.extra_events = True, []
-        self.join_path = None
+        # Issue 83 P-F: join_path stands in for deploy.join_receipt; real_join runs the real writer against the fakes.
+        self.join_path, self.real_join = None, False
         self.staged, self.stage_after, self.stage_fp, self.polls, self.decoys = {}, None, BACKUP_FP, 0, {}
         self.ephemeral_exit, self.ephemeral_out, self.restore_exit = 0, EPHEMERAL + "\n", 0
         self.messaging, self.runs = None, {}
@@ -141,7 +143,7 @@ class RestoreWorld(w.DeployWorld):
             (restore, "now", lambda: self.now), (restore, "sleep", self.sleep),
             (teardown, "now", lambda: self.now), (teardown, "sleep", self.sleep),
             (teardown.RENDER, "_utcnow", lambda: self.now),
-            (deploy, "join_receipt", lambda target: self.join_path), (deploy, "_init", self.init),
+            (deploy, "join_receipt", self.join_receipt), (deploy, "_init", self.init),
             (terraform, "_guard", self.guard),
         ]
         for owner, name, value in patches:
@@ -184,6 +186,9 @@ class RestoreWorld(w.DeployWorld):
     def init(self, directory, backend, target, side):
         self.log.append(("init", "rendered" if "sf-destroy-" in str(directory) else "stack", backend))
         self.hook("init")
+
+    def join_receipt(self, job):
+        return REAL_JOIN_RECEIPT(job) if self.real_join else self.join_path
 
     def guard(self, plan, override_replace=False):
         try:

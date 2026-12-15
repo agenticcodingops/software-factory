@@ -310,6 +310,23 @@ precondition on B2. No run-attempt counter or receipt authorizes pinning.
 Concurrent tag changes permit at most two re-entries, each taking fresh read
 watermarks. Continued changes refuse with `recipient-unproven`.
 
+`clear_recovery_tags(target, approved=..., recovery_sha=..., recovery_until=...)`
+is the public writer that removes `sf-recovery-sha` and `sf-recovery-until`
+(issue 83 P-L), beside `set_protocol_tags`, `set_maintenance` and
+`pin_recipient`. Only the verified ph-deploy/deploy/production job may call it
+(`azure.RECOVERY_REMOVER_JOBS`; ph-move's authorize writes no recovery tags).
+It refuses `tags-changed` unless `sf-approved-sha` equals `approved` and every
+present recovery tag equals its expected value, deletes only the present
+name=value pairs through the private `_delete_tags` (`az tag update --operation
+Delete`), and reads the VM back: same `vmId`, approved unchanged, no recovery
+key left. It returns `absent` when neither tag exists. An expired
+`sf-recovery-until` is accepted, because removal only removes authority.
+`deploy.clear_recovery` re-reads the tags, the four caller entries at main's
+live head (`deploy.main_callers`: one freshly resolved main commit, not the
+dispatch commit that `deploy.caller_entries` reads) and the host health right
+before calling it, and refuses `tags-changed` unless every entry is at the
+approved SHA. `move.main_callers` delegates to the same function.
+
 Both require pristine P: cloud_init done, delivery_key ok, current null,
 checkouts empty, truncated false, last null and the expected agent SHA-256.
 B1's expected digest is the fresh saved plan digest and must equal the checkout
@@ -452,8 +469,13 @@ and i allow no push job after a host job). The summary then prints
 
 Follow-ups, each a named fail-closed refusal or alert in this release:
 
-- P-F: the rebuild refuses `tailnet-join-receipt-unavailable` before minting a
-  join key until a host writer for the join-tailnet policy receipt lands.
+- P-F (implemented): before the join, `deploy.verify_applied_policy` runs a
+  second tailnet plan that is never applied and requires no diff and the linted
+  policy bytes in the live ACL; the host then writes the join-tailnet policy
+  receipt with `sfctl join-receipt` before any join key is minted. A drifted
+  policy refuses `tailnet-policy-unverified`; a failed receipt write refuses
+  `tailnet-join-receipt-unavailable` and the rebuild is resumable. Both open a
+  `restore-failed` alert in ph-restore and a `deploy-failed` alert in ph-deploy.
 - P-S: the restore refuses `restore-fetch-unavailable` before the ephemeral key
   until a kit command and runcmd entry fetch the staged blob with an encrypted
   read SAS.
@@ -484,7 +506,7 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
 Live acceptance (release-blocking, operator): teardown park and destroy with
 injected failures between the preparatory apply and the destroy and during
 partial destruction; key-rotation restore and restore with rebuild (blocked on
-P-F and P-S); P19; L-pin; P3.
+P-S; P-F needs live probe Q-D of the ACL readback); P19; L-pin; P3.
 
 Move (`sfwf/move.py`, `sf-workflow.py resolve --move` and `move-<phase>`):
 ph-move runs one host job per phase, and each holds the group of the target it
@@ -496,8 +518,8 @@ the source's approved SHA from main's caller entries at main's head
 `SubscriptionNotFound`). A committed manifest is absent only on a 404
 (`config.ConfigMissing`); any other read failure refuses
 `move-manifest-unreadable`. Prepare refuses `tailnet-join-receipt-unavailable`
-before any Azure change while `move.JOIN_RECEIPT_WRITER` is False (issue 83
-P-F), and a drill prepare also refuses `restore-fetch-unavailable` while
+before any Azure change while `move.JOIN_RECEIPT_WRITER` is False (issues 97,
+98 and 99; the kit writer `sfctl join-receipt` exists, issue 83 P-F), and a drill prepare also refuses `restore-fetch-unavailable` while
 `restore.staged_delivery` is `None`, so no VM is provisioned that prepare
 cannot finish. The fence and restore refuse
 `vault-move-in-progress` while a vault move is fencing or while the source and
@@ -511,8 +533,9 @@ refuses unless the final instance view shows exactly one power state,
 `delete_device` return `None` until a device helper exists, so release-source
 reports `operator-pending`, cutover refuses `tailnet-device-list-unavailable`
 and the fence refuses `move-prerequisites-unavailable`. The fence and cutover
-also wait for `CUTOVER_HOST_COMMANDS`: a kit command that completes the upgrade
-journal (issue 83 P-E) and a node rename seam, `rename_node`, because
+also wait for `CUTOVER_HOST_COMMANDS`: the kit command that completes the upgrade
+journal exists (`sfctl complete-upgrade`, issue 83 P-E), but the move's wiring
+to it and a node rename seam, `rename_node`, remain, because
 `sfctl set-hostname` only updates Compose. Until then cutover refuses
 `cutover-host-commands-unavailable`; with them it refuses `handoff-unresolved`
 while the upgrade journal awaits handoff and checks health before messaging on.

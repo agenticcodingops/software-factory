@@ -344,12 +344,32 @@ Other commands:
   messaging platforms still requires their normal configuration and credentials.
 - `upgrade <sha> --run-id <id>` and `rollback`: the approved host upgrade/recovery
   protocol; neither command writes Azure approval tags.
+- `complete-upgrade <sha> --operation-id <hex64>`: marks a healthy upgrade awaiting
+  handoff `complete` (issue 83 P-E); see "Upgrade recovery" below.
+- `join-receipt --policy-sha256 <hex64> --applied-policy-sha256 <hex64> --run-id <id>`:
+  writes the join-tailnet policy receipt (issue 83 P-F); see below.
 
 `join-tailnet.sh --policy-receipt <path>` consumes envelope ciphertext on stdin.
 Before decrypting, it requires a root-only receipt that records reviewed,
 passing enforcing lint and an applied policy with the same SHA-256. Report-only
 baseline evidence cannot authorize a join. The approval-gated tailnet workflow
-must issue that receipt after verifying the live policy. Join uses Tailscale SSH,
+issues that receipt after verifying the live policy: ph-deploy (first install)
+and ph-restore (rebuild) run a second tailnet plan that is never applied,
+require no diff and the linted policy bytes in the live ACL, re-verify right
+before the write, and then call
+`sfctl join-receipt --policy-sha256 H --applied-policy-sha256 H --run-id RUN`
+through an allowlisted run command, before any join key is minted. The command
+refuses unequal or malformed hashes and a malformed run ID without writing or
+touching an existing receipt. Otherwise it atomically writes
+`/run/paperclip-hermes/join-policy.json` (root 0600; `protocol` 1, `mode`
+`enforcing`, `passed`, `applied` and `reviewed` true, both hashes, the run ID
+and `issued_at`) and prints one JSON line with that path and the policy hash.
+`/run` is tmpfs, so the receipt never survives a reboot and is never in a
+backup. It is single use: a successful `join-tailnet` (including Serve) deletes
+it, and a failed `tailscale up` leaves it for the rerun. Trust model: the host
+cannot verify the tailnet policy before it joins, so the receipt is the approved
+workflow's attestation. Anyone who can create run commands is already root on
+the host, so the receipt is a procedural interlock, not a boundary against root. Join uses Tailscale SSH,
 `tag:pcpilot`, and Serve for the installed apps. The
 [policy fragment](tailscale-policy.hujson) is input for the future tailnet module,
 never a standalone replacement for an existing tailnet policy.
@@ -1284,9 +1304,13 @@ checkout first and invokes its rollback implementation, restoring its data and
 checking health again. Failed rollback stops the stack and emits an `ops-alert`
 referring to the last off-site backup receipt. Healthy candidates retain a
 `healthy-awaiting-handoff` journal; another upgrade is blocked until the approved
-deployment finishes handoff or rolls back. WP3 preserves the journal and rollback
-point; the later ops/deploy package owns approval tags, finalization and pruning
-after six successful checks or 24 running hours. Do not prune an unresolved handoff.
+deployment finishes handoff or rolls back. An approved `ph-deploy
+finalize_handoff=true` first removes the target's recovery tags, then runs
+`sfctl complete-upgrade` (issue 83 P-E), which marks the journal `complete` and
+lets backups and the next upgrade proceed. Rollback points are not pruned yet
+(pruning after six successful checks or 24 running hours is a follow-up), so
+every upgrade still needs 2.2 times the volumes free on the data disk; watch its
+free space. Do not prune an unresolved handoff.
 Backups refuse an unresolved upgrade so their kit provenance cannot describe
 the previous checkout while capturing candidate data. Local Hermes and Sandbox
 builds use a fingerprint of the kit commit and code as their image tag; candidate builds cannot
@@ -1315,6 +1339,18 @@ sudo ./sfctl rollback
 sudo /opt/software-factory/current/health.sh
 sudo /opt/software-factory/current/sfctl status
 ```
+
+`sfctl complete-upgrade <sha> --operation-id <hex64>` ends the rollback window of
+a manual upgrade. It refuses unless the journal is an upgrade at
+`healthy-awaiting-handoff` whose candidate SHA and operation ID (`operation_id`
+in `sfctl status`) match the arguments, the installed kit is that commit and
+unmodified, and the stack is healthy; a refusal leaves the journal unchanged.
+It keeps every operation field, adds `completed_at`, prints
+`{"journal":"complete"}`, and an identical rerun exits 0. It prunes nothing.
+Never run it by hand on a workflow-managed target that still has
+`sf-recovery-sha`/`sf-recovery-until` tags: a later dispatch at the recovery SHA
+would route to rollback, which a completed journal can no longer serve. Use
+`ph-deploy finalize_handoff=true` there; it removes the tags first.
 
 A local rollback point contains unencrypted database and volume state. Keep it
 root-only and retain the independent off-site backup; it does not replace the

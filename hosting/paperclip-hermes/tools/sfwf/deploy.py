@@ -27,6 +27,7 @@ https://docs.python.org/3/library/signal.html
 import base64
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import hashlib
 import ipaddress
 import json
 import math
@@ -59,9 +60,20 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
           "port-scan-open": "port-scan-open", "rollback-failed": "rollback-failed", "recipient-mismatch": "recipient-mismatch",
           "recipient-unproven": "recipient-unproven", "agent-unavailable": "agent-unavailable",
-          "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed"}
-NOTICE_PE = "NOTICE journal completion needs a kit command (follow-up); later upgrades of {target} refuse until it lands"
-NOTICE_PL = "NOTICE recovery tag removal needs an azure.py helper (follow-up); {target} stays handoff-unresolved until it lands"
+          "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed",
+          "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed",
+          "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed"}
+# Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
+COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
+# Issue 83 P-F: how the applied tailnet policy is read back (Q-D live probe, tailscale provider 0.30.0). "bytes" requires
+# before.acl to hash to the linted policy; "noop-and-committed-hash" (reviewed fallback if the provider normalises the
+# HuJSON) requires a whole-stack no-op plan of the committed policy whose hash equals the linted one.
+ACL_READBACK = "bytes"
+ACL_ADDRESS = "module.tailnet.tailscale_acl.this"
+# Issue 83 P-F: the host receipt path (kit join-receipt; /run is tmpfs) and the verified jobs that may ask for it.
+JOIN_RECEIPT_PATH = "/run/paperclip-hermes/join-policy.json"
+JOIN_RECEIPT_JOBS = frozenset(azure.PIN_JOBS)
+POLICY_UNVERIFIED = "the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)"
 
 
 def now():
@@ -124,6 +136,8 @@ class Job:
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
         self.alert_key = "deploy"
+        # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
+        self.policy_sha256, self.applied_policy_sha256 = None, None
 
     def line(self, text):
         self.lines.append(text)
@@ -372,15 +386,48 @@ def _contents(path):
 
 
 def caller_entries(target, source):
-    """SHA of the target's entry in each ops caller at main; None when absent."""
+    """SHA of the target's entry in each ops caller at the dispatch commit (the trusted event SHA); None when absent."""
     result = {}
     try:
         for caller in callers.CALLERS:
             jobs = [job for job in callers.parse(_contents(".github/workflows/" + caller), caller, source=source) if job.target == target]
             result[caller] = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
     except Exception:
-        raise refused("callers-unreadable", "ops caller files at main") from None
+        raise refused("callers-unreadable", "ops caller files at the dispatch commit") from None
     return result
+
+
+def _main_sha():
+    value = context.github(context.repo_path() + "/git/ref/heads/main")
+    sha = value["object"]["sha"]
+    if value["object"]["type"] != "commit" or not re.fullmatch(SHA, sha):
+        raise ValueError()
+    return sha
+
+
+def _contents_at(path, ref):
+    url = context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": ref})
+    return base64.b64decode(context.github(url)["content"], validate=False).decode("ascii")
+
+
+def main_callers(target, source):
+    """{caller: SHA or None} of the target's entry in each ops caller at main's head (not the event SHA).
+
+    One freshly resolved main commit serves all four reads, so a change merged after the dispatch is seen.
+    """
+    try:
+        ref = _main_sha()
+        result = {}
+        for caller in callers.CALLERS:
+            jobs = [job for job in callers.parse(_contents_at(".github/workflows/" + caller, ref), caller, source=source)
+                    if job.target == target]
+            sha = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
+            if sha is not None and not re.fullmatch(SHA, sha):
+                raise ValueError()
+            result[caller] = sha
+        return result
+    except Exception:
+        raise refused("callers-unreadable", "ops caller files at main") from None
 
 
 def unresolved(tags, entries):
@@ -498,6 +545,60 @@ def apply_tailnet(job, *, first_install=False):
     except context.WorkflowError as exc:
         raise refused("deploy-failed", "tailnet apply: " + reason_of(exc)) from None
     job.line("tailnet applied")
+    if first_install:
+        # Issue 83 P-F: outside the try above, which would rewrite the reason to deploy-failed.
+        verify_applied_policy(job)
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def _hex64(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+
+
+def verify_applied_policy(job):
+    """Issue 83 P-F: a second, never-applied tailnet plan proves the live policy is the linted one (no diff anywhere)."""
+    t = job.target
+    job.applied_policy_sha256 = None
+    try:
+        variables, imports = tailnet_variables(issue_join_key=False)
+        with tailnet_environment(), tailnet_stack(t, imports) as directory:
+            saved = terraform._saved_plan(directory, variables, target=t, identity="deploy", side="vault")
+            try:
+                terraform._guard(saved)
+                data = saved.data
+            finally:
+                saved.close()
+        committed = variables.get("policy")
+        if not isinstance(committed, str) or not committed.isascii() or not plan.no_diff(data):
+            raise ValueError("diff or committed policy")
+        matches = [r for r in data["resource_changes"] if isinstance(r, dict) and r.get("address") == ACL_ADDRESS]
+        if len(matches) != 1 or not isinstance(matches[0].get("change"), dict):
+            raise ValueError("acl resource")
+        change = matches[0]["change"]
+        before = change.get("before")
+        if change.get("before_unknown") or not isinstance(before, dict):
+            raise ValueError("acl before")
+        live = before.get("acl")
+        if not isinstance(live, str) or not live.isascii():
+            raise ValueError("acl value")
+        expected = job.policy_sha256
+        if not _hex64(expected) or _sha256(committed) != expected:
+            raise ValueError("lint hash")
+        if ACL_READBACK == "bytes":
+            if _sha256(live) != expected:
+                raise ValueError("acl bytes")
+            applied = _sha256(live)
+        elif ACL_READBACK == "noop-and-committed-hash":
+            applied = _sha256(committed)
+        else:
+            raise ValueError("readback mode")
+    except Exception:
+        raise refused("tailnet-policy-unverified", POLICY_UNVERIFIED) from None
+    job.applied_policy_sha256 = applied
+    job.line("tailnet policy verified (" + ACL_READBACK + ")")
 
 
 def join_key(job, recipient):
@@ -560,22 +661,26 @@ def costs(target):
         return None, [target + ": headroom/projected spending-limit date unavailable: cost read"]
 
 
-def policy_lint():
+def policy_lint(job):
+    """Lint the committed policy; issue 83 P-F: a pass records the SHA-256 of the linted bytes on the job."""
+    job.policy_sha256 = None
     try:
         policy = plan.read_file(context.trusted_config_sha(), "config/tailnet/policy.hujson").decode("ascii")
         operator = plan.instance_setting("operator_login")
         with tempfile.TemporaryDirectory(prefix="sf-policy-") as directory:
             path = Path(directory) / "policy.hujson"
             path.write_text(policy, encoding="ascii")
-            return terraform.policy_lint("enforcing", policy=path, operator=operator)
+            result = terraform.policy_lint("enforcing", policy=path, operator=operator)
     except Exception:
         raise refused("policy-lint-failed", "fix config/tailnet/policy.hujson on main") from None
+    job.policy_sha256 = _sha256(policy)
+    return result
 
 
 def guards(job, opts):
     """Guards 1-4 of 6.4; returns the cost lines guard 6 prints."""
     t = job.target
-    policy_lint()
+    policy_lint(job)
     job.line("policy-lint: enforcing passed")
     instance = config.instance()
     if "not_before" in instance:
@@ -733,8 +838,11 @@ def tag_readback(target, expected):
     return tags
 
 
-def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True):
-    """run_bound False: this run ends refused, so the handoff reads the saved manifest (--run-id needs a successful run)."""
+def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True, rollback=False):
+    """run_bound False: this run ends refused, so the handoff reads the saved manifest (--run-id needs a successful run).
+
+    rollback True: the summary's last step is a plain dispatch at the recovery SHA, not finalize_handoff.
+    """
     manifest = handoff.manifest(job.target, sha, tag, source)
     text = manifest.decode("ascii").rstrip("\n")
     print("SF_HANDOFF_MANIFEST=" + text)
@@ -743,7 +851,8 @@ def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True):
         with open(summary, "a", encoding="ascii") as stream:
             stream.write("Handoff manifest:\n\n```json\n" + text + "\n```\n")
     run, _ = job.stamp()
-    body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run if run_bound else None)
+    body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run if run_bound else None,
+                           rollback=rollback)
     if summary:
         with open(summary, "a", encoding="ascii") as stream:
             stream.write("\n" + body)
@@ -773,6 +882,12 @@ def decide(job, opts, tags, entries, last):
             raise refused("handoff-unresolved", "finalize_handoff runs at the current sf-approved-sha")
         return "finalize"
     if rs and sha == rs:
+        # Issue 83 P-E: finalize removes the recovery tags before it completes the journal, so a completed
+        # journal for the approved SHA beside a recovery tag is unexpected; sfctl rollback would die in
+        # read_operation as rollback-failed.
+        if (last.get("operation") == "upgrade" and last.get("phase") == "complete"
+                and last.get("candidate_sha") == approved):
+            raise refused("handoff-finalized", "the upgrade to sf-approved-sha is already complete; no rollback")
         return "rollback"
     if (last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
             and last.get("candidate_sha") == sha):
@@ -787,6 +902,11 @@ def decide(job, opts, tags, entries, last):
     if unresolved(tags, entries):
         raise refused("handoff-unresolved", "finish the previous release's handoff first (finalize_handoff, resume or rollback)")
     if last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
+        if (last.get("phase") == "healthy-awaiting-handoff" and last.get("candidate_sha") == approved and approved
+                and not rs and not tags.get("sf-recovery-until") and all(value == approved for value in entries.values())):
+            raise refused("previous-upgrade-unresolved",
+                          "the handoff to " + approved + " is merged but not finalized: dispatch ph-deploy "
+                          "finalize_handoff=true at " + approved)
         raise refused("previous-upgrade-unresolved", "Resolve the previous upgrade/handoff before another upgrade")
     return "reapply" if approved == sha else "upgrade"
 
@@ -796,8 +916,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     tags = vm["tags"]
     approved, rs = tags.get("sf-approved-sha"), tags.get("sf-recovery-sha")
     entries = caller_entries(t, source)
-    if not opts["finalize_handoff"] and rs and sha == rs:
-        live_recovery_until(tags, rs=rs)  # before any run command
+    if (not opts["finalize_handoff"] and rs and sha == rs
+            and not (approved == rs and all(value == rs for value in entries.values()))):
+        # Before any run command. With sf-approved-sha and every caller entry back at the recovery SHA, the run
+        # may only remove authority, which is allowed after expiry; rollback() checks the journal (issue 83 P-L).
+        live_recovery_until(tags, rs=rs)
     prepare(job, vm)
     status_value, health, state, proof = host_guard(job, vm)
     if proof == "restore" and opts["allow_stale_backup"]:
@@ -806,7 +929,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     mode = decide(job, opts, tags, entries, last)
     job.line("mode: " + mode)
     if mode == "finalize":
-        return finalize(job, entries, approved)
+        return finalize(job, entries, approved, source)
     if mode == "rollback":
         return rollback(job, opts, vm, entries, source, tag, last)
     if mode in ("upgrade", "reapply"):
@@ -835,6 +958,9 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         check_health(job)
     job.line(port_scan(public_ip(t, vm)))
     if mode == "reapply":
+        if (not any(key in tags for key in azure.RECOVERY_TAGS) and all(value == sha for value in entries.values())
+                and rolled_back_to(last, sha)):
+            close_rollback_alerts(job, sha, last)  # a rollback stopped after its tag removal
         job.line("re-apply at the approved SHA: no upgrade and no tag write")
         return
     journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
@@ -924,45 +1050,125 @@ def publish_tags(job, previous, source):
     return until
 
 
-def stop_at_recovery_removal(job, sha):
-    job.line(NOTICE_PL.format(target=job.target))
-    alerts.open_or_update("deploy-failed", job.target, "recovery-tags-" + sha, "deploy-failed: " + job.target,
-                          "Recovery tag removal needs a writer-checked azure.py helper (follow-up). The target stays "
-                          "handoff-unresolved until it lands; no tag was written.")
-    raise refused("recovery-tag-removal-unavailable", "follow-up: azure.py removal helper (P-L)")
+def healthy(health):
+    return isinstance(health, dict) and health.get("healthy") is True
 
 
-def finalize(job, entries, approved):
+def clear_recovery(job, approved, recovery_sha, source, *, unhealthy="finalize-unverified"):
+    """Issue 83 P-L: remove sf-recovery-sha and sf-recovery-until through the writer-checked azure.py remover.
+
+    Re-reads the tags, the four caller entries at main's head (not the dispatch commit: a queued run must see a
+    rollback manifest merged after its dispatch) and the host health immediately before the delete (PR8 rule 18).
+    `unhealthy` is the caller's refusal for an unhealthy host: finalize-unverified for finalize, rollback-failed
+    (an alerted reason) for the rollback cleanup.
+    """
+    t = job.target
+    tags = azure.vm_tags(t)
+    entries = main_callers(t, source)
+    if not healthy(runcmd.health(t)):
+        raise refused(unhealthy, "the host must be healthy before the recovery tags are removed")
+    if any(value != approved for value in entries.values()) or tags.get("sf-approved-sha") != approved:
+        raise refused("tags-changed", "state changed before the recovery tag removal")
+    # The remover compares only the recovery keys present; an absent sf-recovery-until needs no deadline.
+    until = tags.get("sf-recovery-until") if "sf-recovery-until" in tags else now().isoformat()
+    try:
+        outcome = azure.clear_recovery_tags(t, approved=approved, recovery_sha=recovery_sha, recovery_until=until)
+    except context.WorkflowError as exc:
+        raise refused("deploy-failed", "recovery tag removal: " + reason_of(exc)) from None
+    job.line("tags: sf-recovery-sha and sf-recovery-until " + ("removed" if outcome == "removed" else "already absent"))
+    # Pre-PR14 runs opened this key when they stopped at the missing remover.
+    alerts.resolve("deploy-failed", t, "recovery-tags-" + approved)
+
+
+def complete_journal(job, sha, operation_id):
+    """Issue 83 P-E: sfctl complete-upgrade ends the rollback window; read back the completed journal."""
+    t = job.target
+    if context.job() not in COMPLETION_JOBS:
+        raise context.WorkflowError("invalid-request", "journal completion job")
+    if not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{64}", operation_id) or not re.fullmatch(SHA, sha):
+        raise refused("finalize-unverified", "the journal awaiting handoff has no valid operation identity")
+    result = _run(t, "sf-complete-upgrade", ["sfctl", "complete-upgrade", sha, "--operation-id", operation_id])
+    alerts.from_kit_stderr(t, result.stderr, key=sha)
+    if result.exit_code:
+        raise refused("deploy-failed", "journal completion failed")
+    last = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    if (last.get("operation") != "upgrade" or last.get("phase") != "complete" or last.get("candidate_sha") != sha
+            or last.get("operation_id") != operation_id):
+        raise refused("deploy-failed", "journal completion readback")
+    job.line("journal: upgrade to " + sha + " complete")
+
+
+def finalize(job, entries, approved, source):
+    """6.8 finalize_handoff (issue 83 P-E and P-L): verify, remove the recovery tags, then complete the journal.
+
+    Tags go first: after `complete`, a dispatch at sf-recovery-sha would still route to rollback and sfctl rollback
+    would fail in read_operation. A stop between the two steps leaves no tags and a journal still awaiting handoff for
+    the approved SHA; a rerun completes it. Alerts are resolved only at the end, so a failed finalize keeps them open.
+    """
     t = job.target
     if any(value != approved for value in entries.values()):
         raise refused("handoff-unresolved", "the four ops caller entries are not all at sf-approved-sha on main")
+    status_value = runcmd.kit_status(t)
+    if not isinstance(status_value, dict):
+        # An unreadable status is not "no upgrade journal": that branch would report success over a journal still
+        # awaiting handoff once the recovery tags are gone.
+        raise refused("finalize-unverified", "kit status unreadable")
+    last = status_value.get("last-op") or {}
     health = runcmd.health(t)
-    last = (runcmd.kit_status(t) or {}).get("last-op") or {}
-    if not (isinstance(health, dict) and health.get("healthy") is True) or last.get("candidate_sha") != approved:
-        raise refused("finalize-unverified", "the host must be healthy at the approved SHA")
+    tags = azure.vm_tags(t)
+    recovery = any(key in tags for key in azure.RECOVERY_TAGS)
+    if last.get("operation") == "upgrade":
+        if (not healthy(health) or last.get("candidate_sha") != approved
+                or last.get("phase") not in ("healthy-awaiting-handoff", "complete")):
+            raise refused("finalize-unverified", "the host must be healthy at the approved SHA")
+    else:
+        # First install, or a backup or restore overwrote a completed journal: the agent proves the active kit.
+        agent_status, _ = runcmd.agent(t, "status")
+        if recovery or not healthy(health) or agent_status.get("current") != approved:
+            raise refused("finalize-unverified", "no upgrade journal for the approved SHA")
+    job.line("finalize_handoff: callers and host verified")
+    if recovery:
+        # A partial state (only sf-recovery-until, e.g. one lost delete) is removed too: the remover compares only
+        # the keys present, and removing them only removes authority.
+        previous = last.get("previous_sha")
+        if (last.get("phase") != "healthy-awaiting-handoff" or not isinstance(previous, str) or not re.fullmatch(SHA, previous)
+                or ("sf-recovery-sha" in tags and tags.get("sf-recovery-sha") != previous)):
+            raise refused("finalize-unverified", "the recovery tags do not match the journal awaiting handoff")
+        clear_recovery(job, approved, previous, source)
+    # Every path re-reads main, not only clear_recovery: a rerun after the tag removal (or a finalize with no upgrade
+    # journal) must not complete the journal or close the handoff alerts once main names another SHA.
+    if any(value != approved for value in main_callers(t, source).values()):
+        raise refused("tags-changed", "the four ops caller entries at main are not all at sf-approved-sha")
+    if last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff":
+        complete_journal(job, approved, last.get("operation_id"))
     alerts.resolve("owner-trust-step", t, approved)
+    # Job.fail keys a refused finalize's alert "finalize-" + job.sha, and decide() holds job.sha at sf-approved-sha.
+    alerts.resolve("deploy-failed", t, "finalize-" + approved)
+    # The pre-PR14 key: clear_recovery closes it too, but a stop after the tag removal leaves no tags to clear.
+    alerts.resolve("deploy-failed", t, "recovery-tags-" + approved)
     for kind in ("handoff-pending", "handoff-expiring", "handoff-expired"):
         alerts.resolve(kind, t, "ops")
-    job.line("finalize_handoff: callers and host verified")
-    job.line(NOTICE_PE.format(target=t))
-    if azure.vm_tags(t).get("sf-recovery-sha"):
-        stop_at_recovery_removal(job, approved)
+    job.line("finalize_handoff: complete")
 
 
 def rollback(job, opts, vm, entries, source, tag, last):
     t, sha = job.target, job.sha
     tags = azure.vm_tags(t)
-    live_recovery_until(tags, rs=sha)
     # The approved tag alone does not prove the kit rolled back: a stop between the
     # recovery-tag and approved-tag writes leaves approved == recovery SHA while the
     # host still runs the candidate (journal unresolved for another SHA).
     on_candidate = (last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES
                     and last.get("candidate_sha") != sha)
+    needs_recovery = (tags.get("sf-approved-sha") != sha or on_candidate
+                      or last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES)
+    if needs_recovery:
+        # Recovery authority is needed; an expired deadline refuses before sfctl rollback.
+        live_recovery_until(tags, rs=sha)
     if tags.get("sf-approved-sha") != sha or on_candidate:
         result = _run(t, "sf-rollback", ["sfctl", "rollback"])
         alerts.from_kit_stderr(t, result.stderr, key=sha)
         health = runcmd.health(t)
-        if result.exit_code or not (isinstance(health, dict) and health.get("healthy") is True):
+        if result.exit_code or not healthy(health):
             raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
         tags = azure.vm_tags(t)
         if tags.get("sf-recovery-sha") != sha or caller_entries(t, source) != entries:
@@ -977,9 +1183,36 @@ def rollback(job, opts, vm, entries, source, tag, last):
     else:
         job.line("rollback: the kit rollback and sf-approved-sha restore already ran; continuing at the manifest step")
     if any(value != sha for value in entries.values()):
+        # Tags stay: with approved at the recovery SHA and entries at the candidate, only rollback mode can finish.
         until = live_recovery_until(azure.vm_tags(t), rs=sha)
-        emit_manifest(job, sha, tag, source, until.isoformat(), run_bound=False)
-    stop_at_recovery_removal(job, sha)
+        emit_manifest(job, sha, tag, source, until.isoformat(), run_bound=False, rollback=True)
+        raise refused("rollback-handoff-pending",
+                      "merge the rollback manifest via sf-handoff.py --manifest FILE, then re-dispatch ph-deploy at the "
+                      "recovery SHA to clear the recovery tags (allowed after sf-recovery-until because it only removes "
+                      "authority)")
+    clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
+    close_rollback_alerts(job, sha, (runcmd.kit_status(t) or {}).get("last-op") or {})
+    job.line("rollback: complete")
+
+
+def rolled_back_to(last, sha):
+    return (last.get("operation") == "upgrade" and last.get("phase") == "rolled-back"
+            and last.get("previous_sha") == sha)
+
+
+def close_rollback_alerts(job, sha, last):
+    """The rollback manifest is merged and the tags are gone: close what the rollback-handoff-pending run opened.
+
+    Idempotent from state: a redispatch at the recovery SHA after a stop between the tag removal and these closes
+    runs reapply, which calls this again (issue 83 P-L).
+    """
+    t = job.target
+    alerts.resolve("owner-trust-step", t, sha)
+    alerts.resolve("deploy-failed", t, sha)
+    alerts.resolve("rollback-failed", t, sha)  # opened by Job.fail (key job.sha) if the cleanup found the host unhealthy
+    candidate = last.get("candidate_sha")
+    if rolled_back_to(last, sha) and isinstance(candidate, str) and re.fullmatch(SHA, candidate) and candidate != sha:
+        alerts.resolve("owner-trust-step", t, candidate)  # the forward handoff that will not happen
 
 
 # ---------------------------------------------------------------- first install (6.6)
@@ -1036,9 +1269,32 @@ def pin(job, result, digest):
             sleep(60)
 
 
-def join_receipt(target):
-    """P-F: no allowlisted run command places or reads the join-tailnet policy receipt on the host."""
-    return None
+def join_receipt(job):
+    """Issue 83 P-F: re-verify the applied policy, then have the host write its single-use join-tailnet policy receipt.
+
+    Returns the receipt path, or None when this job may not ask for one or the host writer fails (the caller refuses
+    tailnet-join-receipt-unavailable before any join key is minted). A failed readback raises tailnet-policy-unverified.
+    """
+    t = job.target
+    if context.job() not in JOIN_RECEIPT_JOBS:
+        return None
+    verify_applied_policy(job)  # rule 18: an install can spend an hour between the apply and the join
+    h = job.policy_sha256
+    if not _hex64(h) or job.applied_policy_sha256 != h:
+        return None
+    run, attempt = job.stamp()
+    try:
+        result = _run(t, "sf-join-receipt", ["sfctl", "join-receipt", "--policy-sha256", h, "--applied-policy-sha256", h,
+                                             "--run-id", run + "-" + attempt])
+    except runcmd.RunCommandTransportError:
+        job.transport_failed = True
+        return None
+    except (context.WorkflowError, ValueError):
+        return None
+    if runcmd.json_line(result) != {"path": JOIN_RECEIPT_PATH, "policy_sha256": h}:
+        return None
+    job.line("join-tailnet policy receipt written")
+    return JOIN_RECEIPT_PATH
 
 
 def first_install(job, opts, vm, names, directory, variables, source, tag, path):
@@ -1100,11 +1356,11 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
     except envelope.RecipientMismatch:
         raise refused("recipient-mismatch", "approved rebuild required") from None
     if "joined" not in done:
-        key = join_key(job, recipient)
-        receipt_path = join_receipt(t)
+        # Issue 83 P-F: the receipt before the key, so a failed writer leaves no unusable preauthorized key in state.
+        receipt_path = join_receipt(job)
         if receipt_path is None:
-            raise refused("tailnet-join-receipt-unavailable",
-                          "follow-up: a host writer for the join-tailnet policy receipt (P-F); the install is resumable")
+            raise refused("tailnet-join-receipt-unavailable", "the host receipt writer failed; the install is resumable")
+        key = join_key(job, recipient)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")
@@ -1150,7 +1406,9 @@ def main():
         opts = read_inputs()
         verified = selfref.verify()
         job.sha, source = verified["workflow_sha"], verified["workflow_repository"]
-        job.alert_key = job.sha
+        # A finalize run keys its alerts apart from the other runs at the same SHA, so that its success closes only
+        # its own deploy-failed alerts, never a reapply's host-apply or port-scan failure.
+        job.alert_key = ("finalize-" if opts["finalize_handoff"] else "") + job.sha
         lines = guards(job, opts)
         check_receipt_account()
         variables = config.load("config/host-" + job.target + ".tfvars.json")

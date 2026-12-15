@@ -47,17 +47,15 @@ https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows
 https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands
 """
 
-import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
-from . import alerts, azure, callers, config, context, cost, deploy, ops, receipts, restore, runcmd, selfref
+from . import alerts, azure, config, context, cost, deploy, ops, receipts, restore, runcmd, selfref
 from . import teardown, terraform, timeguard
 
 WORKFLOW = "ph-move.yml"
@@ -93,6 +91,9 @@ ACTIVITY_RETENTION = timedelta(days=89)
 ACTIVITY_LAG = timedelta(minutes=30)
 # The part of pre_stop_backup_window_minutes the fence keeps for the deallocation (as ph-ops).
 DEALLOCATION_RESERVE = timedelta(minutes=5)
+# Issue 83 added the kit command (sfctl complete-upgrade); a move destination's completion stays with the cutover follow-up.
+MOVE_JOURNAL_NOTICE = "journal completion for a move destination is owned by the cutover follow-up (issues 97-99)"
+
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
 # Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
@@ -326,34 +327,9 @@ def resolve_move():
 
 # ---------------------------------------------------------------- main's caller entries and the release tag (P-M, P-E)
 
-def _main_sha():
-    value = context.github(context.repo_path() + "/git/ref/heads/main")
-    sha = value["object"]["sha"]
-    if value["object"]["type"] != "commit" or not re.fullmatch(SHA, sha):
-        raise ValueError()
-    return sha
-
-
-def _contents_at(path, ref):
-    url = context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": ref})
-    return base64.b64decode(context.github(url)["content"], validate=False).decode("ascii")
-
-
 def main_callers(target, source):
     """{caller: SHA or None} of the target's entry in each ops caller at main's head (not the event SHA)."""
-    try:
-        ref = _main_sha()
-        result = {}
-        for caller in callers.CALLERS:
-            jobs = [job for job in callers.parse(_contents_at(".github/workflows/" + caller, ref), caller, source=source)
-                    if job.target == target]
-            sha = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
-            if sha is not None and not re.fullmatch(SHA, sha):
-                raise ValueError()
-            result[caller] = sha
-        return result
-    except Exception:
-        raise deploy.refused("callers-unreadable", "ops caller files at main") from None
+    return deploy.main_callers(target, source)
 
 
 def single(entries):
@@ -583,7 +559,7 @@ def _prepare(job):
         raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT)
     if inputs["drill"] and restore.staged_delivery(t) is None:
         raise deploy.refused("restore-fetch-unavailable", STAGED_FETCH)
-    deploy.policy_lint()
+    deploy.policy_lint(job)
     job.line("policy-lint: enforcing passed")
     variables = config.load("config/host-" + t + ".tfvars.json")
     if variables.get("parked", False) is not False:
@@ -636,7 +612,7 @@ def _prepare(job):
     # Step 8: carry-forward, then PR8 P-F before any join key is minted (defence in depth behind JOIN_RECEIPT_WRITER).
     recipient = runcmd.agent(t, "recipient")
     restore.check_pin(t, vm, recipient)
-    path = deploy.join_receipt(t)
+    path = deploy.join_receipt(job)
     if path is None:
         raise deploy.refused("tailnet-join-receipt-unavailable", JOIN_RECEIPT_LATE)
     key = deploy.join_key(job, recipient)
@@ -983,7 +959,7 @@ def _authorize(job):
     azure.set_protocol_tags(t, {"sf-approved-sha": sha})
     deploy.tag_readback(t, {"sf-approved-sha": sha})
     job.line("sf-approved-sha published on " + t + ": " + sha)
-    job.line(deploy.NOTICE_PE.format(target=t))
+    job.line(MOVE_JOURNAL_NOTICE)
     _handoff(job, inputs, sha, tag)
 
 

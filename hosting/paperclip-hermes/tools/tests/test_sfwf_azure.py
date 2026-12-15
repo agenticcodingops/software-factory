@@ -1,5 +1,6 @@
 """Azure transport stubs and exhaustive instance-bound pinning decisions."""
 
+import ast
 import base64
 import copy
 from dataclasses import replace
@@ -640,6 +641,220 @@ class AzureBaseTests(unittest.TestCase):
         run.assert_not_called()
         with self.assertRaises(ValueError):
             azure.set_maintenance("demo", now + timedelta(hours=3), now=now)
+
+
+class ClearRecoveryTagsTests(unittest.TestCase):
+    """Issue 83 P-L: the writer-checked recovery-tag remover over a stubbed Azure CLI."""
+
+    APPROVED, RECOVERY, OTHER_SHA = "a" * 40, "b" * 40, "c" * 40
+    UNTIL = "2026-12-01T12:00:00+00:00"
+
+    def setUp(self):
+        patch = mock.patch.dict(os.environ, SF_TARGET="demo", SF_JOB_KIND="host", SF_IDENTITIES="deploy", SF_WORKFLOW="ph-deploy.yml",
+                                GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="deploy")
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.workflow_job = ("ph-deploy.yml", "deploy", "production")
+        self.reset()
+        for patch in (mock.patch.object(config, "target", return_value=target_config()),
+                      mock.patch.object(context, "job", side_effect=lambda: self.workflow_job),
+                      mock.patch.object(azure, "az", side_effect=self.az)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.old = copy.deepcopy(azure.LOGINS)
+        self.addCleanup(lambda: (azure.LOGINS.clear(), azure.LOGINS.update(self.old)))
+        azure.LOGINS[("demo", "deploy", "target")] = {"client_id": guid(5), "directory": "/tmp/fixture-azure"}
+
+    def reset(self):
+        self.vms = [dict(id=RESOURCE, properties={"vmId": guid(10), "timeCreated": "2026-11-30T10:00:00Z"},
+                         tags={"sf-approved-sha": self.APPROVED, "sf-recovery-sha": self.RECOVERY,
+                               "sf-recovery-until": self.UNTIL, "sf-delivery-recipient": RECIPIENT + ";vm=" + guid(10)})]
+        self.calls = []
+        self.on_delete = None
+
+    def az(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        if args[:2] == ("vm", "list"):
+            return copy.deepcopy(self.vms)
+        if args[:2] == ("tag", "update"):
+            index = args.index("--tags")
+            tags = self.vms[0]["tags"]
+            for pair in args[index + 1:]:
+                key, value = pair.split("=", 1)
+                if tags.get(key) == value:
+                    del tags[key]
+            if self.on_delete:
+                self.on_delete()
+            return {}
+        raise AssertionError("unexpected az call " + " ".join(args[:2]))
+
+    def tag_calls(self):
+        return [call for call in self.calls if call[0][0] == "tag"]
+
+    def clear(self, approved=None, recovery_sha=None, recovery_until=None):
+        return azure.clear_recovery_tags("demo", approved=approved or self.APPROVED, recovery_sha=recovery_sha or self.RECOVERY,
+                                         recovery_until=recovery_until or self.UNTIL)
+
+    def refuses(self, outcome, reason, **values):
+        with self.assertRaises(context.WorkflowError) as failure:
+            self.clear(**values)
+        self.assertEqual((failure.exception.outcome, failure.exception.reason), (outcome, reason), str(failure.exception))
+        self.assertEqual(self.tag_calls(), [])
+
+    def test_happy_path_deletes_name_value_pairs_and_reads_back(self):
+        self.assertEqual(self.clear(), "removed")
+        self.assertEqual(self.tag_calls(), [(("tag", "update", "--resource-id", RESOURCE, "--operation", "Delete", "--tags",
+                                              "sf-recovery-sha=" + self.RECOVERY, "sf-recovery-until=" + self.UNTIL),
+                                             {"target": "demo", "identity": "deploy"})])
+        self.assertEqual(self.vms[0]["tags"], {"sf-approved-sha": self.APPROVED, "sf-delivery-recipient": RECIPIENT + ";vm=" + guid(10)})
+        self.assertEqual([call[0][0] for call in self.calls], ["vm", "vm", "tag", "vm"])
+
+    def test_expired_and_future_until_are_accepted(self):
+        for until in ("2020-01-01T00:00:00+00:00", "2099-01-01T00:00:00+00:00", "2026-12-01T12:00:00Z"):
+            with self.subTest(until=until):
+                self.calls.clear()
+                self.vms[0]["tags"].update({"sf-recovery-sha": self.RECOVERY, "sf-recovery-until": until})
+                self.assertEqual(self.clear(recovery_until=until), "removed")
+                self.assertEqual(len(self.tag_calls()), 1)
+
+    def test_wrong_job_or_target_refuses_before_any_az_call(self):
+        jobs = (("ph-move.yml", "prepare", "production"), ("ph-move.yml", "deploy", "production"), ("ph-ops.yml", "ops", "production"),
+                ("ph-deploy.yml", "deploy", "staging"), ("ph-deploy.yml", "deploy", "Production"), ("ph-deploy.yml", "resolve", "production"),
+                ("ph-deploy.yml", "host", "production"), ("ph-restore.yml", "rebuild", "production"), ("ph-teardown.yml", "deploy", "production"))
+        for job in jobs:
+            with self.subTest(job=job):
+                self.calls.clear()
+                self.workflow_job = job
+                with self.assertRaises(context.WorkflowError) as failure:
+                    self.clear()
+                self.assertEqual(failure.exception.outcome, "invalid-request")
+                self.assertEqual(self.calls, [])
+        self.workflow_job = ("ph-deploy.yml", "deploy", "production")
+        for env in ({"SF_JOB_KIND": "plan"}, {"SF_JOB_KIND": "host", "SF_TARGET": "other"}):
+            with self.subTest(env=env), mock.patch.dict(os.environ, env), mock.patch.object(context, "job") as job:
+                self.calls.clear()
+                with self.assertRaises(context.WorkflowError) as failure:
+                    self.clear()
+                self.assertEqual(failure.exception.outcome, "invalid-request")
+                self.assertEqual(self.calls, [])
+                job.assert_not_called()
+
+    def test_malformed_values_refuse_before_any_az_call(self):
+        cases = [dict(approved="A" * 40), dict(approved="a" * 39), dict(approved="a" * 40 + "\n"), dict(approved=40 * "g"),
+                 dict(recovery_sha="B" * 40), dict(recovery_sha="b" * 41), dict(recovery_sha=b"b" * 40),
+                 dict(recovery_until="not-a-time"), dict(recovery_until="2026-12-01T12:00:00"),
+                 dict(recovery_until=datetime(2026, 12, 1, tzinfo=timezone.utc)), dict(recovery_until=12)]
+        for values in cases:
+            with self.subTest(values=values):
+                self.calls.clear()
+                arguments = dict(approved=self.APPROVED, recovery_sha=self.RECOVERY, recovery_until=self.UNTIL)
+                arguments.update(values)
+                with self.assertRaises(context.WorkflowError) as failure:
+                    azure.clear_recovery_tags("demo", **arguments)
+                self.assertEqual(failure.exception.outcome, "invalid-request")
+                self.assertEqual(self.calls, [])
+
+    def test_compare_refusals_delete_nothing(self):
+        tags = self.vms[0]["tags"]
+        self.refuses("refused", "tags-changed", approved=self.OTHER_SHA)
+        self.refuses("refused", "tags-changed", recovery_sha=self.OTHER_SHA)
+        self.refuses("refused", "tags-changed", recovery_until="2026-12-01T12:00:01+00:00")
+        # The same instant written differently is still a different tag value.
+        self.refuses("refused", "tags-changed", recovery_until="2026-12-01T12:00:00Z")
+        del tags["sf-approved-sha"]
+        self.refuses("refused", "tags-changed")
+        tags["sf-approved-sha"] = self.APPROVED
+        tags["sf-recovery-sha"] = self.OTHER_SHA
+        del tags["sf-recovery-until"]
+        self.refuses("refused", "tags-changed")
+        self.assertEqual(tags["sf-recovery-sha"], self.OTHER_SHA)
+        self.vms = []
+        self.refuses("invalid-state", "VM absent")
+
+    def test_login_client_mismatch_refuses_before_delete(self):
+        azure.LOGINS[("demo", "deploy", "target")] = {"client_id": guid(9), "directory": "/tmp/fixture-azure"}
+        self.refuses("invalid-state", "deploy login/config mismatch")
+        self.assertIn("sf-recovery-sha", self.vms[0]["tags"])
+
+    def test_both_absent_returns_absent_without_tag_call(self):
+        for key in azure.RECOVERY_TAGS:
+            del self.vms[0]["tags"][key]
+        self.assertEqual(self.clear(), "absent")
+        self.assertEqual(self.tag_calls(), [])
+        self.assertEqual([call[0][0] for call in self.calls], ["vm"])
+
+    def test_partial_state_deletes_only_the_present_key(self):
+        for present in azure.RECOVERY_TAGS:
+            with self.subTest(present=present):
+                self.calls.clear()
+                tags = self.vms[0]["tags"]
+                tags.update({"sf-recovery-sha": self.RECOVERY, "sf-recovery-until": self.UNTIL})
+                del tags[next(key for key in azure.RECOVERY_TAGS if key != present)]
+                self.assertEqual(self.clear(), "removed")
+                (args, _), = self.tag_calls()
+                self.assertEqual(args[args.index("--tags") + 1:], (present + "=" + {"sf-recovery-sha": self.RECOVERY, "sf-recovery-until": self.UNTIL}[present],))
+                self.assertNotIn(present, tags)
+
+    def test_readback_refusals(self):
+        def keep():
+            self.vms[0]["tags"].update({"sf-recovery-sha": self.RECOVERY})
+
+        def approved():
+            self.vms[0]["tags"]["sf-approved-sha"] = self.OTHER_SHA
+
+        def vm_id():
+            self.vms[0]["properties"]["vmId"] = guid(11)
+
+        def resource():
+            self.vms[0]["id"] = RESOURCE + "-new"
+
+        def gone():
+            self.vms.clear()
+
+        def added():
+            self.vms[0]["tags"]["sf-recovery-until"] = "2026-12-02T12:00:00+00:00"
+
+        for name, hook in (("key still present", keep), ("approved changed", approved), ("vmId changed", vm_id),
+                           ("resource changed", resource), ("VM gone", gone), ("key rewritten", added)):
+            with self.subTest(case=name):
+                self.reset()
+                self.on_delete = hook
+                with self.assertRaises(context.WorkflowError) as failure:
+                    self.clear()
+                self.assertEqual((failure.exception.outcome, failure.exception.reason), ("refused", "recovery tag readback mismatch"))
+                self.assertEqual(len(self.tag_calls()), 1)
+
+    def test_private_transport_deletes_only_recovery_tags(self):
+        for values in ({}, {"sf-approved-sha": self.APPROVED}, {"sf-recovery-sha": self.RECOVERY, "sf-delivery-recipient": RECIPIENT},
+                       {"sf-recovery-sha": ""}, {"sf-recovery-until": None}):
+            with self.subTest(values=values):
+                self.calls.clear()
+                with self.assertRaises(context.WorkflowError) as failure:
+                    azure._delete_tags("demo", values)
+                self.assertEqual(failure.exception.outcome, "invalid-request")
+                self.assertEqual(self.calls, [])
+
+    def test_remover_job_allowlist_excludes_move(self):
+        self.assertEqual(azure.RECOVERY_REMOVER_JOBS, {("ph-deploy.yml", "deploy", "production")})
+
+    def test_transport_and_remover_are_referenced_only_where_allowed(self):
+        # The private delete transport lives in azure.py; only deploy.py may call the public remover.
+        files = sorted((TOOLS / "sfwf").glob("*.py")) + sorted(TOOLS.glob("*.py"))
+        self.assertIn(TOOLS / "sfwf" / "deploy.py", files)
+        for path in files:
+            tree = ast.parse(path.read_text())
+            names = {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+            names |= {node.id for node in ast.walk(tree) if isinstance(node, ast.Name)}
+            names |= {node.name for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)}
+            with self.subTest(file=path.name):
+                if path.name != "azure.py":
+                    self.assertNotIn("_delete_tags", names)
+                    for node in ast.walk(tree):
+                        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+                            function = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
+                            self.assertFalse(function == "az" and node.args[0].value == "tag", node.lineno)
+                if path.name not in ("azure.py", "deploy.py"):
+                    self.assertNotIn("clear_recovery_tags", names)
 
 
 class ActivityLogTests(FakeAPITestCase):

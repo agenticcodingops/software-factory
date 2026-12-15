@@ -2,7 +2,8 @@
 
 Azure, GitHub, the Terraform CLI, run command, nmap and the clock are fakes that
 record one call log (self.log). The real sfwf code runs above them: deploy, the
-azure tag writers (set_protocol_tags, set_maintenance), terraform.host_plan,
+azure tag writers (set_protocol_tags, set_maintenance, clear_recovery_tags above a
+faked _delete_tags), terraform.host_plan,
 host_apply, tailnet_plan and _guard (with the merged plan-guard.py), runcmd's
 allowlist and agent parsing, and envelope's recipient checks. Identifiers are
 placeholders made at import time; nothing leaves the process.
@@ -21,6 +22,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
+import urllib.parse
 import uuid
 
 from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, plan, runcmd, selfref, status, terraform
@@ -41,6 +43,7 @@ FIXTURES = Path(__file__).resolve().parents[1]
 RUN, ATTEMPT = "200", "1"
 SAS_SECRET = "sv=2023-11-03&sig=fixture-secret-signature"
 TAGS = {"v0.1.0": OLD, "v0.2.0": NEW, "v0.0.9": OTHER}
+DISPATCH, MAIN = "e" * 40, "9" * 40  # the trusted event commit and main's live head
 CHECK_RECIPIENT = envelope.check_recipient
 
 
@@ -130,6 +133,10 @@ class DeployWorld:
         self.hooks = {}
         self.prereq_rc = 0
         self.plan_override = None
+        # Issue 83 P-F: the committed policy (plan.read_file), the live ACL a tailnet plan reads back, its actions,
+        # extra resource changes in every tailnet plan, and the host receipt writer's behaviour.
+        self.policy_text, self.acl_live, self.acl_actions, self.tailnet_extra = "{}\n", "{}\n", ["no-op"], []
+        self.receipt_mode = None
         # The VM, its tags and its host state: an initialized host at OLD by default.
         self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example"}
         self.vm_present, self.in_state = True, True
@@ -145,7 +152,9 @@ class DeployWorld:
                                                        "agent_sha256": azure.agent_digest(CUSTOM_OLD), "source": "fresh-render",
                                                        "run_id": "90", "attempt": "1"},
                         "install-complete-" + GUID + ".json": {"sha": OLD, "run_id": "90", "attempt": "1"}}
-        self.entries = {caller: OLD for caller in callers.CALLERS}
+        self.entries = {caller: OLD for caller in callers.CALLERS}  # at the dispatch commit
+        self.main_entries = None  # at main's live head; None: main has not moved since the dispatch
+        self.resolve_failures = set()
         self.release_tags = dict(TAGS)
         self.deploy_pin = (NEW, "v0.2.0")
         self.agent_present, self.agent_recipient, self.prepared = True, RECIPIENT, True
@@ -176,14 +185,14 @@ class DeployWorld:
         patches = [
             (deploy, "now", lambda: self.now), (deploy, "sleep", self.sleep), (deploy, "install_signal_handler", lambda: None),
             (ops, "_utcnow", lambda: self.now), (azure, "datetime", _Clock), (azure, "_utcnow", lambda: self.now),
-            (context, "trusted_config_sha", lambda: "e" * 40), (context, "github", self.github),
+            (context, "trusted_config_sha", lambda: DISPATCH), (context, "github", self.github),
             (context, "job", lambda: (self.workflow, self.job_id, "production")),
             (selfref, "verify", lambda *args: {"workflow_sha": self.sha, "workflow_repository": SOURCE, "workflow": self.workflow,
                                                "workflow_ref": SOURCE + "/.github/workflows/" + self.workflow + "@refs/heads/main"}),
             (config, "instance", lambda: copy.deepcopy(self.values)), (config, "load", self.config_load),
             (config, "target", self.config_target),
             (config, "host", lambda t: {"resource_group_name": "rg-example", "subscription_id": SUBSCRIPTION}),
-            (plan, "read_file", lambda sha, path: b"{}\n"), (plan, "instance_setting", lambda name: "example-owner"),
+            (plan, "read_file", lambda sha, path: self.policy_text.encode("ascii")), (plan, "instance_setting", lambda name: "example-owner"),
             (terraform, "policy_lint", self.policy_lint), (terraform, "tf", self.tf),
             (terraform, "_environment", lambda target, identity, side: dict(os.environ)),
             (terraform, "subprocess", _Subprocess(self)),
@@ -194,6 +203,7 @@ class DeployWorld:
             (cost, "forecast", lambda t, body: self.cost("forecast", self.forecast)),
             (azure, "vm_show", self.vm_show), (azure, "power_state", self.power_state), (azure, "start", self.start),
             (azure, "deallocate", self.deallocate), (azure, "_write_tags", self.write_tags), (azure, "pin_recipient", self.pin),
+            (azure, "_delete_tags", self.delete_tags),
             (azure, "user_delegation_sas", self.sas), (azure, "blob_list", self.blob_list), (azure, "blob_write", self.blob_write),
             (azure, "az", self.az), (runcmd, "RunCommand", self.command), (envelope, "encrypt", self.encrypt),
             (envelope, "check_recipient", self.check_recipient),
@@ -254,15 +264,21 @@ class DeployWorld:
         self.log.append(("github", path))
         if "/issues" in path:
             raise AssertionError("issues are never decision inputs")
+        if path.endswith("/git/ref/heads/main"):
+            return {"object": {"type": "commit", "sha": MAIN}}
         if "/contents/.github/workflows/" in path:
-            name = path.split("/contents/.github/workflows/", 1)[1].split("?", 1)[0]
+            name, query = path.split("/contents/.github/workflows/", 1)[1].split("?", 1)
+            ref = urllib.parse.parse_qs(query)["ref"][0]
+            if ref not in (DISPATCH, MAIN):
+                raise AssertionError("unexpected ref " + ref)
+            entries = self.main_entries if ref == MAIN and self.main_entries is not None else self.entries
             if name == "ph-deploy.yml":
                 text = ("name: ph-deploy\non: push\npermissions: {}\njobs:\n  deploy:\n"
                         f"    uses: {SOURCE}/.github/workflows/ph-deploy.yml@{self.deploy_pin[0]} # {self.deploy_pin[1]}\n")
             elif "callers-unreadable" in self.failing:
                 raise RuntimeError("fixture")
             else:
-                text = caller_text(name, self.entries[name]) if self.entries.get(name) else callers.header(name) + caller_text(name, OLD).split("jobs:\n", 1)[1].replace(TARGET, "other")
+                text = caller_text(name, entries[name]) if entries.get(name) else callers.header(name) + caller_text(name, OLD).split("jobs:\n", 1)[1].replace(TARGET, "other")
             return {"content": base64.b64encode(text.encode()).decode()}
         if path.startswith("/repos/" + SOURCE + "/git/ref/tags/"):
             tag = path.rsplit("/", 1)[1]
@@ -298,6 +314,14 @@ class DeployWorld:
         self.hook("tags")
         self.log.append(("tags", dict(values), self.now.isoformat()))
         self.tags.update(values)
+
+    def delete_tags(self, target, values):
+        # azure.clear_recovery_tags runs for real above this; Delete removes only matching name=value pairs.
+        self.hook("untag")
+        self.log.append(("untag", dict(values), self.now.isoformat()))
+        for key, value in values.items():
+            if self.tags.get(key) == value:
+                del self.tags[key]
 
     def pin(self, target, result, *, now):
         self.log.append(("pin", result.apply_vm_id))
@@ -367,14 +391,18 @@ class DeployWorld:
         yield path
 
     def tailnet_variables(self, *, issue_join_key):
-        return {"mode": self.values["mode"], "hardening_applied": self.values["hardening_applied"], "issue_join_key": issue_join_key}, ""
+        return {"mode": self.values["mode"], "hardening_applied": self.values["hardening_applied"], "issue_join_key": issue_join_key,
+                "policy": self.policy_text}, ""
 
     def vm_resource(self, actions, before, after):
         return {"address": VM_ADDRESS, "type": "azapi_resource", "change": {"actions": actions, "before": before, "after": after, "after_unknown": {}}}
 
     def plan_for(self, kind, variables, speculative):
         if kind == "tailnet":
-            return {"format_version": "1.2", "complete": True, "resource_changes": []}
+            acl = {"address": "module.tailnet.tailscale_acl.this", "type": "tailscale_acl",
+                   "change": {"actions": list(self.acl_actions), "before": {"acl": self.acl_live}, "after": {"acl": variables.get("policy")},
+                              "after_unknown": {}}}
+            return {"format_version": "1.2", "complete": True, "resource_changes": [acl] + copy.deepcopy(self.tailnet_extra)}
         if isinstance(self.plan_override, list):
             if self.plan_override:
                 return copy.deepcopy(self.plan_override.pop(0))
@@ -475,6 +503,10 @@ class DeployWorld:
             self.hook("status")
             if "status-transport" in self.failing:
                 raise runcmd.RunCommandTransportError("fixture")
+            if "status-exit" in self.failing:
+                return self.result(1, "", "error: fixture status failed\n")
+            if "status-two-lines" in self.failing:
+                return self.result(0, json.dumps(self.kit) + "\n" + json.dumps(self.kit) + "\n")
             return self.result(0, json.dumps(self.kit) + "\n")
         if argv[:2] == ["sfctl", "health"]:
             self.hook("health")
@@ -503,6 +535,17 @@ class DeployWorld:
             self.kit["last-op"] = journal("healthy-awaiting-handoff", candidate=argv[2], previous=self.tags.get("sf-approved-sha"))
             self.agent_current = argv[2]
             return self.result(0)
+        if argv[:2] == ["sfctl", "complete-upgrade"]:
+            self.hook("complete")
+            if "complete-upgrade" in self.failing:
+                return self.result(1, "", "error: fixture completion refused\n")
+            last = self.kit.get("last-op") or {}
+            same = last.get("candidate_sha") == argv[2] and last.get("operation_id") == argv[4]
+            if not same or last.get("phase") not in ("healthy-awaiting-handoff", "complete"):
+                return self.result(1, "", "error: Completion does not match the recorded upgrade\n")
+            if "complete-readback" not in self.failing:
+                self.kit["last-op"] = dict(last, phase="complete", completed_at=self.now.isoformat())
+            return self.result(0, json.dumps({"journal": "complete"}) + "\n")
         if argv[:2] == ["sfctl", "rollback"]:
             self.hook("rollback")
             if not self.rollback_exit:
@@ -519,6 +562,26 @@ class DeployWorld:
             self.kit["last-backup"] = record
             self.records[record["backup_id"] + ".json"] = copy.deepcopy(record)
             return self.result(0)
+        if argv[:2] == ["sfctl", "join-receipt"]:
+            # Issue 83 P-F: the kit writes /run/paperclip-hermes/join-policy.json and prints one JSON line.
+            self.hook("join-receipt")
+            mode = self.receipt_mode
+            if mode == "exit":
+                return self.result(1, "", "error: fixture receipt refused\n")
+            if mode == "transport":
+                raise runcmd.RunCommandTransportError("fixture")
+            line = {"path": "/run/paperclip-hermes/join-policy.json", "policy_sha256": argv[3]}
+            if mode == "wrong-path":
+                line["path"] = "/tmp/join-policy.json"
+            elif mode == "wrong-hash":
+                line["policy_sha256"] = "0" * 64
+            elif mode == "extra":
+                line["extra"] = True
+            elif mode == "two-lines":
+                return self.result(0, json.dumps(line) + "\n" + json.dumps(line) + "\n")
+            elif mode == "not-json":
+                return self.result(0, "receipt written\n")
+            return self.result(0, json.dumps(line) + "\n")
         if argv[:2] == ["sfctl", "join-tailnet"]:
             return self.result(0)
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):
@@ -572,6 +635,10 @@ class DeployWorld:
         entry.update(count=entry["count"] + 1, title=title, text=text)
 
     def resolve_alert(self, kind, target, key, text=None):
+        if (kind, key) in self.resolve_failures:
+            self.resolve_failures.discard((kind, key))
+            self.log.append(("resolve-failed", kind, key))
+            raise RuntimeError("fixture GitHub write failure")
         self.log.append(("resolve", kind, key))
 
     # ------------------------------------------------------------ queries
@@ -625,4 +692,4 @@ class DeployWorld:
     def assert_untouched(self):
         """No start, maintenance, mint, run command or tag write."""
         for entry in self.log:
-            self.assertNotIn(entry[0], ("start", "tags", "sas", "command", "pin", "write", "encrypt", "apply"), entry)
+            self.assertNotIn(entry[0], ("start", "tags", "untag", "sas", "command", "pin", "write", "encrypt", "apply"), entry)

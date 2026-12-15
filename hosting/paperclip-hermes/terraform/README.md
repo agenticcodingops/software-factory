@@ -198,7 +198,10 @@ The sole report-only exception requires `--baseline-plan PLAN.json --live-policy
 It lists unsafe findings without authorizing apply or join. Live reads and the no-diff plan must come
 from the trusted read-only workflow, not PR-supplied artifacts. A label/input alone is insufficient.
 `hardening_applied` is an attestation from the approved workflow's applied-policy receipt, not an
-operator bypass. Workflows must verify that receipt and enforcing lint before setting it. The module
+operator bypass. Workflows must verify that receipt and enforcing lint before setting it. The
+applied-policy verification is the workflow's readback (`deploy.verify_applied_policy`): a second
+tailnet plan, never applied, with no diff and the linted policy bytes in the live ACL. The host
+receipt is then issued by `sfctl join-receipt` (issue 83 P-F), before any join key is minted. The module
 rejects joining from a baseline or without this evidence. Explicit `join_generation` replaces keys;
 VM replacements do not. Keys are single-use and expire after 3,600 seconds, and travel only encrypted.
 

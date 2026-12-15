@@ -353,7 +353,8 @@ class OpsTests(Fixture, unittest.TestCase):
             self.log.clear();self.writes=[];self.records=[];self.kit["service-op"]=None
             self.run_ops()
             self.assertFalse(any(v[1]==["sfctl","recover"] for v in self.commands()))
-            self.assertIn("healthy-awaiting-handoff",self.status_text())
+            self.assertIn("recover: healthy-awaiting-handoff; awaiting reviewed caller handoff, then ph-deploy finalize_handoff=true",self.status_text())
+            azure.clear_recovery_tags.assert_not_called()
 
     def test_token_expiry(self):
         for expires,alert in ((None,True),("2026-12-07 12:00:00 UTC",True),("2026-12-08 12:00:00 UTC",False)):
@@ -396,6 +397,14 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertEqual(len([v for v in self.log if v[0]=="status"]),1)
         self.assertIn("disk usage: not reported by the kit",self.status_text())
         azure.set_protocol_tags.assert_not_called();azure.set_maintenance.assert_not_called()
+        azure.clear_recovery_tags.assert_not_called()
+        # Issue 83 P-L: ph-ops never removes recovery tags; only ph-deploy reaches the remover.
+        for name in ("ops.py","opscheck.py"):
+            tree=ast.parse((TOOLS/"sfwf"/name).read_text())
+            for node in ast.walk(tree):
+                with self.subTest(file=name,line=getattr(node,"lineno",0)):
+                    self.assertFalse(isinstance(node,ast.Attribute) and node.attr in ("clear_recovery_tags","_delete_tags","_write_tags"))
+                    self.assertFalse(isinstance(node,ast.Name) and node.id in ("clear_recovery_tags","_delete_tags","_write_tags"))
 
     def test_setting_and_window(self):
         self.values.pop("timezone")

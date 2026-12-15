@@ -84,6 +84,8 @@ class Fixture:
         self.patch(mock.patch.object(context, "github", side_effect=self.contents))
         self.patch(mock.patch.object(azure, "set_protocol_tags", side_effect=AssertionError("tag write")))
         self.patch(mock.patch.object(azure, "set_maintenance", side_effect=AssertionError("tag write")))
+        # ph-ops never removes recovery tags (issue 83 P-L): only ph-deploy calls the remover.
+        self.patch(mock.patch.object(azure, "clear_recovery_tags", side_effect=AssertionError("tag removal")))
 
     def contents(self, path, *args, **kwargs):
         file = path.split("/workflows/")[1].split("?")[0]

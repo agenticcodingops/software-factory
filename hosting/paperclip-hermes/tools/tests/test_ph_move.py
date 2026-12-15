@@ -432,7 +432,7 @@ class PhaseSweepTests(MoveTestCase):
 
     def track(self):
         self.changed = set()
-        for owner, name in ((azure, "_write_tags"), (azure, "start"), (azure, "deallocate"), (azure, "blob_write")):
+        for owner, name in ((azure, "_write_tags"), (azure, "_delete_tags"), (azure, "start"), (azure, "deallocate"), (azure, "blob_write")):
             original = getattr(owner, name)
 
             def wrapper(target, *args, _original=original, **kwargs):
@@ -546,6 +546,29 @@ class PrepareTests(MoveTestCase):
             self.setup_world()
             self.absent()
             self.patch(mock.patch.object(move, "JOIN_RECEIPT_WRITER", True))
+            error = self.run_phase("prepare")
+            self.refused(error, "tailnet-join-receipt-unavailable")
+            self.assertEqual(error.guidance, move.JOIN_RECEIPT_LATE)
+            self.assertNotIn("join-key-output", self.names())
+            self.assertFalse(self.has("sfctl", "join-tailnet"))
+        with self.subTest("flag True: the real deploy.join_receipt(job) under the verified prepare job"):
+            # Issue 83 P-F call-site signatures only; JOIN_RECEIPT_WRITER itself stays False (tripwire, issues 97-99).
+            self.setup_world()
+            self.ready_prepare()
+            self.real_join = True
+            self.assertIsNone(self.run_phase("prepare"), self.stdout)
+            digest = deploy._sha256(self.policy_text)
+            receipt = self.command_index("sfctl", "join-receipt", "--policy-sha256", digest, "--applied-policy-sha256", digest)
+            first_sfctl = self.index(lambda e: e[0] == "command" and e[1][0] == "sfctl")
+            key = self.index(lambda e: e[0] == "join-key-output")
+            join = self.command_index("sfctl", "join-tailnet", "--policy-receipt", deploy.JOIN_RECEIPT_PATH)
+            self.assert_order(self.command_index("sf-host-agent", "fetch"), receipt, key, join)
+            self.assertEqual(first_sfctl, receipt)
+            self.assertEqual(self.stdout.count("tailnet policy verified (bytes)"), 2)
+        with self.subTest("flag True: a failing host writer refuses before any join key"):
+            self.setup_world()
+            self.ready_prepare()
+            self.real_join, self.receipt_mode = True, "exit"
             error = self.run_phase("prepare")
             self.refused(error, "tailnet-join-receipt-unavailable")
             self.assertEqual(error.guidance, move.JOIN_RECEIPT_LATE)
@@ -1106,7 +1129,7 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": S}])
         self.assertIn(("owner-trust-step", "demo", S), self.alerts)
         self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
-        self.assertIn(deploy.NOTICE_PE.format(target="demo"), self.stdout)
+        self.assertIn("journal completion for a move destination is owned by the cutover follow-up (issues 97-99)", self.stdout)
         self.assertIn("next: dispatch ph-move phase=release-source from_target=primary to_target=demo", self.stdout)
 
     def test_authorize_refuses_when_pre_upgrade_backup_fails(self):

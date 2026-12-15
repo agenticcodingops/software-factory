@@ -686,8 +686,11 @@ class UpgradeTests(DeployTestCase):
             self.sha = w.OLD
             self.tags.update(stale)
             self.inputs["finalize_handoff"] = True
-            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            # Issue 83: a recovery tag beside a completed journal is not a handoff awaiting finalize.
+            self.refused(self.run_deploy(), "finalize-unverified")
             self.assertIn("finalize_handoff: callers and host verified", self.stdout)
+            self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
         with self.subTest("resume allowed"):
             self.fresh()
             self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
@@ -697,15 +700,16 @@ class UpgradeTests(DeployTestCase):
             self.fresh()
             self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
             self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
-            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.ok(self.run_deploy())
             self.assertIn("mode: rollback", self.stdout)
+            self.at("untag")
         for entry in self.log:
             if entry[0] == "github":
                 self.assertNotIn("/issues", entry[1])
 
     def test_first_install_not_blocked(self):
         self.first_install_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         self.assertNotIn("handoff-unresolved", self.stdout)
         self.at("pin")
         self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only")
@@ -800,6 +804,25 @@ class UpgradeTests(DeployTestCase):
         self.absent("command", "sfctl", "set-backup-credential")
         self.maintenance_cleared()
 
+    def test_previous_upgrade_unresolved_guidance_names_finalize(self):
+        # Issue 83 P-E: tags cleared and callers merged, journal still awaiting handoff for the approved SHA.
+        self.sha, self.deploy_pin = w.OTHER, (w.OTHER, "v0.0.9")
+        self.tags["sf-approved-sha"] = w.NEW
+        self.entries = {caller: w.NEW for caller in self.entries}
+        self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.NEW, previous=w.OLD)
+        error = self.run_deploy()
+        self.refused(error, "previous-upgrade-unresolved")
+        self.assertIn("finalize_handoff=true at " + w.NEW, str(error))
+        self.absent("sas")
+        self.absent("command", "sfctl", "upgrade")
+        with self.subTest("journal installing: the generic guidance"):
+            self.fresh()
+            self.sha, self.deploy_pin = w.OTHER, (w.OTHER, "v0.0.9")
+            self.kit["last-op"] = w.journal("installing", candidate=w.OTHER, previous=w.OLD)
+            error = self.run_deploy()
+            self.refused(error, "previous-upgrade-unresolved")
+            self.assertNotIn("finalize_handoff=true", str(error))
+
 
 class FirstInstallTests(DeployTestCase):
     def setUp(self):
@@ -813,7 +836,7 @@ class FirstInstallTests(DeployTestCase):
         self.data_disk = "mounted-existing"
 
     def test_first_install_pins_after_create_before_delivery(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         create, pin = self.at("apply", "host"), self.at("pin")
         self.assertLess(create, pin)
         self.assertLess(pin, self.at("command", "sf-host-agent", "fetch"))
@@ -837,7 +860,7 @@ class FirstInstallTests(DeployTestCase):
             return [e for e in self.log if e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")]
         with self.subTest("cloud-init finishes on the third read"):
             self.cloud_init_modes = ["running", "running"]
-            self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.ok(self.run_deploy())
             self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 2)
             self.assertEqual(self.names().count("pin"), 1)
             self.assertLess(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")), self.at("pin"))
@@ -870,14 +893,14 @@ class FirstInstallTests(DeployTestCase):
                 self.maintenance_cleared()
 
     def test_first_install_order_through_agent(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         order = [self.at("apply", "host"), self.at("write", "install-" + w.NEW_GUID + ".json"),
                  self.at("command", "sf-host-agent", "status"), self.at("command", "sf-host-agent", "recipient"),
                  self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only"), self.at("sas"),
                  self.at("command", "sfctl", "set-backup-credential"), self.at("encrypt", "join-key")]
         self.assertEqual(order, sorted(order), self.log)
         self.assertFalse([e for e in self.log[:order[4]] if e[0] == "command" and e[1][0] == "sfctl"])
-        self.absent("command", "sfctl", "join-tailnet")
+        self.assertLess(order[-1], self.at("command", "sfctl", "join-tailnet"))
         self.maintenance_cleared()
         self.absent("deallocate")
         self.assertEqual(self.power, "running")
@@ -900,7 +923,7 @@ class FirstInstallTests(DeployTestCase):
         start = len(self.log)
         self.resume_world()
         self.state_custom_data = False  # AVM state omits the write-only value
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         second = self.log[start:]
         self.assertIn("guard 5: no recorded custom_data", self.stdout)
         plans = [e for e in second if e[0] == "plan" and e[1] == "host"]
@@ -937,7 +960,7 @@ class FirstInstallTests(DeployTestCase):
                 self.assertFalse(any(e[0] == "command" and e[1][:2] == ("sfctl", "set-backup-credential") for e in second))
 
     def test_render_record_written_before_apply(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         render = self.index(lambda e: e[0] == "write" and e[1].startswith("render-200-1"))
         self.assertNotEqual(render, -1)
         self.assertLess(render, self.at("apply", "host"))
@@ -950,9 +973,10 @@ class FirstInstallTests(DeployTestCase):
         self.maintenance_cleared()
         start = len(self.log)
         self.resume_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         second = self.log[start:]
-        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) != {"sf-maintenance-until"}])
+        # Only maintenance writes and the final approved-SHA write (the install now completes): the pin is kept.
+        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) not in ({"sf-maintenance-until"}, {"sf-approved-sha"})])
         self.assertIn("recipient pin: kept", self.stdout)
         self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
         self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only", start=start)
@@ -965,7 +989,7 @@ class FirstInstallTests(DeployTestCase):
         self.assertIn("install-phase-" + w.NEW_GUID + "-fetched.json", self.records)
         start = len(self.log)
         self.resume_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         second = self.log[start:]
         self.assertIn("recipient pin: kept", self.stdout)
         self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
@@ -973,7 +997,8 @@ class FirstInstallTests(DeployTestCase):
         self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] == ("sf-host-agent", "fetch")])
         self.at("command", "sf-host-agent", "status", start=start)
         self.at("command", "sfctl", "set-backup-credential", start=start)
-        self.assertNotIn("sf-approved-sha", self.tags)
+        self.assertLess(self.at("command", "backup.sh", start=start), self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1]))
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
 
     def test_first_install_resume_consistency_checks(self):
         phase = "install-phase-" + w.NEW_GUID + "-"
@@ -1023,8 +1048,7 @@ class FirstInstallTests(DeployTestCase):
             self.fresh()
             self.first_install_world()
             self.hooks["backup"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER})
-            with mock.patch.object(deploy, "join_receipt", lambda target: "/var/lib/software-factory/join-policy.json"):
-                self.refused(self.run_deploy(), "tags-changed")
+            self.refused(self.run_deploy(), "tags-changed")
             self.assertEqual(self.approved_writes(), [])
             self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
             self.assertEqual(self.manifests(), [])
@@ -1044,7 +1068,7 @@ class FirstInstallTests(DeployTestCase):
         self.assertIn("recipient-unproven", self.alert_kinds())
 
     def test_first_install_confirms_no_vm_and_renders_for_new_vm(self):
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         show, state, disks = self.at("vm_show"), self.at("state-list"), self.at("disk-list")
         guard = self.at("plan", "host")
         self.assertLess(max(show, state, disks), guard)
@@ -1082,7 +1106,7 @@ class FirstInstallTests(DeployTestCase):
         self.assertIn("deploy-failed", self.alert_kinds())
         start = len(self.log)
         self.resume_world()
-        self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+        self.ok(self.run_deploy())
         self.at("join-key-output", start=start)
         self.at("encrypt", "join-key", start=start)
         self.assertFalse([e for e in self.log[start:] if e[0] == "sas"])  # delivered once, in run 1
@@ -1140,8 +1164,7 @@ class FirstInstallTests(DeployTestCase):
     def test_install_records(self):
         receipt = "install-" + w.NEW_GUID + ".json"
         with self.subTest("fresh apply, phases after effects, install-complete after the readback"):
-            with mock.patch.object(deploy, "join_receipt", lambda target: "/var/lib/software-factory/join-policy.json"):
-                self.ok(self.run_deploy())
+            self.ok(self.run_deploy())
             self.assertLess(self.at("apply", "host"), self.at("write", receipt))
             phase = "install-phase-" + w.NEW_GUID + "-"
             effects = {"pinned": self.at("pin"), "fetched": self.at("command", "sf-host-agent", "fetch"),
@@ -1162,7 +1185,7 @@ class FirstInstallTests(DeployTestCase):
                 self.run_deploy()
             start = len(self.log)
             self.resume_world()
-            self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.ok(self.run_deploy())
             self.assertFalse([e for e in self.log[start:] if e[:2] == ("write", receipt)])
             self.assertEqual(self.records[receipt]["custom_data"], w.CUSTOM_FRESH)
         with self.subTest("a differing record stops"):
@@ -1179,6 +1202,207 @@ class FirstInstallTests(DeployTestCase):
             self.fresh()
             self.ok(self.run_deploy())
             self.assertEqual(self.log[self.at("plan", "host")], ("plan", "host", "installed", False, False, "deploy", "target"))
+
+
+class JoinReceiptTests(DeployTestCase):
+    """Issue 83 P-F (brief 6.3, acceptance D.13): the applied-policy readback and the host join-tailnet policy receipt."""
+
+    def setUp(self):
+        super().setUp()
+        self.first_install_world()
+
+    def tailnet_plans(self, start=0):
+        return [i for i, e in enumerate(self.log) if i >= start and e[:2] == ("plan", "tailnet")]
+
+    def receipts(self):
+        return [e for e in self.log if e[0] == "command" and e[1][:2] == ("sfctl", "join-receipt")]
+
+    def assert_no_receipt_or_key(self):
+        self.absent("command", "sfctl", "join-receipt")
+        self.absent("join-key-output")
+        self.absent("encrypt", "join-key")
+        self.absent("command", "sfctl", "join-tailnet")
+        self.assertNotIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+
+    def assert_stopped_cleanly(self):
+        self.maintenance_cleared()
+        self.absent("deallocate")
+        self.assertEqual(self.power, "running")
+        self.assertEqual(self.approved_writes(), [])
+
+    def test_first_install_writes_receipt_before_key(self):
+        self.ok(self.run_deploy())
+        digest = deploy._sha256(self.policy_text)
+        lint, apply = self.at("policy-lint", "enforcing"), self.at("apply", "tailnet")
+        plans = self.tailnet_plans()
+        receipt = self.at("command", "sfctl", "join-receipt")
+        order = [lint, plans[0], apply, plans[1], self.at("apply", "host"), plans[2], receipt, self.at("join-key-output"),
+                 self.at("encrypt", "join-key"), self.at("command", "sfctl", "join-tailnet", "--policy-receipt", deploy.JOIN_RECEIPT_PATH),
+                 self.at("write", "install-phase-" + w.NEW_GUID + "-joined.json")]
+        self.assertEqual(order, sorted(order), self.log)
+        # The join-key plan (issue_join_key) is the only tailnet plan after the receipt; the readbacks never apply.
+        self.assertEqual(len(plans), 4)
+        self.assertEqual(self.names().count("apply"), 3)  # tailnet, host and the join-key apply
+        self.assertEqual(self.receipts(), [("command", ("sfctl", "join-receipt", "--policy-sha256", digest, "--applied-policy-sha256",
+                                                        digest, "--run-id", w.RUN + "-" + w.ATTEMPT),
+                                            {"protected": False, "canary": False, "name": "sf-join-receipt"})])
+        self.assertEqual(self.stdout.count("tailnet policy verified (bytes)"), 2)
+        self.assertIn("join-tailnet policy receipt written", self.stdout)
+        summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
+        for text in (self.stdout, summary, json.dumps(self.receipts())):
+            self.assertNotIn("tskey-auth-fixture-secret", text)
+
+    def test_receipt_writer_failures(self):
+        for mode in ("exit", "transport", "wrong-path", "wrong-hash", "extra", "two-lines", "not-json"):
+            with self.subTest(mode=mode):
+                self.fresh()
+                self.first_install_world()
+                self.receipt_mode = mode
+                error = self.run_deploy()
+                self.refused(error, "tailnet-join-receipt-unavailable")
+                self.assertIn("the host receipt writer failed; the install is resumable", str(error.guidance))
+                self.assertEqual(len(self.receipts()), 1)
+                self.absent("join-key-output")
+                self.absent("encrypt", "join-key")
+                self.absent("command", "sfctl", "join-tailnet")
+                self.assertNotIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+                self.at("alert", "deploy-failed", w.NEW)
+                self.assert_stopped_cleanly()
+                # Resumable: the next run with a working writer completes the install.
+                self.new_run()
+                self.resume_render, self.data_disk, self.receipt_mode = self.fresh_render, "mounted-existing", None
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", "join-tailnet")
+                self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+
+    def test_policy_unverified_before_any_receipt_or_key(self):
+        read = {"address": "module.tailnet.data.tailscale_devices.all", "type": "tailscale_devices", "mode": "data",
+                "change": {"actions": ["read"], "before": None, "after": {}, "after_unknown": {}}}
+        cases = {
+            "diff on tailscale_acl": lambda: setattr(self, "acl_actions", ["update"]),
+            "a read action on a data source": lambda: self.tailnet_extra.append(read),
+            "before.acl bytes differ": lambda: setattr(self, "acl_live", "{ }\n"),
+            "before.acl not a string": lambda: setattr(self, "acl_live", {"acls": []}),
+            "before.acl not ASCII": lambda: setattr(self, "acl_live", "{}\u00a0\n"),
+            "lint hash differs": self.change_policy_after_lint,
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                change()
+                error = self.run_deploy()
+                self.refused(error, "tailnet-policy-unverified")
+                self.assertEqual(error.guidance, deploy.POLICY_UNVERIFIED)
+                self.absent("apply", "host")
+                self.absent("pin")
+                self.assert_no_receipt_or_key()
+                self.at("alert", "deploy-failed", w.NEW)
+                self.assertEqual(self.approved_writes(), [])
+        with self.subTest("the live policy changes between the apply and the join"):
+            self.fresh()
+            self.first_install_world()
+            self.hooks["applied-host"] = lambda: setattr(self, "acl_live", "{\"acls\": []}\n")
+            error = self.run_deploy()
+            self.refused(error, "tailnet-policy-unverified")
+            self.at("apply", "host")
+            self.at("pin")
+            self.assert_no_receipt_or_key()
+            self.at("alert", "deploy-failed", w.NEW)
+            self.assert_stopped_cleanly()
+
+    def change_policy_after_lint(self):
+        """The committed policy read for the tailnet plans differs from the bytes the lint passed."""
+        def lint(mode, **kwargs):
+            self.log.append(("policy-lint", mode))
+            self.policy_text = "{\"acls\": []}\n"
+        self.patch(mock.patch.object(w.terraform, "policy_lint", lint))
+
+    def test_acl_readback_modes(self):
+        with self.subTest("noop-and-committed-hash accepts normalised bytes with a no-op plan"):
+            self.acl_live = "{\n}\n"
+            with mock.patch.object(deploy, "ACL_READBACK", "noop-and-committed-hash"):
+                self.ok(self.run_deploy())
+            self.assertEqual(self.stdout.count("tailnet policy verified (noop-and-committed-hash)"), 2)
+            self.at("command", "sfctl", "join-receipt", "--policy-sha256", deploy._sha256(self.policy_text))
+        with self.subTest("bytes refuses the same normalised bytes"):
+            self.fresh()
+            self.first_install_world()
+            self.acl_live = "{\n}\n"
+            self.refused(self.run_deploy(), "tailnet-policy-unverified")
+        for mode, change in (("noop-and-committed-hash", lambda: setattr(self, "acl_actions", ["update"])),
+                             ("noop-and-committed-hash", self.change_policy_after_lint),
+                             ("unknown-mode", lambda: None)):
+            with self.subTest(mode=mode):
+                self.fresh()
+                self.first_install_world()
+                change()
+                with mock.patch.object(deploy, "ACL_READBACK", mode):
+                    self.refused(self.run_deploy(), "tailnet-policy-unverified")
+                self.assert_no_receipt_or_key()
+        with self.subTest("the shipped mode"):
+            self.assertEqual(deploy.ACL_READBACK, "bytes")
+
+    def test_wrong_verified_job_sends_no_receipt(self):
+        self.assertEqual(deploy.JOIN_RECEIPT_JOBS, frozenset(w.azure.PIN_JOBS))
+        for job in (("ph-deploy.yml", "deploy", "plan"), ("ph-deploy.yml", "other", "production"),
+                    ("ph-ops.yml", "start", "production"), ("ph-move.yml", "authorize", "production"),
+                    ("ph-restore.yml", "restore", "restore")):
+            with self.subTest(job=job):
+                self.fresh()
+                self.first_install_world()
+                deploy_job = deploy.Job(w.TARGET, "ph-deploy.yml")
+                deploy_job.policy_sha256 = deploy_job.applied_policy_sha256 = deploy._sha256(self.policy_text)
+                with mock.patch.object(deploy.context, "job", lambda: job):
+                    self.assertIsNone(deploy.join_receipt(deploy_job))
+                self.assertEqual(self.log, [])
+        with self.subTest("an end-to-end run whose verified job is outside the pin"):
+            self.fresh()
+            self.first_install_world()
+            with mock.patch.object(deploy, "JOIN_RECEIPT_JOBS", frozenset()):
+                self.refused(self.run_deploy(), "tailnet-join-receipt-unavailable")
+            self.assert_no_receipt_or_key()
+            self.assertEqual(len(self.tailnet_plans()), 2)  # the apply and its readback; no readback for a refused job
+
+    def test_evidence_mismatch_returns_none(self):
+        job = deploy.Job(w.TARGET, "ph-deploy.yml")
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.policy_lint(job)
+        self.assertEqual(job.policy_sha256, deploy._sha256(self.policy_text))
+        with mock.patch.object(deploy, "verify_applied_policy", lambda job: setattr(job, "applied_policy_sha256", "0" * 64)):
+            self.assertIsNone(deploy.join_receipt(job))
+        with mock.patch.object(deploy, "verify_applied_policy", lambda job: None):
+            job.policy_sha256 = job.applied_policy_sha256 = "A" * 64
+            self.assertIsNone(deploy.join_receipt(job))
+        self.assertFalse(self.receipts())
+        with self.subTest("a failed lint leaves no evidence"):
+            self.failing.add("policy-lint")
+            job.policy_sha256 = "a" * 64
+            with self.assertRaises(context.WorkflowError):
+                deploy.policy_lint(job)
+            self.assertIsNone(job.policy_sha256)
+
+    def test_resume_after_joined_sends_no_receipt_or_key(self):
+        real, stopped = self.host_command, []
+
+        def stop_at_bootstrap(argv, protected):
+            if argv[0] == "bash" and argv[1].endswith("/bootstrap.sh") and not stopped:
+                stopped.append(1)
+                raise KeyboardInterrupt()
+            return real(argv, protected)
+        with mock.patch.object(self, "host_command", stop_at_bootstrap):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_deploy()
+        self.assertIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+        start = len(self.log)
+        self.new_run()
+        self.resume_render = self.fresh_render
+        self.data_disk = "mounted-existing"
+        self.ok(self.run_deploy())
+        second = self.log[start:]
+        self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] in (("sfctl", "join-receipt"), ("sfctl", "join-tailnet"))])
+        self.assertNotIn(("join-key-output",), second)
+        self.assertFalse([e for e in second if e[:2] == ("encrypt", "join-key")])
 
 
 class PlanGuardFixturesTestCase(unittest.TestCase):
@@ -1210,6 +1434,7 @@ class HandoffStateTests(DeployTestCase):
                            "fresh pull_request event", "close and reopen", "finalize_handoff=true", "sf-bootstrap.sh trust"):
                 self.assertIn(phrase, body)
             self.assertNotIn("@", body)
+            self.assertNotIn("no finalize_handoff", body)
         self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
         self.assertIn(self.manifests()[0], summary)
         # The only at-signs in the job summary are the manifest's pinned `uses:` lines.
@@ -1237,23 +1462,53 @@ class HandoffStateTests(DeployTestCase):
                 self.assertEqual(self.manifests(), [])
                 self.assertIn("deploy-failed", self.alert_kinds())
 
-    def finalizable(self):
-        self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+    def finalizable(self, hours=10):
+        self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(hours)})
         self.entries = {caller: w.NEW for caller in self.entries}
         self.inputs["finalize_handoff"] = True
+
+    def resolved(self):
+        return [e[1:] for e in self.log if e[0] == "resolve"]
+
+    def unhealthy_on_health_call(self, number):
+        calls = []
+
+        def hook():
+            calls.append(1)
+            if len(calls) == number:
+                self.health = {"healthy": False, "checks": {"compose": False}}
+        self.hooks["health"] = hook
 
     def test_finalize_handoff(self):
         with self.subTest("merged and healthy"):
             self.finalizable()
-            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
-            resolved = [e[1:] for e in self.log if e[0] == "resolve"]
+            self.ok(self.run_deploy())
+            untag = self.at("untag")
+            recheck = max(i for i, e in enumerate(self.log[:untag]) if e[0] == "command" and e[1][:2] == ("sfctl", "health"))
+            complete = self.at("command", "sfctl", "complete-upgrade", w.NEW, "--operation-id", "d" * 64)
+            self.assertLess(recheck, untag)
+            self.assertLess(untag, complete)
+            self.assertLess(untag, self.at("resolve", "deploy-failed", "recovery-tags-" + w.NEW))  # the pre-PR14 key
+            for kind, key in (("owner-trust-step", w.NEW), ("handoff-pending", "ops"), ("handoff-expiring", "ops"),
+                              ("handoff-expired", "ops")):
+                self.assertLess(complete, self.at("resolve", kind, key))
+            self.assertEqual(self.log[untag][1], {"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.assertNotIn("sf-recovery-sha", self.tags)
+            self.assertNotIn("sf-recovery-until", self.tags)
+            self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+            self.assertEqual(self.protocol_writes(), [])
+            self.assertEqual((self.kit["last-op"]["phase"], self.kit["last-op"]["candidate_sha"]), ("complete", w.NEW))
+            resolved = self.resolved()
             self.assertIn(("owner-trust-step", w.NEW), resolved)
+            self.assertIn(("deploy-failed", "recovery-tags-" + w.NEW), resolved)
             for kind in ("handoff-pending", "handoff-expiring", "handoff-expired"):
                 self.assertIn((kind, "ops"), resolved)
-            self.assertIn(deploy.NOTICE_PE.format(target=w.TARGET), self.stdout)
-            self.assertIn(deploy.NOTICE_PL.format(target=w.TARGET), self.stdout)
-            self.at("alert", "deploy-failed", "recovery-tags-" + w.NEW)
-            self.assertEqual(self.protocol_writes(), [])
+            self.assertNotIn("NOTICE", self.stdout)
+            self.assertIn("tags: sf-recovery-sha and sf-recovery-until removed", self.stdout)
+            self.assertIn("finalize_handoff: complete", self.stdout)
+            self.assertFalse(hasattr(deploy, "NOTICE_PL"))
+            self.assertFalse(hasattr(deploy, "stop_at_recovery_removal"))
+            self.assertEqual(self.alert_kinds(), [])
             self.absent("sas")
             self.absent("command", "sfctl", "upgrade")
             self.maintenance_cleared()
@@ -1264,23 +1519,334 @@ class HandoffStateTests(DeployTestCase):
             self.refused(self.run_deploy(), "handoff-unresolved")
             self.assertEqual(self.protocol_writes(), [])
             self.absent("resolve")
+            self.absent("untag")
         with self.subTest("unhealthy"):
             self.fresh()
             self.finalizable()
             self.health = {"healthy": False, "checks": {"compose": False}}
             self.refused(self.run_deploy(), "finalize-unverified")
             self.absent("resolve")
+            self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
         with self.subTest("not at sf-approved-sha"):
             self.fresh()
             self.finalizable()
             self.sha = w.OTHER
             self.refused(self.run_deploy(), "handoff-unresolved")
+            self.absent("untag")
         with self.subTest("journal candidate is not the approved SHA"):
             self.fresh()
             self.finalizable()
             self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=w.OLD)
             self.refused(self.run_deploy(), "finalize-unverified")
             self.absent("resolve")
+            self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
+        with self.subTest("recovery SHA is not the journal's previous SHA"):
+            self.fresh()
+            self.finalizable()
+            self.tags["sf-recovery-sha"] = w.OTHER
+            self.refused(self.run_deploy(), "finalize-unverified")
+            self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
+        with self.subTest("a recovery tag beside a journal in another phase"):
+            self.fresh()
+            self.finalizable()
+            self.kit["last-op"] = w.journal("installing", candidate=w.NEW, previous=w.OLD)
+            self.refused(self.run_deploy(), "finalize-unverified")
+            self.absent("untag")
+
+    def test_finalize_rerun_after_a_stop_between_untag_and_completion(self):
+        self.finalizable()
+        self.failing.add("complete-upgrade")
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.at("untag")
+        self.assertNotIn("sf-recovery-sha", self.tags)
+        self.assertEqual(self.kit["last-op"]["phase"], "healthy-awaiting-handoff")
+        self.absent("resolve", "owner-trust-step")
+        self.at("alert", "deploy-failed", "finalize-" + w.NEW)
+        self.log.clear()
+        self.new_run()
+        self.ok(self.run_deploy())
+        self.absent("untag")
+        self.at("command", "sfctl", "complete-upgrade", w.NEW)
+        self.assertEqual(self.kit["last-op"]["phase"], "complete")
+        self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+        self.assertIn("finalize_handoff: complete", self.stdout)
+
+    def test_finalize_without_recovery_tags_checks_the_callers_at_main(self):
+        # The tags are gone (a stop after their removal, or no upgrade journal), so clear_recovery does not run; the
+        # dispatch commit still names NEW everywhere while main's live head has moved on.
+        for name in ("journal awaiting handoff", "no upgrade journal"):
+            with self.subTest(name, main="moved"):
+                self.fresh()
+                self.finalizable()
+                del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                if name == "no upgrade journal":
+                    self.kit["last-op"] = {"protocol": 1, "operation": "backup", "phase": "complete"}
+                    self.agent_current = w.NEW
+                self.main_entries = dict(self.entries, **{"ph-ops.yml": w.OTHER})
+                self.refused(self.run_deploy(), "tags-changed")
+                self.at("github", "/repos/" + w.REPO + "/git/ref/heads/main")
+                self.absent("command", "sfctl", "complete-upgrade")
+                self.absent("resolve")
+                self.absent("untag")
+                self.assertEqual(self.protocol_writes(), [])
+                self.assertNotIn("finalize_handoff: complete", self.stdout)
+            with self.subTest(name, main="unchanged"):
+                self.fresh()
+                self.finalizable()
+                del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                if name == "no upgrade journal":
+                    self.kit["last-op"] = {"protocol": 1, "operation": "backup", "phase": "complete"}
+                    self.agent_current = w.NEW
+                self.ok(self.run_deploy())
+                self.at("github", "/repos/" + w.REPO + "/git/ref/heads/main")
+                self.absent("untag")
+                self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+                self.assertIn("finalize_handoff: complete", self.stdout)
+
+    def test_finalize_closes_its_deploy_failed_alerts(self):
+        self.finalizable()
+        self.failing.add("complete-upgrade")
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.at("alert", "deploy-failed", "finalize-" + w.NEW)
+        self.absent("alert", "deploy-failed", w.NEW)
+        self.absent("resolve", "deploy-failed", "finalize-" + w.NEW)
+        self.log.clear()
+        self.new_run()
+        self.ok(self.run_deploy())
+        complete = self.at("command", "sfctl", "complete-upgrade", w.NEW)
+        self.assertLess(complete, self.at("resolve", "deploy-failed", "finalize-" + w.NEW))
+        # The key of the other runs at the SHA (a reapply's host-apply or port-scan failure): finalize proves no fix.
+        self.absent("resolve", "deploy-failed", w.NEW)
+
+    def test_finalize_closes_the_pre_pr14_recovery_tags_alert_without_tags(self):
+        # A pre-PR14 run stopped at the missing remover (key recovery-tags-<sha>); with no tags left, clear_recovery
+        # does not run, so only finalize's own resolve can close it.
+        self.finalizable()
+        del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+        self.ok(self.run_deploy())
+        self.absent("untag")
+        complete = self.at("command", "sfctl", "complete-upgrade", w.NEW)
+        self.assertLess(complete, self.at("resolve", "deploy-failed", "recovery-tags-" + w.NEW))
+
+    def test_finalize_rerun_is_idempotent(self):
+        with self.subTest("journal complete, no backup in between"):
+            self.finalizable()
+            self.ok(self.run_deploy())
+            self.log.clear()
+            self.new_run()
+            self.ok(self.run_deploy())
+            self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
+            self.absent("command", "sf-host-agent", "status")
+            self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+        with self.subTest("a backup overwrote last-op: the agent proves the approved kit"):
+            self.fresh()
+            self.finalizable()
+            self.ok(self.run_deploy())
+            self.log.clear()
+            self.new_run()
+            self.kit["last-op"] = {"protocol": 1, "operation": "backup", "phase": "complete"}
+            self.agent_current = w.NEW
+            self.ok(self.run_deploy())
+            self.at("command", "sf-host-agent", "status")
+            self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
+        for name, current, recovery in (("agent current is not the approved SHA", w.OLD, False),
+                                        ("recovery tags present without an upgrade journal", w.NEW, True)):
+            with self.subTest(name):
+                self.fresh()
+                self.finalizable()
+                if not recovery:
+                    del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                self.kit["last-op"] = {"protocol": 1, "operation": "backup", "phase": "complete"}
+                self.agent_current = current
+                self.refused(self.run_deploy(), "finalize-unverified")
+                self.absent("untag")
+                self.absent("command", "sfctl", "complete-upgrade")
+                self.absent("resolve")
+
+    def test_finalize_refuses_an_unreadable_status(self):
+        # Tags already removed by a run that stopped before completion; finalize's own status read then fails.
+        for mode in ("status-exit", "status-two-lines"):
+            with self.subTest(mode):
+                self.fresh()
+                self.finalizable()
+                del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                self.agent_current = w.NEW
+                calls = []
+
+                def flaky():
+                    calls.append(1)
+                    if len(calls) == 2:  # host_guard's read passes; finalize's read is unreadable
+                        self.failing.add(mode)
+                    else:
+                        self.failing.discard(mode)
+                self.hooks["status"] = flaky
+                self.refused(self.run_deploy(), "finalize-unverified")
+                self.assertEqual(len(calls), 2)
+                self.absent("resolve")
+                self.absent("command", "sfctl", "complete-upgrade")
+                self.assertNotIn("finalize_handoff: complete", self.stdout)
+                self.assertEqual(self.kit["last-op"]["phase"], "healthy-awaiting-handoff")
+                self.log.clear()
+                self.new_run()
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", "complete-upgrade", w.NEW)
+                self.assertEqual(self.kit["last-op"]["phase"], "complete")
+                self.assertIn("finalize_handoff: complete", self.stdout)
+
+    def test_finalize_after_first_install(self):
+        self.tags = {"sf-approved-sha": w.NEW, "sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}
+        self.entries = {caller: w.NEW for caller in self.entries}
+        self.kit["last-op"] = None
+        self.agent_current = w.NEW
+        self.inputs["finalize_handoff"] = True
+        self.ok(self.run_deploy())
+        self.absent("untag")
+        self.absent("command", "sfctl", "complete-upgrade")
+        self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+        self.assertEqual(self.protocol_writes(), [])
+
+    def test_finalize_with_an_expired_recovery_deadline_removes_the_tags(self):
+        self.finalizable(hours=-1)
+        self.ok(self.run_deploy())
+        self.assertEqual(self.log[self.at("untag")][1], {"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(-1)})
+        self.assertNotIn("sf-recovery-until", self.tags)
+        self.at("command", "sfctl", "complete-upgrade", w.NEW)
+
+    def test_finalize_removes_a_partial_recovery_state(self):
+        # Only sf-recovery-until left (a lost delete): finalize removes it, then completes the journal.
+        self.finalizable()
+        del self.tags["sf-recovery-sha"]
+        self.ok(self.run_deploy())
+        untag = self.at("untag")
+        self.assertEqual(self.log[untag][1], {"sf-recovery-until": self.until(10)})
+        self.assertNotIn("sf-recovery-until", self.tags)
+        self.assertLess(untag, self.at("command", "sfctl", "complete-upgrade", w.NEW, "--operation-id", "d" * 64))
+        self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+        self.assertEqual(self.protocol_writes(), [])
+
+    def test_finalize_refuses_a_partial_state_with_a_wrong_recovery_sha(self):
+        self.finalizable()
+        self.tags["sf-recovery-sha"] = w.OTHER
+        self.refused(self.run_deploy(), "finalize-unverified")
+        self.absent("untag")
+        self.absent("command", "sfctl", "complete-upgrade")
+
+    def test_finalize_completion_failures(self):
+        for name, failing, reason in (("completion exits non-zero", "complete-upgrade", "deploy-failed"),
+                                      ("readback is not complete", "complete-readback", "deploy-failed")):
+            with self.subTest(name):
+                self.fresh()
+                self.finalizable()
+                self.failing.add(failing)
+                self.refused(self.run_deploy(), reason)
+                self.at("untag")
+                self.at("command", "sfctl", "complete-upgrade", w.NEW)
+                self.absent("resolve", "owner-trust-step")
+                self.at("alert", "deploy-failed", "finalize-" + w.NEW)
+                self.absent("resolve", "deploy-failed", "finalize-" + w.NEW)
+                self.maintenance_cleared()
+        with self.subTest("host unhealthy at the re-check before the removal"):
+            self.fresh()
+            self.finalizable()
+            self.unhealthy_on_health_call(3)  # host_guard, finalize, then the re-check in clear_recovery
+            self.refused(self.run_deploy(), "finalize-unverified")
+            self.assertEqual(self.names().count("untag"), 0)
+            self.absent("command", "sfctl", "complete-upgrade")
+            self.assertIn("sf-recovery-sha", self.tags)
+        with self.subTest("main moves a caller entry after the dispatch (e.g. a rollback manifest merged)"):
+            self.fresh()
+            self.finalizable()
+            # The dispatch commit is immutable and still names NEW everywhere; only main's live head moved.
+            self.main_entries = dict(self.entries, **{"ph-ops.yml": w.OTHER})
+            self.refused(self.run_deploy(), "tags-changed")
+            self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
+            self.absent("resolve", "owner-trust-step")
+            self.assertEqual(self.tags["sf-recovery-sha"], w.OLD)
+            self.assertIn("sf-recovery-until", self.tags)
+            self.at("github", "/repos/" + w.REPO + "/git/ref/heads/main")
+        with self.subTest("remover readback mismatch"):
+            self.fresh()
+            self.finalizable()
+            self.tag_filter = lambda tags: dict(tags, **{"sf-recovery-until": self.until(10)})
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.at("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
+
+    def test_completion_jobs_pin(self):
+        self.assertEqual(deploy.COMPLETION_JOBS, frozenset({("ph-deploy.yml", "deploy", "production")}))
+        for job in (("ph-move.yml", "prepare", "production"), ("ph-ops.yml", "ops", "production"),
+                    ("ph-deploy.yml", "deploy", "staging"), ("ph-deploy.yml", "resolve", "production")):
+            with self.subTest(job=job, tags="present"):
+                self.fresh()
+                self.finalizable()
+                with mock.patch.object(deploy.context, "job", lambda: job):
+                    self.refused(self.run_deploy(), "deploy-failed")
+                self.absent("untag")
+                self.absent("command", "sfctl", "complete-upgrade")
+            with self.subTest(job=job, tags="already removed"):
+                self.fresh()
+                self.finalizable()
+                del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                with mock.patch.object(deploy.context, "job", lambda: job):
+                    error = self.run_deploy()
+                self.assertEqual(error.outcome, "invalid-request", (str(error), self.log))
+                self.absent("command", "sfctl", "complete-upgrade")
+                self.absent("resolve")
+
+    def test_host_command_literals_only_in_their_owners(self):
+        owners = {"complete-upgrade": "complete_journal", "join-receipt": "join_receipt"}
+        for path in sorted((TOOLS / "sfwf").glob("*.py")):
+            tree = ast.parse(path.read_text())
+            functions = [node for node in ast.walk(tree) if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+            for node in ast.walk(tree):
+                if not (isinstance(node, ast.Constant) and node.value in owners):
+                    continue
+                with self.subTest(file=path.name, line=node.lineno, literal=node.value):
+                    if path.name == "runcmd.py":
+                        continue
+                    self.assertEqual(path.name, "deploy.py")
+                    enclosing = [f.name for f in functions if f.lineno <= node.lineno <= f.end_lineno]
+                    self.assertEqual(enclosing, [owners[node.value]])
+
+    def test_upgrade_after_completion_passes_decide(self):
+        self.finalizable()
+        self.ok(self.run_deploy())
+        self.log.clear()
+        self.new_run()
+        self.inputs["finalize_handoff"] = False
+        self.sha, self.deploy_pin = w.OTHER, (w.OTHER, "v0.0.9")
+        self.ok(self.run_deploy())
+        self.assertIn("mode: upgrade", self.stdout)
+        self.at("command", "sfctl", "upgrade", w.OTHER)
+        self.assertEqual(self.tags["sf-recovery-sha"], w.NEW)
+
+    def test_decide_refuses_handoff_finalized(self):
+        self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+        self.tags.update({"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        self.kit["last-op"] = w.journal("complete", candidate=w.NEW, previous=w.OLD)
+        self.refused(self.run_deploy(), "handoff-finalized")
+        self.absent("command", "sfctl", "rollback")
+        self.absent("untag")
+        self.assertEqual(self.protocol_writes(), [])
+        self.at("alert", "deploy-failed", w.OLD)
+
+    def test_new_reasons_open_deploy_failed_alerts(self):
+        # Issue 83 (critic correction 1): Job.fail alerts only mapped reasons; the key is job.sha for ph-deploy.
+        for reason in ("rollback-handoff-pending", "handoff-finalized", "tailnet-policy-unverified", "tailnet-join-receipt-unavailable"):
+            with self.subTest(reason=reason):
+                self.fresh()
+                self.assertEqual(deploy.ALERTS[reason], "deploy-failed")
+                job = deploy.Job(w.TARGET, "ph-deploy.yml")
+                job.alert_key = job.sha = w.OLD
+                with contextlib.redirect_stdout(io.StringIO()):
+                    job.fail(deploy.refused(reason, "fixture"))
+                self.assertEqual(self.log, [("alert", "deploy-failed", w.OLD)])
 
     def rollback_world(self, approved=None, entries=None, hours=10):
         approved, entries = approved or w.NEW, entries or w.OLD
@@ -1289,45 +1855,155 @@ class HandoffStateTests(DeployTestCase):
         self.entries = {caller: entries for caller in self.entries}
 
     def test_rollback_to_recovery_sha(self):
-        with self.subTest("handoff not merged"):
+        with self.subTest("handoff not merged: callers at the recovery SHA"):
             self.rollback_world()
-            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
-            rollback, health = self.at("command", "sfctl", "rollback"), None
+            self.ok(self.run_deploy())
+            rollback = self.at("command", "sfctl", "rollback")
             health = self.at("command", "sfctl", "health", start=rollback)
-            self.assertLess(health, self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1]))
+            write = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+            untag = self.at("untag")
+            self.assertLess(health, write)
+            self.assertLess(write, untag)
             self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
             self.assertEqual(self.manifests(), [])
-            self.assertIn(deploy.NOTICE_PL.format(target=w.TARGET), self.stdout)
-        with self.subTest("handoff already merged"):
+            self.assertEqual(self.tags["sf-approved-sha"], w.OLD)
+            self.assertNotIn("sf-recovery-sha", self.tags)
+            self.assertNotIn("sf-recovery-until", self.tags)
+            self.assertIn(("owner-trust-step", w.NEW), self.resolved())  # the stale forward handoff
+            untag = self.at("untag")
+            self.assertLess(untag, self.at("resolve", "owner-trust-step", w.OLD))
+            self.assertLess(untag, self.at("resolve", "deploy-failed", w.OLD))
+            self.assertIn("rollback: complete", self.stdout)
+            self.assertNotIn("NOTICE", self.stdout)
+        with self.subTest("handoff already merged: callers at the candidate"):
             self.fresh()
             self.rollback_world(entries=w.NEW)
-            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.refused(self.run_deploy(), "rollback-handoff-pending")
             self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
             self.assertEqual([m.encode() + b"\n" for m in self.manifests()], [handoff.manifest(w.TARGET, w.OLD, "v0.1.0", w.SOURCE)])
             self.at("alert", "owner-trust-step", w.OLD)
-        with self.subTest("crash between the approved restore and the P-L stop"):
+            self.at("alert", "deploy-failed", w.OLD)
+            self.absent("untag")
+            self.assertEqual(self.tags["sf-recovery-sha"], w.OLD)
+        with self.subTest("crash between the approved restore and the manifest"):
             self.fresh()
             self.rollback_world(approved=w.OLD, entries=w.NEW)
             self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)  # the kit rollback ran
-            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.refused(self.run_deploy(), "rollback-handoff-pending")
             self.assertEqual(self.protocol_writes(), [])
             self.absent("command", "sfctl", "rollback")
+            self.absent("untag")
             self.assertEqual(len(self.manifests()), 1)
         with self.subTest("stopped between the recovery-tag and approved-tag writes: the host still runs the candidate"):
             self.fresh()
             self.rollback_world(approved=w.OLD, entries=w.OLD)  # journal: healthy-awaiting-handoff for NEW
-            self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+            self.ok(self.run_deploy())
             rollback = self.at("command", "sfctl", "rollback")
             self.at("command", "sfctl", "health", start=rollback)
+            self.assertLess(rollback, self.at("untag"))
             self.assertEqual(self.kit["last-op"]["phase"], "rolled-back")
             self.assertEqual(self.protocol_writes(), [])  # approved already the recovery SHA: no second write
             self.assertNotIn("already restored", self.stdout)
             self.assertEqual(self.manifests(), [])
-        with self.subTest("sf-recovery-until expired"):
+        with self.subTest("handoff merged back after expiry: the rerun only removes authority"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD, hours=-1)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.ok(self.run_deploy())
+            self.absent("command", "sfctl", "rollback")
+            self.assertEqual(self.log[self.at("untag")][1], {"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(-1)})
+            self.assertEqual(self.protocol_writes(), [])
+            self.assertNotIn("sf-recovery-sha", self.tags)
+            # The rollback-handoff-pending run opened both keyed to the recovery SHA; the cleanup closes them.
+            self.assertIn(("owner-trust-step", w.OLD), self.resolved())
+            self.assertIn(("deploy-failed", w.OLD), self.resolved())
+        with self.subTest("handoff merged back in the window: the rerun only removes the tags"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.ok(self.run_deploy())
+            self.absent("command", "sfctl", "rollback")
+            untag = self.at("untag")
+            self.assertLess(untag, self.at("resolve", "owner-trust-step", w.OLD))
+            self.assertLess(untag, self.at("resolve", "deploy-failed", w.OLD))
+            self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+        with self.subTest("sf-recovery-until expired, approved at the candidate"):
             self.fresh()
             self.rollback_world(hours=-1)
             self.refused(self.run_deploy(), "recovery-expired")
             self.assert_untouched()
+        with self.subTest("sf-recovery-until expired while the host still runs the candidate"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD, hours=-1)  # journal: healthy-awaiting-handoff for NEW
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.absent("command", "sfctl", "rollback")
+            self.absent("untag")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("main moves a caller entry after the dispatch: the cleanup keeps the tags"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.main_entries = dict(self.entries, **{"ph-ops.yml": w.NEW})
+            self.refused(self.run_deploy(), "tags-changed")
+            self.absent("untag")
+            self.absent("command", "sfctl", "rollback")
+            self.assertEqual(self.tags["sf-recovery-sha"], w.OLD)
+            self.assertIn("sf-recovery-until", self.tags)
+            self.assertNotIn(("owner-trust-step", w.OLD), self.resolved())
+        with self.subTest("unhealthy at the re-check before the removal"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.unhealthy_on_health_call(2)  # host_guard, then the re-check in clear_recovery
+            self.refused(self.run_deploy(), "rollback-failed")  # an alerted reason, not finalize's
+            self.absent("untag")
+            self.at("alert", "rollback-failed", w.OLD)
+            self.assertNotIn(("owner-trust-step", w.OLD), self.resolved())
+            self.assertNotIn(("deploy-failed", w.OLD), self.resolved())
+
+    def test_rollback_cleanup_closes_its_rollback_failed_alert(self):
+        self.rollback_world(approved=w.OLD, entries=w.OLD)
+        self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+        self.unhealthy_on_health_call(2)  # host_guard, then the re-check in clear_recovery
+        self.refused(self.run_deploy(), "rollback-failed")
+        self.at("alert", "rollback-failed", w.OLD)
+        self.absent("resolve", "rollback-failed")
+        self.log.clear()
+        self.new_run()
+        self.health = {"healthy": True, "checks": {"compose": True}}
+        self.ok(self.run_deploy())
+        untag = self.at("untag")
+        self.assertLess(untag, self.at("resolve", "rollback-failed", w.OLD))
+
+    def test_rollback_acknowledgment_resumes_after_a_failed_alert_close(self):
+        self.rollback_world(approved=w.OLD, entries=w.OLD)
+        self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+        self.resolve_failures.add(("owner-trust-step", w.OLD))
+        with self.assertRaises(RuntimeError):
+            self.run_deploy()
+        self.at("untag")
+        self.assertNotIn("sf-recovery-sha", self.tags)
+        self.assertNotIn("sf-recovery-until", self.tags)
+        self.assertEqual([key for key in self.resolved() if key[1] in (w.OLD, w.NEW)], [])
+        self.log.clear()
+        self.new_run()
+        self.ok(self.run_deploy())
+        self.assertIn("mode: reapply", self.stdout)
+        self.absent("command", "sfctl", "rollback")
+        self.absent("untag")
+        self.assertEqual(self.protocol_writes(), [])
+        resolved = self.resolved()
+        for key in (("owner-trust-step", w.OLD), ("deploy-failed", w.OLD), ("rollback-failed", w.OLD),
+                    ("owner-trust-step", w.NEW)):
+            self.assertIn(key, resolved)
+        self.assertLess(self.index(lambda e: e[0] == "nmap"), self.at("resolve", "owner-trust-step", w.OLD))
+        self.assertLess(self.index(lambda e: e[0] == "nmap"), self.at("resolve", "rollback-failed", w.OLD))
+
+    def test_reapply_without_a_rollback_closes_no_alerts(self):
+        self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")  # journal: the upgrade to OLD is complete
+        self.ok(self.run_deploy())
+        self.assertIn("mode: reapply", self.stdout)
+        self.absent("resolve")
 
     def test_rollback_guards_before_and_after_the_write(self):
         with self.subTest("unhealthy after sfctl rollback"):
@@ -1361,12 +2037,16 @@ class HandoffStateTests(DeployTestCase):
 
     def test_rollback_alert_names_the_saved_manifest_not_the_run(self):
         self.rollback_world(entries=w.NEW)
-        self.refused(self.run_deploy(), "recovery-tag-removal-unavailable")
+        self.refused(self.run_deploy(), "rollback-handoff-pending")
         body = self.alerts[("owner-trust-step", w.TARGET, w.OLD)]["text"]
         summary = Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text()
         for text in (body, summary):
             self.assertNotIn("--run-id", text)
             self.assertIn("sf-handoff.py handoff --repo " + w.REPO + " --manifest FILE --apply", text)
+            # finalize_handoff refuses a rolled-back journal: the last step is a plain dispatch at the recovery SHA.
+            self.assertNotIn("finalize_handoff=true", text)
+            self.assertIn("Then dispatch `ph-deploy` with `target=" + w.TARGET + "` (no finalize_handoff); the run at "
+                          "the recovery SHA removes the recovery tags, also after the deadline.", text)
         self.assertIn(body, summary)
 
     def test_workflow_shape(self):
@@ -1412,8 +2092,8 @@ class HandoffStateTests(DeployTestCase):
             tree = ast.parse((TOOLS / "sfwf" / name).read_text())
             for node in ast.walk(tree):
                 with self.subTest(file=name, line=getattr(node, "lineno", 0)):
-                    self.assertFalse(isinstance(node, ast.Attribute) and node.attr == "_write_tags")
-                    self.assertFalse(isinstance(node, ast.Name) and node.id == "_write_tags")
+                    self.assertFalse(isinstance(node, ast.Attribute) and node.attr in ("_write_tags", "_delete_tags"))
+                    self.assertFalse(isinstance(node, ast.Name) and node.id in ("_write_tags", "_delete_tags"))
                     if isinstance(node, ast.Call):
                         function = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                         first = node.args[0] if node.args else None
