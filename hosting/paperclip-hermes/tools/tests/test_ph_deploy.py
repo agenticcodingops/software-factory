@@ -1467,7 +1467,8 @@ class ReauthorizeTests(DeployTestCase):
     """Issue 83 P-T (brief 6.7, acceptance D.14): re-authorizing a restored VM behind deploy.REAUTHORIZE_RESTORED."""
 
     COMPLETE = "install-complete-" + (w.NEW_GUID if w else "") + ".json"
-    RECORD = "reauthorize-" + (w.NEW_GUID if w else "") + ".json"
+    RECORD = "reauthorize-" + (w.NEW_GUID + "-" + w.NEW if w else "") + ".json"
+    STALE = "reauthorize-" + (w.NEW_GUID + "-" + w.OTHER if w else "") + ".json"
 
     def restored_world(self, kit=None, flag=True):
         """A rebuilt VM restored by ph-restore: no protocol tags, the old VM's install-complete record, callers at NEW."""
@@ -1631,14 +1632,25 @@ class ReauthorizeTests(DeployTestCase):
             self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
             self.assertLess(self.at("nmap", start=start), self.at("write", self.COMPLETE, start=start))
             self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID, start=start)
-        with self.subTest("the reapply tail refuses a record for another SHA"):
+        with self.subTest("a stop before the tag write at another release: this release re-authorizes"):
+            self.fresh()
+            self.restored_world()
+            self.records[self.STALE] = {"sha": w.OTHER, "vm_id": w.NEW_GUID}
+            self.ok(self.run_deploy())
+            self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.NEW}])
+            self.assertEqual(self.records[self.RECORD]["sha"], w.NEW)
+            self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
+            self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID)
+        with self.subTest("the reapply tail finishes after an upgrade moved the approved SHA"):
             self.fresh()
             self.restored_world()
             self.tags["sf-approved-sha"] = w.NEW
-            self.records[self.RECORD] = {"sha": w.OTHER}
+            self.records[self.STALE] = {"sha": w.OTHER, "vm_id": w.NEW_GUID}
             self.inputs["stacks"] = "tailnet"
-            self.refused(self.run_deploy(), "install-records-disagree")
-            self.assertNotIn(self.COMPLETE, self.records)
+            self.ok(self.run_deploy())
+            self.assertIn("mode: reapply", self.stdout)
+            self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
+            self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID)
         with self.subTest("flag False: no reapply tail"):
             self.fresh()
             self.restored_world(flag=False)

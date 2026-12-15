@@ -8,6 +8,7 @@ from unittest import mock
 import urllib.parse
 import uuid
 
+from test_sfwf_stdlib import TOOLS  # sets sys.path for sfwf; the module must run on its own
 from sfwf import claims, context, deploy, tailscale
 
 TARGET = "demo"

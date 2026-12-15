@@ -974,10 +974,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         if REAUTHORIZE_RESTORED is True:
             names = record_names(t)
             guid = vm["vmId"]
-            if "reauthorize-" + guid + ".json" in names and "install-complete-" + guid + ".json" not in names:
-                # A stop between the re-authorization tag write and its install-complete record.
-                if read_record(t, "reauthorize-" + guid + ".json").get("sha") != sha:
-                    raise refused("install-records-disagree", "the re-authorization record names another SHA")
+            if (any(name.startswith("reauthorize-" + guid + "-") for name in names)
+                    and "install-complete-" + guid + ".json" not in names):
+                # A stop between the re-authorization tag write and its install-complete record. The VM carries
+                # sf-approved-sha (only a re-authorization writes it on this VM), so finish at the approved SHA even
+                # when an upgrade has moved it past the SHA the record names.
                 reauthorized(job, guid)
         return
     journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
@@ -1493,7 +1494,10 @@ def reauthorize(job, opts, vm, names, source, tag):
             or any(value != sha for value in entries.values())):
         raise refused("tags-changed", "state changed before the re-authorization tag write")
     run, attempt = job.stamp()
-    write_record(t, "reauthorize", guid, dict(sha=sha, vm_id=guid, run_id=run, attempt=attempt), compare=("sha",))
+    # Keyed by SHA: the write-once record precedes the tag write, so one left by a stop before the tag at an earlier
+    # release must not block this one.
+    write_record(t, "reauthorize", guid + "-" + sha, dict(sha=sha, vm_id=guid, run_id=run, attempt=attempt),
+                 compare=("sha",))
     azure.set_protocol_tags(t, {"sf-approved-sha": sha})
     tag_readback(t, {"sf-approved-sha": sha})
     job.line("tags: sf-approved-sha published for the restored VM")
