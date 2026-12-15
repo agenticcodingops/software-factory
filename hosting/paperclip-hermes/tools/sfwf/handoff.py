@@ -150,9 +150,10 @@ def apply(files, target, sha, tag, source):
 def summary(manifest_bytes, deadline, *, repo="OWNER/NAME", run_id="RUN_ID"):
     """Markdown for the job summary and the owner-trust-step alert (6.5 step 11).
 
-    run_id None: the emitting run ends refused (a rollback stops at the recovery-tag
-    removal), and sf-handoff.py --run-id accepts only a successful run, so the text
-    names the saved manifest (--manifest FILE) instead.
+    run_id None: the emitting run ends refused (a rollback run ends refused
+    rollback-handoff-pending while the forward handoff is merged), and sf-handoff.py
+    --run-id accepts only a successful run, so the text names the saved manifest
+    (--manifest FILE) instead.
     """
     fields = load(manifest_bytes)
     target, tag = fields["target"], fields["tag"]

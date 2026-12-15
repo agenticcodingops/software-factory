@@ -2,7 +2,8 @@
 
 Azure, GitHub, the Terraform CLI, run command, nmap and the clock are fakes that
 record one call log (self.log). The real sfwf code runs above them: deploy, the
-azure tag writers (set_protocol_tags, set_maintenance), terraform.host_plan,
+azure tag writers (set_protocol_tags, set_maintenance, clear_recovery_tags above a
+faked _delete_tags), terraform.host_plan,
 host_apply, tailnet_plan and _guard (with the merged plan-guard.py), runcmd's
 allowlist and agent parsing, and envelope's recipient checks. Identifiers are
 placeholders made at import time; nothing leaves the process.
@@ -194,6 +195,7 @@ class DeployWorld:
             (cost, "forecast", lambda t, body: self.cost("forecast", self.forecast)),
             (azure, "vm_show", self.vm_show), (azure, "power_state", self.power_state), (azure, "start", self.start),
             (azure, "deallocate", self.deallocate), (azure, "_write_tags", self.write_tags), (azure, "pin_recipient", self.pin),
+            (azure, "_delete_tags", self.delete_tags),
             (azure, "user_delegation_sas", self.sas), (azure, "blob_list", self.blob_list), (azure, "blob_write", self.blob_write),
             (azure, "az", self.az), (runcmd, "RunCommand", self.command), (envelope, "encrypt", self.encrypt),
             (envelope, "check_recipient", self.check_recipient),
@@ -298,6 +300,14 @@ class DeployWorld:
         self.hook("tags")
         self.log.append(("tags", dict(values), self.now.isoformat()))
         self.tags.update(values)
+
+    def delete_tags(self, target, values):
+        # azure.clear_recovery_tags runs for real above this; Delete removes only matching name=value pairs.
+        self.hook("untag")
+        self.log.append(("untag", dict(values), self.now.isoformat()))
+        for key, value in values.items():
+            if self.tags.get(key) == value:
+                del self.tags[key]
 
     def pin(self, target, result, *, now):
         self.log.append(("pin", result.apply_vm_id))
@@ -503,6 +513,17 @@ class DeployWorld:
             self.kit["last-op"] = journal("healthy-awaiting-handoff", candidate=argv[2], previous=self.tags.get("sf-approved-sha"))
             self.agent_current = argv[2]
             return self.result(0)
+        if argv[:2] == ["sfctl", "complete-upgrade"]:
+            self.hook("complete")
+            if "complete-upgrade" in self.failing:
+                return self.result(1, "", "error: fixture completion refused\n")
+            last = self.kit.get("last-op") or {}
+            same = last.get("candidate_sha") == argv[2] and last.get("operation_id") == argv[4]
+            if not same or last.get("phase") not in ("healthy-awaiting-handoff", "complete"):
+                return self.result(1, "", "error: Completion does not match the recorded upgrade\n")
+            if "complete-readback" not in self.failing:
+                self.kit["last-op"] = dict(last, phase="complete", completed_at=self.now.isoformat())
+            return self.result(0, json.dumps({"journal": "complete"}) + "\n")
         if argv[:2] == ["sfctl", "rollback"]:
             self.hook("rollback")
             if not self.rollback_exit:
@@ -625,4 +646,4 @@ class DeployWorld:
     def assert_untouched(self):
         """No start, maintenance, mint, run command or tag write."""
         for entry in self.log:
-            self.assertNotIn(entry[0], ("start", "tags", "sas", "command", "pin", "write", "encrypt", "apply"), entry)
+            self.assertNotIn(entry[0], ("start", "tags", "untag", "sas", "command", "pin", "write", "encrypt", "apply"), entry)

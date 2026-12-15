@@ -59,9 +59,11 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
           "port-scan-open": "port-scan-open", "rollback-failed": "rollback-failed", "recipient-mismatch": "recipient-mismatch",
           "recipient-unproven": "recipient-unproven", "agent-unavailable": "agent-unavailable",
-          "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed"}
+          "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed",
+          "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed"}
+# Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
+COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
 NOTICE_PE = "NOTICE journal completion needs a kit command (follow-up); later upgrades of {target} refuse until it lands"
-NOTICE_PL = "NOTICE recovery tag removal needs an azure.py helper (follow-up); {target} stays handoff-unresolved until it lands"
 
 
 def now():
@@ -773,6 +775,12 @@ def decide(job, opts, tags, entries, last):
             raise refused("handoff-unresolved", "finalize_handoff runs at the current sf-approved-sha")
         return "finalize"
     if rs and sha == rs:
+        # Issue 83 P-E: finalize removes the recovery tags before it completes the journal, so a completed
+        # journal for the approved SHA beside a recovery tag is unexpected; sfctl rollback would die in
+        # read_operation as rollback-failed.
+        if (last.get("operation") == "upgrade" and last.get("phase") == "complete"
+                and last.get("candidate_sha") == approved):
+            raise refused("handoff-finalized", "the upgrade to sf-approved-sha is already complete; no rollback")
         return "rollback"
     if (last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
             and last.get("candidate_sha") == sha):
@@ -787,6 +795,11 @@ def decide(job, opts, tags, entries, last):
     if unresolved(tags, entries):
         raise refused("handoff-unresolved", "finish the previous release's handoff first (finalize_handoff, resume or rollback)")
     if last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
+        if (last.get("phase") == "healthy-awaiting-handoff" and last.get("candidate_sha") == approved and approved
+                and not rs and not tags.get("sf-recovery-until") and all(value == approved for value in entries.values())):
+            raise refused("previous-upgrade-unresolved",
+                          "the handoff to " + approved + " is merged but not finalized: dispatch ph-deploy "
+                          "finalize_handoff=true at " + approved)
         raise refused("previous-upgrade-unresolved", "Resolve the previous upgrade/handoff before another upgrade")
     return "reapply" if approved == sha else "upgrade"
 
@@ -796,8 +809,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     tags = vm["tags"]
     approved, rs = tags.get("sf-approved-sha"), tags.get("sf-recovery-sha")
     entries = caller_entries(t, source)
-    if not opts["finalize_handoff"] and rs and sha == rs:
-        live_recovery_until(tags, rs=rs)  # before any run command
+    if (not opts["finalize_handoff"] and rs and sha == rs
+            and not (approved == rs and all(value == rs for value in entries.values()))):
+        # Before any run command. With sf-approved-sha and every caller entry back at the recovery SHA, the run
+        # may only remove authority, which is allowed after expiry; rollback() checks the journal (issue 83 P-L).
+        live_recovery_until(tags, rs=rs)
     prepare(job, vm)
     status_value, health, state, proof = host_guard(job, vm)
     if proof == "restore" and opts["allow_stale_backup"]:
@@ -806,7 +822,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     mode = decide(job, opts, tags, entries, last)
     job.line("mode: " + mode)
     if mode == "finalize":
-        return finalize(job, entries, approved)
+        return finalize(job, entries, approved, source)
     if mode == "rollback":
         return rollback(job, opts, vm, entries, source, tag, last)
     if mode in ("upgrade", "reapply"):
@@ -924,45 +940,107 @@ def publish_tags(job, previous, source):
     return until
 
 
-def stop_at_recovery_removal(job, sha):
-    job.line(NOTICE_PL.format(target=job.target))
-    alerts.open_or_update("deploy-failed", job.target, "recovery-tags-" + sha, "deploy-failed: " + job.target,
-                          "Recovery tag removal needs a writer-checked azure.py helper (follow-up). The target stays "
-                          "handoff-unresolved until it lands; no tag was written.")
-    raise refused("recovery-tag-removal-unavailable", "follow-up: azure.py removal helper (P-L)")
+def healthy(health):
+    return isinstance(health, dict) and health.get("healthy") is True
 
 
-def finalize(job, entries, approved):
+def clear_recovery(job, approved, recovery_sha, source):
+    """Issue 83 P-L: remove sf-recovery-sha and sf-recovery-until through the writer-checked azure.py remover.
+
+    Re-reads the tags, the four caller entries and the host health immediately before the delete (PR8 rule 18).
+    """
+    t = job.target
+    tags = azure.vm_tags(t)
+    entries = caller_entries(t, source)
+    if not healthy(runcmd.health(t)):
+        raise refused("finalize-unverified", "the host must be healthy before the recovery tags are removed")
+    if any(value != approved for value in entries.values()) or tags.get("sf-approved-sha") != approved:
+        raise refused("tags-changed", "state changed before the recovery tag removal")
+    # The remover compares only the recovery keys present; an absent sf-recovery-until needs no deadline.
+    until = tags.get("sf-recovery-until") if "sf-recovery-until" in tags else now().isoformat()
+    try:
+        outcome = azure.clear_recovery_tags(t, approved=approved, recovery_sha=recovery_sha, recovery_until=until)
+    except context.WorkflowError as exc:
+        raise refused("deploy-failed", "recovery tag removal: " + reason_of(exc)) from None
+    job.line("tags: sf-recovery-sha and sf-recovery-until " + ("removed" if outcome == "removed" else "already absent"))
+    # Pre-PR14 runs opened this key when they stopped at the missing remover.
+    alerts.resolve("deploy-failed", t, "recovery-tags-" + approved)
+
+
+def complete_journal(job, sha, operation_id):
+    """Issue 83 P-E: sfctl complete-upgrade ends the rollback window; read back the completed journal."""
+    t = job.target
+    if context.job() not in COMPLETION_JOBS:
+        raise context.WorkflowError("invalid-request", "journal completion job")
+    if not isinstance(operation_id, str) or not re.fullmatch(r"[0-9a-f]{64}", operation_id) or not re.fullmatch(SHA, sha):
+        raise refused("finalize-unverified", "the journal awaiting handoff has no valid operation identity")
+    result = _run(t, "sf-complete-upgrade", ["sfctl", "complete-upgrade", sha, "--operation-id", operation_id])
+    alerts.from_kit_stderr(t, result.stderr, key=sha)
+    if result.exit_code:
+        raise refused("deploy-failed", "journal completion failed")
+    last = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    if (last.get("operation") != "upgrade" or last.get("phase") != "complete" or last.get("candidate_sha") != sha
+            or last.get("operation_id") != operation_id):
+        raise refused("deploy-failed", "journal completion readback")
+    job.line("journal: upgrade to " + sha + " complete")
+
+
+def finalize(job, entries, approved, source):
+    """6.8 finalize_handoff (issue 83 P-E and P-L): verify, remove the recovery tags, then complete the journal.
+
+    Tags go first: after `complete`, a dispatch at sf-recovery-sha would still route to rollback and sfctl rollback
+    would fail in read_operation. A stop between the two steps leaves no tags and a journal still awaiting handoff for
+    the approved SHA; a rerun completes it. Alerts are resolved only at the end, so a failed finalize keeps them open.
+    """
     t = job.target
     if any(value != approved for value in entries.values()):
         raise refused("handoff-unresolved", "the four ops caller entries are not all at sf-approved-sha on main")
-    health = runcmd.health(t)
     last = (runcmd.kit_status(t) or {}).get("last-op") or {}
-    if not (isinstance(health, dict) and health.get("healthy") is True) or last.get("candidate_sha") != approved:
-        raise refused("finalize-unverified", "the host must be healthy at the approved SHA")
+    health = runcmd.health(t)
+    tags = azure.vm_tags(t)
+    recovery = any(key in tags for key in azure.RECOVERY_TAGS)
+    if last.get("operation") == "upgrade":
+        if (not healthy(health) or last.get("candidate_sha") != approved
+                or last.get("phase") not in ("healthy-awaiting-handoff", "complete")):
+            raise refused("finalize-unverified", "the host must be healthy at the approved SHA")
+    else:
+        # First install, or a backup or restore overwrote a completed journal: the agent proves the active kit.
+        agent_status, _ = runcmd.agent(t, "status")
+        if recovery or not healthy(health) or agent_status.get("current") != approved:
+            raise refused("finalize-unverified", "no upgrade journal for the approved SHA")
+    job.line("finalize_handoff: callers and host verified")
+    if recovery:
+        previous = last.get("previous_sha")
+        if (last.get("phase") != "healthy-awaiting-handoff" or not isinstance(previous, str) or not re.fullmatch(SHA, previous)
+                or tags.get("sf-recovery-sha") != previous):
+            raise refused("finalize-unverified", "the recovery tags do not match the journal awaiting handoff")
+        clear_recovery(job, approved, previous, source)
+    if last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff":
+        complete_journal(job, approved, last.get("operation_id"))
     alerts.resolve("owner-trust-step", t, approved)
     for kind in ("handoff-pending", "handoff-expiring", "handoff-expired"):
         alerts.resolve(kind, t, "ops")
-    job.line("finalize_handoff: callers and host verified")
-    job.line(NOTICE_PE.format(target=t))
-    if azure.vm_tags(t).get("sf-recovery-sha"):
-        stop_at_recovery_removal(job, approved)
+    job.line("finalize_handoff: complete")
 
 
 def rollback(job, opts, vm, entries, source, tag, last):
     t, sha = job.target, job.sha
     tags = azure.vm_tags(t)
-    live_recovery_until(tags, rs=sha)
     # The approved tag alone does not prove the kit rolled back: a stop between the
     # recovery-tag and approved-tag writes leaves approved == recovery SHA while the
     # host still runs the candidate (journal unresolved for another SHA).
     on_candidate = (last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES
                     and last.get("candidate_sha") != sha)
+    needs_recovery = (tags.get("sf-approved-sha") != sha or on_candidate
+                      or last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES)
+    if needs_recovery:
+        # Recovery authority is needed; an expired deadline refuses before sfctl rollback.
+        live_recovery_until(tags, rs=sha)
     if tags.get("sf-approved-sha") != sha or on_candidate:
         result = _run(t, "sf-rollback", ["sfctl", "rollback"])
         alerts.from_kit_stderr(t, result.stderr, key=sha)
         health = runcmd.health(t)
-        if result.exit_code or not (isinstance(health, dict) and health.get("healthy") is True):
+        if result.exit_code or not healthy(health):
             raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
         tags = azure.vm_tags(t)
         if tags.get("sf-recovery-sha") != sha or caller_entries(t, source) != entries:
@@ -977,9 +1055,20 @@ def rollback(job, opts, vm, entries, source, tag, last):
     else:
         job.line("rollback: the kit rollback and sf-approved-sha restore already ran; continuing at the manifest step")
     if any(value != sha for value in entries.values()):
+        # Tags stay: with approved at the recovery SHA and entries at the candidate, only rollback mode can finish.
         until = live_recovery_until(azure.vm_tags(t), rs=sha)
         emit_manifest(job, sha, tag, source, until.isoformat(), run_bound=False)
-    stop_at_recovery_removal(job, sha)
+        raise refused("rollback-handoff-pending",
+                      "merge the rollback manifest via sf-handoff.py --manifest FILE, then re-dispatch ph-deploy at the "
+                      "recovery SHA to clear the recovery tags (allowed after sf-recovery-until because it only removes "
+                      "authority)")
+    clear_recovery(job, sha, sha, source)
+    final = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    candidate = final.get("candidate_sha")
+    if (final.get("operation") == "upgrade" and final.get("phase") == "rolled-back" and isinstance(candidate, str)
+            and re.fullmatch(SHA, candidate) and candidate != sha):
+        alerts.resolve("owner-trust-step", t, candidate)  # the forward handoff that will not happen
+    job.line("rollback: complete")
 
 
 # ---------------------------------------------------------------- first install (6.6)
