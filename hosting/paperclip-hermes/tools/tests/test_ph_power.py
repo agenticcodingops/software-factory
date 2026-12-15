@@ -22,8 +22,17 @@ class PowerTests(Fixture, unittest.TestCase):
                 raise
             return None
 
-    def action(self, value):
-        self.event.write_text(json.dumps({"inputs":{"action":value},"repository":{"default_branch":"main"}}))
+    def action(self, value, session=None):
+        inputs = {"action": value}
+        if session is not None:
+            inputs["session"] = session
+        self.event.write_bytes(json.dumps({"inputs":inputs,"repository":{"default_branch":"main"}}).encode())
+
+    def start_receipt(self, op, started, due):
+        return ("start-"+op+".json", dict(target="primary", vm_id=RESOURCE, started_at=started.isoformat(), stop_due_at=due.isoformat()))
+
+    def stop_receipt(self, op, stopped):
+        return ("stop-"+op+".json", dict(target="primary", vm_id=RESOURCE, stop_operation_id=op, initialized=True, stopped_at=stopped.isoformat()))
 
     def test_start_order(self):
         real_decide=opscheck.decide;real_host=ops.host_state;real_remint=ops.remint
@@ -114,3 +123,132 @@ class PowerTests(Fixture, unittest.TestCase):
         self.assertFalse(self.writes)
         self.assertNotIn("dead-man",self.alert_kinds())
         self.assertIn("already deallocated",self.status_text())
+
+
+class SessionStopTests(Fixture, unittest.TestCase):
+    """Issue 107: an automatic stop names its session; ph-power rechecks it inside the host group."""
+
+    setUp = PowerTests.setUp
+    power = PowerTests.power
+    action = PowerTests.action
+    start_receipt = PowerTests.start_receipt
+    stop_receipt = PowerTests.stop_receipt
+
+    def test_session_stop_superseded_by_newer_start(self):
+        # Session 100 was due, a stop ended it, and session 200 now runs (not due).
+        # The queued stop for session 100 executes only after session 200 started.
+        old = self.start_receipt("100-1", self.now-timedelta(hours=20), self.now-timedelta(hours=8))
+        for case in ("stop-receipt", "stop-only", "newer-start"):
+            with self.subTest(case=case):
+                self.log.clear();self.writes.clear();self.power_state="running"
+                self.started=self.now-timedelta(hours=2)
+                newer=self.start_receipt("200-1", self.started, self.now+timedelta(hours=10))
+                stopped=self.stop_receipt("150-1", self.now-timedelta(hours=6))
+                self.records={"stop-receipt":[old, stopped, newer], "stop-only":[old, stopped],
+                              # Another ph-power session's receipt follows it, with no stop receipt.
+                              "newer-start":[old, newer]}[case]
+                self.action("stop", "100")
+                self.assertIsNotNone(self.power())
+                self.assertNotIn(("deallocate",),self.log)
+                self.assertFalse(self.writes)
+                self.assertIn("stop: skipped: session-superseded (100)",self.status_text())
+
+    def test_session_restarted_outside_power_keeps_its_deadline(self):
+        # Review of issue 107: ARM boots 2 h after the session's receipt (a portal
+        # restart, service healing or a redeploy) and no newer ph-power receipt
+        # exists. The session still owns the host: its own deadline applies,
+        # though stop_due's uptime and boot-bound deadline restarted with ARM.
+        for due, expect in ((timedelta(hours=-1), True), (timedelta(minutes=10), True), (timedelta(hours=3), False)):
+            with self.subTest(due=due):
+                self.log.clear();self.writes.clear();self.power_state="running";self.now=ops.timeguard.instant(self.now)
+                begin=self.now-timedelta(hours=4)
+                self.started=self.now-timedelta(hours=2)
+                self.records=[self.start_receipt("100-1", begin, self.now+due)]
+                self.action("stop", "100")
+                result=self.power()
+                self.assertEqual(("deallocate",) in self.log, expect)
+                self.assertIn("stop: session 100 host restarted outside ph-power",self.status_text())
+                if expect:
+                    self.assertIsNotNone(result)
+                    self.assertIn("stop: deallocated: session 100 due",self.status_text())
+                else:
+                    self.assertIsNone(result)
+                    self.assertIn("stop: skipped: session-not-due (100)",self.status_text())
+
+    def test_session_stop_live_and_due_deallocates(self):
+        self.started=self.now-timedelta(hours=13)
+        self.records=[self.start_receipt("100-1", self.started, self.now-timedelta(hours=1))]
+        self.action("stop", "100")
+        self.assertIsNotNone(self.power())
+        self.assertIn(("deallocate",),self.log)
+        self.assertIn("stop: deallocated: session 100 due",self.status_text())
+
+    def test_session_not_due(self):
+        with self.subTest("beyond the grace period"):
+            self.started=self.now-timedelta(hours=2)
+            self.records=[self.start_receipt("100-1", self.started, self.now+timedelta(hours=10))]
+            self.action("stop", "100")
+            with mock.patch.object(self, "sleep", wraps=self.sleep) as sleep:
+                self.assertIsNone(self.power())
+            self.assertNotIn(("deallocate",),self.log)
+            self.assertIn("stop: skipped: session-not-due (100)",self.status_text())
+            self.assertFalse(sleep.called)
+        with self.subTest("due within the grace period"):
+            self.log.clear();self.writes.clear();self.now=ops.timeguard.instant(self.now)
+            self.started=self.now-timedelta(hours=11,minutes=50)
+            self.records=[self.start_receipt("101-1", self.started, self.now+timedelta(minutes=10))]
+            self.action("stop", "101")
+            begin=self.now
+            with mock.patch.object(self, "sleep", wraps=self.sleep) as sleep:
+                self.assertIsNotNone(self.power())
+            self.assertTrue(sleep.called)
+            self.assertIn(("deallocate",),self.log)
+            self.assertGreaterEqual(self.now-begin, timedelta(minutes=10))
+            self.assertLessEqual(self.now-begin, timedelta(minutes=15))
+
+    def test_session_unverified_falls_back_to_stop_due(self):
+        for due in (True, False):
+            with self.subTest(due=due):
+                self.log.clear();self.writes.clear();self.power_state="running";self.records=[]
+                self.started=self.now-timedelta(hours=13 if due else 2)
+                self.action("stop", "100")
+                result=self.power()
+                self.assertEqual(("deallocate",) in self.log, due)
+                if due:
+                    self.assertIsNotNone(result)
+                else:
+                    self.assertIsNone(result)
+                    self.assertIn("stop: skipped: session-unverified (100)",self.status_text())
+        with self.subTest("receipts unreadable"):
+            self.log.clear();self.started=self.now-timedelta(hours=2)
+            with mock.patch.object(ops,"read_receipts",side_effect=context.WorkflowError("azure-error")):
+                self.assertIsNone(self.power())
+            self.assertNotIn(("deallocate",),self.log)
+
+    def test_operator_stop_unchanged(self):
+        for session in (None, ""):
+            with self.subTest(session=session):
+                self.log.clear();self.writes.clear();self.power_state="running"
+                self.started=self.now-timedelta(hours=2)
+                self.records=[self.start_receipt("100-1", self.started, self.now+timedelta(hours=10))]
+                self.action("stop", session)
+                self.power()
+                self.assertIn(("deallocate",),self.log)
+
+    def test_malformed_session_refuses(self):
+        cases=[("stop","abc"),("stop","0"),("stop","-1"),("stop","1 2"),("stop","1"*21),("stop","01"),
+               ("stop",True),("stop",1),("stop",["1"]),("start","1")]
+        for action, session in cases:
+            with self.subTest(action=action, session=session):
+                self.log.clear()
+                self.action(action, session)
+                with self.assertRaises(context.WorkflowError) as failure:self.power()
+                self.assertEqual(failure.exception.outcome,"invalid-request")
+                self.assertEqual(self.log,[])
+
+    def test_session_stop_already_deallocated(self):
+        self.action("stop", "100");self.power_state="deallocated"
+        self.assertIsNotNone(self.power())
+        self.assertNotIn(("deallocate",),self.log)
+        self.assertFalse(self.writes)
+        self.assertIn("stop: already deallocated",self.status_text())

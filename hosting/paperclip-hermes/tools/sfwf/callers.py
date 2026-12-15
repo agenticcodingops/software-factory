@@ -16,23 +16,44 @@ SCHEDULES = {"ph-ops.yml": "0 7-23/2 * * *", "ph-cost-guard.yml": "0 7 * * *",
              "ph-backup-verify.yml": "0 7 * * 0"}
 
 
-def run_name(caller):
+# Issue 107: an automatic ph-power stop carries the originating start run id
+# as its session. The title suffix lets ph-host-monitor bind a stop run to its
+# session from display_title alone (the runs API does not expose inputs); an
+# operator stop without a session keeps the legacy title.
+SESSION_SUFFIX = "${{ inputs.session && format(' session-{0}', inputs.session) || '' }}"
+
+
+def run_name(caller, *, legacy=False):
     if caller not in CALLERS:
         raise ValueError("unsupported caller")
-    return (f"{caller[:-4]} ${{{{ inputs.target || 'all' }}}} "
-            + ("${{ inputs.action }}" if caller == "ph-power.yml" else "run"))
+    if caller != "ph-power.yml":
+        return f"{caller[:-4]} ${{{{ inputs.target || 'all' }}}} run"
+    return f"{caller[:-4]} ${{{{ inputs.target || 'all' }}}} ${{{{ inputs.action }}}}" + ("" if legacy else SESSION_SUFFIX)
 
 
-def header(caller):
-    text = (f"name: {caller[:-4]}\nrun-name: {run_name(caller)}"
+def header(caller, *, legacy=False):
+    text = (f"name: {caller[:-4]}\nrun-name: {run_name(caller, legacy=legacy)}"
             + "\non:\n  workflow_dispatch:\n    inputs:\n      target:\n        required: false\n        type: string\n")
     if caller == "ph-power.yml":
         text += "      action:\n        required: true\n        type: choice\n        options:\n          - start\n          - stop\n"
+        if not legacy:
+            text += "      session:\n        required: false\n        type: string\n"
     if caller == "ph-backup-verify.yml":
         text += "      delegation_probe:\n        required: false\n        type: boolean\n        default: false\n"
     if caller in SCHEDULES:
         text += "  schedule:\n    - cron: '" + SCHEDULES[caller] + "'\n"
     return text + "permissions: {}\njobs:\n"
+
+
+# Headers accepted until bootstrap restages them (CODEOWNER review): the
+# pre-session ph-power header. Its stops are dispatched without a session.
+LEGACY_HEADERS = {"ph-power.yml": (header("ph-power.yml", legacy=True),)}
+LEGACY_RUN_NAMES = {"ph-power.yml": (run_name("ph-power.yml", legacy=True),)}
+
+
+def binds_session(text):
+    """True only for a ph-power caller with the current, session-binding header."""
+    return isinstance(text, str) and text.startswith(header("ph-power.yml"))
 
 
 @dataclass(frozen=True)
@@ -49,8 +70,8 @@ def parse(text, caller, *, source=SOURCE):
     if (not isinstance(source, str) or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", source)
             or not all(component.strip(".") for component in source.split("/"))):
         raise ValueError("invalid caller source repository")
-    prefix = header(caller)
-    if not text.isascii() or any(char in text for char in ("\r", "\t")) or not text.startswith(prefix) or not text.endswith("\n"):
+    prefix = next((value for value in (header(caller), *LEGACY_HEADERS.get(caller, ())) if text.startswith(value)), None)
+    if not text.isascii() or any(char in text for char in ("\r", "\t")) or prefix is None or not text.endswith("\n"):
         raise ValueError("noncanonical caller header or encoding")
     lines = text.splitlines(keepends=True)
     index = len(prefix.splitlines())

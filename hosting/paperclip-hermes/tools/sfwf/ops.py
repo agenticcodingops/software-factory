@@ -808,21 +808,41 @@ def running_start(run, starts=None, stops=None):
         return None
 
 
-def recorded_deadline(run, started):
-    """Return stop_due_at from this boot's ph-power start receipt, or None.
+def named_starts(run):
+    """Validated current-VM start receipts with their names (start-<run id>-<attempt>.json)."""
+    now, result = run.now(), []
+    for name, value in run.records():
+        if re.fullmatch(r"start-[A-Za-z0-9_-]+\.json", name):
+            _, starts, _ = receipt_groups([(name, value)], target=run.target, vm_id=run.vm["id"], now=now)
+            result.extend((name, start) for start in starts)
+    return result
+
+
+def latest_stop(run):
+    _, _, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now())
+    return max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
+
+
+def current_start(run, started):
+    """Return (name, record) of this boot's ph-power start receipt, or None.
 
     Only a start receipt for the current VM that is newer than every stop
     receipt and within the ten-minute start wait of the ARM start time belongs
     to this boot, so an older boot's deadline never stops a new one. The ARM
     start time to start-receipt gap is an assumption for live probes.
     """
-    _, starts, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now())
-    latest_stop = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
-    current = [v for v in starts if (latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop)
+    stopped = latest_stop(run)
+    current = [(name, v) for name, v in named_starts(run) if (stopped is None or timeguard.instant(v["started_at"]) > stopped)
                and (started is None or abs(timeguard.instant(v["started_at"]) - started) <= timedelta(minutes=10))]
     if not current:
         return None
-    return timeguard.instant(max(current, key=lambda v: timeguard.instant(v["started_at"]))["stop_due_at"])
+    return max(current, key=lambda item: timeguard.instant(item[1]["started_at"]))
+
+
+def recorded_deadline(run, started):
+    """Return stop_due_at from this boot's ph-power start receipt, or None (current_start)."""
+    found = current_start(run, started)
+    return None if found is None else timeguard.instant(found[1]["stop_due_at"])
 
 
 DRILL_CAP = timedelta(hours=3)
@@ -884,6 +904,94 @@ def stop_due(run):
     except (ValueError, TypeError):
         pass
     return due
+
+
+# Issue 107: an automatic ph-power stop names its session, the GitHub run id of
+# the ph-power start run; that start's receipt is start-<session>-<attempt>.json.
+SESSION = re.compile(r"[1-9][0-9]{0,19}")
+SESSION_GRACE = timedelta(minutes=15)
+
+
+def session_state(run, session):
+    """Classify an automatic stop's session inside the host concurrency group.
+
+    Returns (state, deadline), deadline the session receipt's stop_due_at.
+    "superseded": the session's start receipt exists but a stop receipt or
+    another session's start receipt follows it, so the session is over and
+    the stop must not touch the host. "live": the receipt belongs to the
+    current boot (a start on a VM that was already running keeps the boot).
+    "restarted": the ARM start is more than the ten-minute start wait after
+    the receipt but no ph-power receipt follows it (a portal or CLI restart,
+    Azure service healing or a redeploy); the session still owns the host and
+    its own deadline applies, because stop_due's boot-bound deadline and
+    uptime restart with the ARM start. "unverified": no readable receipt for
+    the session; the caller falls back to stop_due.
+    """
+    try:
+        pattern = re.compile(r"start-" + session + r"-([1-9][0-9]{0,9})\.json")
+        starts = named_starts(run)
+        mine = [(int(match[1]), record) for name, record in starts if (match := pattern.fullmatch(name))]
+        if not mine:
+            return "unverified", None
+        record = max(mine, key=lambda item: item[0])[1]
+        begin = timeguard.instant(record["started_at"])
+        deadline = timeguard.instant(record["stop_due_at"])
+        stopped = latest_stop(run)
+        newer = any(timeguard.instant(value["started_at"]) > begin for name, value in starts if not pattern.fullmatch(name))
+    except Exception:
+        return "unverified", None
+    if newer or stopped is not None and stopped >= begin:
+        return "superseded", deadline
+    try:
+        started = azure.start_time(run.target)
+    except Exception:
+        started = None
+    if started is not None and timeguard.instant(started) - begin > timedelta(minutes=10):
+        return "restarted", deadline
+    return "live", deadline
+
+
+def due_within(run, delta, deadline=None):
+    """stop_due, or the session deadline, evaluated delta later; a probe only, it never stops."""
+    clock = run.clock
+    run.clock = lambda: timeguard.instant(clock()) + delta
+    try:
+        return stop_due(run) or deadline is not None and deadline <= run.now()
+    finally:
+        run.clock = clock
+
+
+def session_stop(run, session):
+    """Stop only a host whose session is live and due; ADR 0001 decision 15.
+
+    ph-power holds sf-host-<target> here, so no start or deploy interleaves.
+    Success means ARM confirmed deallocation, or the session is provably over.
+    """
+    if run.power == "deallocated":
+        run.lines.append("stop: already deallocated")
+        return
+    state, deadline = session_state(run, session)
+    if state == "superseded":
+        run.lines.append(f"stop: skipped: session-superseded ({session})")
+        return
+    if state == "restarted":
+        run.lines.append(f"stop: session {session} host restarted outside ph-power; its deadline applies")
+    if run.power is None:
+        run.failed = True
+        run.lines.append(f"stop: skipped: session-{state}: power state unavailable")
+        return
+    if run.power != "running" or due_within(run, timedelta(0), deadline):
+        stop(run, f"session {session} due")
+        return
+    if state in ("live", "restarted") and due_within(run, SESSION_GRACE, deadline):
+        end = run.now() + SESSION_GRACE
+        while run.now() < end:
+            run.sleep(min(60, max(1, (end - run.now()).total_seconds())))
+            if due_within(run, timedelta(0), deadline):
+                stop(run, f"session {session} due")
+                return
+    run.failed = True
+    run.lines.append("stop: skipped: " + ("session-unverified" if state == "unverified" else "session-not-due") + f" ({session})")
 
 
 def recover(run):
@@ -1066,6 +1174,12 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     action = event_input("action")
     if action not in ("start", "stop"):
         raise context.WorkflowError("invalid-request", "action must be start or stop from workflow_dispatch")
+    # Issue 107: an absent or empty session is the operator stop, unchanged.
+    session = event_input("session")
+    if session in (None, ""):
+        session = None
+    elif type(session) is not str or not SESSION.fullmatch(session) or action != "stop":
+        raise context.WorkflowError("invalid-request", "session")
     run = Run(target, "ph-power.yml", clock or _utcnow, sleep, deadline)
     run.vm = azure.vm_show(target)
     if run.vm is None:
@@ -1119,7 +1233,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         run.duty("power observation", lambda: setattr(run, "power", azure.power_state(target)))
         run.duty("authorization", run.decide)
         run.duty("host status", run.observe_host)
-        run.duty("stop", lambda: stop(run))
+        run.duty("stop", lambda: stop(run) if session is None else session_stop(run, session))
     run.finish()
     return run
 

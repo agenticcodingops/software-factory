@@ -33,7 +33,12 @@ PRODUCTION = frozenset({"ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-va
 ACTIVE = frozenset({"queued", "pending", "waiting", "in_progress"})
 PENDING = frozenset({"queued", "pending", "waiting"})
 JOB = re.compile(r"^(target-[a-z0-9-]+|run) / ([a-z-]+)$")
-NAME = re.compile(r"^(ph-[a-z-]+) ([a-z0-9-]+) (start|stop|run)$")
+# Issue 107: an automatic ph-power stop title ends " session-<start run id>"
+# (callers.SESSION_SUFFIX); ops.SESSION is the same pattern. A title whose
+# session fails the pattern does not parse, so it never counts as coverage.
+NAME = re.compile(r"^(ph-[a-z-]+) ([a-z0-9-]+) (start|stop|run)(?: session-([1-9][0-9]{0,19}))?$")
+MAX_STOP_ATTEMPTS = 3
+EVENTS = ("schedule", "workflow_dispatch", "push")
 
 
 def now():
@@ -116,6 +121,7 @@ class Monitor:
         self.default, self.head, self.tree = None, None, None
         self.current = now()
         self.cancelled_ids = set()
+        self.power_session = False
 
     def failed(self, label):
         self.failures.append(label)
@@ -161,6 +167,8 @@ class Monitor:
             try:
                 data = gate.read_blob(self.instance, self.head, ".github/workflows/" + basename, gate.rest_get)
                 self.entries.extend(callers.parse(data.decode("ascii"), basename))
+                if basename == "ph-power.yml":
+                    self.power_session = callers.binds_session(data.decode("ascii"))
             except Exception:
                 self.failed("caller " + basename)
         # Validated by the canonical self step, without OIDC in this job.
@@ -201,7 +209,7 @@ class Monitor:
                 expected = expected_jobs(run, jobs)
                 if (self.tree is not None and run.get("path") in self.tree and expected
                         and run.get("head_branch") == self.default
-                        and run.get("event") in ("schedule", "workflow_dispatch", "push")):
+                        and run.get("event") in EVENTS):
                     self.accepted[run["id"]] = expected
             except Exception:
                 self.failed("jobs run-" + str(run["id"]))
@@ -219,7 +227,7 @@ class Monitor:
 
     def equivalent(self, runs, basename, target, after, action=None):
         for run in runs:
-            if dynamic(run) or filename(run) != basename or run.get("head_branch") != self.default or run.get("event") not in ("schedule", "workflow_dispatch", "push"):
+            if dynamic(run) or filename(run) != basename or run.get("head_branch") != self.default or run.get("event") not in EVENTS:
                 continue
             if instant(run["created_at"]) <= after:
                 continue
@@ -237,30 +245,110 @@ class Monitor:
                 return True
         return False
 
-    def dispatch(self, basename, target, after, action=None):
+    def fresh_runs(self):
         # Re-read immediately before every dispatch. Job concurrency serializes
         # monitors; only the Actions runs list provides cross-run deduplication.
         fresh = self.list_runs()
         for observed in fresh:
             if observed.get("status") in PENDING and not dynamic(observed):
                 self.jobs[observed["id"]] = self.read_jobs(observed["id"])
+        return fresh
+
+    def dispatch(self, basename, target, after, action=None):
+        fresh = self.fresh_runs()
         if self.equivalent(fresh, basename, target, after, action):
             return
         self.lines.append(f"{target}: outstanding stop {basename}")
         self.notify("stop-outstanding", target, basename, "No later equivalent run: " + basename)
+        inputs = {"target": target}
+        if basename == "ph-power.yml":
+            inputs["action"] = "stop"
+        self.send(basename, target, inputs, fresh)
+
+    def send(self, basename, target, inputs, fresh):
         if self.pending(target, fresh) >= 100:
             self.notify("queue-overflow", target, "queue", "100 pending runs; stop remains outstanding")
             self.lines.append(target + ": queue overflow; stop outstanding")
             return
         if not self.write_enabled:
             return
-        inputs = {"target": target}
-        if basename == "ph-power.yml":
-            inputs["action"] = "stop"
         # https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event
         path = f"/repos/{self.instance}/actions/workflows/{basename}/dispatches"
         context.github(path, "POST", {"ref": self.default, "inputs": inputs})
-        self.lines.append(f"{target}: dispatched {basename} stop")
+        self.lines.append(f"{target}: dispatched {basename} stop" + (" session-" + inputs["session"] if "session" in inputs else ""))
+
+    def stop_runs(self, runs, target, session, after):
+        """Accepted ph-power stop runs bound to one session, with their outcome.
+
+        A run is bound when its title names the session, or when it names no
+        session and was created after the start (an operator or legacy stop).
+        A stop bound to another session never counts. Returns (run, outcome,
+        counted) with outcome "active", "verified" or "failed"; counted marks
+        a failure that uses one of the session's attempts.
+        """
+        result = []
+        for run in runs:
+            if (dynamic(run) or filename(run) != "ph-power.yml" or run.get("head_branch") != self.default
+                    or run.get("event") not in EVENTS or self.tree is None or run.get("path") not in self.tree):
+                continue
+            name = run_name(run)
+            if not name or name[2] != "stop" or name[3] not in (None, session):
+                continue
+            if name[3] is None and instant(run["created_at"]) <= after:
+                continue
+            jobs = self.read_jobs(run["id"])
+            self.jobs[run["id"]] = jobs
+            expected = expected_jobs(run, jobs)
+            if name[1] not in ("all", "push") and expected and target not in self.targets_of(run, expected):
+                continue
+            mine = [j for j in expected if target in mapped(run, j, self.targets)]
+            if not expected and name[1] not in (target, "all", "push"):
+                continue
+            if run.get("status") in ACTIVE or any(j.get("status") in ACTIVE for j in mine):
+                outcome = "active"
+            elif mine and all(j.get("conclusion") == "success" for j in mine):
+                outcome = "verified"
+            else:
+                outcome = "failed"
+            # A cancelled run (queue overflow, or an operator cancel) with no
+            # host job that concluded otherwise is retried but uses no attempt,
+            # so overflow never exhausts the bound; send() withholds the retry
+            # while the queue is full.
+            cancelled = run.get("conclusion") == "cancelled" and all(j.get("conclusion") in (None, "cancelled") for j in mine)
+            result.append((run, outcome, (name[3] == session or not self.power_session) and not cancelled))
+        return result
+
+    def stop_session(self, target, start):
+        session = str(start["id"])
+        fresh = self.fresh_runs()
+        bound = self.stop_runs(fresh, target, session, instant(start["created_at"]))
+        key = "session-" + session
+        active = [run for run, outcome, _ in bound if outcome == "active"]
+        verified = [run for run, outcome, _ in bound if outcome == "verified"]
+        attempts = sum(outcome == "failed" and counted for _, outcome, counted in bound)
+        if verified:
+            self.lines.append(f"{target}: session-{session} stop verified run-{verified[0]['id']}")
+            self.notify("stop-outstanding", target, key, "", resolve=True)
+            return
+        if active:
+            self.lines.append(f"{target}: session-{session} stop in flight run-{active[0]['id']}")
+            return
+        if attempts >= MAX_STOP_ATTEMPTS:
+            self.lines.append(f"{target}: session-{session} stop failed {attempts} times; no dispatch")
+            self.notify("stop-outstanding", target, key, f"automatic stop for session {session} failed {attempts} times; ph-ops backstop remains")
+            return
+        self.lines.append(f"{target}: outstanding stop session-{session}, attempt {attempts + 1} of {MAX_STOP_ATTEMPTS}")
+        # A stop job that failed only a duty (pre-stop backup, tag refresh, backup
+        # window) still deallocated; its retry reports "already deallocated",
+        # succeeds and resolves this alert. The monitor reads no receipts.
+        note = "" if not attempts else "; a failed attempt can still have deallocated after a failed backup, and the retry then reports already deallocated"
+        self.notify("stop-outstanding", target, key, f"automatic stop for session {session}: attempt {attempts + 1} of {MAX_STOP_ATTEMPTS}" + note)
+        inputs = {"target": target, "action": "stop"}
+        if self.power_session:
+            inputs["session"] = session
+        else:
+            self.lines.append(target + ": ph-power caller predates session binding; run bootstrap again to restage its header")
+        self.send("ph-power.yml", target, inputs, fresh)
 
     def cancellations(self):
         for run in self.runs:
@@ -283,6 +371,9 @@ class Monitor:
             name = run_name(run)
             if run.get("status") != "completed" or basename not in OPS or basename == "ph-power.yml" and (not name or name[2] != "stop"):
                 continue
+            if basename == "ph-power.yml" and name[3] is not None:
+                # scheduled_target owns session stops, retries included.
+                continue
             cancelled = [job for job in jobs if job.get("conclusion") == "cancelled"]
             if not cancelled:
                 continue
@@ -295,12 +386,28 @@ class Monitor:
 
     def scheduled_target(self, target):
         starts = [r for r in self.runs if r["id"] in self.accepted and filename(r) == "ph-power.yml"
-                  and run_name(r) and run_name(r)[1:] == (target, "start")
+                  and run_name(r) and run_name(r)[1:3] == (target, "start")
                   and r.get("status") == "completed" and r.get("conclusion") == "success"
                   and any(j.get("conclusion") == "success" and target in mapped(r, j, self.targets) for j in self.accepted[r["id"]])]
         if not starts:
             return
         start = max(starts, key=lambda r: instant(r["run_started_at"]))
+        # A later start ends every earlier session; close their stop-outstanding
+        # alerts (attempt notices and exhausted ones alike), even when the earlier
+        # start has left the runs window.
+        try:
+            alerts.resolve_superseded("stop-outstanding", target, "session-", "session-" + str(start["id"]))
+        except Exception:
+            self.failed("notification stop-outstanding")
+        # The host job start is nearer the receipt's stop_due_at than the run
+        # start, which can precede a long wait in the concurrency queue.
+        basis = instant(start["run_started_at"])
+        for job in self.accepted[start["id"]]:
+            if target in mapped(start, job, self.targets) and job.get("started_at"):
+                try:
+                    basis = max(basis, instant(job["started_at"]))
+                except (ValueError, TypeError):
+                    pass
         try:
             value = setting(target, "daily_run_hours")
             if value is None:
@@ -310,8 +417,8 @@ class Monitor:
         except ValueError:
             hours = 14
             self.lines.append(target + ": invalid daily_run_hours; using hard cap 14")
-        if self.current >= instant(start["run_started_at"]) + timedelta(hours=hours):
-            self.dispatch("ph-power.yml", target, instant(start["created_at"]), "stop")
+        if self.current >= basis + timedelta(hours=hours):
+            self.stop_session(target, start)
 
     def reaper(self):
         for target in self.targets:

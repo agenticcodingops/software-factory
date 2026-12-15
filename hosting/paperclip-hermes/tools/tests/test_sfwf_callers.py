@@ -83,3 +83,29 @@ class CallerTests(unittest.TestCase):
         for caller in ("unknown.yml", "ph-host-monitor.yml"):
             with self.subTest(caller=caller), self.assertRaises(ValueError):
                 callers.parse(text, caller)
+
+    def test_power_session_header_and_legacy(self):
+        # Issue 107: the ph-power header adds an optional session input and a
+        # run-name suffix; the pre-session header parses until bootstrap restages it.
+        text = callers.header("ph-power.yml") + stanza("ph-power.yml")
+        data = yaml.load(text, Loader=yaml.BaseLoader)
+        self.assertEqual(data["on"]["workflow_dispatch"]["inputs"]["session"], {"required": "false", "type": "string"})
+        self.assertEqual(data["run-name"], "ph-power ${{ inputs.target || 'all' }} ${{ inputs.action }}"
+                         "${{ inputs.session && format(' session-{0}', inputs.session) || '' }}")
+        self.assertTrue(callers.binds_session(text))
+        self.assertEqual(len(callers.parse(text, "ph-power.yml")), 1)
+        legacy = callers.header("ph-power.yml", legacy=True) + stanza("ph-power.yml")
+        self.assertNotIn("session", legacy)
+        self.assertEqual(yaml.load(legacy, Loader=yaml.BaseLoader)["run-name"], "ph-power ${{ inputs.target || 'all' }} ${{ inputs.action }}")
+        self.assertFalse(callers.binds_session(legacy))
+        self.assertEqual(len(callers.parse(legacy, "ph-power.yml")), 1)
+        self.assertFalse(callers.binds_session(None))
+        for caller in callers.CALLERS:
+            with self.subTest(caller=caller):
+                self.assertEqual(callers.header(caller, legacy=True) == callers.header(caller), caller != "ph-power.yml")
+        for changed in (text.replace("      session:\n        required: false", "      session:\n        required: true"),
+                        text.replace("      session:\n        required: false\n        type: string\n", ""),
+                        legacy.replace("${{ inputs.action }}\n", "${{ inputs.action }} ${{ inputs.session }}\n", 1),
+                        text.replace("format(' session-{0}'", "format(' {0}'")):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                callers.parse(changed, "ph-power.yml")
