@@ -138,21 +138,42 @@ class SessionStopTests(Fixture, unittest.TestCase):
         # Session 100 was due, a stop ended it, and session 200 now runs (not due).
         # The queued stop for session 100 executes only after session 200 started.
         old = self.start_receipt("100-1", self.now-timedelta(hours=20), self.now-timedelta(hours=8))
-        for case in ("stop-receipt", "newer-boot"):
+        for case in ("stop-receipt", "stop-only", "newer-start"):
             with self.subTest(case=case):
                 self.log.clear();self.writes.clear();self.power_state="running"
                 self.started=self.now-timedelta(hours=2)
-                if case=="stop-receipt":
-                    self.records=[old, self.stop_receipt("150-1", self.now-timedelta(hours=6)),
-                                  self.start_receipt("200-1", self.started, self.now+timedelta(hours=10))]
-                else:
-                    # A start outside the group (no stop receipt): the ARM start is a newer boot.
-                    self.records=[old]
+                newer=self.start_receipt("200-1", self.started, self.now+timedelta(hours=10))
+                stopped=self.stop_receipt("150-1", self.now-timedelta(hours=6))
+                self.records={"stop-receipt":[old, stopped, newer], "stop-only":[old, stopped],
+                              # Another ph-power session's receipt follows it, with no stop receipt.
+                              "newer-start":[old, newer]}[case]
                 self.action("stop", "100")
                 self.assertIsNotNone(self.power())
                 self.assertNotIn(("deallocate",),self.log)
                 self.assertFalse(self.writes)
                 self.assertIn("stop: skipped: session-superseded (100)",self.status_text())
+
+    def test_session_restarted_outside_power_keeps_its_deadline(self):
+        # Review of issue 107: ARM boots 2 h after the session's receipt (a portal
+        # restart, service healing or a redeploy) and no newer ph-power receipt
+        # exists. The session still owns the host: its own deadline applies,
+        # though stop_due's uptime and boot-bound deadline restarted with ARM.
+        for due, expect in ((timedelta(hours=-1), True), (timedelta(minutes=10), True), (timedelta(hours=3), False)):
+            with self.subTest(due=due):
+                self.log.clear();self.writes.clear();self.power_state="running";self.now=ops.timeguard.instant(self.now)
+                begin=self.now-timedelta(hours=4)
+                self.started=self.now-timedelta(hours=2)
+                self.records=[self.start_receipt("100-1", begin, self.now+due)]
+                self.action("stop", "100")
+                result=self.power()
+                self.assertEqual(("deallocate",) in self.log, expect)
+                self.assertIn("stop: session 100 host restarted outside ph-power",self.status_text())
+                if expect:
+                    self.assertIsNotNone(result)
+                    self.assertIn("stop: deallocated: session 100 due",self.status_text())
+                else:
+                    self.assertIsNone(result)
+                    self.assertIn("stop: skipped: session-not-due (100)",self.status_text())
 
     def test_session_stop_live_and_due_deallocates(self):
         self.started=self.now-timedelta(hours=13)

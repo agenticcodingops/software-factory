@@ -284,6 +284,40 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertIn("failed 3 times", alert[0]["body"])
         self.assertIn("key=session-1 ", alert[0]["body"])
 
+    def test_cancelled_stop_uses_no_attempt(self):
+        # Review of issue 107: queue-overflow cancellations never exhaust the bound.
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        for number in (2, 3, 4):
+            self.add_run(number, "ph-power.yml", title="ph-power a stop session-1", conclusion="cancelled", created="2026-12-01T10:00:00Z")
+        self.add_run(5, "ph-power.yml", title="ph-power a stop session-1", conclusion="failure", created="2026-12-01T10:30:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+        body = self.alerts_of("stop-outstanding")[0]["body"]
+        self.assertIn("attempt 2 of 3", body)
+        self.assertIn("can still have deallocated", body)
+
+    def test_later_start_resolves_earlier_session_alerts(self):
+        # Review of issue 107: session-<S> alerts close once a later start exists,
+        # both an exhausted one and one whose start left the runs window.
+        self.start_run(1, "2026-12-01T06:00:00Z")
+        for number in (2, 3, 4):
+            self.add_run(number, "ph-power.yml", title="ph-power a stop session-1", conclusion="failure", created="2026-12-01T09:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertIn("failed 3 times", self.alerts_of("stop-outstanding")[0]["body"])
+        monitor.alerts.open_or_update("stop-outstanding", "a", "session-7", "stop-outstanding: a", "older")
+        monitor.alerts.open_or_update("stop-outstanding", "a", "ph-power.yml", "stop-outstanding: a", "unbound")
+        monitor.alerts.open_or_update("stop-outstanding", "b", "session-7", "stop-outstanding: b", "other target")
+        self.start_run(5, "2026-12-01T11:00:00Z")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        state = {i["body"].split("\n", 1)[0]: i["state"] for i in self.alerts_of("stop-outstanding")}
+        self.assertEqual(state, {
+            "<!-- sf-alert kind=stop-outstanding target=a key=session-1 -->": "closed",
+            "<!-- sf-alert kind=stop-outstanding target=a key=session-7 -->": "closed",
+            "<!-- sf-alert kind=stop-outstanding target=a key=ph-power.yml -->": "open",
+            "<!-- sf-alert kind=stop-outstanding target=b key=session-7 -->": "open"})
+
     def test_in_flight_vs_verified(self):
         self.start_run(1, "2026-12-01T08:00:00Z")
         run = self.add_run(2, "ph-power.yml", title="ph-power a stop session-1", state="queued", created="2026-12-01T10:00:00Z")

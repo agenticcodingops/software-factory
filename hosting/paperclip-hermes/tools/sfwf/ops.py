@@ -915,39 +915,48 @@ SESSION_GRACE = timedelta(minutes=15)
 def session_state(run, session):
     """Classify an automatic stop's session inside the host concurrency group.
 
-    "superseded": the session's start receipt exists but a stop receipt follows
-    it, or the VM's ARM start is more than the ten-minute start wait after it
-    (a newer boot), so the session is over and the stop must not touch the
-    host. "live": the receipt belongs to the current boot (a start on a VM
-    that was already running keeps the boot). "unverified": no readable
-    receipt for the session; the caller falls back to stop_due.
+    Returns (state, deadline), deadline the session receipt's stop_due_at.
+    "superseded": the session's start receipt exists but a stop receipt or
+    another session's start receipt follows it, so the session is over and
+    the stop must not touch the host. "live": the receipt belongs to the
+    current boot (a start on a VM that was already running keeps the boot).
+    "restarted": the ARM start is more than the ten-minute start wait after
+    the receipt but no ph-power receipt follows it (a portal or CLI restart,
+    Azure service healing or a redeploy); the session still owns the host and
+    its own deadline applies, because stop_due's boot-bound deadline and
+    uptime restart with the ARM start. "unverified": no readable receipt for
+    the session; the caller falls back to stop_due.
     """
     try:
         pattern = re.compile(r"start-" + session + r"-([1-9][0-9]{0,9})\.json")
-        mine = [(int(match[1]), record) for name, record in named_starts(run) if (match := pattern.fullmatch(name))]
+        starts = named_starts(run)
+        mine = [(int(match[1]), record) for name, record in starts if (match := pattern.fullmatch(name))]
         if not mine:
-            return "unverified"
-        begin = timeguard.instant(max(mine, key=lambda item: item[0])[1]["started_at"])
+            return "unverified", None
+        record = max(mine, key=lambda item: item[0])[1]
+        begin = timeguard.instant(record["started_at"])
+        deadline = timeguard.instant(record["stop_due_at"])
         stopped = latest_stop(run)
+        newer = any(timeguard.instant(value["started_at"]) > begin for name, value in starts if not pattern.fullmatch(name))
     except Exception:
-        return "unverified"
-    if stopped is not None and stopped >= begin:
-        return "superseded"
+        return "unverified", None
+    if newer or stopped is not None and stopped >= begin:
+        return "superseded", deadline
     try:
         started = azure.start_time(run.target)
     except Exception:
         started = None
     if started is not None and timeguard.instant(started) - begin > timedelta(minutes=10):
-        return "superseded"
-    return "live"
+        return "restarted", deadline
+    return "live", deadline
 
 
-def due_within(run, delta):
-    """stop_due evaluated delta later; a probe only, it never stops."""
+def due_within(run, delta, deadline=None):
+    """stop_due, or the session deadline, evaluated delta later; a probe only, it never stops."""
     clock = run.clock
     run.clock = lambda: timeguard.instant(clock()) + delta
     try:
-        return stop_due(run)
+        return stop_due(run) or deadline is not None and deadline <= run.now()
     finally:
         run.clock = clock
 
@@ -961,26 +970,28 @@ def session_stop(run, session):
     if run.power == "deallocated":
         run.lines.append("stop: already deallocated")
         return
-    state = session_state(run, session)
+    state, deadline = session_state(run, session)
     if state == "superseded":
         run.lines.append(f"stop: skipped: session-superseded ({session})")
         return
+    if state == "restarted":
+        run.lines.append(f"stop: session {session} host restarted outside ph-power; its deadline applies")
     if run.power is None:
         run.failed = True
         run.lines.append(f"stop: skipped: session-{state}: power state unavailable")
         return
-    if run.power != "running" or stop_due(run):
+    if run.power != "running" or due_within(run, timedelta(0), deadline):
         stop(run, f"session {session} due")
         return
-    if state == "live" and due_within(run, SESSION_GRACE):
+    if state in ("live", "restarted") and due_within(run, SESSION_GRACE, deadline):
         end = run.now() + SESSION_GRACE
         while run.now() < end:
             run.sleep(min(60, max(1, (end - run.now()).total_seconds())))
-            if stop_due(run):
+            if due_within(run, timedelta(0), deadline):
                 stop(run, f"session {session} due")
                 return
     run.failed = True
-    run.lines.append("stop: skipped: " + ("session-not-due" if state == "live" else "session-unverified") + f" ({session})")
+    run.lines.append("stop: skipped: " + ("session-unverified" if state == "unverified" else "session-not-due") + f" ({session})")
 
 
 def recover(run):

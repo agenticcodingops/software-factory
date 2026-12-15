@@ -172,6 +172,22 @@ class AlertTests(FakeAPITestCase):
         self.assertIsNone(status.update("ph-ops.yml", "demo", "healthy"))
         self.assertIn("Pin refusal", self.issues[0]["body"])
 
+    def test_resolve_superseded_closes_only_earlier_open_keys(self):
+        for key in ("session-1", "session-2", "session-3", "ph-power.yml"):
+            alerts.open_or_update("stop-outstanding", "demo", key, "stop-outstanding: demo", "open " + key)
+        alerts.open_or_update("stop-outstanding", "other", "session-1", "stop-outstanding: other", "other")
+        self.issues.append(dict(self.issues[0], number=9, user={"login": "someone"}))
+        closed = dict(self.issues[1], number=10, state="closed")
+        self.issues.append(closed)
+        self.calls.clear()
+        self.assertIsNone(alerts.resolve_superseded("stop-outstanding", "demo", "session-", "session-3"))
+        state = {(i["number"]): i["state"] for i in self.issues}
+        self.assertEqual(state, {1: "closed", 2: "closed", 3: "open", 4: "open", 5: "open", 9: "open", 10: "closed"})
+        self.assertEqual(len([c for c in self.calls if c[0] == "PATCH"]), 2)
+        self.assertEqual(self.issues[0]["body"].split("\n")[0], alerts._marker("stop-outstanding", "demo", "session-1"))
+        with self.assertRaises(ValueError):
+            alerts.resolve_superseded("stop-outstanding", "demo", "session-", "bad key")
+
     def test_no_issue_state_returned(self):
         self.assertFalse(hasattr(alerts, "is_open"))
         for path in list((TOOLS / "sfwf").glob("*.py")) + [TOOLS / "sf-workflow.py"]:

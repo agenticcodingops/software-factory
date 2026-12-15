@@ -310,7 +310,12 @@ class Monitor:
                 outcome = "verified"
             else:
                 outcome = "failed"
-            result.append((run, outcome, name[3] == session or not self.power_session))
+            # A cancelled run (queue overflow, or an operator cancel) with no
+            # host job that concluded otherwise is retried but uses no attempt,
+            # so overflow never exhausts the bound; send() withholds the retry
+            # while the queue is full.
+            cancelled = run.get("conclusion") == "cancelled" and all(j.get("conclusion") in (None, "cancelled") for j in mine)
+            result.append((run, outcome, (name[3] == session or not self.power_session) and not cancelled))
         return result
 
     def stop_session(self, target, start):
@@ -333,7 +338,11 @@ class Monitor:
             self.notify("stop-outstanding", target, key, f"automatic stop for session {session} failed {attempts} times; ph-ops backstop remains")
             return
         self.lines.append(f"{target}: outstanding stop session-{session}, attempt {attempts + 1} of {MAX_STOP_ATTEMPTS}")
-        self.notify("stop-outstanding", target, key, f"automatic stop for session {session}: attempt {attempts + 1} of {MAX_STOP_ATTEMPTS}")
+        # A stop job that failed only a duty (pre-stop backup, tag refresh, backup
+        # window) still deallocated; its retry reports "already deallocated",
+        # succeeds and resolves this alert. The monitor reads no receipts.
+        note = "" if not attempts else "; a failed attempt can still have deallocated after a failed backup, and the retry then reports already deallocated"
+        self.notify("stop-outstanding", target, key, f"automatic stop for session {session}: attempt {attempts + 1} of {MAX_STOP_ATTEMPTS}" + note)
         inputs = {"target": target, "action": "stop"}
         if self.power_session:
             inputs["session"] = session
@@ -383,6 +392,13 @@ class Monitor:
         if not starts:
             return
         start = max(starts, key=lambda r: instant(r["run_started_at"]))
+        # A later start ends every earlier session; close their stop-outstanding
+        # alerts (attempt notices and exhausted ones alike), even when the earlier
+        # start has left the runs window.
+        try:
+            alerts.resolve_superseded("stop-outstanding", target, "session-", "session-" + str(start["id"]))
+        except Exception:
+            self.failed("notification stop-outstanding")
         # The host job start is nearer the receipt's stop_due_at than the run
         # start, which can precede a long wait in the concurrency queue.
         basis = instant(start["run_started_at"])
