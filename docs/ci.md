@@ -53,7 +53,8 @@ merge groups, manual dispatches, and pull requests changing a scanned input:
 Compose, `Dockerfile.hermes`, files it copies (including directories and globs),
 Docker ignore files, Python requirement files, root npm manifests/lockfiles, or
 scanner/policy code and their tests and ignores under `ci/`. The stdlib policy
-script uses the PR merge tree's diff against the event's base with a two-commit checkout;
+script uses the PR merge tree's diff against the merge commit's first parent (the base tip it
+was merged onto; the event's `base.sha` goes stale when main moves) with a two-commit checkout;
 it includes deleted files and both sides of renames. Other PRs skip the scan so
 an overnight advisory cannot block unrelated work. A weekly Monday 06:17 UTC
 scan reports new findings independently of the required status. Repository
