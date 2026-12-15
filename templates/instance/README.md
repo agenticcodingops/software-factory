@@ -47,6 +47,9 @@ confirm the UTC times against it.
 
 The ops-plane callers (`ph-ops`, `ph-power`, `ph-cost-guard`, `ph-backup-verify`) are not shipped
 here: bootstrap stages them per target, one job per target, when it federates that target.
+An instance whose `ph-power` caller predates the `session` input keeps working, but its automatic
+stops are not bound to their session until bootstrap is run again to restage the header for
+CODEOWNER review (the ph-host-monitor Status issue says so).
 
 ## Importing the tailnet baseline
 

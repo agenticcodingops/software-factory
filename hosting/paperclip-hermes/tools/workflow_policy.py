@@ -318,9 +318,10 @@ def check(path, *, root=None, text=None):
     if caller:
         if "concurrency" in data or any("concurrency" in job for job in jobs.values()):
             fail("C1", "caller concurrency forbidden")
-        from sfwf.callers import CALLERS, run_name
+        from sfwf.callers import CALLERS, LEGACY_RUN_NAMES, run_name
         name = data.get("run-name")
-        valid_name = (name == run_name(workflow) if workflow in CALLERS else
+        # A legacy ph-power run-name stays valid until bootstrap restages it (issue 107).
+        valid_name = (name in (run_name(workflow), *LEGACY_RUN_NAMES.get(workflow, ())) if workflow in CALLERS else
                       isinstance(name, str) and re.fullmatch(
                           r"ph-[a-z-]+ (?:[a-z0-9][a-z0-9-]{0,30}|\$\{\{ inputs\.target \}\}) (?:[a-z-]+|\$\{\{ inputs\.action \}\})", name))
         if not valid_name:

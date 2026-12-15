@@ -31,7 +31,10 @@ class HostMonitorTests(ReadonlyTestCase):
                 basename = path.split("/")[-2]
                 target = body["inputs"]["target"]
                 action = body["inputs"].get("action", "run")
-                self.add_run(self.created_id, basename, target, action=action, state="queued", created="2026-12-01T12:00:00Z")
+                session = body["inputs"].get("session")
+                # The caller run-name renders " session-<id>" only when a session is given.
+                title = f"{basename[:-4]} {target} {action}" + (" session-" + session if session else "")
+                self.add_run(self.created_id, basename, target, action=action, state="queued", created="2026-12-01T12:00:00Z", title=title)
             return previous(method, path, body)
         self.respond = respond
 
@@ -158,6 +161,17 @@ class HostMonitorTests(ReadonlyTestCase):
                 if basename == "ph-power.yml":
                     self.assertNotIn("completed stop", self.status_text)
                     self.assertNotIn("cleared", self.status_text)
+        # Issue 107: a cancelled session stop is retried with the same session.
+        self.reset()
+        self.runs.clear()
+        self.add_run(1, "ph-power.yml", action="start", conclusion="success", created="2026-12-01T08:00:00Z")
+        self.add_run(2, "ph-power.yml", title="ph-power a stop session-1", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual([c[2]["inputs"] for c in self.writes("/dispatches")], [dict(target="a", action="stop", session="1")])
+        self.assertTrue(self.alerts_of("host-run-cancelled"))
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
         self.reset()
         self.runs.clear()
         run = self.add_run(1, title="ph-ops all run", event="schedule")
@@ -212,10 +226,131 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertEqual(self.run_monitor(), 0, self.error)
         dispatch = self.writes("/dispatches")
         self.assertEqual(len(dispatch), 1)
-        self.assertEqual(dispatch[0][2], dict(ref="main", inputs=dict(target="a", action="stop")))
+        self.assertEqual(dispatch[0][2], dict(ref="main", inputs=dict(target="a", action="stop", session="1")))
         self.calls.clear()
         self.assertEqual(self.run_monitor(), 0)
         self.assertEqual(self.writes("/dispatches"), [])
+        self.assertIn("session-1 stop in flight", self.status_text)
+
+    def start_run(self, number, created):
+        return self.add_run(number, "ph-power.yml", action="start", conclusion="success", created=created)
+
+    def stop_inputs(self):
+        return [c[2]["inputs"] for c in self.writes("/dispatches")]
+
+    def conclude(self, number, conclusion):
+        run = next(r for r in self.runs if r["id"] == number)
+        run.update(status="completed", conclusion=conclusion)
+        for job in self.run_jobs[number]:
+            job.update(status="completed", conclusion=conclusion)
+
+    def test_scheduled_stop_carries_session(self):
+        # daily_run_hours is 2 in the fixture; the start ran at 08:00, CLOCK is 12:00.
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+        self.assertEqual(monitor.run_name(self.runs[-1]), ("ph-power", "a", "stop", "1"))
+        self.assertIn("a: dispatched ph-power.yml stop session-1", self.status_text)
+
+    def test_start_racing_queued_stop(self):
+        # Issue 107 item 1: the stop queued for session 1 runs after start 3
+        # (ph-power skips it as superseded). It must not count for session 3.
+        for created, due in (("2026-12-01T09:30:00Z", True), ("2026-12-01T10:30:00Z", False)):
+            with self.subTest(due=due):
+                self.reset()
+                self.runs.clear()
+                self.start_run(1, "2026-12-01T06:00:00Z")
+                self.start_run(3, created)
+                self.add_run(4, "ph-power.yml", title="ph-power a stop session-1", conclusion="success", created="2026-12-01T11:00:00Z")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="3")] if due else [])
+
+    def test_failed_stop_job_redispatched_bounded(self):
+        # Issue 107 item 2: a failed stop does not cover the session; retries are bounded.
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        self.add_run(2, "ph-power.yml", title="ph-power a stop session-1", conclusion="failure", created="2026-12-01T10:00:00Z")
+        for attempt in (2, 3):
+            self.calls.clear()
+            self.assertEqual(self.run_monitor(), 0, self.error)
+            self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")], attempt)
+            self.assertIn(f"attempt {attempt} of 3", self.alerts_of("stop-outstanding")[0]["body"])
+            self.conclude(self.created_id, "failure" if attempt == 2 else "timed_out")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        alert = self.alerts_of("stop-outstanding")
+        self.assertEqual(len(alert), 1)
+        self.assertEqual(alert[0]["state"], "open")
+        self.assertIn("failed 3 times", alert[0]["body"])
+        self.assertIn("key=session-1 ", alert[0]["body"])
+
+    def test_in_flight_vs_verified(self):
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        run = self.add_run(2, "ph-power.yml", title="ph-power a stop session-1", state="queued", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertIn("a: session-1 stop in flight run-2", self.status_text)
+        self.conclude(2, "failure")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(len(self.writes("/dispatches")), 1)
+        self.assertEqual(self.alerts_of("stop-outstanding")[0]["state"], "open")
+        self.conclude(self.created_id, "success")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertIn(f"a: session-1 stop verified run-{self.created_id}", self.status_text)
+        self.assertEqual(self.alerts_of("stop-outstanding")[0]["state"], "closed")
+        # A verified stop for another session never covers this one.
+        self.reset()
+        self.runs.clear()
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        self.add_run(2, "ph-power.yml", title="ph-power a stop session-7", conclusion="success", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+
+    def test_operator_stop_counts_only_when_successful(self):
+        cases = (("success", "2026-12-01T10:00:00Z", 0), ("success", "2026-12-01T07:00:00Z", 1),
+                 ("failure", "2026-12-01T10:00:00Z", 1), ("startup_failure", "2026-12-01T10:00:00Z", 1))
+        for conclusion, created, dispatched in cases:
+            with self.subTest(conclusion=conclusion, created=created):
+                self.reset()
+                self.runs.clear()
+                self.start_run(1, "2026-12-01T08:00:00Z")
+                self.add_run(2, "ph-power.yml", action="stop", conclusion=conclusion, created=created)
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")] * dispatched)
+        # Operator failures never use the session's attempts.
+        self.reset()
+        self.runs.clear()
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        for number in (2, 3, 4):
+            self.add_run(number, "ph-power.yml", action="stop", conclusion="failure", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertIn("attempt 1 of 3", self.alerts_of("stop-outstanding")[0]["body"])
+
+    def test_legacy_power_caller_dispatches_unbound(self):
+        legacy = canonical("ph-power.yml").replace(callers.header("ph-power.yml"), callers.header("ph-power.yml", legacy=True))
+        self.assertFalse(callers.binds_session(legacy))
+        self.put(BASE, ".github/workflows/ph-power.yml", legacy)
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
+        self.assertIn("ph-power caller predates session binding", self.status_text)
+        self.assertIn("write mode: active", self.status_text)
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        # In legacy mode an unbound stop failure uses one of the attempts.
+        for _ in range(2):
+            self.conclude(self.created_id, "failure")
+            self.calls.clear()
+            self.assertEqual(self.run_monitor(), 0, self.error)
+            self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
+        self.conclude(self.created_id, "failure")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertIn("failed 3 times", self.alerts_of("stop-outstanding")[0]["body"])
 
     def test_in_progress_never_cancelled(self):
         self.add_run(1, state="pending")

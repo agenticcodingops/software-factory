@@ -1,5 +1,5 @@
 name: ph-power
-run-name: ph-power ${{ inputs.target || 'all' }} ${{ inputs.action }}
+run-name: ph-power ${{ inputs.target || 'all' }} ${{ inputs.action }}${{ inputs.session && format(' session-{0}', inputs.session) || '' }}
 on:
   workflow_dispatch:
     inputs:
@@ -12,6 +12,9 @@ on:
         options:
           - start
           - stop
+      session:
+        required: false
+        type: string
 permissions: {}
 jobs:
   target-demo:

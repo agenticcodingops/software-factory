@@ -470,6 +470,21 @@ class WorkflowPolicyTests(unittest.TestCase):
                         changed = text.replace(canonical, "run-name: " + bad, 1)
                         self.assertTrue(any("rule C1:" in item for item in policy.check(path, root=self.root, text=changed)))
 
+    def test_legacy_power_run_name_passes_c1(self):
+        # Issue 107: an instance keeps its pre-session ph-power header until bootstrap restages it.
+        caller = "ph-power.yml"
+        called = self.path.with_name(caller)
+        called_model = model(caller)
+        for key, _ in (("target", ""), *callers.WITH[caller]):
+            called_model["on"]["workflow_call"]["inputs"][key] = {"type": "string", "required": False}
+        called.write_text(render(called_model))
+        path = self.root / "templates/instance/.github/workflows" / caller
+        legacy = callers.header(caller, legacy=True) + stanza(caller)
+        self.assertEqual(policy.check(path, root=self.root, text=legacy), [])
+        self.assertEqual(policy.check(path, root=self.root, text=callers.header(caller) + stanza(caller)), [])
+        changed = legacy.replace("${{ inputs.action }}\n", "${{ inputs.action }} session\n", 1)
+        self.assertTrue(any("rule C1:" in item for item in policy.check(path, root=self.root, text=changed)))
+
     def test_fragment_is_renovate_managed(self):
         data = json.loads((ROOT / "renovate/default.json").read_text())
         self.assertTrue(any(re.search(pattern.strip("/"), "hosting/paperclip-hermes/workflows/self-checkout.yml") for pattern in data["github-actions"]["managerFilePatterns"]))

@@ -49,13 +49,17 @@ Targets use the bootstrap schema: `subscription_resource_id`,
 
 ## Static caller grammar
 
-Run names follow `ph-<op> <target|all|push> <action|run>`; displayed job names
+Run names follow `ph-<op> <target|all|push> <action|run>`, and an automatic
+ph-power stop appends ` session-<start run id>`; displayed job names
 follow `<caller job> / <called job>`, for example `target-demo / host`,
 `run / host` and `target-demo / rebuild`.
 
 `callers.parse(text, caller, source=callers.SOURCE)` accepts only the four basenames below and returns
 CallerJob objects containing target, pinned uses, permissions and zero-based,
-half-open line spans. Header text is exactly `callers.header(caller)`.
+half-open line spans. Header text is exactly `callers.header(caller)`, or for
+ph-power the pre-session `callers.LEGACY_HEADERS` text until bootstrap restages
+it (issue 107); `callers.binds_session(text)` is true only for the current
+header, and ph-host-monitor sends `session` only then.
 Caller [schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onschedule)
 use UTC and follow ADR 0001 lines 407, 409 and 410: ops uses
 `0 7-23/2 * * *`, cost guard `0 7 * * *`, backup verify `0 7 * * 0`.
@@ -63,7 +67,9 @@ The ADR specifies daily/weekly frequencies without times; 07:00 UTC and Sunday
 are explicit assumptions. ph-power remains dispatch-only. Empty schedule inputs
 render run names as `ph-<op> all run`.
 Dispatch target is optional string; ph-power declares a required start/stop
-choice; ph-backup-verify declares optional boolean delegation_probe, default
+choice and an optional string `session` (the run id of the ph-power start an
+automatic stop ends; ph-power reads it from the dispatch event and refuses any
+value other than a decimal run id, or a session with `start`); ph-backup-verify declares optional boolean delegation_probe, default
 false. Permissions are explicit block mappings. All job keys are ordered
 `if`, `permissions`, `uses`, `with`; no aliases, anchors, flow style, tabs or CR.
 The source is a validated literal owner/repository name; forks pass it by keyword.
