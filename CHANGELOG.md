@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.7.1](https://github.com/agenticcodingops/software-factory/compare/v0.7.0...v0.7.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **bootstrap:** enforce create-only against the bootstrap branch base ([#111](https://github.com/agenticcodingops/software-factory/issues/111)) ([d3e73c3](https://github.com/agenticcodingops/software-factory/commit/d3e73c39a2e01eb930ef6acc2613e90c01e429d0))
+* **ci:** scope the vulnerability scan against the merge commit's parent ([#115](https://github.com/agenticcodingops/software-factory/issues/115)) ([1156eec](https://github.com/agenticcodingops/software-factory/commit/1156eec64cd560bbb99daaef04f1ab3fecde5a40))
+* **monitor:** cancel a waiting run only when its target is known ([#112](https://github.com/agenticcodingops/software-factory/issues/112)) ([3d9ebd5](https://github.com/agenticcodingops/software-factory/commit/3d9ebd59604021432f5cad7bb6dbb925bc6d31b1))
+* **power:** bind automatic stops to their session and verify stop completion ([#116](https://github.com/agenticcodingops/software-factory/issues/116)) ([22d9f72](https://github.com/agenticcodingops/software-factory/commit/22d9f72c7ef4353688e796cbfc296dcf8ddc9840))
+
 ## [0.7.0](https://github.com/agenticcodingops/software-factory/compare/v0.6.0...v0.7.0) (2026-12-14)
 
 
