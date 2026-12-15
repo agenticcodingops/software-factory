@@ -92,6 +92,11 @@ PENDING = ("ph-restore restored {t} from its backup. The host is fenced from mes
            "carries no sf-approved-sha: ph-ops will only deallocate it and ph-deploy refuses it until a re-authorization "
            "path for a restored VM lands (P-T, operator follow-up).")
 DEFERRED = "upgrade deferred: {t} restored at {kit}; upgrade it through ph-deploy after the next ph-ops run has taken its first data backup"
+# Issue 83 P-T, only while deploy.REAUTHORIZE_RESTORED is True and only for ph-restore's own restore (not ph-move's).
+PENDING_REAUTHORIZE = ("ph-restore restored {t} from its backup. The host is fenced from messaging unless the run unfenced it, "
+                       "and it carries no sf-approved-sha: ph-ops will only deallocate it until an approved ph-deploy target={t} "
+                       "at the release main's ops caller entries name takes its first data backup and re-authorizes it.")
+DEFERRED_REAUTHORIZE = "upgrade deferred: {t} restored at {kit}; the re-authorizing ph-deploy run upgrades it"
 
 
 def now():
@@ -651,11 +656,14 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         job.line("messaging on (unfenced)")
     else:
         job.line("messaging stays off (unfence requires unfence=true and a healthy host)")
-    # Step 14: gap 1 defers the upgrade; P-T has no re-authorization writer.
-    text = next_step["pending"] if next_step else PENDING.format(t=t)
+    # Step 14: gap 1 defers the upgrade; P-T re-authorizes only while deploy.REAUTHORIZE_RESTORED is True, and then the
+    # key is the one ph-deploy resolves.
+    reauthorize = deploy.REAUTHORIZE_RESTORED is True and next_step is None
+    pending, later = (PENDING_REAUTHORIZE, DEFERRED_REAUTHORIZE) if reauthorize else (PENDING, DEFERRED)
+    text = next_step["pending"] if next_step else pending.format(t=t)
     if kit != job.sha:
-        deferred = next_step["deferred"] if next_step else DEFERRED.format(t=t, kit=kit)
+        deferred = next_step["deferred"] if next_step else later.format(t=t, kit=kit)
         job.line(deferred)
         text += " " + deferred[0].upper() + deferred[1:] + "."
-    job.alert("restore-pending", text, key=run + "-" + attempt)
+    job.alert("restore-pending", text, key="restore-" + vm["vmId"] if reauthorize else run + "-" + attempt)
     job.line("restore complete: " + t + "; restore-pending raised")

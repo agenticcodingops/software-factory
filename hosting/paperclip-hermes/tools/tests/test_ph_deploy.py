@@ -1405,6 +1405,193 @@ class JoinReceiptTests(DeployTestCase):
         self.assertFalse([e for e in second if e[:2] == ("encrypt", "join-key")])
 
 
+class ReauthorizeTests(DeployTestCase):
+    """Issue 83 P-T (brief 6.7, acceptance D.14): re-authorizing a restored VM behind deploy.REAUTHORIZE_RESTORED."""
+
+    COMPLETE = "install-complete-" + (w.NEW_GUID if w else "") + ".json"
+    RECORD = "reauthorize-" + (w.NEW_GUID if w else "") + ".json"
+
+    def restored_world(self, kit=None, flag=True):
+        """A rebuilt VM restored by ph-restore: no protocol tags, the old VM's install-complete record, callers at NEW."""
+        self.patch(mock.patch.object(deploy, "REAUTHORIZE_RESTORED", flag))
+        self.vm = dict(self.vm, vmId=w.NEW_GUID, timeCreated=(self.now - timedelta(hours=2)).isoformat())
+        self.tags = {"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.NEW_GUID}
+        self.kit = {"last-op": {"operation": "restore", "phase": "complete", "completed_at": self.until(-1)},
+                    "last-backup": None, "service-op": None}
+        self.entries = {caller: w.NEW for caller in self.entries}
+        self.agent_current = kit or w.NEW
+
+    def test_flag_is_off_and_restore_required_unchanged(self):
+        self.assertIs(deploy.REAUTHORIZE_RESTORED, False)
+        self.assertEqual(deploy.ALERTS["reauthorize-release-mismatch"], "deploy-failed")
+        self.assertEqual(w.azure.TAG_WRITERS, {key: ("ph-deploy.yml", "ph-move.yml")
+                                               for key in ("sf-approved-sha", "sf-recovery-sha", "sf-recovery-until")})
+        self.restored_world(flag=False)
+        self.refused(self.run_deploy(), "restore-required")
+        self.assert_untouched()
+        self.absent("plan", "host")
+
+    def test_selection(self):
+        cases = {
+            "VM absent": lambda: setattr(self, "vm_present", False),
+            "sf-recovery-sha present": lambda: self.tags.update({"sf-recovery-sha": w.OLD}),
+            "sf-recovery-until present": lambda: self.tags.update({"sf-recovery-until": self.until(1)}),
+            "target not active": lambda: setattr(self, "target_status", "parked"),
+            "no install-complete record": lambda: self.records.pop("install-complete-" + w.GUID + ".json"),
+            "install-complete for this VM": lambda: self.records.update({self.COMPLETE: {"sha": w.OLD}}),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.restored_world()
+                change()
+                self.refused(self.run_deploy(), "restore-required")
+                self.assert_untouched()
+                self.absent("plan", "host")
+        with self.subTest("every condition met"):
+            self.fresh()
+            self.restored_world()
+            self.assertEqual(deploy.select_path(deploy.Job(w.TARGET, "ph-deploy.yml"), self.current_vm(), self.directory)[0],
+                             "reauthorize")
+
+    def test_happy_paths(self):
+        for kit in (w.NEW, w.OLD):
+            with self.subTest(kit=kit):
+                self.fresh()
+                self.restored_world(kit=kit)
+                self.ok(self.run_deploy())
+                self.at("plan", "host")
+                self.absent("apply")
+                recipient = self.index(lambda e: e[0] == "check_recipient")
+                guard = self.at("command", "sfctl", "status")
+                backup = self.at("command", "backup.sh", "--reason", "pre-upgrade", "--target", w.TARGET, "--vm-id", w.vm_id())
+                scan = self.at("nmap")
+                record = self.at("write", self.RECORD)
+                approved = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+                complete = self.at("write", self.COMPLETE)
+                resolve = self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID)
+                self.assertEqual([recipient, guard, backup, scan, record, approved, complete, resolve],
+                                 sorted([recipient, guard, backup, scan, record, approved, complete, resolve]), self.log)
+                self.assertLess(self.at("command", "sfctl", "set-backup-credential"), backup)
+                if kit == w.NEW:
+                    self.absent("command", "sfctl", "upgrade")
+                    self.absent("command", "sfctl", "complete-upgrade")
+                else:
+                    upgrade = self.at("command", "sfctl", "upgrade", w.NEW)
+                    completion = self.at("command", "sfctl", "complete-upgrade", w.NEW)
+                    self.assertLess(backup, upgrade)
+                    self.assertLess(completion, approved)
+                    self.assertEqual(self.kit["last-op"]["phase"], "complete")
+                self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.NEW}])
+                self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+                self.assertNotIn("sf-recovery-sha", self.tags)
+                self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
+                self.assertEqual(self.records[self.RECORD]["sha"], w.NEW)
+                self.assertEqual(self.manifests(), [])
+                self.assertNotIn("owner-trust-step", self.alert_kinds())
+                self.absent("untag")
+                self.maintenance_cleared()
+
+    def test_refusals_write_no_approved_tag(self):
+        first = sorted(self.entries)[0]
+        cases = {
+            "a caller entry at another SHA": (lambda: self.entries.update({first: w.OLD}), "reauthorize-release-mismatch"),
+            "a caller entry absent": (lambda: self.entries.update({first: None}), "reauthorize-release-mismatch"),
+            "finalize_handoff": (lambda: self.inputs.update(finalize_handoff=True), "handoff-unresolved"),
+            "allow_stale_backup": (lambda: self.inputs.update(allow_stale_backup=True), "invalid-input"),
+            "recipient mismatch": (lambda: setattr(self, "agent_recipient", w.OTHER_RECIPIENT), "recipient-mismatch"),
+            "host uninitialized": (lambda: self.kit.update({"last-op": None}), "host-uninitialized"),
+            "another upgrade unresolved": (lambda: self.kit.update({"last-op": w.journal("installing", candidate=w.OTHER),
+                                                                    "last-backup": self.backup(self.now)}),
+                                           "previous-upgrade-unresolved"),
+            "no active kit": (lambda: setattr(self, "agent_current", None), "deploy-failed"),
+            "first backup fails": (lambda: self.failing.add("backup"), "deploy-failed"),
+            "upgrade fails": (lambda: (setattr(self, "agent_current", w.OLD), setattr(self, "upgrade_exit", 1)), "deploy-failed"),
+            "completion fails": (lambda: (setattr(self, "agent_current", w.OLD), self.failing.add("complete-upgrade")),
+                                 "deploy-failed"),
+            "open public port": (lambda: self.open_ports.append(22), "port-scan-open"),
+            "callers moved before the write": (lambda: self.hooks.update(nmap=lambda: self.entries.update({first: w.OLD})),
+                                               "tags-changed"),
+            "recovery tag appeared before the write": (
+                lambda: self.hooks.update(nmap=lambda: self.tags.update({"sf-recovery-sha": w.OLD})), "tags-changed"),
+            "another approved SHA appeared before the write": (
+                lambda: self.hooks.update(nmap=lambda: self.tags.update({"sf-approved-sha": w.OTHER})), "tags-changed"),
+            "a re-authorization record for another SHA": (lambda: self.records.update({self.RECORD: {"sha": w.OTHER}}),
+                                                          "install-records-disagree"),
+        }
+        for name, (change, reason) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.restored_world()
+                change()
+                error = self.run_deploy()
+                self.refused(error, reason)
+                self.assertEqual(self.approved_writes(), [])
+                self.assertNotIn(self.COMPLETE, self.records)
+                self.absent("resolve", "restore-pending")
+                if reason == "reauthorize-release-mismatch":
+                    self.assertIn(("alert", "deploy-failed", w.NEW), self.log)
+                    self.absent("command")
+
+    def test_resume_before_and_after_the_tag_write(self):
+        for kit in (w.NEW, w.OLD):
+            with self.subTest("stop between the record and the tag write", kit=kit):
+                self.fresh()
+                self.restored_world(kit=kit)
+
+                def stop():
+                    if "sf-approved-sha" in self.pending_tags:
+                        self.hooks.pop("tags")
+                        raise KeyboardInterrupt()
+                self.hooks["tags"] = stop
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+                self.assertIn(self.RECORD, self.records)
+                self.assertNotIn("sf-approved-sha", self.tags)
+                self.new_run()
+                start = len(self.log)
+                self.ok(self.run_deploy())
+                self.assertFalse([e for e in self.log[start:] if e[:2] == ("write", self.RECORD)])
+                self.absent("command", "sfctl", "rollback")
+                self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.NEW}])
+                self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
+                self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID)
+        with self.subTest("stop between the tag write and install-complete: the reapply tail finishes"):
+            self.fresh()
+            self.restored_world()
+            with mock.patch.object(deploy, "reauthorized", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+            self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+            self.assertNotIn(self.COMPLETE, self.records)
+            self.new_run()
+            self.inputs["stacks"] = "tailnet"
+            start = len(self.log)
+            self.ok(self.run_deploy())
+            self.assertIn("mode: reapply", self.stdout)
+            self.assertEqual([e for e in self.log[start:] if e[0] == "tags" and "sf-approved-sha" in e[1]], [])
+            self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
+            self.assertLess(self.at("nmap", start=start), self.at("write", self.COMPLETE, start=start))
+            self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID, start=start)
+        with self.subTest("the reapply tail refuses a record for another SHA"):
+            self.fresh()
+            self.restored_world()
+            self.tags["sf-approved-sha"] = w.NEW
+            self.records[self.RECORD] = {"sha": w.OTHER}
+            self.inputs["stacks"] = "tailnet"
+            self.refused(self.run_deploy(), "install-records-disagree")
+            self.assertNotIn(self.COMPLETE, self.records)
+        with self.subTest("flag False: no reapply tail"):
+            self.fresh()
+            self.restored_world(flag=False)
+            self.tags["sf-approved-sha"] = w.NEW
+            self.records[self.RECORD] = {"sha": w.NEW}
+            self.inputs["stacks"] = "tailnet"
+            self.ok(self.run_deploy())
+            self.assertNotIn(self.COMPLETE, self.records)
+            self.absent("resolve", "restore-pending")
+
+
 class PlanGuardFixturesTestCase(unittest.TestCase):
     """A.20 regression guard: merged plan-guard.py on the copied resume fixtures (green on the base too)."""
 
@@ -1838,7 +2025,8 @@ class HandoffStateTests(DeployTestCase):
 
     def test_new_reasons_open_deploy_failed_alerts(self):
         # Issue 83 (critic correction 1): Job.fail alerts only mapped reasons; the key is job.sha for ph-deploy.
-        for reason in ("rollback-handoff-pending", "handoff-finalized", "tailnet-policy-unverified", "tailnet-join-receipt-unavailable"):
+        for reason in ("rollback-handoff-pending", "handoff-finalized", "tailnet-policy-unverified", "tailnet-join-receipt-unavailable",
+                       "reauthorize-release-mismatch"):
             with self.subTest(reason=reason):
                 self.fresh()
                 self.assertEqual(deploy.ALERTS[reason], "deploy-failed")

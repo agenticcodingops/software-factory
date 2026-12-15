@@ -585,6 +585,39 @@ class RestorePhaseTests(RestoreTestCase):
                 self.assertEqual("deferred" in alert["text"], deferred)
                 self.assertFalse(self.has_command("sfctl", "upgrade"))
 
+    def test_reauthorize_pending_text_and_key(self):
+        # Issue 83 P-T: only with deploy.REAUTHORIZE_RESTORED True, and only for ph-restore's own restore.
+        self.assertIs(deploy.REAUTHORIZE_RESTORED, False)
+        old_line = "after the next ph-ops run has taken its first data backup"
+        for kit, deferred in ((w.OLD, True), (w.NEW, False)):
+            with self.subTest("flag True", kit=kit):
+                self.fresh()
+                self.restore_ready()
+                self.patch(mock.patch.object(deploy, "REAUTHORIZE_RESTORED", True))
+                self.blob_props["metadata"]["kit_commit"] = kit
+                self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+                self.assertNotIn(("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT), self.alerts)
+                text = self.alerts[("restore-pending", w.TARGET, "restore-" + self.vm["vmId"])]["text"]
+                self.assertIn("an approved ph-deploy target=demo at the release main's ops caller entries name", text)
+                self.assertNotIn("P-T", text)
+                self.assertNotIn(old_line, text + self.summary())
+                line = "upgrade deferred: demo restored at " + kit + "; the re-authorizing ph-deploy run upgrades it"
+                self.assertEqual(line in self.summary(), deferred)
+                self.assertEqual("deferred" in text, deferred)
+        with self.subTest("flag True: the move restore keeps its text and key"):
+            self.fresh()
+            self.restore_ready()
+            self.patch(mock.patch.object(deploy, "REAUTHORIZE_RESTORED", True))
+            self.blob_props["metadata"]["kit_commit"] = w.OLD
+            step = dict(prepare="fixture prepare", pending="fixture pending text.", deferred="fixture deferred line")
+
+            def entry():
+                restore.guarded(restore.RestoreJob(w.TARGET, "restore"), lambda job: restore._restore(job, next_step=step))
+            self.assertIsNone(self.run_deploy(entry), self.stdout)
+            self.assertEqual(self.alerts[("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT)]["text"],
+                             "fixture pending text. Fixture deferred line.")
+            self.assertNotIn(("restore-pending", w.TARGET, "restore-" + self.vm["vmId"]), self.alerts)
+
     def test_restore_fetch_unavailable(self):
         self.use_phase("restore")
         self.rebuilt()
