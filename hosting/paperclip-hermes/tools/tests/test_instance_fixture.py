@@ -546,7 +546,9 @@ class InstanceFixtureTests(unittest.TestCase):
             watch.add_run(2, "ph-power.yml", action="stop", state="pending")
             self.assertEqual(watch.run_monitor(), 0, watch.error)
             self.assertIn("write mode: active", watch.status_text)
-            self.assertEqual(len(watch.writes("/cancel")), 1)
+            # #104: a push run names no target, so the reaper reports it and never cancels it.
+            self.assertEqual(watch.writes("/cancel"), [])
+            self.assertIn("run-1 target not resolved as", watch.status_text)
             self.assertEqual(pin(state_t5[deploy]), (X, "v0.2.0"))
             t6 = (f"T6 ph-host-monitor at {NAMES[A]} while push ph-deploy {NAMES[pin(state_t5[deploy])[0]]} waits: "
                   + ("write mode active" if "write mode: active" in watch.status_text else "write mode report-only"))

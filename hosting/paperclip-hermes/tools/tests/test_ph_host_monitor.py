@@ -93,6 +93,33 @@ class HostMonitorTests(ReadonlyTestCase):
                 run["display_title"] = f"ph-ops {target} run"
                 self.assertEqual(monitor.mapped(run, {"name": "run / host"}, ["a", "b"]), {"a", "b"})
 
+    def test_unknown_target_waiting_run_never_cancelled(self):
+        # Issue 104: a push ph-deploy renders "ph-deploy  run" and its job is
+        # "run / deploy"; the fail-safe every-target mapping still counts it in
+        # each target's queue, but only a known target authorises a cancel.
+        cases = (("ph-deploy  run", "run / deploy", "b", False), ("ph-deploy  run", "run / deploy", "a", False),
+                 ("ph-move all run", "run / prepare", "b", False), ("ph-deploy  run", "target-a / deploy", "b", False),
+                 ("ph-deploy  run", "target-a / deploy", "a", True), ("ph-deploy a run", "run / deploy", "b", False),
+                 ("ph-deploy a run", "run / deploy", "a", True))
+        for title, job_name, blocked, cancel in cases:
+            with self.subTest(title=title, job=job_name, blocked=blocked):
+                self.reset()
+                self.runs.clear()
+                self.add_target_b()
+                self.add_run(1, target=blocked, state="pending")
+                basename = title.split(" ")[0] + ".yml"
+                run = self.add_run(2, basename, state="waiting", job_name=job_name, event="push", title=title)
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual([c[1].split("/")[-2] for c in self.writes("/cancel")], ["2"] if cancel else [])
+                self.assertEqual(bool(self.alerts_of("approval-hold-cancelled")), cancel)
+                self.assertEqual(f"run-2 target not resolved as {blocked}; report only" in self.status_text, not cancel and title != "ph-deploy a run")
+                if job_name == "run / deploy" and title != "ph-deploy a run":
+                    for target in ("a", "b"):
+                        count = 1 + (target == blocked)
+                        self.assertIn(f"{target}: accepted {count}, ignored 0, pending {count}", self.status_text)
+                    self.assertEqual(monitor.mapped(run, self.run_jobs[2][0], ["a", "b"]), {"a", "b"})
+                    self.assertIsNone(monitor.resolved(run, self.run_jobs[2][0], ["a", "b"]))
+
     def test_expected_job_exact(self):
         for job in ("ops", "host"):
             with self.subTest(job=job):
