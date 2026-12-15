@@ -1015,16 +1015,18 @@ def healthy(health):
     return isinstance(health, dict) and health.get("healthy") is True
 
 
-def clear_recovery(job, approved, recovery_sha, source):
+def clear_recovery(job, approved, recovery_sha, source, *, unhealthy="finalize-unverified"):
     """Issue 83 P-L: remove sf-recovery-sha and sf-recovery-until through the writer-checked azure.py remover.
 
     Re-reads the tags, the four caller entries and the host health immediately before the delete (PR8 rule 18).
+    `unhealthy` is the caller's refusal for an unhealthy host: finalize-unverified for finalize, rollback-failed
+    (an alerted reason) for the rollback cleanup.
     """
     t = job.target
     tags = azure.vm_tags(t)
     entries = caller_entries(t, source)
     if not healthy(runcmd.health(t)):
-        raise refused("finalize-unverified", "the host must be healthy before the recovery tags are removed")
+        raise refused(unhealthy, "the host must be healthy before the recovery tags are removed")
     if any(value != approved for value in entries.values()) or tags.get("sf-approved-sha") != approved:
         raise refused("tags-changed", "state changed before the recovery tag removal")
     # The remover compares only the recovery keys present; an absent sf-recovery-until needs no deadline.
@@ -1081,9 +1083,11 @@ def finalize(job, entries, approved, source):
             raise refused("finalize-unverified", "no upgrade journal for the approved SHA")
     job.line("finalize_handoff: callers and host verified")
     if recovery:
+        # A partial state (only sf-recovery-until, e.g. one lost delete) is removed too: the remover compares only
+        # the keys present, and removing them only removes authority.
         previous = last.get("previous_sha")
         if (last.get("phase") != "healthy-awaiting-handoff" or not isinstance(previous, str) or not re.fullmatch(SHA, previous)
-                or tags.get("sf-recovery-sha") != previous):
+                or ("sf-recovery-sha" in tags and tags.get("sf-recovery-sha") != previous)):
             raise refused("finalize-unverified", "the recovery tags do not match the journal awaiting handoff")
         clear_recovery(job, approved, previous, source)
     if last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff":
@@ -1133,7 +1137,10 @@ def rollback(job, opts, vm, entries, source, tag, last):
                       "merge the rollback manifest via sf-handoff.py --manifest FILE, then re-dispatch ph-deploy at the "
                       "recovery SHA to clear the recovery tags (allowed after sf-recovery-until because it only removes "
                       "authority)")
-    clear_recovery(job, sha, sha, source)
+    clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
+    # The rollback manifest is merged and the tags are gone: close what the rollback-handoff-pending run opened.
+    alerts.resolve("owner-trust-step", t, sha)
+    alerts.resolve("deploy-failed", t, sha)
     final = (runcmd.kit_status(t) or {}).get("last-op") or {}
     candidate = final.get("candidate_sha")
     if (final.get("operation") == "upgrade" and final.get("phase") == "rolled-back" and isinstance(candidate, str)

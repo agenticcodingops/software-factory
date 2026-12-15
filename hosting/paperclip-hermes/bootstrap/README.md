@@ -320,17 +320,20 @@ alert. The handoff is then, per release and per target, in this order:
    reads it back (P-E). Only then does it resolve `owner-trust-step` and the
    `handoff-*` alerts, so a failed finalize leaves them open. A stop between the
    two steps leaves no tags and a journal still awaiting handoff; rerun finalize
-   to complete it. After a first install (no upgrade journal), or once a backup
+   to complete it. A partial state with only `sf-recovery-until` left (one lost
+   delete) is removed the same way. After a first install (no upgrade journal), or once a backup
    has overwritten a completed journal, finalize requires no recovery tags and
    proves the approved kit through the host agent's `current` SHA; a rerun is a
    clean no-op.
 
 Known limit (fails closed): if the host turns unhealthy after the recovery tags
-are removed and before `sfctl complete-upgrade`, finalize refuses
-`finalize-unverified` and the next dispatch refuses `previous-upgrade-unresolved`
-with guidance to dispatch `finalize_handoff=true` at the approved SHA. Rerun
-finalize once the host is healthy again. With no recovery tags no workflow can
-roll it back (the kit could, by hand); if the host never recovers, the remedy is
+are removed and before `sfctl complete-upgrade`, that finalize run refuses
+`deploy-failed` (journal completion failed); a rerun refuses
+`finalize-unverified` while the host stays unhealthy, and the next upgrade
+dispatch refuses `previous-upgrade-unresolved` with guidance to dispatch
+`finalize_handoff=true` at the approved SHA. Rerun finalize once the host is
+healthy again. With no recovery tags no workflow can roll it back (the kit
+could, by hand); if the host never recovers, the remedy is
 `ph-teardown mode=park` plus `ph-restore`.
 
 Rollback is an approved `ph-deploy` run at the previous release (the recovery SHA)
@@ -347,10 +350,18 @@ restored and read back. Its end states:
   re-dispatch `ph-deploy` at the recovery SHA to clear the recovery tags. That
   rerun only removes authority and runs no `sfctl rollback`, so it is allowed
   after `sf-recovery-until`; a rollback that still needs the kit rollback
-  refuses `recovery-expired` after the deadline.
+  refuses `recovery-expired` after the deadline. After the removal it resolves
+  the `owner-trust-step` and `deploy-failed` alerts keyed to the recovery SHA
+  that the `rollback-handoff-pending` run opened.
 
-A dispatch at the recovery SHA after the journal is already complete refuses
-`handoff-finalized`.
+An unhealthy host at the re-check before the removal stops the rollback
+clean-up refused `rollback-failed` (alerted) with the recovery tags kept.
+
+If recovery tags are still present beside a completed journal (for example
+after a manual `sfctl complete-upgrade`), a dispatch at the recovery SHA refuses
+`handoff-finalized` and runs no `sfctl rollback`. After a normal finalize no
+recovery SHA exists, and going back to the previous release is an ordinary
+upgrade.
 
 Operator actions this release depends on (never run by agents):
 

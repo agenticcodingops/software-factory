@@ -1629,6 +1629,25 @@ class HandoffStateTests(DeployTestCase):
         self.assertNotIn("sf-recovery-until", self.tags)
         self.at("command", "sfctl", "complete-upgrade", w.NEW)
 
+    def test_finalize_removes_a_partial_recovery_state(self):
+        # Only sf-recovery-until left (a lost delete): finalize removes it, then completes the journal.
+        self.finalizable()
+        del self.tags["sf-recovery-sha"]
+        self.ok(self.run_deploy())
+        untag = self.at("untag")
+        self.assertEqual(self.log[untag][1], {"sf-recovery-until": self.until(10)})
+        self.assertNotIn("sf-recovery-until", self.tags)
+        self.assertLess(untag, self.at("command", "sfctl", "complete-upgrade", w.NEW, "--operation-id", "d" * 64))
+        self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+        self.assertEqual(self.protocol_writes(), [])
+
+    def test_finalize_refuses_a_partial_state_with_a_wrong_recovery_sha(self):
+        self.finalizable()
+        self.tags["sf-recovery-sha"] = w.OTHER
+        self.refused(self.run_deploy(), "finalize-unverified")
+        self.absent("untag")
+        self.absent("command", "sfctl", "complete-upgrade")
+
     def test_finalize_completion_failures(self):
         for name, failing, reason in (("completion exits non-zero", "complete-upgrade", "deploy-failed"),
                                       ("readback is not complete", "complete-readback", "deploy-failed")):
@@ -1762,6 +1781,9 @@ class HandoffStateTests(DeployTestCase):
             self.assertNotIn("sf-recovery-sha", self.tags)
             self.assertNotIn("sf-recovery-until", self.tags)
             self.assertIn(("owner-trust-step", w.NEW), self.resolved())  # the stale forward handoff
+            untag = self.at("untag")
+            self.assertLess(untag, self.at("resolve", "owner-trust-step", w.OLD))
+            self.assertLess(untag, self.at("resolve", "deploy-failed", w.OLD))
             self.assertIn("rollback: complete", self.stdout)
             self.assertNotIn("NOTICE", self.stdout)
         with self.subTest("handoff already merged: callers at the candidate"):
@@ -1803,6 +1825,19 @@ class HandoffStateTests(DeployTestCase):
             self.assertEqual(self.log[self.at("untag")][1], {"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(-1)})
             self.assertEqual(self.protocol_writes(), [])
             self.assertNotIn("sf-recovery-sha", self.tags)
+            # The rollback-handoff-pending run opened both keyed to the recovery SHA; the cleanup closes them.
+            self.assertIn(("owner-trust-step", w.OLD), self.resolved())
+            self.assertIn(("deploy-failed", w.OLD), self.resolved())
+        with self.subTest("handoff merged back in the window: the rerun only removes the tags"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.ok(self.run_deploy())
+            self.absent("command", "sfctl", "rollback")
+            untag = self.at("untag")
+            self.assertLess(untag, self.at("resolve", "owner-trust-step", w.OLD))
+            self.assertLess(untag, self.at("resolve", "deploy-failed", w.OLD))
+            self.assertIn(("owner-trust-step", w.NEW), self.resolved())
         with self.subTest("sf-recovery-until expired, approved at the candidate"):
             self.fresh()
             self.rollback_world(hours=-1)
@@ -1820,8 +1855,11 @@ class HandoffStateTests(DeployTestCase):
             self.rollback_world(approved=w.OLD, entries=w.OLD)
             self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
             self.unhealthy_on_health_call(2)  # host_guard, then the re-check in clear_recovery
-            self.refused(self.run_deploy(), "finalize-unverified")
+            self.refused(self.run_deploy(), "rollback-failed")  # an alerted reason, not finalize's
             self.absent("untag")
+            self.at("alert", "rollback-failed", w.OLD)
+            self.assertNotIn(("owner-trust-step", w.OLD), self.resolved())
+            self.assertNotIn(("deploy-failed", w.OLD), self.resolved())
 
     def test_rollback_guards_before_and_after_the_write(self):
         with self.subTest("unhealthy after sfctl rollback"):
