@@ -1255,6 +1255,7 @@ PY
 
 # A bootstrap branch left by an earlier run, then rerun: init must refuse and name the branch to delete.
 stale_branch_init() {
+  local stale_path=${2:-$RACE_CALLER}
   forget_source
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
@@ -1263,12 +1264,12 @@ stale_branch_init() {
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Merge bootstrap pull request'* ]]
-  STALE_BRANCH=$(python3 - "$RACE_CALLER" "$(race_caller_text)" "$1" <<'PY'
+  STALE_BRANCH=$(python3 - "$stale_path" "$(race_caller_text)" "$1" <<'PY'
 import base64,json,os,sys
 from pathlib import Path
 path,race,kind=sys.argv[1],sys.argv[2]+'\n',sys.argv[3]
 p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); head=d['pulls'][-1]['head']
-assert path not in d['files']
+assert path not in d['files'] and path in d['branches'][head]
 if kind=='differs':
  # The branch holds another caller, as one made by an earlier version from a later main would.
  d['branches'][head][path]=base64.b64encode(race.encode()).decode()
@@ -1283,7 +1284,7 @@ PY
   : > "$CALLS"
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
-  [[ "$output" == *"REFUSED: Bootstrap branch $STALE_BRANCH holds $RACE_CALLER without proposing the template file; delete branch $STALE_BRANCH (closing its pull request) and rerun the same command"* ]]
+  [[ "$output" == *"REFUSED: Bootstrap branch $STALE_BRANCH holds $stale_path without proposing the template file; delete branch $STALE_BRANCH (closing its pull request) and rerun the same command"* ]]
   refute_match -- "--method PUT repos/sample/instance/contents/" "$CALLS"
   refute_match -- "--method POST repos/sample/instance/pulls" "$CALLS"
 }
@@ -1300,6 +1301,10 @@ PY
 
 @test '#108 init refuses an existing bootstrap branch that inherits a create-only file instead of proposing it' {
   stale_branch_init inherited
+}
+
+@test '#108 init refuses an existing bootstrap branch that inherits an equal CODEOWNERS instead of proposing it' {
+  stale_branch_init inherited .github/CODEOWNERS
 }
 
 @test '#108 init revalidates a nothing-to-stage decision against the live main before writing the first clearance' {

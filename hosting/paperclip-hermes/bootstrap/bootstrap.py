@@ -1143,15 +1143,19 @@ class Bootstrap:
         tree = self.gh(f"{endpoint}/git/trees/{branch}?recursive=1")
         require(not tree.get("truncated"), "Bootstrap PR tree is truncated")
         entries = {e["path"]: e for e in tree["tree"]}
-        added = set()
-        if exists and create_only & entries.keys():
-            # A branch left by an earlier run may be based on a later main that held a create-only file
-            # which main has since removed: that copy is inherited, not proposed, so merging would not
-            # restore it. Only a file the branch adds relative to its merge base with main counts.
+        added, proposed = set(), set()
+        if exists and files.keys() & entries.keys():
+            # A branch left by an earlier run may be based on a later main: a copy it holds may be inherited,
+            # not proposed, so merging would not put it on main. Only a file the branch changes relative to its
+            # merge base with main counts; a create-only file must be added there.
             # https://docs.github.com/en/rest/commits/commits#compare-two-commits
             changed = self.gh(f"{endpoint}/compare/main...{branch}").get("files")
             require(isinstance(changed, list) and len(changed) < 300, "Bootstrap PR comparison incomplete")
-            added = {f.get("filename") for f in changed if isinstance(f, dict) and f.get("status") == "added"}
+            status = {f.get("filename"): f.get("status") for f in changed if isinstance(f, dict)}
+            added = {path for path, kind in status.items() if kind == "added"}
+            proposed = {path for path, kind in status.items() if kind in ("added", "modified")}
+        stale = ("Bootstrap branch {branch} holds {path} without proposing the template file; "
+                 "delete branch {branch} (closing its pull request) and rerun the same command")
         for path, encoded in files.items():
             body = {"message": "chore: configure operator bootstrap", "content": encoded, "branch": branch}
             if path in entries:
@@ -1159,11 +1163,11 @@ class Bootstrap:
                 same = base64.b64decode(current["content"]) == base64.b64decode(encoded)
                 if path in create_only:
                     # Create-only never replaces a file, on main or on the branch (issue #108).
-                    require(same and path in added,
-                            f"Bootstrap branch {branch} holds {path} without proposing the template file; "
-                            f"delete branch {branch} (closing its pull request) and rerun the same command")
+                    require(same and path in added, stale.format(branch=branch, path=path))
                     continue
                 if same:
+                    # An equal copy inherited from the branch's base proposes nothing (issue #108 review).
+                    require(path in proposed, stale.format(branch=branch, path=path))
                     continue
                 body["sha"] = entries[path]["sha"]
             self.gh(f"{endpoint}/contents/{path}", "PUT", body)
