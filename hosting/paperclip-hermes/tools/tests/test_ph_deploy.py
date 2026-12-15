@@ -1434,6 +1434,7 @@ class HandoffStateTests(DeployTestCase):
                            "fresh pull_request event", "close and reopen", "finalize_handoff=true", "sf-bootstrap.sh trust"):
                 self.assertIn(phrase, body)
             self.assertNotIn("@", body)
+            self.assertNotIn("no finalize_handoff", body)
         self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
         self.assertIn(self.manifests()[0], summary)
         # The only at-signs in the job summary are the manifest's pinned `uses:` lines.
@@ -1610,6 +1611,36 @@ class HandoffStateTests(DeployTestCase):
                 self.absent("command", "sfctl", "complete-upgrade")
                 self.absent("resolve")
 
+    def test_finalize_refuses_an_unreadable_status(self):
+        # Tags already removed by a run that stopped before completion; finalize's own status read then fails.
+        for mode in ("status-exit", "status-two-lines"):
+            with self.subTest(mode):
+                self.fresh()
+                self.finalizable()
+                del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                self.agent_current = w.NEW
+                calls = []
+
+                def flaky():
+                    calls.append(1)
+                    if len(calls) == 2:  # host_guard's read passes; finalize's read is unreadable
+                        self.failing.add(mode)
+                    else:
+                        self.failing.discard(mode)
+                self.hooks["status"] = flaky
+                self.refused(self.run_deploy(), "finalize-unverified")
+                self.assertEqual(len(calls), 2)
+                self.absent("resolve")
+                self.absent("command", "sfctl", "complete-upgrade")
+                self.assertNotIn("finalize_handoff: complete", self.stdout)
+                self.assertEqual(self.kit["last-op"]["phase"], "healthy-awaiting-handoff")
+                self.log.clear()
+                self.new_run()
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", "complete-upgrade", w.NEW)
+                self.assertEqual(self.kit["last-op"]["phase"], "complete")
+                self.assertIn("finalize_handoff: complete", self.stdout)
+
     def test_finalize_after_first_install(self):
         self.tags = {"sf-approved-sha": w.NEW, "sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}
         self.entries = {caller: w.NEW for caller in self.entries}
@@ -1669,18 +1700,18 @@ class HandoffStateTests(DeployTestCase):
             self.assertEqual(self.names().count("untag"), 0)
             self.absent("command", "sfctl", "complete-upgrade")
             self.assertIn("sf-recovery-sha", self.tags)
-        with self.subTest("a caller entry moves before the removal"):
+        with self.subTest("main moves a caller entry after the dispatch (e.g. a rollback manifest merged)"):
             self.fresh()
             self.finalizable()
-            calls = []
-
-            def move():
-                calls.append(1)
-                if len(calls) == 2:  # finalize's own read, after its entry check and before clear_recovery
-                    self.entries["ph-ops.yml"] = w.OTHER
-            self.hooks["health"] = move
+            # The dispatch commit is immutable and still names NEW everywhere; only main's live head moved.
+            self.main_entries = dict(self.entries, **{"ph-ops.yml": w.OTHER})
             self.refused(self.run_deploy(), "tags-changed")
             self.absent("untag")
+            self.absent("command", "sfctl", "complete-upgrade")
+            self.absent("resolve", "owner-trust-step")
+            self.assertEqual(self.tags["sf-recovery-sha"], w.OLD)
+            self.assertIn("sf-recovery-until", self.tags)
+            self.at("github", "/repos/" + w.REPO + "/git/ref/heads/main")
         with self.subTest("remover readback mismatch"):
             self.fresh()
             self.finalizable()
@@ -1850,6 +1881,17 @@ class HandoffStateTests(DeployTestCase):
             self.absent("command", "sfctl", "rollback")
             self.absent("untag")
             self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("main moves a caller entry after the dispatch: the cleanup keeps the tags"):
+            self.fresh()
+            self.rollback_world(approved=w.OLD, entries=w.OLD)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.main_entries = dict(self.entries, **{"ph-ops.yml": w.NEW})
+            self.refused(self.run_deploy(), "tags-changed")
+            self.absent("untag")
+            self.absent("command", "sfctl", "rollback")
+            self.assertEqual(self.tags["sf-recovery-sha"], w.OLD)
+            self.assertIn("sf-recovery-until", self.tags)
+            self.assertNotIn(("owner-trust-step", w.OLD), self.resolved())
         with self.subTest("unhealthy at the re-check before the removal"):
             self.fresh()
             self.rollback_world(approved=w.OLD, entries=w.OLD)
@@ -1860,6 +1902,34 @@ class HandoffStateTests(DeployTestCase):
             self.at("alert", "rollback-failed", w.OLD)
             self.assertNotIn(("owner-trust-step", w.OLD), self.resolved())
             self.assertNotIn(("deploy-failed", w.OLD), self.resolved())
+
+    def test_rollback_acknowledgment_resumes_after_a_failed_alert_close(self):
+        self.rollback_world(approved=w.OLD, entries=w.OLD)
+        self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+        self.resolve_failures.add(("owner-trust-step", w.OLD))
+        with self.assertRaises(RuntimeError):
+            self.run_deploy()
+        self.at("untag")
+        self.assertNotIn("sf-recovery-sha", self.tags)
+        self.assertNotIn("sf-recovery-until", self.tags)
+        self.assertEqual([key for key in self.resolved() if key[1] in (w.OLD, w.NEW)], [])
+        self.log.clear()
+        self.new_run()
+        self.ok(self.run_deploy())
+        self.assertIn("mode: reapply", self.stdout)
+        self.absent("command", "sfctl", "rollback")
+        self.absent("untag")
+        self.assertEqual(self.protocol_writes(), [])
+        resolved = self.resolved()
+        for key in (("owner-trust-step", w.OLD), ("deploy-failed", w.OLD), ("owner-trust-step", w.NEW)):
+            self.assertIn(key, resolved)
+        self.assertLess(self.index(lambda e: e[0] == "nmap"), self.at("resolve", "owner-trust-step", w.OLD))
+
+    def test_reapply_without_a_rollback_closes_no_alerts(self):
+        self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")  # journal: the upgrade to OLD is complete
+        self.ok(self.run_deploy())
+        self.assertIn("mode: reapply", self.stdout)
+        self.absent("resolve")
 
     def test_rollback_guards_before_and_after_the_write(self):
         with self.subTest("unhealthy after sfctl rollback"):
@@ -1899,6 +1969,10 @@ class HandoffStateTests(DeployTestCase):
         for text in (body, summary):
             self.assertNotIn("--run-id", text)
             self.assertIn("sf-handoff.py handoff --repo " + w.REPO + " --manifest FILE --apply", text)
+            # finalize_handoff refuses a rolled-back journal: the last step is a plain dispatch at the recovery SHA.
+            self.assertNotIn("finalize_handoff=true", text)
+            self.assertIn("Then dispatch `ph-deploy` with `target=" + w.TARGET + "` (no finalize_handoff); the run at "
+                          "the recovery SHA removes the recovery tags, also after the deadline.", text)
         self.assertIn(body, summary)
 
     def test_workflow_shape(self):

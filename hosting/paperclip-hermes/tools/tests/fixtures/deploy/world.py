@@ -22,6 +22,7 @@ import subprocess
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
+import urllib.parse
 import uuid
 
 from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, plan, runcmd, selfref, status, terraform
@@ -42,6 +43,7 @@ FIXTURES = Path(__file__).resolve().parents[1]
 RUN, ATTEMPT = "200", "1"
 SAS_SECRET = "sv=2023-11-03&sig=fixture-secret-signature"
 TAGS = {"v0.1.0": OLD, "v0.2.0": NEW, "v0.0.9": OTHER}
+DISPATCH, MAIN = "e" * 40, "9" * 40  # the trusted event commit and main's live head
 CHECK_RECIPIENT = envelope.check_recipient
 
 
@@ -150,7 +152,9 @@ class DeployWorld:
                                                        "agent_sha256": azure.agent_digest(CUSTOM_OLD), "source": "fresh-render",
                                                        "run_id": "90", "attempt": "1"},
                         "install-complete-" + GUID + ".json": {"sha": OLD, "run_id": "90", "attempt": "1"}}
-        self.entries = {caller: OLD for caller in callers.CALLERS}
+        self.entries = {caller: OLD for caller in callers.CALLERS}  # at the dispatch commit
+        self.main_entries = None  # at main's live head; None: main has not moved since the dispatch
+        self.resolve_failures = set()
         self.release_tags = dict(TAGS)
         self.deploy_pin = (NEW, "v0.2.0")
         self.agent_present, self.agent_recipient, self.prepared = True, RECIPIENT, True
@@ -181,7 +185,7 @@ class DeployWorld:
         patches = [
             (deploy, "now", lambda: self.now), (deploy, "sleep", self.sleep), (deploy, "install_signal_handler", lambda: None),
             (ops, "_utcnow", lambda: self.now), (azure, "datetime", _Clock), (azure, "_utcnow", lambda: self.now),
-            (context, "trusted_config_sha", lambda: "e" * 40), (context, "github", self.github),
+            (context, "trusted_config_sha", lambda: DISPATCH), (context, "github", self.github),
             (context, "job", lambda: (self.workflow, self.job_id, "production")),
             (selfref, "verify", lambda *args: {"workflow_sha": self.sha, "workflow_repository": SOURCE, "workflow": self.workflow,
                                                "workflow_ref": SOURCE + "/.github/workflows/" + self.workflow + "@refs/heads/main"}),
@@ -260,15 +264,21 @@ class DeployWorld:
         self.log.append(("github", path))
         if "/issues" in path:
             raise AssertionError("issues are never decision inputs")
+        if path.endswith("/git/ref/heads/main"):
+            return {"object": {"type": "commit", "sha": MAIN}}
         if "/contents/.github/workflows/" in path:
-            name = path.split("/contents/.github/workflows/", 1)[1].split("?", 1)[0]
+            name, query = path.split("/contents/.github/workflows/", 1)[1].split("?", 1)
+            ref = urllib.parse.parse_qs(query)["ref"][0]
+            if ref not in (DISPATCH, MAIN):
+                raise AssertionError("unexpected ref " + ref)
+            entries = self.main_entries if ref == MAIN and self.main_entries is not None else self.entries
             if name == "ph-deploy.yml":
                 text = ("name: ph-deploy\non: push\npermissions: {}\njobs:\n  deploy:\n"
                         f"    uses: {SOURCE}/.github/workflows/ph-deploy.yml@{self.deploy_pin[0]} # {self.deploy_pin[1]}\n")
             elif "callers-unreadable" in self.failing:
                 raise RuntimeError("fixture")
             else:
-                text = caller_text(name, self.entries[name]) if self.entries.get(name) else callers.header(name) + caller_text(name, OLD).split("jobs:\n", 1)[1].replace(TARGET, "other")
+                text = caller_text(name, entries[name]) if entries.get(name) else callers.header(name) + caller_text(name, OLD).split("jobs:\n", 1)[1].replace(TARGET, "other")
             return {"content": base64.b64encode(text.encode()).decode()}
         if path.startswith("/repos/" + SOURCE + "/git/ref/tags/"):
             tag = path.rsplit("/", 1)[1]
@@ -493,6 +503,10 @@ class DeployWorld:
             self.hook("status")
             if "status-transport" in self.failing:
                 raise runcmd.RunCommandTransportError("fixture")
+            if "status-exit" in self.failing:
+                return self.result(1, "", "error: fixture status failed\n")
+            if "status-two-lines" in self.failing:
+                return self.result(0, json.dumps(self.kit) + "\n" + json.dumps(self.kit) + "\n")
             return self.result(0, json.dumps(self.kit) + "\n")
         if argv[:2] == ["sfctl", "health"]:
             self.hook("health")
@@ -621,6 +635,10 @@ class DeployWorld:
         entry.update(count=entry["count"] + 1, title=title, text=text)
 
     def resolve_alert(self, kind, target, key, text=None):
+        if (kind, key) in self.resolve_failures:
+            self.resolve_failures.discard((kind, key))
+            self.log.append(("resolve-failed", kind, key))
+            raise RuntimeError("fixture GitHub write failure")
         self.log.append(("resolve", kind, key))
 
     # ------------------------------------------------------------ queries

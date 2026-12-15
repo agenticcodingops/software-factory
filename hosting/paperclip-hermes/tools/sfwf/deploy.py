@@ -386,15 +386,48 @@ def _contents(path):
 
 
 def caller_entries(target, source):
-    """SHA of the target's entry in each ops caller at main; None when absent."""
+    """SHA of the target's entry in each ops caller at the dispatch commit (the trusted event SHA); None when absent."""
     result = {}
     try:
         for caller in callers.CALLERS:
             jobs = [job for job in callers.parse(_contents(".github/workflows/" + caller), caller, source=source) if job.target == target]
             result[caller] = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
     except Exception:
-        raise refused("callers-unreadable", "ops caller files at main") from None
+        raise refused("callers-unreadable", "ops caller files at the dispatch commit") from None
     return result
+
+
+def _main_sha():
+    value = context.github(context.repo_path() + "/git/ref/heads/main")
+    sha = value["object"]["sha"]
+    if value["object"]["type"] != "commit" or not re.fullmatch(SHA, sha):
+        raise ValueError()
+    return sha
+
+
+def _contents_at(path, ref):
+    url = context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": ref})
+    return base64.b64decode(context.github(url)["content"], validate=False).decode("ascii")
+
+
+def main_callers(target, source):
+    """{caller: SHA or None} of the target's entry in each ops caller at main's head (not the event SHA).
+
+    One freshly resolved main commit serves all four reads, so a change merged after the dispatch is seen.
+    """
+    try:
+        ref = _main_sha()
+        result = {}
+        for caller in callers.CALLERS:
+            jobs = [job for job in callers.parse(_contents_at(".github/workflows/" + caller, ref), caller, source=source)
+                    if job.target == target]
+            sha = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
+            if sha is not None and not re.fullmatch(SHA, sha):
+                raise ValueError()
+            result[caller] = sha
+        return result
+    except Exception:
+        raise refused("callers-unreadable", "ops caller files at main") from None
 
 
 def unresolved(tags, entries):
@@ -805,8 +838,11 @@ def tag_readback(target, expected):
     return tags
 
 
-def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True):
-    """run_bound False: this run ends refused, so the handoff reads the saved manifest (--run-id needs a successful run)."""
+def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True, rollback=False):
+    """run_bound False: this run ends refused, so the handoff reads the saved manifest (--run-id needs a successful run).
+
+    rollback True: the summary's last step is a plain dispatch at the recovery SHA, not finalize_handoff.
+    """
     manifest = handoff.manifest(job.target, sha, tag, source)
     text = manifest.decode("ascii").rstrip("\n")
     print("SF_HANDOFF_MANIFEST=" + text)
@@ -815,7 +851,8 @@ def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True):
         with open(summary, "a", encoding="ascii") as stream:
             stream.write("Handoff manifest:\n\n```json\n" + text + "\n```\n")
     run, _ = job.stamp()
-    body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run if run_bound else None)
+    body = handoff.summary(manifest, deadline, repo=os.environ["GITHUB_REPOSITORY"], run_id=run if run_bound else None,
+                           rollback=rollback)
     if summary:
         with open(summary, "a", encoding="ascii") as stream:
             stream.write("\n" + body)
@@ -921,6 +958,9 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         check_health(job)
     job.line(port_scan(public_ip(t, vm)))
     if mode == "reapply":
+        if (not any(key in tags for key in azure.RECOVERY_TAGS) and all(value == sha for value in entries.values())
+                and rolled_back_to(last, sha)):
+            close_rollback_alerts(job, sha, last)  # a rollback stopped after its tag removal
         job.line("re-apply at the approved SHA: no upgrade and no tag write")
         return
     journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
@@ -1017,13 +1057,14 @@ def healthy(health):
 def clear_recovery(job, approved, recovery_sha, source, *, unhealthy="finalize-unverified"):
     """Issue 83 P-L: remove sf-recovery-sha and sf-recovery-until through the writer-checked azure.py remover.
 
-    Re-reads the tags, the four caller entries and the host health immediately before the delete (PR8 rule 18).
+    Re-reads the tags, the four caller entries at main's head (not the dispatch commit: a queued run must see a
+    rollback manifest merged after its dispatch) and the host health immediately before the delete (PR8 rule 18).
     `unhealthy` is the caller's refusal for an unhealthy host: finalize-unverified for finalize, rollback-failed
     (an alerted reason) for the rollback cleanup.
     """
     t = job.target
     tags = azure.vm_tags(t)
-    entries = caller_entries(t, source)
+    entries = main_callers(t, source)
     if not healthy(runcmd.health(t)):
         raise refused(unhealthy, "the host must be healthy before the recovery tags are removed")
     if any(value != approved for value in entries.values()) or tags.get("sf-approved-sha") != approved:
@@ -1067,7 +1108,12 @@ def finalize(job, entries, approved, source):
     t = job.target
     if any(value != approved for value in entries.values()):
         raise refused("handoff-unresolved", "the four ops caller entries are not all at sf-approved-sha on main")
-    last = (runcmd.kit_status(t) or {}).get("last-op") or {}
+    status_value = runcmd.kit_status(t)
+    if not isinstance(status_value, dict):
+        # An unreadable status is not "no upgrade journal": that branch would report success over a journal still
+        # awaiting handoff once the recovery tags are gone.
+        raise refused("finalize-unverified", "kit status unreadable")
+    last = status_value.get("last-op") or {}
     health = runcmd.health(t)
     tags = azure.vm_tags(t)
     recovery = any(key in tags for key in azure.RECOVERY_TAGS)
@@ -1131,21 +1177,33 @@ def rollback(job, opts, vm, entries, source, tag, last):
     if any(value != sha for value in entries.values()):
         # Tags stay: with approved at the recovery SHA and entries at the candidate, only rollback mode can finish.
         until = live_recovery_until(azure.vm_tags(t), rs=sha)
-        emit_manifest(job, sha, tag, source, until.isoformat(), run_bound=False)
+        emit_manifest(job, sha, tag, source, until.isoformat(), run_bound=False, rollback=True)
         raise refused("rollback-handoff-pending",
                       "merge the rollback manifest via sf-handoff.py --manifest FILE, then re-dispatch ph-deploy at the "
                       "recovery SHA to clear the recovery tags (allowed after sf-recovery-until because it only removes "
                       "authority)")
     clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
-    # The rollback manifest is merged and the tags are gone: close what the rollback-handoff-pending run opened.
+    close_rollback_alerts(job, sha, (runcmd.kit_status(t) or {}).get("last-op") or {})
+    job.line("rollback: complete")
+
+
+def rolled_back_to(last, sha):
+    return (last.get("operation") == "upgrade" and last.get("phase") == "rolled-back"
+            and last.get("previous_sha") == sha)
+
+
+def close_rollback_alerts(job, sha, last):
+    """The rollback manifest is merged and the tags are gone: close what the rollback-handoff-pending run opened.
+
+    Idempotent from state: a redispatch at the recovery SHA after a stop between the tag removal and these closes
+    runs reapply, which calls this again (issue 83 P-L).
+    """
+    t = job.target
     alerts.resolve("owner-trust-step", t, sha)
     alerts.resolve("deploy-failed", t, sha)
-    final = (runcmd.kit_status(t) or {}).get("last-op") or {}
-    candidate = final.get("candidate_sha")
-    if (final.get("operation") == "upgrade" and final.get("phase") == "rolled-back" and isinstance(candidate, str)
-            and re.fullmatch(SHA, candidate) and candidate != sha):
+    candidate = last.get("candidate_sha")
+    if rolled_back_to(last, sha) and isinstance(candidate, str) and re.fullmatch(SHA, candidate) and candidate != sha:
         alerts.resolve("owner-trust-step", t, candidate)  # the forward handoff that will not happen
-    job.line("rollback: complete")
 
 
 # ---------------------------------------------------------------- first install (6.6)

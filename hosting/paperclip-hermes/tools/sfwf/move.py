@@ -47,17 +47,15 @@ https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows
 https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands
 """
 
-import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
 import time
 import urllib.error
-import urllib.parse
 import urllib.request
 
-from . import alerts, azure, callers, config, context, cost, deploy, ops, receipts, restore, runcmd, selfref
+from . import alerts, azure, config, context, cost, deploy, ops, receipts, restore, runcmd, selfref
 from . import teardown, terraform, timeguard
 
 WORKFLOW = "ph-move.yml"
@@ -329,34 +327,9 @@ def resolve_move():
 
 # ---------------------------------------------------------------- main's caller entries and the release tag (P-M, P-E)
 
-def _main_sha():
-    value = context.github(context.repo_path() + "/git/ref/heads/main")
-    sha = value["object"]["sha"]
-    if value["object"]["type"] != "commit" or not re.fullmatch(SHA, sha):
-        raise ValueError()
-    return sha
-
-
-def _contents_at(path, ref):
-    url = context.repo_path() + "/contents/" + path + "?" + urllib.parse.urlencode({"ref": ref})
-    return base64.b64decode(context.github(url)["content"], validate=False).decode("ascii")
-
-
 def main_callers(target, source):
     """{caller: SHA or None} of the target's entry in each ops caller at main's head (not the event SHA)."""
-    try:
-        ref = _main_sha()
-        result = {}
-        for caller in callers.CALLERS:
-            jobs = [job for job in callers.parse(_contents_at(".github/workflows/" + caller, ref), caller, source=source)
-                    if job.target == target]
-            sha = jobs[0].uses.rsplit("@", 1)[1] if len(jobs) == 1 else None
-            if sha is not None and not re.fullmatch(SHA, sha):
-                raise ValueError()
-            result[caller] = sha
-        return result
-    except Exception:
-        raise deploy.refused("callers-unreadable", "ops caller files at main") from None
+    return deploy.main_callers(target, source)
 
 
 def single(entries):

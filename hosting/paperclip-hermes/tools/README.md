@@ -321,8 +321,11 @@ name=value pairs through the private `_delete_tags` (`az tag update --operation
 Delete`), and reads the VM back: same `vmId`, approved unchanged, no recovery
 key left. It returns `absent` when neither tag exists. An expired
 `sf-recovery-until` is accepted, because removal only removes authority.
-`deploy.clear_recovery` re-reads the tags, the four caller entries and the host
-health right before calling it.
+`deploy.clear_recovery` re-reads the tags, the four caller entries at main's
+live head (`deploy.main_callers`: one freshly resolved main commit, not the
+dispatch commit that `deploy.caller_entries` reads) and the host health right
+before calling it, and refuses `tags-changed` unless every entry is at the
+approved SHA. `move.main_callers` delegates to the same function.
 
 Both require pristine P: cloud_init done, delivery_key ok, current null,
 checkouts empty, truncated false, last null and the expected agent SHA-256.
