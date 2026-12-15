@@ -318,8 +318,18 @@ alert. The handoff is then, per release and per target, in this order:
    tags, the four entries at main's live head (not the dispatch commit, so a
    rollback manifest merged while the run waited refuses `tags-changed`) and
    health right before the delete and reads the tags back), then completes the
-   upgrade journal with `sfctl complete-upgrade` and reads it back (P-E). Only then does it resolve `owner-trust-step` and the
-   `handoff-*` alerts, so a failed finalize leaves them open. A stop between the
+   upgrade journal with `sfctl complete-upgrade` and reads it back (P-E). Every
+   finalize, with or without recovery tags, re-reads the four entries at main's
+   live head before the completion and refuses `tags-changed` unless all four
+   still name the approved SHA. With no recovery tags that refusal writes
+   nothing; with recovery tags it comes after their removal, so the tags may
+   already be gone and the journal still awaits handoff. Only then does it resolve
+   `owner-trust-step`, the `handoff-*` alerts and two `deploy-failed` keys: a
+   failed earlier finalize's (finalize runs key their alerts
+   `finalize-<sha>`) and the pre-PR14 `recovery-tags-<sha>` key. It never
+   closes a `deploy-failed` alert keyed to the bare approved SHA (a reapply's
+   host apply or port scan failure), which finalize does not prove fixed. A
+   failed finalize leaves all of them open. A stop between the
    two steps leaves no tags and a journal still awaiting handoff; rerun finalize
    to complete it. A partial state with only `sf-recovery-until` left (one lost
    delete) is removed the same way. After a first install (no upgrade journal), or once a backup
@@ -354,14 +364,26 @@ restored and read back. Its end states:
   rerun only removes authority and runs no `sfctl rollback`, so it is allowed
   after `sf-recovery-until`; a rollback that still needs the kit rollback
   refuses `recovery-expired` after the deadline. After the removal it resolves
-  the `owner-trust-step` and `deploy-failed` alerts keyed to the recovery SHA
-  that the `rollback-handoff-pending` run opened. If that run stops after the
+  the `owner-trust-step`, `deploy-failed` and `rollback-failed` alerts keyed to
+  the recovery SHA that the `rollback-handoff-pending` run or a failed clean-up
+  opened. If that run stops after the
   removal and before those alerts close, the next dispatch at the recovery SHA
   re-applies it and closes them after the port scan (no tag write, no
   `sfctl rollback`).
 
 An unhealthy host at the re-check before the removal stops the rollback
 clean-up refused `rollback-failed` (alerted) with the recovery tags kept.
+
+Known limit (fails closed), first upgrade from a pre-PR14 release (v0.7.x): a
+rollback runs the `ph-deploy` code at the recovery SHA, so rolling back to a
+v0.7.x release runs the old clean-up, which still stops at "Recovery tag removal
+needs a writer-checked azure.py helper" (a `deploy-failed` alert keyed
+`recovery-tags-<sha>`). The recovery tags stay, and every later dispatch at
+another SHA refuses `handoff-unresolved`, a forward upgrade to a PR14 or later
+release included. The way out is an operator step: confirm that the four ops
+caller entries at main's head all name `sf-approved-sha` (the recovery SHA) and
+that the host is healthy, then remove `sf-recovery-sha` and `sf-recovery-until`
+by hand and close that alert. The next upgrade is then an ordinary upgrade.
 
 If recovery tags are still present beside a completed journal (for example
 after a manual `sfctl complete-upgrade`), a dispatch at the recovery SHA refuses

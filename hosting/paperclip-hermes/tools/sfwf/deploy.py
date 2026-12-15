@@ -1135,9 +1135,17 @@ def finalize(job, entries, approved, source):
                 or ("sf-recovery-sha" in tags and tags.get("sf-recovery-sha") != previous)):
             raise refused("finalize-unverified", "the recovery tags do not match the journal awaiting handoff")
         clear_recovery(job, approved, previous, source)
+    # Every path re-reads main, not only clear_recovery: a rerun after the tag removal (or a finalize with no upgrade
+    # journal) must not complete the journal or close the handoff alerts once main names another SHA.
+    if any(value != approved for value in main_callers(t, source).values()):
+        raise refused("tags-changed", "the four ops caller entries at main are not all at sf-approved-sha")
     if last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff":
         complete_journal(job, approved, last.get("operation_id"))
     alerts.resolve("owner-trust-step", t, approved)
+    # Job.fail keys a refused finalize's alert "finalize-" + job.sha, and decide() holds job.sha at sf-approved-sha.
+    alerts.resolve("deploy-failed", t, "finalize-" + approved)
+    # The pre-PR14 key: clear_recovery closes it too, but a stop after the tag removal leaves no tags to clear.
+    alerts.resolve("deploy-failed", t, "recovery-tags-" + approved)
     for kind in ("handoff-pending", "handoff-expiring", "handoff-expired"):
         alerts.resolve(kind, t, "ops")
     job.line("finalize_handoff: complete")
@@ -1201,6 +1209,7 @@ def close_rollback_alerts(job, sha, last):
     t = job.target
     alerts.resolve("owner-trust-step", t, sha)
     alerts.resolve("deploy-failed", t, sha)
+    alerts.resolve("rollback-failed", t, sha)  # opened by Job.fail (key job.sha) if the cleanup found the host unhealthy
     candidate = last.get("candidate_sha")
     if rolled_back_to(last, sha) and isinstance(candidate, str) and re.fullmatch(SHA, candidate) and candidate != sha:
         alerts.resolve("owner-trust-step", t, candidate)  # the forward handoff that will not happen
@@ -1397,7 +1406,9 @@ def main():
         opts = read_inputs()
         verified = selfref.verify()
         job.sha, source = verified["workflow_sha"], verified["workflow_repository"]
-        job.alert_key = job.sha
+        # A finalize run keys its alerts apart from the other runs at the same SHA, so that its success closes only
+        # its own deploy-failed alerts, never a reapply's host-apply or port-scan failure.
+        job.alert_key = ("finalize-" if opts["finalize_handoff"] else "") + job.sha
         lines = guards(job, opts)
         check_receipt_account()
         variables = config.load("config/host-" + job.target + ".tfvars.json")

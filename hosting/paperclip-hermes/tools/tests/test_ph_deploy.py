@@ -1564,7 +1564,7 @@ class HandoffStateTests(DeployTestCase):
         self.assertNotIn("sf-recovery-sha", self.tags)
         self.assertEqual(self.kit["last-op"]["phase"], "healthy-awaiting-handoff")
         self.absent("resolve", "owner-trust-step")
-        self.at("alert", "deploy-failed", w.NEW)
+        self.at("alert", "deploy-failed", "finalize-" + w.NEW)
         self.log.clear()
         self.new_run()
         self.ok(self.run_deploy())
@@ -1573,6 +1573,63 @@ class HandoffStateTests(DeployTestCase):
         self.assertEqual(self.kit["last-op"]["phase"], "complete")
         self.assertIn(("owner-trust-step", w.NEW), self.resolved())
         self.assertIn("finalize_handoff: complete", self.stdout)
+
+    def test_finalize_without_recovery_tags_checks_the_callers_at_main(self):
+        # The tags are gone (a stop after their removal, or no upgrade journal), so clear_recovery does not run; the
+        # dispatch commit still names NEW everywhere while main's live head has moved on.
+        for name in ("journal awaiting handoff", "no upgrade journal"):
+            with self.subTest(name, main="moved"):
+                self.fresh()
+                self.finalizable()
+                del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                if name == "no upgrade journal":
+                    self.kit["last-op"] = {"protocol": 1, "operation": "backup", "phase": "complete"}
+                    self.agent_current = w.NEW
+                self.main_entries = dict(self.entries, **{"ph-ops.yml": w.OTHER})
+                self.refused(self.run_deploy(), "tags-changed")
+                self.at("github", "/repos/" + w.REPO + "/git/ref/heads/main")
+                self.absent("command", "sfctl", "complete-upgrade")
+                self.absent("resolve")
+                self.absent("untag")
+                self.assertEqual(self.protocol_writes(), [])
+                self.assertNotIn("finalize_handoff: complete", self.stdout)
+            with self.subTest(name, main="unchanged"):
+                self.fresh()
+                self.finalizable()
+                del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+                if name == "no upgrade journal":
+                    self.kit["last-op"] = {"protocol": 1, "operation": "backup", "phase": "complete"}
+                    self.agent_current = w.NEW
+                self.ok(self.run_deploy())
+                self.at("github", "/repos/" + w.REPO + "/git/ref/heads/main")
+                self.absent("untag")
+                self.assertIn(("owner-trust-step", w.NEW), self.resolved())
+                self.assertIn("finalize_handoff: complete", self.stdout)
+
+    def test_finalize_closes_its_deploy_failed_alerts(self):
+        self.finalizable()
+        self.failing.add("complete-upgrade")
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.at("alert", "deploy-failed", "finalize-" + w.NEW)
+        self.absent("alert", "deploy-failed", w.NEW)
+        self.absent("resolve", "deploy-failed", "finalize-" + w.NEW)
+        self.log.clear()
+        self.new_run()
+        self.ok(self.run_deploy())
+        complete = self.at("command", "sfctl", "complete-upgrade", w.NEW)
+        self.assertLess(complete, self.at("resolve", "deploy-failed", "finalize-" + w.NEW))
+        # The key of the other runs at the SHA (a reapply's host-apply or port-scan failure): finalize proves no fix.
+        self.absent("resolve", "deploy-failed", w.NEW)
+
+    def test_finalize_closes_the_pre_pr14_recovery_tags_alert_without_tags(self):
+        # A pre-PR14 run stopped at the missing remover (key recovery-tags-<sha>); with no tags left, clear_recovery
+        # does not run, so only finalize's own resolve can close it.
+        self.finalizable()
+        del self.tags["sf-recovery-sha"], self.tags["sf-recovery-until"]
+        self.ok(self.run_deploy())
+        self.absent("untag")
+        complete = self.at("command", "sfctl", "complete-upgrade", w.NEW)
+        self.assertLess(complete, self.at("resolve", "deploy-failed", "recovery-tags-" + w.NEW))
 
     def test_finalize_rerun_is_idempotent(self):
         with self.subTest("journal complete, no backup in between"):
@@ -1690,7 +1747,8 @@ class HandoffStateTests(DeployTestCase):
                 self.at("untag")
                 self.at("command", "sfctl", "complete-upgrade", w.NEW)
                 self.absent("resolve", "owner-trust-step")
-                self.at("alert", "deploy-failed", w.NEW)
+                self.at("alert", "deploy-failed", "finalize-" + w.NEW)
+                self.absent("resolve", "deploy-failed", "finalize-" + w.NEW)
                 self.maintenance_cleared()
         with self.subTest("host unhealthy at the re-check before the removal"):
             self.fresh()
@@ -1903,6 +1961,20 @@ class HandoffStateTests(DeployTestCase):
             self.assertNotIn(("owner-trust-step", w.OLD), self.resolved())
             self.assertNotIn(("deploy-failed", w.OLD), self.resolved())
 
+    def test_rollback_cleanup_closes_its_rollback_failed_alert(self):
+        self.rollback_world(approved=w.OLD, entries=w.OLD)
+        self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+        self.unhealthy_on_health_call(2)  # host_guard, then the re-check in clear_recovery
+        self.refused(self.run_deploy(), "rollback-failed")
+        self.at("alert", "rollback-failed", w.OLD)
+        self.absent("resolve", "rollback-failed")
+        self.log.clear()
+        self.new_run()
+        self.health = {"healthy": True, "checks": {"compose": True}}
+        self.ok(self.run_deploy())
+        untag = self.at("untag")
+        self.assertLess(untag, self.at("resolve", "rollback-failed", w.OLD))
+
     def test_rollback_acknowledgment_resumes_after_a_failed_alert_close(self):
         self.rollback_world(approved=w.OLD, entries=w.OLD)
         self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
@@ -1921,9 +1993,11 @@ class HandoffStateTests(DeployTestCase):
         self.absent("untag")
         self.assertEqual(self.protocol_writes(), [])
         resolved = self.resolved()
-        for key in (("owner-trust-step", w.OLD), ("deploy-failed", w.OLD), ("owner-trust-step", w.NEW)):
+        for key in (("owner-trust-step", w.OLD), ("deploy-failed", w.OLD), ("rollback-failed", w.OLD),
+                    ("owner-trust-step", w.NEW)):
             self.assertIn(key, resolved)
         self.assertLess(self.index(lambda e: e[0] == "nmap"), self.at("resolve", "owner-trust-step", w.OLD))
+        self.assertLess(self.index(lambda e: e[0] == "nmap"), self.at("resolve", "rollback-failed", w.OLD))
 
     def test_reapply_without_a_rollback_closes_no_alerts(self):
         self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")  # journal: the upgrade to OLD is complete
