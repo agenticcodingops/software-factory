@@ -1,6 +1,20 @@
 # How it works
 
-> **Snapshot, not current status.** This page records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Some statements are now out of date. For example, release [v0.1.0](https://github.com/agenticcodingops/software-factory/releases/tag/v0.1.0) was published on 2026-12-06, and quotes attributed to the README come from its earlier text. For current status, see the [README status table](../../README.md#status).
+> **Snapshot below.** Everything after [Current flow](#current-flow) is a frozen record of the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. It is not a description of this tree. Statements in it that no `ph-*` workflow is on `main`, that `sf-merge-gate.yml` is not on `main`, that no release exists, and that every Release run has failed were about that snapshot. For current status, see the [README status table](../../README.md#status) and the diagram in this section.
+
+## Current flow
+
+The kit is the Build stage. `bash ci/check.sh` is the Test stage and includes the mock Terraform plans: `ci/check-terraform.sh` runs `terraform test`, and `check-mock-plans.py` inspects that output. `kit-e2e` is a separate Test workflow. It does not feed those plans. The Azure stacks are a Platform pilot and are tested only offline. A live deploy is not evidenced here. `ph-deploy`'s deploy job names the `production` environment. ADR 0001 proposes that an operator approves that environment before a production apply. This repository has not run that approval. The arrows below group those stages. They are not job dependencies.
+
+```mermaid
+flowchart LR
+  kit["Build: Compose kit"] --> ci["Test: ci/check.sh, including mock Terraform plans"]
+  kit --> e2e["Test: kit-e2e, separate from the mock plans"]
+  ci --> azure["Platform: trust, host and tailnet stacks, offline only"]
+  azure --> approve["Deploy: production environment on ph-deploy, approval proposed in ADR 0001"]
+```
+
+Sources: [README status](../../README.md#status), [kit image pins](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins), [CI](../ci.md#local-checks), [kit-e2e workflow](../../.github/workflows/kit-e2e.yml), [mock-plan inspector](../../hosting/paperclip-hermes/tools/check-mock-plans.py), [ph-deploy production environment](../../.github/workflows/ph-deploy.yml), [ADR 0001](../adr/0001-azure-deployment.md).
 
 As of 2026-11-30 21:00 UTC. Components were checked against `main` at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577).
 
