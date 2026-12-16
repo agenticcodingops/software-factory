@@ -1,6 +1,22 @@
 # How it works
 
-> **Snapshot, not current status.** This page records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Some statements are now out of date. For example, release [v0.1.0](https://github.com/agenticcodingops/software-factory/releases/tag/v0.1.0) was published on 2026-12-06, and quotes attributed to the README come from its earlier text. For current status, see the [README status table](../../README.md#status).
+> **Snapshot below.** Everything after [Current flow](#current-flow) records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Those sections say, among other things, that no `ph-*` workflow is on `main` and that no release exists. Both are out of date. For current status, see the [README status table](../../README.md#status) and the diagram in this section.
+
+## Current flow
+
+The kit is the Build stage. CI and `kit-e2e` are the Test stage. The Azure stacks and workflows are a Platform pilot: Terraform tests use mock providers, and `check-mock-plans.py` inspects those plans. A live deploy is not evidenced here. `ph-deploy`'s deploy job names the `production` environment. ADR 0001 proposes that an operator approves that environment before a production apply. This repository has not run that approval.
+
+```mermaid
+flowchart LR
+  kit["Build: Compose kit"] --> ci["Test: ci/check.sh on every push and pull request"]
+  kit --> e2e["Test: kit-e2e container rollback and restore"]
+  ci --> plans["Platform: mock Terraform plans"]
+  e2e --> plans
+  plans --> azure["Platform: trust, host and tailnet stacks, offline only"]
+  azure --> approve["Deploy: production environment on ph-deploy, approval proposed in ADR 0001"]
+```
+
+Sources: [README status](../../README.md#status), [kit image pins](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins), [CI](../ci.md#local-checks), [kit-e2e workflow](../../.github/workflows/kit-e2e.yml), [mock-plan inspector](../../hosting/paperclip-hermes/tools/check-mock-plans.py), [ph-deploy production environment](../../.github/workflows/ph-deploy.yml), [ADR 0001](../adr/0001-azure-deployment.md).
 
 As of 2026-11-30 21:00 UTC. Components were checked against `main` at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577).
 

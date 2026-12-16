@@ -11,7 +11,7 @@ cloud CLIs, and this repository contains no evidence of a live Azure deployment.
 
 ## Status
 
-Status as of v0.1.0 (2026-12-06). The four labels mean:
+Status of this tree. [version.txt](version.txt) is `0.7.1`, and the changelog's latest release is 0.7.1 on 2026-12-15. Commits after that release are already on `main` and are included below. The four labels mean:
 
 - **Implemented**: the code is in this repository, and CI exercises it.
 - **Pilot**: the code is in this repository and is tested only offline. The live acceptance it needs is outstanding.
@@ -36,6 +36,8 @@ Status as of v0.1.0 (2026-12-06). The four labels mean:
 | Vault move `ph-vault-move` and the bootstrap's vault-move phases | Pilot: unit-tested offline against a fake Azure and GitHub; moves within one Entra tenant only; the verify job stops with named refusals until the kit commands in issue #83 exist | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
 | Day-2 workflow `ph-move` and the bootstrap's config-only drill targets | Pilot: unit-tested offline against a fake Azure, GitHub and Tailscale; a drill and a real move both stop with named refusals: the kit's join receipt and journal completion exist, but the move is not wired to them while its flags stay off (issues #97, #98, #99), so the drill stops at prepare's join-receipt and restore's staged-fetch refusals, and a real move also needs a Tailscale device helper and a node rename | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
 | Components other than the Paperclip and Hermes deployment | Not started | — |
+
+The words "alpha" and "beta" are not statuses in this table. The kit and its CI are Implemented. The Azure deployment is Pilot: the code is here and is tested offline, and this repository has no evidence of a live Azure deployment. Site claims for that table are in [docs/site/facts.md](docs/site/facts.md).
 
 ## Roadmap (proposed, not implemented)
 
