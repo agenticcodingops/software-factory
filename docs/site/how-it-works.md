@@ -1,18 +1,16 @@
 # How it works
 
-> **Snapshot below.** Everything after [Current flow](#current-flow) records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Those sections say, among other things, that no `ph-*` workflow is on `main` and that no release exists. Both are out of date. For current status, see the [README status table](../../README.md#status) and the diagram in this section.
+> **Snapshot below.** Everything after [Current flow](#current-flow) is a frozen record of the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. It is not a description of this tree. Statements in it that no `ph-*` workflow is on `main`, that `sf-merge-gate.yml` is not on `main`, that no release exists, and that every Release run has failed were about that snapshot. For current status, see the [README status table](../../README.md#status) and the diagram in this section.
 
 ## Current flow
 
-The kit is the Build stage. CI and `kit-e2e` are the Test stage. The Azure stacks and workflows are a Platform pilot: Terraform tests use mock providers, and `check-mock-plans.py` inspects those plans. A live deploy is not evidenced here. `ph-deploy`'s deploy job names the `production` environment. ADR 0001 proposes that an operator approves that environment before a production apply. This repository has not run that approval.
+The kit is the Build stage. `bash ci/check.sh` is the Test stage and includes the mock Terraform plans: `ci/check-terraform.sh` runs `terraform test`, and `check-mock-plans.py` inspects that output. `kit-e2e` is a separate Test workflow. It does not feed those plans. The Azure stacks are a Platform pilot and are tested only offline. A live deploy is not evidenced here. `ph-deploy`'s deploy job names the `production` environment. ADR 0001 proposes that an operator approves that environment before a production apply. This repository has not run that approval. The arrows below group those stages. They are not job dependencies.
 
 ```mermaid
 flowchart LR
-  kit["Build: Compose kit"] --> ci["Test: ci/check.sh on every push and pull request"]
-  kit --> e2e["Test: kit-e2e container rollback and restore"]
-  ci --> plans["Platform: mock Terraform plans"]
-  e2e --> plans
-  plans --> azure["Platform: trust, host and tailnet stacks, offline only"]
+  kit["Build: Compose kit"] --> ci["Test: ci/check.sh, including mock Terraform plans"]
+  kit --> e2e["Test: kit-e2e, separate from the mock plans"]
+  ci --> azure["Platform: trust, host and tailnet stacks, offline only"]
   azure --> approve["Deploy: production environment on ph-deploy, approval proposed in ADR 0001"]
 ```
 
