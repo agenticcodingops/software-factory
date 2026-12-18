@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.8.0](https://github.com/agenticcodingops/software-factory/compare/v0.7.1...v0.8.0) (2026-12-18)
+
+
+### Features
+
+* **kit:** journal completion, join-tailnet policy receipt and recovery-tag removal (issue 83 P-E, P-F, P-L) ([#118](https://github.com/agenticcodingops/software-factory/issues/118)) ([7273196](https://github.com/agenticcodingops/software-factory/commit/72731965e40ff1c5325472879997a827e384e618))
+* **kit:** staged fetch, restored-VM re-authorization and tailnet device delete, disabled (issue 83 P-S, P-T, P-U) ([#121](https://github.com/agenticcodingops/software-factory/issues/121)) ([1711c3a](https://github.com/agenticcodingops/software-factory/commit/1711c3aa863397ec31826b33a8e50314df9285b6))
+
+
+### Bug Fixes
+
+* **release:** attach kit assets to a draft release, then publish it ([#119](https://github.com/agenticcodingops/software-factory/issues/119)) ([c4a8d20](https://github.com/agenticcodingops/software-factory/commit/c4a8d20f17633d21f31b90fc25d8425acb46a8f2))
+
 ## [0.7.1](https://github.com/agenticcodingops/software-factory/compare/v0.7.0...v0.7.1) (2026-12-15)
 
 
