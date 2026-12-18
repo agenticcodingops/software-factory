@@ -430,7 +430,9 @@ def operator_custody(job, account, blob, meta, recipient, staging_blob):
         if digest is not None:
             job.line("staged blob found")
             return digest
-    raise deploy.refused("staging-timeout", "run sf restore-assist within 60 minutes, then dispatch the restore again")
+    # The restore key stays on the host (restore-key-ephemeral never overwrites one), so the guidance names its removal.
+    raise deploy.refused("staging-timeout", "remove the unused restore key on the host (sudo rm -f -- " + RESTORE_KEY
+                         + "), dispatch the restore again and run sf restore-assist for its new key within 60 minutes")
 
 
 def _age(binary, *args, **kwargs):

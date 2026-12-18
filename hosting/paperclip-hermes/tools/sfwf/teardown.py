@@ -107,7 +107,7 @@ def sleep(seconds):
 DEVICE_DELETE = False
 
 
-def delete_device(target):
+def delete_device(target, vm_guid):
     """P-U seam: None while DEVICE_DELETE is off (the operator deletes the device).
 
     Otherwise "deleted" or one fixed tailscale.REASONS value. It never raises: after the destroy apply an exception
@@ -116,7 +116,7 @@ def delete_device(target):
     if DEVICE_DELETE is not True:
         return None
     try:
-        return tailscale.delete_recorded(target)
+        return tailscale.delete_recorded(target, vm_guid)
     except Exception:
         return "helper-failed"
 
@@ -631,7 +631,7 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
     progress = {"applied": False}
     try:
-        device = window(job, kit, vm, disk, variables, data, authorization, run, progress)
+        device = window(job, kit, vm, guid, disk, variables, data, authorization, run, progress)
     except (KeyboardInterrupt, SystemExit):
         # A cancelled runner has seconds: no Terraform at all; the approved recovery run re-applies protection.
         print(NOTICE.format(t=t), flush=True)
@@ -657,7 +657,7 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
     job.line("then run: " + TRUST_LINE.format(t=t))
 
 
-def window(job, kit, vm, disk, variables, data, authorization, run, progress):
+def window(job, kit, vm, guid, disk, variables, data, authorization, run, progress):
     """Steps 6-11, inside the disk-unprotected window."""
     t = job.target
     workspace = tempfile.mkdtemp(prefix="sf-destroy-", dir=os.environ["RUNNER_TEMP"])
@@ -696,7 +696,7 @@ def window(job, kit, vm, disk, variables, data, authorization, run, progress):
         job.line("destroy applied")
         # Step 10.
         deploy.apply_tailnet(job)
-        outcome = delete_device(t)
+        outcome = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
         device = "deleted" if outcome is True or outcome == "deleted" else "operator-pending"
         if device == "operator-pending":
             reason = outcome if outcome in tailscale.REASONS else None

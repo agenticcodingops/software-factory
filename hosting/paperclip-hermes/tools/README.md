@@ -483,8 +483,9 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   `restore.fetch_staged` has the host fetch the staged
   blob itself with `sfctl fetch-staged`, run from the agent-verified checkout of
   the workflow's SHA, with a 1 h read SAS for that one blob
-  (`azure.blob_read_sas`) that reaches the host only encrypted to the ephemeral
-  key. While `restore.STAGED_FETCH` is False the restore refuses
+  (`azure.blob_read_sas`) that reaches the host only encrypted to the pinned
+  host delivery recipient (`sf-delivery-recipient`); the staged blob itself is
+  encrypted to the ephemeral restore key. While `restore.STAGED_FETCH` is False the restore refuses
   `restore-fetch-unavailable` before the ephemeral key; a reviewed PR flips it.
 - P-T (implemented, disabled until the operator approves main's four ops caller
   entries as the approval source for a restored VM): with

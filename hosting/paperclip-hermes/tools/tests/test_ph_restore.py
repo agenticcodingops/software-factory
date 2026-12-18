@@ -507,6 +507,8 @@ class RestorePhaseTests(RestoreTestCase):
             self.hooks["ephemeral"] = lambda: setattr(self, "now", self.now + timedelta(minutes=40))
             error = self.run_deploy(restore.restore)
             self.assertEqual(self.reason(error), "staging-timeout")
+            # The key stays (restore-key-ephemeral never overwrites one): the guidance names its removal before a retry.
+            self.assertIn("sudo rm -f -- " + restore.RESTORE_KEY, error.guidance)
             self.assertEqual(self.polls, 60)
             first = self.index(lambda e: e[0] == "staging-list")
             last = max(i for i, e in enumerate(self.log) if e[0] == "staging-list")

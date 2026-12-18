@@ -105,7 +105,7 @@ def delete(node_id, token):
 
 
 def recorded_nodes(target):
-    """Every tailnet-node record of the target, validated; None when any record is malformed."""
+    """Every tailnet-node record of the target as (vm GUID, node ID, DNS name), validated; None when any is malformed."""
     nodes = []
     for name in deploy.record_names(target):
         if not name.startswith("tailnet-node-"):
@@ -119,7 +119,7 @@ def recorded_nodes(target):
                 or not re.fullmatch(deploy.TAILNET_NODE_ID, node_id) or not isinstance(dns_name, str)
                 or not re.fullmatch(deploy.TAILNET_DNS_NAME, dns_name)):
             return None
-        nodes.append((node_id, dns_name))
+        nodes.append((match.group(1), node_id, dns_name))
     return nodes
 
 
@@ -128,20 +128,25 @@ def _verified(value, node_id, dns_name):
     return value.get("nodeId") == node_id and isinstance(tags, list) and TAG in tags and value.get("name") == dns_name
 
 
-def delete_recorded(target):
-    """"deleted" when every recorded node is confirmed absent; otherwise one fixed reason of REASONS."""
+def delete_recorded(target, vm_guid):
+    """"deleted" when every recorded node is confirmed absent and one of them is vm_guid's; else one fixed REASONS value.
+
+    vm_guid is the destroyed VM's. A rebuilt VM whose join recorded no node leaves only older records: those nodes are
+    still deleted, but the destroyed VM's own device was never checked, so the result is "no-node-record".
+    """
     nodes = recorded_nodes(target)
     if nodes is None:
         return "device-unverified"
     if not nodes:
         return "no-node-record"
+    own = any(guid == vm_guid for guid, _, _ in nodes)
     try:
         token = access_token()
     except TailscaleError:
         return "helper-failed"
     try:
         present = []
-        for node_id, dns_name in nodes:
+        for _, node_id, dns_name in nodes:
             try:
                 value = device(node_id, token)
             except TailscaleError:
@@ -161,6 +166,6 @@ def delete_recorded(target):
                     return "delete-unverified"
             except TailscaleError:
                 return "delete-unverified"
-        return "deleted"
+        return "deleted" if own else "no-node-record"
     finally:
         del token

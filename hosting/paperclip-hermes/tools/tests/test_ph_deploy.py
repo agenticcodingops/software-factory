@@ -1417,15 +1417,16 @@ class TailnetNodeTests(DeployTestCase):
     def record_name(self):
         return "tailnet-node-" + w.NEW_GUID + ".json"
 
-    def test_node_record_written_before_joined(self):
+    def test_node_record_written_after_joined(self):
         self.join_stdout = json.dumps(self.NODE) + "\n"
         self.ok(self.run_deploy())
         install = self.records["install-" + w.NEW_GUID + ".json"]
         self.assertEqual(self.records[self.record_name()],
                          {"vm_id": w.NEW_GUID, "node_id": "nExample1CNTRL", "dns_name": "example.example.ts.net",
                           "run_id": install["run_id"], "attempt": install["attempt"]})
-        order = [self.at("command", "sfctl", "join-tailnet"), self.at("write", self.record_name(), "mint"),
-                 self.at("write", "install-phase-" + w.NEW_GUID + "-joined.json")]
+        # The joined checkpoint first: the node record is best effort and never holds it back.
+        order = [self.at("command", "sfctl", "join-tailnet"), self.at("write", "install-phase-" + w.NEW_GUID + "-joined.json"),
+                 self.at("write", self.record_name(), "mint")]
         self.assertEqual(order, sorted(order), self.log)
         self.assertIn("tailnet node: recorded", self.stdout)
         self.assertNotIn("tailnet node: unrecorded", self.stdout)
@@ -1454,13 +1455,32 @@ class TailnetNodeTests(DeployTestCase):
         self.absent("write", self.record_name())
         self.assertEqual(self.records[self.record_name()]["run_id"], "99")
 
-    def test_different_node_id_disagrees(self):
-        self.join_stdout = json.dumps(self.NODE) + "\n"
-        self.records[self.record_name()] = {"vm_id": w.NEW_GUID, "node_id": "nOther1CNTRL",
-                                            "dns_name": "example.example.ts.net", "run_id": "99", "attempt": "1"}
-        self.refused(self.run_deploy(), "install-records-disagree")
-        self.assertNotIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
-        self.assertEqual(self.approved_writes(), [])
+    def test_record_failure_never_stops_the_install(self):
+        def write_fails(*args, **kwargs):
+            raise context.WorkflowError("azure-failed", "fixture")
+        cases = {
+            "a different node ID": lambda: self.records.update({self.record_name(): {
+                "vm_id": w.NEW_GUID, "node_id": "nOther1CNTRL", "dns_name": "example.example.ts.net", "run_id": "99",
+                "attempt": "1"}}),
+            "the record write fails": lambda: self.patch(mock.patch.object(deploy, "write_record", side_effect=lambda *a, **k: (
+                write_fails() if a[1] == "tailnet-node" else real(*a, **k)))),
+        }
+        real = deploy.write_record
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.join_stdout = json.dumps(self.NODE) + "\n"
+                change()
+                self.ok(self.run_deploy())
+                self.assertIn("tailnet node: unrecorded (the record write failed)", self.stdout)
+                self.assertIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+                self.assertIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+                self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.NEW}])
+                if name == "a different node ID":
+                    self.assertEqual(self.records[self.record_name()]["node_id"], "nOther1CNTRL")
+                else:
+                    self.assertNotIn(self.record_name(), self.records)
 
 
 class ReauthorizeTests(DeployTestCase):
@@ -1571,6 +1591,11 @@ class ReauthorizeTests(DeployTestCase):
             "open public port": (lambda: self.open_ports.append(22), "port-scan-open"),
             "callers moved before the write": (lambda: self.hooks.update(nmap=lambda: self.entries.update({first: w.OLD})),
                                                "tags-changed"),
+            # Current main, not the dispatch commit, is the approval: the dispatch commit still names this release.
+            "main names another release": (lambda: setattr(self, "main_entries", dict(self.entries, **{first: w.OLD})),
+                                           "reauthorize-release-mismatch"),
+            "main moved before the write": (lambda: self.hooks.update(
+                nmap=lambda: setattr(self, "main_entries", dict(self.entries, **{first: w.OLD}))), "tags-changed"),
             "recovery tag appeared before the write": (
                 lambda: self.hooks.update(nmap=lambda: self.tags.update({"sf-recovery-sha": w.OLD})), "tags-changed"),
             "another approved SHA appeared before the write": (
@@ -1631,6 +1656,23 @@ class ReauthorizeTests(DeployTestCase):
             self.assertEqual([e for e in self.log[start:] if e[0] == "tags" and "sf-approved-sha" in e[1]], [])
             self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
             self.assertLess(self.at("nmap", start=start), self.at("write", self.COMPLETE, start=start))
+            self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID, start=start)
+        with self.subTest("stop between install-complete and the alert: the reapply tail resolves it, the record is kept"):
+            self.fresh()
+            self.restored_world()
+            with mock.patch.object(deploy.alerts, "resolve", side_effect=KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+            self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+            written = dict(self.records[self.COMPLETE])
+            self.absent("resolve", "restore-pending")
+            self.new_run()
+            self.inputs["stacks"] = "tailnet"
+            start = len(self.log)
+            self.ok(self.run_deploy())
+            self.assertIn("mode: reapply", self.stdout)
+            self.assertFalse([e for e in self.log[start:] if e[:2] == ("write", self.COMPLETE)])
+            self.assertEqual(self.records[self.COMPLETE], written)
             self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID, start=start)
         with self.subTest("a stop before the tag write at another release: this release re-authorizes"):
             self.fresh()

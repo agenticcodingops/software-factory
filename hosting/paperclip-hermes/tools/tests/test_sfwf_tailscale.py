@@ -201,7 +201,7 @@ class DeviceTests(TailscaleTestCase):
 class DeleteRecordedTests(TailscaleTestCase):
     def test_no_records_means_no_request(self):
         self.use_records(extra=["install-" + guid(1) + ".json"])
-        self.assertEqual(tailscale.delete_recorded(TARGET), "no-node-record")
+        self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "no-node-record")
         self.assertEqual(self.calls, [])
         self.assertEqual(self.requested, [])
 
@@ -209,7 +209,7 @@ class DeleteRecordedTests(TailscaleTestCase):
         record = node_record(1)
         self.use_records(record)
         self.devices[record["node_id"]] = device(record)
-        self.assertEqual(tailscale.delete_recorded(TARGET), "deleted")
+        self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "deleted")
         path = "/api/v2/device/" + record["node_id"]
         self.assertEqual(self.methods(), [("POST", "/api/v2/oauth/token-exchange"), ("GET", path), ("DELETE", path), ("GET", path)])
         self.assertEqual(self.devices, {})
@@ -217,7 +217,7 @@ class DeleteRecordedTests(TailscaleTestCase):
     def test_absent_device_is_deleted_without_a_delete(self):
         record = node_record(1)
         self.use_records(record)
-        self.assertEqual(tailscale.delete_recorded(TARGET), "deleted")
+        self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "deleted")
         self.assertEqual([m for m, _ in self.methods()], ["POST", "GET"])
 
     def test_unverified_device_is_not_deleted(self):
@@ -228,7 +228,7 @@ class DeleteRecordedTests(TailscaleTestCase):
                 self.calls.clear()
                 self.use_records(record)
                 self.devices = {record["node_id"]: device(record, **changes) if changes is not None else [1]}
-                self.assertEqual(tailscale.delete_recorded(TARGET), "device-unverified")
+                self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "device-unverified")
                 self.assertNotIn("DELETE", [m for m, _ in self.methods()])
                 self.assertIn(record["node_id"], self.devices)
 
@@ -245,13 +245,13 @@ class DeleteRecordedTests(TailscaleTestCase):
                 self.use_records(record)
                 self.devices = {record["node_id"]: device(record)}
                 self.overrides = overrides
-                self.assertEqual(tailscale.delete_recorded(TARGET), expected)
+                self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), expected)
 
     def test_token_failure_is_helper_failed(self):
         record = node_record(1)
         self.use_records(record)
         self.token_response = (403, {})
-        self.assertEqual(tailscale.delete_recorded(TARGET), "helper-failed")
+        self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "helper-failed")
         self.assertEqual([m for m, _ in self.methods()], ["POST"])
 
     def test_malformed_record_refused_before_any_request(self):
@@ -272,21 +272,21 @@ class DeleteRecordedTests(TailscaleTestCase):
                         self.addCleanup(patch.stop)
                 else:
                     self.use_records(record)
-                self.assertEqual(tailscale.delete_recorded(TARGET), "device-unverified")
+                self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "device-unverified")
                 self.assertEqual(self.calls, [])
 
     def test_unreadable_records_raise(self):
         def unreadable(target):
             raise context.WorkflowError("invalid-state", "install-state-unreadable")
         with mock.patch.object(deploy, "record_names", unreadable), self.assertRaises(context.WorkflowError):
-            tailscale.delete_recorded(TARGET)
+            tailscale.delete_recorded(TARGET, guid(1))
         self.assertEqual(self.calls, [])
 
     def test_several_recorded_nodes(self):
         first, second = node_record(1), node_record(2)
         self.use_records(first, second)
         self.devices = {first["node_id"]: device(first), second["node_id"]: device(second)}
-        self.assertEqual(tailscale.delete_recorded(TARGET), "deleted")
+        self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "deleted")
         self.assertEqual(self.devices, {})
         # Every node is verified before the first delete.
         self.assertEqual([m for m, _ in self.methods()], ["POST", "GET", "GET", "DELETE", "GET", "DELETE", "GET"])
@@ -294,9 +294,32 @@ class DeleteRecordedTests(TailscaleTestCase):
         with self.subTest("one unverified node stops the delete"):
             self.calls.clear()
             self.devices = {first["node_id"]: device(first), second["node_id"]: device(second, tags=["tag:other"])}
-            self.assertEqual(tailscale.delete_recorded(TARGET), "device-unverified")
+            self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), "device-unverified")
             self.assertEqual(set(self.devices), {first["node_id"], second["node_id"]})
             self.assertNotIn("DELETE", [m for m, _ in self.methods()])
+
+    def test_destroyed_vm_without_its_own_record(self):
+        # A rebuilt VM whose join recorded no node: older recorded nodes are still deleted, but the destroyed VM's own
+        # device was never checked, so the result is never "deleted".
+        record = node_record(1)
+        self.use_records(record)
+        self.devices[record["node_id"]] = device(record)
+        self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)), "no-node-record")
+        self.assertEqual(self.devices, {})
+        with self.subTest("an absent older device"):
+            self.calls.clear()
+            self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)), "no-node-record")
+            self.assertNotIn("DELETE", [m for m, _ in self.methods()])
+        with self.subTest("no destroyed VM GUID"):
+            self.calls.clear()
+            self.assertEqual(tailscale.delete_recorded(TARGET, None), "no-node-record")
+        with self.subTest("the destroyed VM's record among others"):
+            self.calls.clear()
+            second = node_record(2)
+            self.use_records(record, second)
+            self.devices = {second["node_id"]: device(second)}
+            self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)), "deleted")
+            self.assertEqual(self.devices, {})
 
 
 if __name__ == "__main__":

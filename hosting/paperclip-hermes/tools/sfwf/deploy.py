@@ -974,12 +974,12 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         if REAUTHORIZE_RESTORED is True:
             names = record_names(t)
             guid = vm["vmId"]
-            if (any(name.startswith("reauthorize-" + guid + "-") for name in names)
-                    and "install-complete-" + guid + ".json" not in names):
-                # A stop between the re-authorization tag write and its install-complete record. The VM carries
-                # sf-approved-sha (only a re-authorization writes it on this VM), so finish at the approved SHA even
-                # when an upgrade has moved it past the SHA the record names.
-                reauthorized(job, guid)
+            if any(name.startswith("reauthorize-" + guid + "-") for name in names):
+                # A stop after the re-authorization tag write: before its install-complete record, or between that
+                # record and the alert resolution. The VM carries sf-approved-sha (only a re-authorization writes it
+                # on this VM), so finish at the approved SHA even when an upgrade has moved it past the SHA the record
+                # names; an existing install-complete record is kept, and the alert is resolved either way.
+                reauthorized(job, guid, record="install-complete-" + guid + ".json" not in names)
         return
     journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
     if journal.get("operation") != "upgrade" or journal.get("phase") != "healthy-awaiting-handoff" or journal.get("candidate_sha") != sha:
@@ -1326,7 +1326,11 @@ TAILNET_DNS_NAME = r"[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net"
 
 
 def record_tailnet_node(job, vm, result):
-    """Record the tailnet node of this VM with mint; an absent or invalid node line records nothing."""
+    """Record the tailnet node of this VM with mint, best effort: it runs after the joined phase and never stops the install.
+
+    An absent or invalid node line, a failed write or a conflicting record records nothing; a destroy then leaves the
+    device to the operator (teardown.delete_device reports operator-pending without this VM's record).
+    """
     line = runcmd.json_line(result)
     if (line is None or set(line) != {"tailnet_node_id", "dns_name"}
             or not isinstance(line["tailnet_node_id"], str) or not re.fullmatch(TAILNET_NODE_ID, line["tailnet_node_id"])
@@ -1335,8 +1339,12 @@ def record_tailnet_node(job, vm, result):
         return False
     run, attempt = job.stamp()
     guid = vm["vmId"]
-    write_record(job.target, "tailnet-node", guid, dict(vm_id=guid, node_id=line["tailnet_node_id"], dns_name=line["dns_name"],
-                                                        run_id=run, attempt=attempt), compare=("vm_id", "node_id"))
+    try:
+        write_record(job.target, "tailnet-node", guid, dict(vm_id=guid, node_id=line["tailnet_node_id"], dns_name=line["dns_name"],
+                                                            run_id=run, attempt=attempt), compare=("vm_id", "node_id"))
+    except Exception:
+        job.line("tailnet node: unrecorded (the record write failed)")
+        return False
     job.line("tailnet node: recorded")
     return True
 
@@ -1408,8 +1416,8 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")
+        write_phase(job, guid, "joined")  # the joined checkpoint never waits on the best-effort node record
         record_tailnet_node(job, vm, result_join)
-        write_phase(job, guid, "joined")
     if "initialized" not in done:
         result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
         if result_init.exit_code:
@@ -1444,7 +1452,8 @@ def reauthorize(job, opts, vm, names, source, tag):
     manifest and no owner-trust step.
     """
     t, sha, guid = job.target, job.sha, vm["vmId"]
-    if any(value != sha for value in caller_entries(t, source).values()):
+    # main_callers (main's head, not the dispatch commit): the approval is what main names now, here and before the write.
+    if any(value != sha for value in main_callers(t, source).values()):
         raise refused("reauthorize-release-mismatch", "all four ops caller entries on main must name this release's SHA")
     prepare(job, vm)  # the restored VM is usually deallocated; the agent answers only on a running VM
     recipient = runcmd.agent(t, "recipient")
@@ -1489,7 +1498,7 @@ def reauthorize(job, opts, vm, names, source, tag):
         check_health(job)
     job.line(port_scan(public_ip(t, vm)))
     tags = azure.vm_tags(t)
-    entries = caller_entries(t, source)
+    entries = main_callers(t, source)
     if (tags.get("sf-approved-sha") not in (None, sha) or any(key in tags for key in azure.RECOVERY_TAGS)
             or any(value != sha for value in entries.values())):
         raise refused("tags-changed", "state changed before the re-authorization tag write")
@@ -1504,11 +1513,15 @@ def reauthorize(job, opts, vm, names, source, tag):
     reauthorized(job, guid)
 
 
-def reauthorized(job, guid):
-    """The last two re-authorization steps; existing() repeats them after a stop between the tag write and the record."""
+def reauthorized(job, guid, *, record=True):
+    """The last two re-authorization steps; existing() repeats them after a stop between the tag write and the alert.
+
+    record=False when the install-complete record already exists: it is kept as written, and only the alert is resolved.
+    """
     t = job.target
-    run, attempt = job.stamp()
-    write_record(t, "install-complete", guid, dict(sha=job.sha, run_id=run, attempt=attempt), compare=("sha",))
+    if record:
+        run, attempt = job.stamp()
+        write_record(t, "install-complete", guid, dict(sha=job.sha, run_id=run, attempt=attempt), compare=("sha",))
     alerts.resolve("restore-pending", t, "restore-" + guid)
     job.line("re-authorization complete")
 
