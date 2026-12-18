@@ -17,6 +17,10 @@ NAME = r"[a-z0-9][a-z0-9-]{0,30}"
 OP_ID = r"[A-Za-z0-9_-]{1,255}"
 # Issue 83 P-S: the agent-verified checkout of the workflow SHA, which may differ from the activated kit.
 VERSIONED_SFCTL = r"/opt/software-factory/kit-[0-9a-f]{40}/hosting/paperclip-hermes/kit/sfctl"
+# PR15 (issue 99): restore.sh's evidence flags. The blob is restore.BLOB's move and ph-restore shape (copied: restore
+# imports this module); a ph-vault-move migrated blob never matches, and ph-vault-move never sends the flags.
+RESTORE_BLOB = r"backups/paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age"
+RESTORE_EVIDENCE = ("--backup-id", "--blob", "--vm-id")
 
 
 class RunCommandTransportError(RuntimeError):
@@ -145,9 +149,14 @@ def validate(argv, mode="normal", *, canary=False):
                 raise ValueError("backup correlation required")
         return [KIT + "/backup.sh", *argv[1:]], 7200, "kit"
     if argv[0] in ("restore.sh", KIT + "/restore.sh") and mode == "normal":
-        _flags(argv[1:], {"--fenced": None, "--archive": SAFE_PATH, "--identity": SAFE_PATH, "--target": SAFE_PATH,
+        flags = _flags(argv[1:], {"--fenced": None, "--archive": SAFE_PATH, "--identity": SAFE_PATH, "--target": SAFE_PATH,
             "--project": r"[A-Za-z0-9_-]{1,63}", "--hostname": r"[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net",
-            "--work-dir": SAFE_PATH, "--verify-only": None, "--staged": None}, ("--fenced", "--archive", "--identity", "--target"))
+            "--work-dir": SAFE_PATH, "--verify-only": None, "--staged": None,
+            "--backup-id": r"[0-9a-f]{32}", "--blob": RESTORE_BLOB, "--vm-id": ARM_VM},
+            ("--fenced", "--archive", "--identity", "--target"))
+        # PR15 (issue 99): the restore evidence flags go together or not at all (kit last-restore.json).
+        if len({key in flags for key in RESTORE_EVIDENCE}) != 1:
+            raise ValueError("restore evidence flags go together")
         return [KIT + "/restore.sh", *argv[1:]], 7200, "kit"
     raise ValueError("command refused")
 
