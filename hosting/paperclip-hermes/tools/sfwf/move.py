@@ -135,6 +135,9 @@ VAULT_MOVE = ("finish ph-vault-move first: a move cannot fence or restore while 
               "source and destination select different backups accounts; nothing was changed")
 DECOMMISSION_HOLD = ("decommission opens only after the move host commands (TAILNET_DEVICE_HELPER and CUTOVER_HOST_COMMANDS) "
                      "and a target-scoped recovery hold for the destroy window exist (issue 97); nothing was changed")
+RETAKE = ("the final backup failed or left too little of the backup window; the source was deallocated and no fence "
+          "receipt or manifest was written. Re-dispatch the fence: the writers stay stopped after a pre-stop backup, so a "
+          "second one cannot run on this start")
 FENCE_EVIDENCE = ("the source's kit records no restore evidence (sfctl status has no last-restore key): upgrade the "
                   "source to a release whose kit writes last-restore.json (PR15) before its fence; messaging was not changed")
 RESTORE_UNPROVEN = ("the destination's kit does not record a restore of the fence backup on this VM (last-restore.json); "
@@ -745,35 +748,31 @@ def _backup_window(f):
 def _final_stop(job, vm, window):
     """restore_power's sequence, except that a failed pre-stop backup refuses after deallocating (6.4 step 5).
 
-    As ph-ops stop (ADR 0001): the stop must fall within pre_stop_backup_window_minutes of the backup it follows, so
-    a stale backup is taken once more, and a stop outside the window refuses before any fence receipt or manifest.
-    Freshness is checked again after the backup record is written, just before the deallocation."""
+    As ph-ops stop (ADR 0001): the stop must fall within pre_stop_backup_window_minutes of the backup it follows, and
+    a stop outside the window refuses before any fence receipt or manifest. One pre-stop attempt only (PR15 6.4.3): a
+    successful pre-stop backup leaves the writers stopped, so a second one on this start fails in the kit's wait for
+    a healthy stack (M-B). A missing, failed or stale backup, or one that goes stale while its record is written
+    (checked again just before the deallocation), deallocates and refuses; a re-dispatch starts the VM afresh."""
     f = job.target
     run, attempt = job.stamp()
     op = run + "-" + attempt
     job.power = None  # cleanup never runs restore_power after this point
     # As ph-ops: keep DEALLOCATION_RESERVE of the window for the deallocation itself.
     bound = window - DEALLOCATION_RESERVE
-    record = backed = None
-    for _ in (1, 2):
-        record = _pre_stop_backup(f, op, vm)
-        if record is None:
-            break
-        if not _within(record["completed_at"], now(), bound):
-            job.line("pre-stop backup " + record["backup_id"] + " leaves too little of the backup window; taking it again")
-            record = None
-            continue
+    backed = None
+    record = _pre_stop_backup(f, op, vm)
+    if record is not None and not _within(record["completed_at"], now(), bound):
+        job.line("pre-stop backup " + record["backup_id"] + " leaves too little of the backup window")
+    elif record is not None:
         backed = {key: record[key] for key in ops.BACKUP_FIELDS}
         backed["pre_stop"] = True
         deploy.write_record(f, "backup", op + "-" + backed["backup_id"], backed, create_only=True)
-        if _within(backed["completed_at"], now(), bound):
-            break
-        job.line("pre-stop backup " + backed["backup_id"] + " went stale while its record was written; taking it again")
-        record = None
-    if record is None:
+        if not _within(backed["completed_at"], now(), bound):
+            job.line("pre-stop backup " + backed["backup_id"] + " went stale while its record was written")
+            backed = None
+    if backed is None:
         azure.deallocate(f)
-        raise deploy.refused("fence-backup-failed", "the final backup failed; the source was deallocated and no fence "
-                                                    "receipt or manifest was written")
+        raise deploy.refused("fence-backup-failed", RETAKE)
     azure.deallocate(f)
     if azure.power_state(f) != "deallocated":
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
@@ -1026,7 +1025,8 @@ def _fence(job):
         holders = device_holders(hostname)
         owned = [h[0] for h in holders or () if h[2] == f]
         node = owned[0] if len(owned) == 1 and re.fullmatch(NODE, str(owned[0])) else None
-    except context.WorkflowError:
+    except (context.WorkflowError, IndexError, TypeError, ValueError, KeyError, AttributeError):
+        # PR15 6.4.1: a malformed device list records no node; release-source refuses device-ambiguous on it.
         node = None
     # Step 6: the receipt only after the backup and the confirmed deallocation.
     name = receipts.naming(f, "move-fence", run + "-" + attempt)

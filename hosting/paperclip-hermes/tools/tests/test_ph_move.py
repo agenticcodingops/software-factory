@@ -893,73 +893,100 @@ class FenceTests(MoveTestCase):
                 self.assertNotIn("FENCE MANIFEST", self.stdout)
                 self.assertFalse([e for e in self.writes() if e.startswith(("move-fence-", "stop-", "backup-"))])
 
+    def pre_stop_runs(self):
+        return [e for e in self.log if e[0] == "command" and tuple(e[1][:3]) == ("backup.sh", "--reason", "pre-stop")]
+
     def test_fence_rechecks_backup_after_its_record_write(self):
-        """A backup that goes stale while its record is written is taken again; two such backups refuse."""
-        for name, slow in (("first write slow", 1), ("both writes slow", 2)):
-            with self.subTest(name):
-                self.setup_world()
-                self.holders, self.deleted = None, []
-                self.ready_fence()
-                real = deploy.write_record
-                writes = []
+        """A backup that goes stale while its record is written refuses after one attempt (PR15 6.4.3)."""
+        self.ready_fence()
+        real = deploy.write_record
 
-                def write_record(target, kind, *args, **kwargs):
-                    result = real(target, kind, *args, **kwargs)
-                    if kind == "backup":
-                        writes.append(args[1]["backup_id"])
-                        if len(writes) <= slow:
-                            self.now += timedelta(minutes=11)  # past the 10-minute bound of the default window
-                    return result
-                with mock.patch.object(deploy, "write_record", write_record):
+        def write_record(target, kind, *args, **kwargs):
+            result = real(target, kind, *args, **kwargs)
+            if kind == "backup":
+                self.now += timedelta(minutes=11)  # past the 10-minute bound of the default window
+            return result
+        with mock.patch.object(deploy, "write_record", write_record):
+            error = self.run_phase("fence")
+        self.refused(error, "fence-backup-failed")
+        self.assertEqual(error.guidance, move.RETAKE)
+        self.assertIn("went stale while its record was written", self.stdout)
+        self.assertEqual(len(self.pre_stop_runs()), 1, self.log)
+        self.assertEqual(self.power, "deallocated")
+        backup, stop = self.pre_stop_records()
+        self.assertEqual((len(backup), stop), (1, []))
+        self.assertNotIn("FENCE MANIFEST", self.stdout)
+        self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
+
+    def test_fence_single_pre_stop_attempt(self):
+        """PR15 6.4.3 (M-B): one pre-stop backup; a stale, failed or stale-after-record one deallocates and refuses."""
+        def stale(minutes):
+            def status():
+                last = self.kit.get("last-backup") or {}
+                if last.get("stop_operation_id") == KEY and not getattr(self, "aged", False):
+                    self.aged = True
+                    self.now += timedelta(minutes=minutes)  # the backup completed this long before this read
+            return lambda: self.hooks.update(status=status)
+
+        def slow_record():
+            real = deploy.write_record
+
+            def write_record(target, kind, *args, **kwargs):
+                result = real(target, kind, *args, **kwargs)
+                if kind == "backup":
+                    self.now += timedelta(minutes=11)
+                return result
+            self.patch(mock.patch.object(deploy, "write_record", write_record))
+        for name, setup, records in (("stale: older than the window", stale(16), 0),
+                                     ("stale: inside the window but past the 5-minute margin", stale(12), 0),
+                                     ("failed", lambda: self.hooks.update(backup=lambda: self.failing.add("backup")), 0),
+                                     ("another stop's backup", lambda: self.hooks.update(backup=self.stale_backup), 0),
+                                     ("stale after its record write", slow_record, 1)):
+            for power in ("running", "deallocated"):
+                with self.subTest(name, power=power):
+                    self.setup_world()
+                    self.holders, self.deleted, self.aged = None, [], False
+                    self.ready_fence()
+                    self.power = power
+                    setup()
                     error = self.run_phase("fence")
-                runs = [e for e in self.log if e[0] == "command" and tuple(e[1][:3]) == ("backup.sh", "--reason", "pre-stop")]
-                self.assertEqual(len(runs), 2, self.log)
-                self.assertEqual(self.power, "deallocated")
-                backup, stop = self.pre_stop_records()
-                self.assertEqual(len(backup), 2, self.records.keys())
-                if slow == 1:
-                    self.assertIsNone(error, self.stdout)
-                    self.assertEqual(len(stop), 1)
-                    self.assertEqual(sorted(b["backup_id"] for b in backup), sorted(writes))
-                    self.assertEqual(self.manifest()["backup"]["backup_id"], writes[1])
-                else:
                     self.refused(error, "fence-backup-failed")
-                    self.assertIn("the final backup failed", str(error))
-                    self.assertEqual(stop, [])
+                    self.assertIn("writers stay stopped after a pre-stop backup", error.guidance)
+                    self.assertEqual(len(self.pre_stop_runs()), 1, self.log)
+                    self.assertEqual(self.power, "deallocated")
+                    self.assertTrue([e for e in self.log if e[0] == "deallocate"])
+                    backup, stop = self.pre_stop_records()
+                    self.assertEqual((len(backup), stop), (records, []))
                     self.assertNotIn("FENCE MANIFEST", self.stdout)
                     self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
 
-    def test_fence_retakes_stale_pre_stop_backup(self):
-        """A pre-stop backup older than the window before the stop is taken again once; two stale ones refuse."""
-        for name, stale, age in (("first stale", 1, 16), ("both stale", 2, 16),
-                                 ("inside the window but past the 5-minute margin", 1, 12)):
+    def test_fence_malformed_device_holders_records_no_node(self):
+        """PR15 6.4.1: a malformed device list after the deallocation records no node; the fence completes."""
+        for name, holders in (("short tuple", [("n1", mw.HOSTNAME)]), ("non-tuple entry", [42]),
+                              ("not a list", 7), ("None owner", [("n1", mw.HOSTNAME, None)]),
+                              ("mapping entry", [{"node": "n1"}])):
             with self.subTest(name):
                 self.setup_world()
                 self.holders, self.deleted = None, []
                 self.ready_fence()
-                seen = []
+                self.holders = holders  # the fence reads the device list once, after the deallocation
+                self.assertIsNone(self.run_phase("fence"), self.stdout)
+                self.assertLess(self.index(lambda e: e[0] == "deallocate"), self.index(lambda e: e[0] == "device-list"))
+                self.assertIsNone(self.manifest()["tailnet_node_id"])
+                self.assertIsNone(self.records["move-fence-" + KEY + ".json"]["tailnet_node_id"])
 
-                def status():
-                    last = self.kit.get("last-backup") or {}
-                    if last.get("stop_operation_id") == KEY and last["backup_id"] not in seen:
-                        seen.append(last["backup_id"])
-                        if len(seen) <= stale:
-                            self.now += timedelta(minutes=age)  # the backup completed this long before this read
-                self.hooks["status"] = status
-                error = self.run_phase("fence")
-                runs = [e for e in self.log if e[0] == "command" and tuple(e[1][:3]) == ("backup.sh", "--reason", "pre-stop")]
-                self.assertEqual(len(runs), 2, self.log)
-                self.assertEqual(self.power, "deallocated")
-                backup, stop = self.pre_stop_records()
-                if stale == 1:
-                    self.assertIsNone(error, self.stdout)
-                    self.assertEqual([b["backup_id"] for b in backup], [seen[1]])
-                    self.assertEqual(self.manifest()["backup"]["backup_id"], seen[1])
-                else:
-                    self.refused(error, "fence-backup-failed")
-                    self.assertEqual((backup, stop), ([], []))
-                    self.assertNotIn("FENCE MANIFEST", self.stdout)
-                    self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
+    def test_fenced_at_after_deallocation(self):
+        """PR15 6.4.2 (pin): fenced_at is taken after the confirmed deallocation and the stop record."""
+        self.ready_fence()
+        self.slow_deallocate(3)
+        self.assertIsNone(self.run_phase("fence"), self.stdout)
+        _, stop = self.pre_stop_records()
+        manifest = self.manifest()
+        self.assertGreaterEqual(datetime_of(manifest["fenced_at"]), datetime_of(stop[0]["stopped_at"]))
+        deallocate = self.index(lambda e: e[0] == "deallocate")
+        stop_write = self.index(lambda e: e[0] == "write" and e[1].startswith("stop-"))
+        receipt = self.index(lambda e: e[0] == "write" and e[1] == "move-fence-" + KEY + ".json")
+        self.assert_order(deallocate, stop_write, receipt)
 
     def test_fence_refuses_source_without_approved_sha(self):
         for name, change in (("tag missing", lambda: self.tags.pop("sf-approved-sha")),
