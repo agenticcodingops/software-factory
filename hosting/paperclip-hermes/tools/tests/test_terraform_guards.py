@@ -48,7 +48,7 @@ class PolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             plan = Path(directory) / "plan.json"
             plan.write_text(json.dumps({"resource_changes": [], "complete": True}))
-            for operator in ("octocat", "", "*@example.com", "a@b@c", "user:x@example.com", "a b@example.com"):
+            for operator in ("octocat", "", "*@example.com", "a@b@c", "user:user@example.com", "operator @example.com", "user@example.com:22"):
                 for extra in ([], ["--mode", "report-only", "--baseline-plan", str(plan), "--live-policy", str(live)]):
                     with self.subTest(operator=operator, mode=extra[1:2]):
                         run = subprocess.run([sys.executable, TOOLS / "policy-lint.py", live, "--operator", operator, *extra], capture_output=True, text=True)

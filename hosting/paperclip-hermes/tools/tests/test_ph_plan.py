@@ -633,7 +633,7 @@ class PlanTests(ReadonlyTestCase):
         self.assertNotIn("tailnet_operator_login", tailnet_plans[0]["variables"])
         original = copy.deepcopy(self.files)
         for bad in (None, "octocat", "", " ", "operator@example.com@x", "*@example.com", "user:*@example.com",
-                    "oper ator@example.com", "operator@example.com\n", 7, ["operator@example.com"]):
+                    "operator @example.com", "user:user@example.com", "operator@example.com\n", 7, ["operator@example.com"]):
             with self.subTest(value=bad):
                 self.files = copy.deepcopy(original)
                 self.reset()
@@ -656,7 +656,7 @@ class PlanTests(ReadonlyTestCase):
             self.assertEqual(plan.tailnet_operator(), "operator@example.com")
             self.assertEqual(plan.tailnet_variables()["operator_login"], "operator@example.com")
             self.assertEqual(plan.tailnet_variables(baseline=True)["operator_login"], "operator@example.com")
-        for bad in (None, "octocat", "", "a@b@c", "*@example.com", "a:b@example.com", "a b@example.com", "a@example.com\n", 7):
+        for bad in (None, "octocat", "", "a@b@c", "*@example.com", "user@example.com:22", "operator @example.com", "operator@example.com\n", 7):
             changed = dict(values)
             if bad is None:
                 changed.pop("tailnet_operator_login")
