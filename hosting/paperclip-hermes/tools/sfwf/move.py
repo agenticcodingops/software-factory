@@ -129,6 +129,10 @@ VAULT_MOVE = ("finish ph-vault-move first: a move cannot fence or restore while 
               "source and destination select different backups accounts; nothing was changed")
 DECOMMISSION_HOLD = ("decommission opens only after the move host commands (TAILNET_DEVICE_HELPER and CUTOVER_HOST_COMMANDS) "
                      "and a target-scoped recovery hold for the destroy window exist (issue 97); nothing was changed")
+FENCE_EVIDENCE = ("the source's kit records no restore evidence (sfctl status has no last-restore key): upgrade the "
+                  "source to a release whose kit writes last-restore.json (PR15) before its fence; messaging was not changed")
+RESTORE_UNPROVEN = ("the destination's kit does not record a restore of the fence backup on this VM (last-restore.json); "
+                    "rebuild the destination (ph-teardown mode=destroy, then prepare and restore again); nothing was published")
 ROTATION = "follow-up: rotate the Paperclip secrets and the messaging and bot tokens before a cutover after a skipped fence"
 CHECKLIST = ("ph-move cut over to {t}. Re-sign-in checklist: complete the Codex device-code sign-in on {t}, and renew "
              "every messaging and bot token that needs the operator; then commit the cutover manifest and the "
@@ -808,7 +812,7 @@ def _fence(job):
     initial = job.power
     runcmd.require_agent(f, None)
     try:
-        deploy.host_guard(job, vm)
+        status_value, _, _, _ = deploy.host_guard(job, vm)
     except context.WorkflowError as exc:
         if deploy.reason_of(exc) == "host-uninitialized" and job.proof is None and initial in ("deallocated", "stopped"):
             job.power = None  # deploy.restore_power would write a stop record with mint
@@ -816,6 +820,10 @@ def _fence(job):
             if azure.power_state(f) != "deallocated":
                 job.line("power restore failed; ph-ops stops the VM on its next run")
         raise
+    # PR15 (issue 99): the move restore runs the fence backup's kit, which must record restore evidence. Refused before
+    # messaging changes; cleanup restores the source's power state.
+    if not restore.evidence_capable(status_value):
+        raise deploy.refused("restore-evidence-unsupported", FENCE_EVIDENCE)
     # Step 4: stop the application writers; cleanup deallocates a VM this job started.
     if deploy._run(f, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code:
         raise deploy.refused("fence-failed", "messaging off failed")
@@ -893,6 +901,19 @@ def _handoff(job, inputs, sha, tag):
         job.line("next: " + dispatch("release-source", inputs))
 
 
+def _restore_evidence(job, status_value, vm, fence):
+    """PR15 (issue 99): the destination's kit records a restore of the fence backup on this VM after its creation.
+
+    The record (kit last-restore.json) is the restore job's claim of the backup ID and blob, relayed and recorded by the
+    destination host: the same host trust host_guard's restore and backup proofs rely on. Backups and upgrades never
+    overwrite it, so it holds for proof backup too."""
+    record = status_value.get("last-restore") if isinstance(status_value, dict) else None
+    backup = fence["backup"]
+    if not restore.evidence_matches(record, backup["backup_id"], backup["blob"], vm):
+        raise deploy.refused("move-restore-unproven", RESTORE_UNPROVEN)
+    job.line("restore evidence: backup " + backup["backup_id"] + " restored on this VM")
+
+
 def _authorize(job):
     inputs = _start(job, "authorize", mint=True)
     t, f = job.target, inputs["from_target"]
@@ -914,6 +935,11 @@ def _authorize(job):
         raise context.WorkflowError("invalid-state", "vm-absent")
     approved = vm["tags"].get("sf-approved-sha")
     if approved == sha:
+        if fence is not None:
+            # PR15 (issue 99): the re-emission also proves the destination holds the fence backup.
+            deploy.prepare(job, vm)
+            status_value, _, _, _ = deploy.host_guard(job, vm)
+            _restore_evidence(job, status_value, vm, fence)
         deploy.tag_readback(t, {"sf-approved-sha": sha})
         job.line("authorize: already published")
         return _handoff(job, inputs, sha, tag)
@@ -924,14 +950,11 @@ def _authorize(job):
     status_value, _, _, proof = deploy.host_guard(job, vm)
     if proof not in ("restore", "backup"):
         raise context.WorkflowError("invalid-state", "destination initialization")
+    if fence is not None:
+        # PR15 (issue 99): for proof restore and proof backup alike (the kit's last-restore.json survives backups).
+        _restore_evidence(job, status_value, vm, fence)
     last = status_value.get("last-op") or {}
-    if fence is not None and proof == "restore":
-        named = [last.get(key) for key in ("backup_id", "blob") if last.get(key) is not None]
-        if named and any(value not in (fence["backup"]["backup_id"], fence["backup"]["blob"]) for value in named):
-            raise deploy.refused("move-manifest-invalid", "the destination was not restored from the fence backup")
-        if not named:
-            job.line("restore source: unverified on the host")
-    done = (last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
+    done =(last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
             and last.get("candidate_sha") == sha)
     if not done and last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
         raise deploy.refused("previous-upgrade-unresolved", "the destination's last upgrade is unresolved")
@@ -960,6 +983,8 @@ def _authorize(job):
         raise deploy.refused("destination-authorized-elsewhere", "the destination tags changed before the write")
     if single(main_callers(f, job.source)) != sha:
         raise deploy.refused("source-release-unresolved", "the four ops caller entries of " + f + " on main must name one release")
+    if fence is not None:
+        _restore_evidence(job, runcmd.kit_status(t), vm, fence)
     azure.set_protocol_tags(t, {"sf-approved-sha": sha})
     deploy.tag_readback(t, {"sf-approved-sha": sha})
     job.line("sf-approved-sha published on " + t + ": " + sha)

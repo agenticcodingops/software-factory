@@ -272,6 +272,8 @@ class MoveTestCase(World, unittest.TestCase):
         self.patch(mock.patch.object(move, "CUTOVER_HOST_COMMANDS", True))
         self.tags["sf-approved-sha"] = S
         self.holders = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")]
+        # PR15 (issue 99): the source's kit records restore evidence, so its fence backup's kit does too.
+        self.kit["last-restore"] = None
 
     def ready_restore(self, drill=False):
         if drill:
@@ -293,6 +295,12 @@ class MoveTestCase(World, unittest.TestCase):
             self.use_phase("authorize")
             self.commit(move.fence_path("primary"), mw.fence_manifest())
         self.restored()
+        # PR15 (issue 99): the move restore's record of the fence backup on this VM (kit last-restore.json).
+        self.kit["last-restore"] = self.evidence()
+
+    def evidence(self, **changes):
+        return dict({"protocol": 1, "backup_id": rw.BACKUP_ID, "blob": rw.BLOB, "vm_id": self.vm["id"],
+                     "completed_at": w.NOW.isoformat()}, **changes)
 
     def ready_release(self):
         self.use_phase("release-source")
@@ -756,6 +764,25 @@ class FenceTests(MoveTestCase):
         self.assertFalse([e for e in self.writes() if e.startswith(("move-fence-", "stop-", "backup-"))])
         self.assertNotIn("FENCE MANIFEST", self.stdout)
         self.assertEqual(self.power, "deallocated")
+
+    def test_fence_refuses_kit_without_restore_evidence(self):
+        """PR15 (issue 99): the source's kit must record restore evidence before its fence backup is taken."""
+        for power in ("deallocated", "running"):
+            with self.subTest(power=power):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                self.power = power
+                del self.kit["last-restore"]
+                error = self.run_phase("fence")
+                self.refused(error, "restore-evidence-unsupported")
+                self.assertEqual(error.guidance, move.FENCE_EVIDENCE)
+                self.assertTrue(self.has("sfctl", "status"))
+                self.assertFalse(self.has("sfctl", "messaging"))
+                self.assertNotIn("sas", self.names())
+                self.assertFalse([e for e in self.writes() if e.startswith("move-fence-")])
+                self.assertNotIn("FENCE MANIFEST", self.stdout)
+                self.assertEqual(self.power, power)
 
     def test_fence_order_and_manifest(self):
         self.ready_fence()
@@ -1246,7 +1273,8 @@ class RestoreAuthorizeTests(MoveTestCase):
                  ("manifest SHA differs", lambda: self.commit(move.fence_path("primary"), mw.fence_manifest(source_approved_sha=w.OTHER)),
                   "source-sha-mismatch"),
                  ("job SHA differs", lambda: setattr(self, "sha", w.OTHER), "source-sha-mismatch"),
-                 ("last-op names another backup", lambda: self.kit["last-op"].update(backup_id="2" * 32), "move-manifest-invalid"),
+                 ("last-restore names another backup", lambda: self.kit["last-restore"].update(backup_id="2" * 32),
+                  "move-restore-unproven"),
                  ("another approved SHA", lambda: self.tags.update({"sf-approved-sha": w.OTHER}), "destination-authorized-elsewhere"),
                  ("tags change before the write", lambda: self.hooks.update(nmap=lambda: self.tags.update({"sf-approved-sha": w.OTHER})),
                   "destination-authorized-elsewhere"))
@@ -1257,11 +1285,12 @@ class RestoreAuthorizeTests(MoveTestCase):
                 change()
                 self.refused(self.run_phase("authorize"), reason)
                 self.assertFalse([t for t in self.protocol_writes() if t.get("sf-approved-sha") == S])
-        with self.subTest("last-op names no backup"):
+        with self.subTest("last-op names no backup: the last-restore record decides"):
             self.setup_world()
             self.ready_authorize()
             self.assertIsNone(self.run_phase("authorize"), self.stdout)
-            self.assertIn("restore source: unverified on the host", self.stdout)
+            self.assertNotIn("restore source: unverified on the host", self.stdout)
+            self.assertIn("restore evidence: backup " + rw.BACKUP_ID + " restored on this VM", self.stdout)
         with self.subTest("retry with proof backup and the journal at S"):
             self.setup_world()
             self.ready_authorize()
@@ -1278,6 +1307,108 @@ class RestoreAuthorizeTests(MoveTestCase):
             self.assertFalse(self.protocol_writes())
             self.assertFalse(self.has("sfctl", "upgrade"))
             self.assertIn(("owner-trust-step", "demo", S), self.alerts)
+
+    # ------------------------------------------------------------ PR15 C.4: restore evidence at authorize (issue 99)
+
+    def assert_unpublished(self, error):
+        self.refused(error, "move-restore-unproven")
+        self.assertEqual(error.guidance, move.RESTORE_UNPROVEN)
+        self.assertFalse(self.protocol_writes())
+        self.assertNotIn("SF_HANDOFF_MANIFEST=", self.stdout)
+        self.assertNotIn(("owner-trust-step", "demo", S), self.alerts)
+
+    def backup_proof(self):
+        """A re-run after authorize's own pre-upgrade backup: proof backup, the journal awaiting handoff at S."""
+        self.kit["last-backup"] = self.backup(w.NOW, vm=self.vm["id"])
+        self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=S, previous=None)
+
+    def test_authorize_checks_restore_evidence_with_backup_proof(self):
+        self.ready_authorize()
+        self.backup_proof()
+        self.assertIsNone(self.run_phase("authorize"), self.stdout)
+        self.assertEqual(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]), "backup")
+        self.assertIn("restore evidence: backup " + rw.BACKUP_ID + " restored on this VM", self.stdout)
+        self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": S}])
+        for name, change in (("another backup", lambda: self.kit.update({"last-restore": self.evidence(backup_id="2" * 32)})),
+                             ("another blob", lambda: self.kit.update({"last-restore": self.evidence(blob=rw.BLOB.replace("1" * 32, "3" * 32))})),
+                             ("another VM", lambda: self.kit.update({"last-restore": self.evidence(vm_id=w.vm_id("other"))})),
+                             ("before the VM's creation", lambda: self.kit.update({"last-restore": self.evidence(
+                                 completed_at=(w.NOW - timedelta(days=2)).isoformat())})),
+                             ("absent", lambda: self.kit.pop("last-restore"))):
+            with self.subTest(name):
+                self.setup_world()
+                self.ready_authorize()
+                self.backup_proof()
+                change()
+                self.assert_unpublished(self.run_phase("authorize"))
+                self.assertFalse(self.has("sfctl", "set-backup-credential") or self.has("backup.sh"))
+        with self.subTest("the full path with its own pre-upgrade backup keeps the record"):
+            self.setup_world()
+            self.ready_authorize()
+            self.assertIsNone(self.run_phase("authorize"), self.stdout)
+            self.assertTrue(self.has("backup.sh", "--reason", "pre-upgrade"))
+            self.assertEqual(self.stdout.count("restore evidence: backup " + rw.BACKUP_ID), 2)
+
+    def test_authorize_refuses_unnamed_restore(self):
+        for name, change in (("no last-restore key", lambda: self.kit.pop("last-restore")),
+                             ("null record", lambda: self.kit.update({"last-restore": None})),
+                             ("no blob", lambda: self.kit["last-restore"].pop("blob")),
+                             ("no VM ID", lambda: self.kit["last-restore"].pop("vm_id")),
+                             ("not an object", lambda: self.kit.update({"last-restore": [rw.BACKUP_ID, rw.BLOB]}))):
+            with self.subTest(name):
+                self.setup_world()
+                self.ready_authorize()
+                change()
+                self.assert_unpublished(self.run_phase("authorize"))
+                self.assertNotIn("sas", self.names())
+                self.assertFalse(self.has("backup.sh") or self.has("sfctl", "upgrade"))
+        with self.subTest("drill authorize needs no record"):
+            self.setup_world()
+            self.ready_authorize(drill=True)
+            self.kit["last-restore"] = None
+            self.assertIsNone(self.run_phase("authorize"), self.stdout)
+            self.assertNotIn("restore evidence:", self.stdout)
+
+    def test_authorize_reemission_checks_host(self):
+        with self.subTest("passing re-emission proves the host first"):
+            self.ready_authorize()
+            self.tags["sf-approved-sha"] = S
+            self.power = "deallocated"
+            self.backup_proof()
+            self.assertIsNone(self.run_phase("authorize"), self.stdout)
+            start = self.index(lambda e: e[0] == "start")
+            status = self.command_index("sfctl", "status", start=start)
+            self.assert_order(start, status)
+            self.assertLess(self.stdout.index("restore evidence: backup " + rw.BACKUP_ID),
+                            self.stdout.index("authorize: already published"))
+            self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
+            self.assertFalse(self.protocol_writes())
+            self.assertFalse(self.has("sfctl", "upgrade"))
+            self.assertEqual(self.power, "deallocated")  # cleanup restored the power state
+        for name, record in (("another backup", lambda: self.evidence(backup_id="2" * 32)),
+                             ("another VM", lambda: self.evidence(vm_id=w.vm_id("other"))),
+                             ("no record", lambda: None)):
+            with self.subTest(name):
+                self.setup_world()
+                self.ready_authorize()
+                self.tags["sf-approved-sha"] = S
+                self.backup_proof()
+                self.kit["last-restore"] = record()
+                self.assert_unpublished(self.run_phase("authorize"))
+                self.assertNotIn("authorize: already published", self.stdout)
+
+    def test_authorize_final_pass_rechecks_restore_evidence(self):
+        self.ready_authorize()
+        self.hooks["nmap"] = lambda: self.kit.update({"last-restore": self.evidence(backup_id="2" * 32)})
+        self.assert_unpublished(self.run_phase("authorize"))
+        self.assertTrue(self.has("sfctl", "upgrade", S))
+        with self.subTest("the record holds through the final pass"):
+            self.setup_world()
+            self.ready_authorize()
+            self.assertIsNone(self.run_phase("authorize"), self.stdout)
+            reads = [e for e in self.log if e[0] == "command" and e[1][:2] == ("sfctl", "status")]
+            self.assertGreaterEqual(len(reads), 3)
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": S}])
 
     def test_drill_move_then_ops_health_and_sas_renewal(self):
         states = []
