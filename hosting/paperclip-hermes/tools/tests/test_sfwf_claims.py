@@ -32,3 +32,13 @@ class ClaimsTests(FakeAPITestCase):
         self.respond = lambda *args: (403, {"value": "sensitive"})
         with mock.patch.dict(os.environ, ACTIONS_ID_TOKEN_REQUEST_URL=self.base + "/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture-placeholder"), self.assertRaisesRegex(ValueError, "diagnostics suppressed"):
             claims.request_token()
+
+    def test_request_token_audience_keyword(self):
+        # Issue 83 P-U: the Tailscale token exchange asks for its own audience; the default is unchanged.
+        token = "header." + base64.urlsafe_b64encode(b"{}").decode().rstrip("=") + ".signature"
+        self.respond = lambda *args: (200, {"value": token})
+        with mock.patch.dict(os.environ, ACTIONS_ID_TOKEN_REQUEST_URL=self.base + "/token", ACTIONS_ID_TOKEN_REQUEST_TOKEN="fixture-placeholder"):
+            self.assertEqual(claims.request_token(audience="api://example-audience"), token)
+            self.assertEqual(claims.request_token(), token)
+        self.assertEqual([call[1] for call in self.calls],
+                         ["/token?audience=api%3A%2F%2Fexample-audience", "/token?audience=api%3A%2F%2FAzureADTokenExchange"])

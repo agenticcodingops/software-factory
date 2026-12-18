@@ -22,14 +22,16 @@ Seams (each fails closed at the base):
   move-prerequisites-unavailable while TAILNET_DEVICE_HELPER is False. https://tailscale.com/api (devices).
 - rename_node(target, hostname): sfctl set-hostname only rewrites TAILSCALE_HOSTNAME and restarts Compose; Tailscale
   and Serve run on the host and keep the join name. The follow-up host command renames the node and its Serve config
-  (tailscale set --hostname) before the MagicDNS readback. No kit command completes an upgrade journal either (issue
-  83 P-E), so set-hostname and messaging refuse after authorize. Cutover refuses cutover-host-commands-unavailable and
-  the fence refuses move-prerequisites-unavailable while CUTOVER_HOST_COMMANDS is False.
+  (tailscale set --hostname) before the MagicDNS readback. The kit has sfctl complete-upgrade (issue 83 P-E), but the
+  move does not call it yet (issues 97-99), so set-hostname and messaging refuse after authorize. Cutover refuses
+  cutover-host-commands-unavailable and the fence refuses move-prerequisites-unavailable while CUTOVER_HOST_COMMANDS
+  is False.
 - subscription_state(target): GET subscriptions/{id} with a management token; SUBSCRIPTION_ENDPOINT is injectable.
-- Inherited refusals: deploy.join_receipt (PR8 P-F tailnet-join-receipt-unavailable) and restore.staged_delivery (PR9
-  P-S restore-fetch-unavailable). Prepare refuses tailnet-join-receipt-unavailable before any Azure change while
-  JOIN_RECEIPT_WRITER is False, and a drill prepare also refuses restore-fetch-unavailable while the staged fetch is
-  missing, so no VM is provisioned that cannot finish. The restore phase and the fence's prerequisites check the fetch too.
+- Inherited refusals: deploy.join_receipt (issue 83 P-F; the kit has sfctl join-receipt, the move is not wired to it,
+  issues 97-99) and restore.staged_delivery (issue 83 P-S restore-fetch-unavailable while restore.STAGED_FETCH is
+  False). Prepare refuses tailnet-join-receipt-unavailable before any Azure change while JOIN_RECEIPT_WRITER is False,
+  and a drill prepare also refuses restore-fetch-unavailable while the staged fetch is off, so no VM is provisioned
+  that cannot finish. The restore phase and the fence's prerequisites check the fetch too.
 
 Documentation relied on:
 https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
@@ -96,13 +98,15 @@ MOVE_JOURNAL_NOTICE = "journal completion for a move destination is owned by the
 
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
-# Set to True by the follow-up that adds both host commands cutover needs (the fence and cutover require it): the
-# upgrade journal completion after the handoff (issue 83 P-E) and a node rename that also moves the Serve config.
+# Set to True by the follow-up that wires both host commands cutover needs (the fence and cutover require it): the kit
+# has sfctl complete-upgrade (issue 83 P-E), but the move's journal completion after the handoff and a node rename that
+# also moves the Serve config remain (issues 97-99).
 CUTOVER_HOST_COMMANDS = False
-# Set to True by the issue 83 P-F follow-up that implements deploy.join_receipt (prepare requires it before any change).
-# Until then prepare would create or start the destination or drill VM and refuse only at the join step. That follow-up
-# must also give a drill host a stop owner first: between prepare and authorize a drill VM has no staged ph-ops or
-# ph-power caller, so stage the drill callers before provisioning or deallocate on a failed drill prepare (issue 97).
+# deploy.join_receipt and sfctl join-receipt exist (issue 83 P-F); prepare requires this flag before any change. The
+# flip no longer waits for a writer: it depends on the drill stop owner (issue 97) and the move wiring (issues 98, 99).
+# Without a stop owner prepare would create or start a drill VM that nothing stops: between prepare and authorize a
+# drill VM has no staged ph-ops or ph-power caller, so stage the drill callers before provisioning or deallocate on a
+# failed drill prepare (issue 97).
 JOIN_RECEIPT_WRITER = False
 
 PREPARE_KEYS = frozenset(("from_target", "to_target", "vm_id", "vm_guid", "prepared_at", "run_id", "attempt", "workflow_sha"))

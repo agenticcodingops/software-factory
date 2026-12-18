@@ -76,6 +76,12 @@ READINESS_POLLS, READINESS_INTERVAL = 20, 30
 STAGING_POLLS, STAGING_INTERVAL = 60, 60
 REFRESH_BELOW = timedelta(minutes=30)
 SAS_LIFETIME = timedelta(hours=1)
+# Issue 83 P-S: reviewed module constant, False in this release. True reverses "the read SAS never reaches the host": the
+# host fetches the staged blob itself with a 1 h read SAS for that one blob. Flip it only after the live probes (Q-E).
+STAGED_FETCH = False
+STAGED_DIR = "/data/restore-staged"
+STAGED_BLOB = r"restore/([a-z0-9][a-z0-9-]{0,30}-[0-9]{1,20}-[0-9]{1,6})"
+VERSIONED_KIT = "/opt/software-factory/kit-{sha}/hosting/paperclip-hermes/kit"
 # Existing kinds keep their meaning; every other named failure of this module is restore-failed.
 ALERTS = {"recipient-mismatch": "recipient-mismatch", "recipient-unproven": "recipient-unproven",
           "agent-unavailable": "agent-unavailable", "host-uninitialized": "host-uninitialized"}
@@ -86,6 +92,11 @@ PENDING = ("ph-restore restored {t} from its backup. The host is fenced from mes
            "carries no sf-approved-sha: ph-ops will only deallocate it and ph-deploy refuses it until a re-authorization "
            "path for a restored VM lands (P-T, operator follow-up).")
 DEFERRED = "upgrade deferred: {t} restored at {kit}; upgrade it through ph-deploy after the next ph-ops run has taken its first data backup"
+# Issue 83 P-T, only while deploy.REAUTHORIZE_RESTORED is True and only for ph-restore's own restore (not ph-move's).
+PENDING_REAUTHORIZE = ("ph-restore restored {t} from its backup. The host is fenced from messaging unless the run unfenced it, "
+                       "and it carries no sf-approved-sha: ph-ops will only deallocate it until an approved ph-deploy target={t} "
+                       "at the release main's ops caller entries name takes its first data backup and re-authorizes it.")
+DEFERRED_REAUTHORIZE = "upgrade deferred: {t} restored at {kit}; the re-authorizing ph-deploy run upgrades it"
 
 
 def now():
@@ -97,12 +108,34 @@ def sleep(seconds):
 
 
 def staged_delivery(target):
-    """P-S seam: no allowlisted run command fetches the staged blob onto the host.
+    """P-S seam, pure (move.py checks it before any Azure call): fetch_staged only while STAGED_FETCH is True, else None."""
+    return fetch_staged if STAGED_FETCH is True else None
 
-    A follow-up kit command and runcmd entry would return a callable
-    (target, ciphertext, staging_blob, sha256) -> host path of the staged archive.
+
+def fetch_staged(target, ciphertext, staging_blob, digest, *, sha, account):
+    """Issue 83 P-S: the host fetches the staged blob with the encrypted read SAS; returns the archive's host path.
+
+    _restore has activated the backup's kit commit, which may predate fetch-staged, so the command runs from the
+    agent-verified checkout of this workflow's SHA (sf-host-agent fetch without --prepare-only, never activated).
     """
-    return None
+    match = re.fullmatch(STAGED_BLOB, staging_blob) if isinstance(staging_blob, str) else None
+    if match is None or not re.fullmatch(SHA, sha) or not re.fullmatch(DIGEST, digest) or not re.fullmatch(ACCOUNT, account):
+        raise deploy.refused("restore-fetch-failed", "staged fetch arguments")
+    kit = VERSIONED_KIT.format(sha=sha)
+    try:
+        fetched = runcmd.agent(target, "fetch", sha)
+    except context.WorkflowError:
+        raise deploy.refused("restore-fetch-failed", "the agent did not verify the workflow's kit checkout") from None
+    if fetched.get("fetched") != sha or fetched.get("path") != kit:
+        raise deploy.refused("restore-fetch-failed", "the agent did not verify the workflow's kit checkout")
+    name = match.group(1)
+    result = deploy._run(target, "sf-fetch-staged", [kit + "/sfctl", "fetch-staged", "--account", account, "--name", name,
+                                                     "--sha256", digest], protected=ciphertext)
+    value = runcmd.json_line(result)
+    if (value is None or set(value) != {"path", "sha256", "size"} or value["path"] != STAGED_DIR + "/" + name + ".tar.age"
+            or value["sha256"] != digest or type(value["size"]) is not int or value["size"] <= 0):
+        raise deploy.refused("restore-fetch-failed", "fetch-staged did not place the staged archive")
+    return value["path"]
 
 
 class RestoreJob(deploy.Job):
@@ -315,6 +348,8 @@ def _rebuild(job):
     if joined.exit_code:
         raise deploy.refused("deploy-failed", "join-tailnet failed")
     job.line("tailnet joined")
+    # Issue 83 P-U: this job has no mint identity (ph-restore.yml rebuild), so it cannot write the node record.
+    job.line("tailnet node: unrecorded (rebuild job has no mint)")
     # Step 12.
     job.line("rebuild complete: " + t + " vmId " + vm["vmId"] + "; next: dispatch ph-restore phase=restore target=" + t
              + " blob=" + (opts["blob"] or "<blob>") + " and approve it in the restore environment")
@@ -395,7 +430,9 @@ def operator_custody(job, account, blob, meta, recipient, staging_blob):
         if digest is not None:
             job.line("staged blob found")
             return digest
-    raise deploy.refused("staging-timeout", "run sf restore-assist within 60 minutes, then dispatch the restore again")
+    # The restore key stays on the host (restore-key-ephemeral never overwrites one), so the guidance names its removal.
+    raise deploy.refused("staging-timeout", "remove the unused restore key on the host (sudo rm -f -- " + RESTORE_KEY
+                         + "), dispatch the restore again and run sf restore-assist for its new key within 60 minutes")
 
 
 def _age(binary, *args, **kwargs):
@@ -577,9 +614,13 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         digest = operator_custody(job, account, blob, meta, ephemeral, staging_blob)
     else:
         digest = vault_custody(job, opts, account, blob, meta, ephemeral, staging_blob)
-    # Step 9: a 1 h read SAS for the staging container, encrypted only to the pinned recipient.
-    sas = deploy.azure.user_delegation_sas(t, account, STAGING_CONTAINER, expires=now() + SAS_LIFETIME, now=now(),
-                                           permissions="r", identity="restore")
+    # Step 9: a 1 h read SAS for the staging container (for the staged blob alone with P-S), encrypted only to the pinned
+    # recipient.
+    if STAGED_FETCH is True:
+        sas = deploy.azure.blob_read_sas(t, account, staging_blob, expires=now() + SAS_LIFETIME, now=now(), identity="restore")
+    else:
+        sas = deploy.azure.user_delegation_sas(t, account, STAGING_CONTAINER, expires=now() + SAS_LIFETIME, now=now(),
+                                               permissions="r", identity="restore")
     if not isinstance(sas, str) or not sas or any(character.isspace() for character in sas):
         raise deploy.refused("restore-failed", "read SAS")
     recipient = runcmd.agent(t, "recipient")
@@ -588,7 +629,11 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
     ciphertext = envelope.encrypt(url.encode("ascii"), recipient, binary=deploy.age_binary())
     del sas, url
     # Step 10.
-    path = deliver(t, ciphertext, staging_blob, digest)
+    if STAGED_FETCH is True:
+        refresh(job)
+        path = deliver(t, ciphertext, staging_blob, digest, sha=job.sha, account=account)
+    else:
+        path = deliver(t, ciphertext, staging_blob, digest)
     if not isinstance(path, str) or not re.fullmatch(runcmd.SAFE_PATH, path):
         raise deploy.refused("restore-fetch-unavailable", "the staged archive path is malformed")
     # Step 11.
@@ -615,11 +660,14 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         job.line("messaging on (unfenced)")
     else:
         job.line("messaging stays off (unfence requires unfence=true and a healthy host)")
-    # Step 14: gap 1 defers the upgrade; P-T has no re-authorization writer.
-    text = next_step["pending"] if next_step else PENDING.format(t=t)
+    # Step 14: gap 1 defers the upgrade; P-T re-authorizes only while deploy.REAUTHORIZE_RESTORED is True, and then the
+    # key is the one ph-deploy resolves.
+    reauthorize = deploy.REAUTHORIZE_RESTORED is True and next_step is None
+    pending, later = (PENDING_REAUTHORIZE, DEFERRED_REAUTHORIZE) if reauthorize else (PENDING, DEFERRED)
+    text = next_step["pending"] if next_step else pending.format(t=t)
     if kit != job.sha:
-        deferred = next_step["deferred"] if next_step else DEFERRED.format(t=t, kit=kit)
+        deferred = next_step["deferred"] if next_step else later.format(t=t, kit=kit)
         job.line(deferred)
         text += " " + deferred[0].upper() + deferred[1:] + "."
-    job.alert("restore-pending", text, key=run + "-" + attempt)
+    job.alert("restore-pending", text, key="restore-" + vm["vmId"] if reauthorize else run + "-" + attempt)
     job.line("restore complete: " + t + "; restore-pending raised")

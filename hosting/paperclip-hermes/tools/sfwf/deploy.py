@@ -62,7 +62,8 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "recipient-unproven": "recipient-unproven", "agent-unavailable": "agent-unavailable",
           "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed",
           "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed",
-          "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed"}
+          "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed",
+          "reauthorize-release-mismatch": "deploy-failed"}
 # Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
 COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
 # Issue 83 P-F: how the applied tailnet policy is read back (Q-D live probe, tailscale provider 0.30.0). "bytes" requires
@@ -73,6 +74,9 @@ ACL_ADDRESS = "module.tailnet.tailscale_acl.this"
 # Issue 83 P-F: the host receipt path (kit join-receipt; /run is tmpfs) and the verified jobs that may ask for it.
 JOIN_RECEIPT_PATH = "/run/paperclip-hermes/join-policy.json"
 JOIN_RECEIPT_JOBS = frozenset(azure.PIN_JOBS)
+# Issue 83 P-T: reviewed module constant, False in this release. True makes main's four ops caller entries the source of
+# approval for writing sf-approved-sha on a restored VM (an operator decision; the restore.py text follows it too).
+REAUTHORIZE_RESTORED = False
 POLICY_UNVERIFIED = "the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)"
 
 
@@ -493,9 +497,8 @@ def host_stack(target):
         yield directory
 
 
-@contextmanager
-def tailnet_environment():
-    """Production federation matcher (plan.tailnet_environment matches the plan environment only)."""
+def tailnet_federation():
+    """Production federation matcher (plan.tailnet_environment matches the plan environment only): (client_id, audience)."""
     verified = selfref.verify()["workflow_ref"]
     try:
         values = config.load("config/tailnet/federation.json")
@@ -504,8 +507,14 @@ def tailnet_environment():
             raise ValueError()
     except (config.ConfigError, ValueError, AttributeError):
         raise context.WorkflowError("instance-setting-missing", "tailnet.federation") from None
+    return matches[0]["client_id"], matches[0]["audience"]
+
+
+@contextmanager
+def tailnet_environment():
+    client_id, audience = tailnet_federation()
     # https://registry.terraform.io/providers/tailscale/tailscale/0.30.0/docs
-    with plan.environment(TAILSCALE_OAUTH_CLIENT_ID=matches[0]["client_id"], TAILSCALE_AUDIENCE=matches[0]["audience"]):
+    with plan.environment(TAILSCALE_OAUTH_CLIENT_ID=client_id, TAILSCALE_AUDIENCE=audience):
         yield
 
 
@@ -962,6 +971,15 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
                 and rolled_back_to(last, sha)):
             close_rollback_alerts(job, sha, last)  # a rollback stopped after its tag removal
         job.line("re-apply at the approved SHA: no upgrade and no tag write")
+        if REAUTHORIZE_RESTORED is True:
+            names = record_names(t)
+            guid = vm["vmId"]
+            if any(name.startswith("reauthorize-" + guid + "-") for name in names):
+                # A stop after the re-authorization tag write: before its install-complete record, or between that
+                # record and the alert resolution. The VM carries sf-approved-sha (only a re-authorization writes it
+                # on this VM), so finish at the approved SHA even when an upgrade has moved it past the SHA the record
+                # names; an existing install-complete record is kept, and the alert is resolved either way.
+                reauthorized(job, guid, record="install-complete-" + guid + ".json" not in names)
         return
     journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
     if journal.get("operation") != "upgrade" or journal.get("phase") != "healthy-awaiting-handoff" or journal.get("candidate_sha") != sha:
@@ -1232,6 +1250,11 @@ def select_path(job, vm, directory):
     # Backup evidence: ph-ops/ph-deploy backup-* receipts and the kit's own <backup_id>.json receipts
     # (kit/backup-restore.py; the names ops.read_receipts reads).
     backups = any(name.startswith("backup-") or re.fullmatch(r"[0-9a-f]{32}\.json", name) for name in names)
+    if (REAUTHORIZE_RESTORED is True and vm is not None and active and complete
+            and not any(key in vm["tags"] for key in ("sf-approved-sha", *azure.RECOVERY_TAGS))
+            and "install-complete-" + vm["vmId"] + ".json" not in names):
+        # Issue 83 P-T: an approved installation whose VM was rebuilt and restored.
+        return "reauthorize", names
     if not active or complete:
         raise refused("restore-required", guidance)
     if vm is None:
@@ -1295,6 +1318,35 @@ def join_receipt(job):
         return None
     job.line("join-tailnet policy receipt written")
     return JOIN_RECEIPT_PATH
+
+
+# Issue 83 P-U: the joined node, as sfctl join-tailnet reports it (best effort); teardown deletes only recorded nodes.
+TAILNET_NODE_ID = r"[A-Za-z0-9_-]{1,64}"
+TAILNET_DNS_NAME = r"[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net"
+
+
+def record_tailnet_node(job, vm, result):
+    """Record the tailnet node of this VM with mint, best effort: it runs after the joined phase and never stops the install.
+
+    An absent or invalid node line, a failed write or a conflicting record records nothing; a destroy then leaves the
+    device to the operator (teardown.delete_device reports operator-pending without this VM's record).
+    """
+    line = runcmd.json_line(result)
+    if (line is None or set(line) != {"tailnet_node_id", "dns_name"}
+            or not isinstance(line["tailnet_node_id"], str) or not re.fullmatch(TAILNET_NODE_ID, line["tailnet_node_id"])
+            or not isinstance(line["dns_name"], str) or not re.fullmatch(TAILNET_DNS_NAME, line["dns_name"])):
+        job.line("tailnet node: unrecorded")
+        return False
+    run, attempt = job.stamp()
+    guid = vm["vmId"]
+    try:
+        write_record(job.target, "tailnet-node", guid, dict(vm_id=guid, node_id=line["tailnet_node_id"], dns_name=line["dns_name"],
+                                                            run_id=run, attempt=attempt), compare=("vm_id", "node_id"))
+    except Exception:
+        job.line("tailnet node: unrecorded (the record write failed)")
+        return False
+    job.line("tailnet node: recorded")
+    return True
 
 
 def first_install(job, opts, vm, names, directory, variables, source, tag, path):
@@ -1364,7 +1416,8 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")
-        write_phase(job, guid, "joined")
+        write_phase(job, guid, "joined")  # the joined checkpoint never waits on the best-effort node record
+        record_tailnet_node(job, vm, result_join)
     if "initialized" not in done:
         result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
         if result_init.exit_code:
@@ -1386,6 +1439,91 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
     write_record(t, "install-complete", guid, dict(sha=sha, run_id=run, attempt=attempt), compare=("sha",))
     job.line("installation complete")
     emit_manifest(job, sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
+
+
+# ---------------------------------------------------------------- restored-VM re-authorization (issue 83 P-T)
+
+def reauthorize(job, opts, vm, names, source, tag):
+    """Write sf-approved-sha on a restored VM at the release main's four ops caller entries name.
+
+    Read-only gates first; then the first data backup (ADR: tag only after the first off-site backup), the kit at
+    job.sha with its journal completed before the tag write (no recovery tags exist, so nothing can roll back and a
+    rerun stays idempotent), the port scan, and a re-check immediately before the write. No recovery tags, no
+    manifest and no owner-trust step.
+    """
+    t, sha, guid = job.target, job.sha, vm["vmId"]
+    # main_callers (main's head, not the dispatch commit): the approval is what main names now, here and before the write.
+    if any(value != sha for value in main_callers(t, source).values()):
+        raise refused("reauthorize-release-mismatch", "all four ops caller entries on main must name this release's SHA")
+    prepare(job, vm)  # the restored VM is usually deallocated; the agent answers only on a running VM
+    recipient = runcmd.agent(t, "recipient")
+    live = azure.vm_show(t) or {}
+    try:
+        envelope.check_recipient(live.get("tags", {}).get("sf-delivery-recipient"), guid, recipient)
+    except envelope.RecipientMismatch:
+        raise refused("recipient-mismatch", "approved rebuild required") from None
+    status_value, _, _, proof = host_guard(job, vm)
+    last = status_value.get("last-op") or {}
+    own = (last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
+           and last.get("candidate_sha") == sha)
+    if not own and last.get("phase") not in ops.RESOLVED_PHASES:
+        raise refused("previous-upgrade-unresolved", "the restored host's last operation is unresolved")
+    if proof not in ("restore", "backup") or (own and proof != "backup"):
+        raise refused("deploy-failed", "the restored host has no restore or backup proof for this VM")
+    agent_status, _ = runcmd.agent(t, "status")
+    current = agent_status.get("current")
+    if current is None:
+        raise refused("deploy-failed", "the agent reports no active kit")
+    job.line("re-authorize: callers, recipient and restored host verified")
+    if not own:
+        facts = deliver(job, vm, canary=False)
+        sas_receipt(job, vm, facts)
+        job.line("backup credential delivered")
+        pre_upgrade_backup(job, {"allow_stale_backup": False}, vm, proof)
+    if own or current != sha:
+        if not own:
+            refresh_maintenance(job)
+            run, attempt = job.stamp()
+            result = _run(t, "sf-upgrade", ["sfctl", "upgrade", sha, "--run-id", run + "-" + attempt])
+            alerts.from_kit_stderr(t, result.stderr, key=sha)
+            check_health(job, failed=bool(result.exit_code))
+        else:
+            check_health(job)
+        journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
+        if (journal.get("operation") != "upgrade" or journal.get("phase") != "healthy-awaiting-handoff"
+                or journal.get("candidate_sha") != sha):
+            raise refused("deploy-failed", "journal is not healthy-awaiting-handoff for this SHA")
+        complete_journal(job, sha, journal.get("operation_id"))
+    else:
+        check_health(job)
+    job.line(port_scan(public_ip(t, vm)))
+    tags = azure.vm_tags(t)
+    entries = main_callers(t, source)
+    if (tags.get("sf-approved-sha") not in (None, sha) or any(key in tags for key in azure.RECOVERY_TAGS)
+            or any(value != sha for value in entries.values())):
+        raise refused("tags-changed", "state changed before the re-authorization tag write")
+    run, attempt = job.stamp()
+    # Keyed by SHA: the write-once record precedes the tag write, so one left by a stop before the tag at an earlier
+    # release must not block this one.
+    write_record(t, "reauthorize", guid + "-" + sha, dict(sha=sha, vm_id=guid, run_id=run, attempt=attempt),
+                 compare=("sha",))
+    azure.set_protocol_tags(t, {"sf-approved-sha": sha})
+    tag_readback(t, {"sf-approved-sha": sha})
+    job.line("tags: sf-approved-sha published for the restored VM")
+    reauthorized(job, guid)
+
+
+def reauthorized(job, guid, *, record=True):
+    """The last two re-authorization steps; existing() repeats them after a stop between the tag write and the alert.
+
+    record=False when the install-complete record already exists: it is kept as written, and only the alert is resolved.
+    """
+    t = job.target
+    if record:
+        run, attempt = job.stamp()
+        write_record(t, "install-complete", guid, dict(sha=job.sha, run_id=run, attempt=attempt), compare=("sha",))
+    alerts.resolve("restore-pending", t, "restore-" + guid)
+    job.line("re-authorization complete")
 
 
 # ---------------------------------------------------------------- entry points
@@ -1417,7 +1555,9 @@ def main():
             path, names = select_path(job, vm, directory)
             if path != "upgrade" and opts["finalize_handoff"]:
                 raise refused("handoff-unresolved", "finalize_handoff needs an approved installation")
-            if path != "upgrade" and opts["stacks"] != STACKS:
+            if path == "reauthorize" and opts["allow_stale_backup"]:
+                raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
+            if path not in ("upgrade", "reauthorize") and opts["stacks"] != STACKS:
                 raise refused("invalid-input", "first install requires stacks=tailnet,host")
             guard_plan(job, opts, vm, names, directory, variables, path)
             for line in lines:
@@ -1425,6 +1565,8 @@ def main():
             tag = None if opts["finalize_handoff"] else release_tag(job.sha, source)
             if path == "upgrade":
                 existing(job, opts, vm, names, directory, variables, source, tag)
+            elif path == "reauthorize":
+                reauthorize(job, opts, vm, names, source, tag)
             else:
                 first_install(job, opts, vm, names, directory, variables, source, tag, path)
     run_job(job, body)

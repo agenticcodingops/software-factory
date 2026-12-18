@@ -336,6 +336,149 @@ def upload(container, archive, name, metadata=None):
         raise RecoveryError('Backup upload failed; no backup was published successfully') from None
 
 
+# Issue 83 P-S: sfctl fetch-staged. The approved restore workflow encrypts a
+# 1 h read SAS for exactly one restore-staging blob to the delivery key; it
+# arrives only on stdin. The staged blob is the backup re-encrypted to the
+# ephemeral restore identity, so the read SAS reaches no plaintext.
+STAGED_DIR = Path('/data/restore-staged')
+STAGED_NAME = r'[a-z0-9][a-z0-9-]{0,30}-[0-9]{1,20}-[0-9]{1,6}'
+STAGED_SAS_LIFETIME = timedelta(minutes=65)
+AGE_HEADER = b'age-encryption.org/v1\n'
+
+
+def read_sas_url(value, account, name):
+    # Fixed messages only: the URL, its signature and any fragment stay out.
+    if (not isinstance(account, str) or not re.fullmatch(r'[a-z0-9]{3,24}', account)
+            or not isinstance(name, str) or not re.fullmatch(STAGED_NAME, name)):
+        fail('Invalid staged archive account or name')
+    try:
+        if not isinstance(value, str):
+            raise TypeError()
+        url = urlsplit(value)
+        query = parse_qs(url.query, keep_blank_values=True, strict_parsing=True)
+        now = _utcnow()
+        def when(field):
+            text = query[field][0]
+            if not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7})?(?:Z|\+00:00)', text):
+                fail('Invalid staged read SAS timestamp')
+            return datetime.fromisoformat(text.replace('Z', '+00:00'))
+        host = account + '.blob.core.windows.net'
+        if (url.scheme != 'https' or url.netloc not in (host, host + ':443') or url.fragment
+                or url.path != '/restore-staging/restore/' + name
+                or any(len(values) != 1 for values in query.values())
+                or query.get('sp') != ['r'] or query.get('sr') != ['b'] or query.get('spr') != ['https']
+                or query.get('sks') != ['b']
+                or any(field in query for field in ('si', 'ss', 'srt'))
+                or set(query) - {'sv', 'sr', 'sp', 'spr', 'sig', 'skoid', 'sktid', 'skt', 'ske', 'sks', 'skv', 'se', 'st'}
+                or any(not query.get(field, [''])[0] for field in
+                       ('sig', 'sv', 'skoid', 'sktid', 'skt', 'ske', 'sks', 'skv', 'se'))
+                or any(query[field][0] != '2023-11-03' for field in ('sv', 'skv'))
+                or not now < when('se') <= now + STAGED_SAS_LIFETIME
+                or when('se') > when('ske')
+                or when('skt') > now or when('ske') - when('skt') > timedelta(days=7)
+                or ('st' in query and (when('st') > now or when('se') - when('st') > STAGED_SAS_LIFETIME))):
+            fail('Invalid staged read SAS; require a read-only user-delegation SAS for the one staged blob, at most 1 h')
+        for field in ('skoid', 'sktid'):
+            if not re.fullmatch(r'[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}', query[field][0]):
+                fail('Invalid staged read SAS identity')
+        if len(base64.b64decode(query['sig'][0], validate=True)) != 32:
+            fail('Invalid staged read SAS signature')
+        return value
+    except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
+        raise RecoveryError('Invalid staged read SAS') from None
+
+
+def _file_sha256(path):
+    result = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        while chunk := stream.read(1024 * 1024):
+            result.update(chunk)
+    return result.hexdigest()
+
+
+def download_staged(url, name, sha256):
+    # GET only, no proxy or redirect. A transient failure restarts from byte 0;
+    # only a complete, hash-verified archive appears under its final name.
+    if not re.fullmatch(STAGED_NAME, name) or not re.fullmatch(r'[0-9a-f]{64}', sha256):
+        fail('Invalid staged archive name or hash')
+    validate_staging_parent(STAGED_DIR.parent)
+    with suppress(FileExistsError):
+        STAGED_DIR.mkdir(mode=0o700)
+    private_directory(STAGED_DIR)
+    final = STAGED_DIR / (name + '.tar.age')
+    info = final.lstat() if os.path.lexists(final) else None
+    if info is not None and stat.S_ISREG(info.st_mode) and info.st_size > 0 and _file_sha256(final) == sha256:
+        return {'path': str(final), 'sha256': sha256, 'size': info.st_size}
+    # Leftovers are archives for a crypto-erased identity or interrupted temporaries.
+    for path in STAGED_DIR.iterdir():
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+    temporary = None
+    try:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
+        for attempt in range(RETRIES + 1):
+            if attempt:
+                time.sleep(2 ** attempt)
+            if temporary is not None:
+                Path(temporary).unlink(missing_ok=True)
+                temporary = None
+            request = urllib.request.Request(url, method='GET', headers={'x-ms-version': '2023-11-03'})
+            try:
+                with opener.open(request, timeout=300) as response:
+                    length = response.headers.get('Content-Length', '')
+                    if (response.status != 200 or response.headers.get('x-ms-blob-type') != 'BlockBlob'
+                            or not re.fullmatch(r'[0-9]{1,20}', length)
+                            or not 0 < int(length) <= BLOCK_SIZE * MAX_BLOCKS):
+                        fail('Staged archive response is not one block blob of a supported size')
+                    length = int(length)
+                    if shutil.disk_usage(STAGED_DIR).free < 3 * length:
+                        fail('Not enough free space for the staged archive and its restore')
+                    descriptor, temporary = tempfile.mkstemp(dir=STAGED_DIR)
+                    digest, size = hashlib.sha256(), 0
+                    with os.fdopen(descriptor, 'wb') as stream:
+                        os.fchmod(stream.fileno(), 0o600)
+                        while chunk := response.read(1024 * 1024):
+                            if size < len(AGE_HEADER) and not (bytes(chunk[:len(AGE_HEADER) - size])
+                                                                == AGE_HEADER[size:size + len(chunk)]):
+                                fail('Staged archive is not an age file')
+                            size += len(chunk)
+                            if size > length:
+                                fail('Staged archive length does not match')
+                            digest.update(chunk)
+                            stream.write(chunk)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    status = 200
+            except RecoveryError:
+                raise
+            except urllib.error.HTTPError as error:
+                status = error.code
+            except (OSError, http.client.HTTPException):
+                # Never rendered: the exception may carry the signed URL.
+                status = None
+            if status == 200:
+                break
+            if status is not None and status not in RETRY_STATUS:
+                fail('Staged archive download failed (expected HTTP 200)')
+        else:
+            fail('Staged archive download failed after retries')
+        if size != length or size < len(AGE_HEADER):
+            fail('Staged archive length does not match')
+        if digest.hexdigest() != sha256:
+            fail('Staged archive hash mismatch')
+        os.replace(temporary, final)
+        temporary = None
+        sync_directory(STAGED_DIR)
+        return {'path': str(final), 'sha256': sha256, 'size': size}
+    except RecoveryError:
+        raise
+    except Exception:
+        raise RecoveryError('Staged archive download failed') from None
+    finally:
+        if temporary is not None:
+            Path(temporary).unlink(missing_ok=True)
+
+
 def restart_services(compose, services):
     # Compose 2.38 (the CI runner) has no `start --wait`. Use the loaded
     # project model and health wait without replacing containers or images.

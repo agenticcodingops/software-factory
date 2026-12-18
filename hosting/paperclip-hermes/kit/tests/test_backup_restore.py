@@ -5,6 +5,7 @@ All credential-like fixture values are generated at test time.
 """
 from datetime import datetime, timezone, timedelta
 import argparse
+import base64
 import contextlib
 import http.client
 import importlib.util
@@ -23,6 +24,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 import urllib.error
 import urllib.parse
+import uuid
 
 spec = importlib.util.spec_from_file_location('recovery', Path(__file__).parents[1] / 'backup-restore.py')
 recovery = importlib.util.module_from_spec(spec)
@@ -317,6 +319,212 @@ class SasTests(unittest.TestCase):
             link.symlink_to(path)
             with self.assertRaises(recovery.RecoveryError):
                 recovery.private_file(link)
+
+
+# Issue 83 P-S: sfctl fetch-staged reads a one-blob read SAS and downloads the staged archive.
+STAGED_ACCOUNT = 'examplestaging'
+STAGED_NAME = 'demo-100-1'
+AGE_HEADER = b'age-encryption.org/v1\n'
+
+
+def read_url(path=None, host=None, **changes):
+    query = {'sv': '2023-11-03', 'sr': 'b', 'sp': 'r', 'spr': 'https',
+             'skoid': str(uuid.UUID(int=11)), 'sktid': str(uuid.UUID(int=12)),
+             'skt': (NOW - timedelta(minutes=1)).isoformat(), 'ske': (NOW + timedelta(hours=1)).isoformat(),
+             'se': (NOW + timedelta(hours=1)).isoformat(), 'sks': 'b', 'skv': '2023-11-03',
+             'sig': base64.b64encode(secrets.token_bytes(32)).decode()}
+    for key, value in changes.items():
+        if value is None:
+            query.pop(key, None)
+        else:
+            query[key] = value
+    return ('https://' + (host or STAGED_ACCOUNT + '.blob.core.windows.net')
+            + (path or '/restore-staging/restore/' + STAGED_NAME) + '?' + urllib.parse.urlencode(query))
+
+
+class StagedResponse(io.BytesIO):
+    def __init__(self, data, status=200, length=None, blob_type='BlockBlob'):
+        super().__init__(data)
+        self.status = status
+        self.headers = http.client.HTTPMessage()
+        self.headers['Content-Length'] = str(len(data) if length is None else length)
+        if blob_type is not None:
+            self.headers['x-ms-blob-type'] = blob_type
+
+
+class ReadSasTests(unittest.TestCase):
+    def test_accepts_one_blob_read_sas(self):
+        for value in (read_url(), read_url(host=STAGED_ACCOUNT + '.blob.core.windows.net:443'),
+                      read_url(se=(NOW + timedelta(minutes=65)).isoformat(), ske=(NOW + timedelta(minutes=65)).isoformat()),
+                      read_url(st=(NOW - timedelta(minutes=5)).isoformat())):
+            # Plain loops: pytest without a subtests plugin does not report a failing sub-case.
+            self.assertEqual(recovery.read_sas_url(value, STAGED_ACCOUNT, STAGED_NAME), value, value.split('?')[0])
+
+    def test_rejects_every_mutation_without_rendering_the_url(self):
+        late = (NOW + timedelta(minutes=66)).isoformat()
+        bad = {
+            'http': read_url().replace('https:', 'http:'),
+            'other account': read_url(host='otherstaging.blob.core.windows.net'),
+            'other domain': read_url(host=STAGED_ACCOUNT + '.blob.core.example.test'),
+            'uppercase host': read_url(host=STAGED_ACCOUNT.upper() + '.blob.core.windows.net'),
+            'port': read_url(host=STAGED_ACCOUNT + '.blob.core.windows.net:444'),
+            'userinfo': read_url(host='user:password@' + STAGED_ACCOUNT + '.blob.core.windows.net'),
+            'fragment': read_url() + '#fragment-marker',
+            'other container': read_url(path='/backups/restore/' + STAGED_NAME),
+            'other name': read_url(path='/restore-staging/restore/demo-100-2'),
+            'container path': read_url(path='/restore-staging'),
+            'trailing slash': read_url(path='/restore-staging/restore/' + STAGED_NAME + '/'),
+            'sp rw': read_url(sp='rw'), 'sp w': read_url(sp='w'), 'sp missing': read_url(sp=None),
+            'sr c': read_url(sr='c'), 'spr http': read_url(spr='https,http'), 'sks': read_url(sks='o'),
+            'sv': read_url(sv='2021-08-06'), 'skv': read_url(skv='2021-08-06'),
+            'skoid': read_url(skoid='not-a-guid'), 'sktid': read_url(sktid=''),
+            'short sig': read_url(sig=base64.b64encode(secrets.token_bytes(31)).decode()),
+            'sig not base64': read_url(sig='%%%'), 'sig missing': read_url(sig=None),
+            'si': read_url(si='policy'), 'ss': read_url(ss='b'), 'srt': read_url(srt='o'),
+            'unknown field': read_url(sdd='1'), 'duplicate': read_url() + '&sp=r',
+            'expired': read_url(se=(NOW - timedelta(seconds=1)).isoformat()),
+            'too long': read_url(se=late, ske=late), 'se after ske': read_url(ske=(NOW + timedelta(minutes=30)).isoformat()),
+            'skt in future': read_url(skt=(NOW + timedelta(minutes=1)).isoformat()),
+            'st in future': read_url(st=(NOW + timedelta(minutes=1)).isoformat()),
+            'bad timestamp': read_url(se='tomorrow'), 'empty': '', 'not a string': None,
+        }
+        for case, value in bad.items():
+            with self.assertRaises(recovery.RecoveryError, msg=case) as error:
+                recovery.read_sas_url(value, STAGED_ACCOUNT, STAGED_NAME)
+            message = str(error.exception)
+            self.assertNotIn('fragment-marker', message)
+            self.assertNotIn('sig=', message)
+            if isinstance(value, str) and 'sig=' in value:
+                self.assertNotIn(value.split('sig=')[1].split('&')[0], message)
+            self.assertNotIn('blob.core', message)
+
+    def test_rejects_bad_account_and_name_arguments(self):
+        for account, name in (('Examplestaging', STAGED_NAME), ('ab', STAGED_NAME), (STAGED_ACCOUNT, 'Demo-100-1'),
+                              (STAGED_ACCOUNT, 'demo-100'), (STAGED_ACCOUNT, 'demo-x-1'), (STAGED_ACCOUNT, 'a' * 32 + '-1-1'),
+                              (STAGED_ACCOUNT, '../demo-100-1'), (STAGED_ACCOUNT, None)):
+            with self.assertRaises(recovery.RecoveryError, msg=(account, name)):
+                recovery.read_sas_url(read_url(), account, name)
+
+
+class DownloadStagedTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.directory = Path(temporary.name) / 'restore-staged'
+        for name, value in (('STAGED_DIR', self.directory), ('validate_staging_parent', lambda parent: Path(parent)),
+                            ('private_directory', lambda path: None)):
+            patcher = patch.object(recovery, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.data = AGE_HEADER + secrets.token_bytes(4096)
+        self.digest = __import__('hashlib').sha256(self.data).hexdigest()
+        self.url = read_url()
+
+    def download(self, responses, digest=None, free=None):
+        # responses: one item per opener.open call; a StagedResponse is returned,
+        # an int raises HTTPError with that status, an exception is raised.
+        requests = []
+        def open_(request, timeout):
+            requests.append((request, timeout))
+            item = responses.pop(0)
+            if isinstance(item, BaseException):
+                raise item
+            if isinstance(item, int):
+                raise urllib.error.HTTPError(request.full_url, item, self.url, {}, None)
+            return item
+        opener = MagicMock()
+        opener.open.side_effect = open_
+        usage = SimpleNamespace(total=1 << 40, used=0, free=(1 << 40) if free is None else free)
+        with patch.object(recovery.urllib.request, 'build_opener', return_value=opener) as build, \
+             patch.object(recovery.time, 'sleep') as sleep, \
+             patch.object(recovery.shutil, 'disk_usage', return_value=usage), \
+             contextlib.redirect_stdout(io.StringIO()) as output, contextlib.redirect_stderr(io.StringIO()) as errors:
+            try:
+                result, error = recovery.download_staged(self.url, STAGED_NAME, digest or self.digest), None
+            except recovery.RecoveryError as failure:
+                result, error = None, failure
+        self.requests, self.sleeps, self.build = requests, sleep.call_args_list, build
+        rendered = str(error) + output.getvalue() + errors.getvalue()
+        self.assertNotIn(self.url.split('sig=')[1].split('&')[0], rendered)
+        self.assertNotIn('blob.core', rendered)
+        return result, error
+
+    def leftovers(self):
+        return sorted(path.name for path in self.directory.iterdir()) if self.directory.exists() else []
+
+    def test_happy_path_streams_hashes_and_places_the_archive(self):
+        self.directory.mkdir(mode=0o700)
+        (self.directory / 'old-1-1.tar.age').write_bytes(b'crypto-erased')
+        (self.directory / 'tmpleftover').write_bytes(b'partial')
+        result, error = self.download([StagedResponse(self.data)])
+        self.assertIsNone(error)
+        final = self.directory / (STAGED_NAME + '.tar.age')
+        self.assertEqual(result, {'path': str(final), 'sha256': self.digest, 'size': len(self.data)})
+        self.assertEqual(final.read_bytes(), self.data)
+        self.assertEqual(final.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.leftovers(), [final.name])
+        request, timeout = self.requests[0]
+        self.assertEqual((request.get_method(), request.full_url, timeout), ('GET', self.url, 300))
+        self.assertEqual(request.get_header('X-ms-version'), '2023-11-03')
+        handlers = self.build.call_args.args
+        self.assertTrue(any(isinstance(item, recovery.urllib.request.ProxyHandler) and item.proxies == {} for item in handlers))
+        self.assertTrue(any(isinstance(item, recovery.NoRedirect) for item in handlers))
+
+    def test_rerun_with_the_placed_archive_makes_no_request(self):
+        self.assertIsNone(self.download([StagedResponse(self.data)])[1])
+        result, error = self.download([])
+        self.assertIsNone(error)
+        self.assertEqual(result['size'], len(self.data))
+        self.assertEqual(self.requests, [])
+
+    def test_refusals_leave_no_file(self):
+        cases = {
+            'hash mismatch': ([StagedResponse(self.data)], {'digest': 'f' * 64}, 'hash mismatch', 1),
+            'length mismatch': ([StagedResponse(self.data, length=len(self.data) + 10)], {}, None, 1),
+            'no age header': ([StagedResponse(b'plain' + self.data)], {}, None, 1),
+            'not a block blob': ([StagedResponse(self.data, blob_type='AppendBlob')], {}, None, 1),
+            'no blob type': ([StagedResponse(self.data, blob_type=None)], {}, None, 1),
+            'empty': ([StagedResponse(b'')], {}, None, 1),
+            'status 206': ([StagedResponse(self.data, status=206)], {}, None, 1),
+            '403': ([403, StagedResponse(self.data)], {}, None, 1),
+            '404': ([404, StagedResponse(self.data)], {}, None, 1),
+            'redirect': ([302, StagedResponse(self.data)], {}, None, 1),
+            'low disk': ([StagedResponse(self.data)], {'free': 3 * len(self.data) - 1}, None, 1),
+            'retries exhausted': ([503] * (recovery.RETRIES + 1), {}, None, recovery.RETRIES + 1),
+            'transport errors carrying the URL': ([OSError(self.url)] * (recovery.RETRIES + 1), {}, None, recovery.RETRIES + 1),
+        }
+        for case, (responses, options, message, calls) in cases.items():
+            result, error = self.download(list(responses), **options)
+            self.assertIsNone(result, case)
+            self.assertIsInstance(error, recovery.RecoveryError, case)
+            if message:
+                self.assertIn(message, str(error), case)
+            self.assertEqual(len(self.requests), calls, case)
+            self.assertEqual(self.leftovers(), [], case)
+
+    def test_too_large_is_refused_before_any_write(self):
+        with patch.object(recovery, 'BLOCK_SIZE', 4), patch.object(recovery, 'MAX_BLOCKS', 2):
+            result, error = self.download([StagedResponse(self.data)])
+        self.assertIsInstance(error, recovery.RecoveryError)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_transient_failures_restart_from_byte_zero(self):
+        broken = StagedResponse(self.data)
+        broken.read = MagicMock(side_effect=[self.data[:100], http.client.IncompleteRead(b'')])
+        result, error = self.download([503, broken, StagedResponse(self.data)])
+        self.assertIsNone(error)
+        self.assertEqual(len(self.requests), 3)
+        self.assertEqual([call.args[0] for call in self.sleeps], [2, 4])
+        self.assertEqual((self.directory / (STAGED_NAME + '.tar.age')).read_bytes(), self.data)
+        self.assertEqual(self.leftovers(), [STAGED_NAME + '.tar.age'])
+
+    def test_a_mismatched_placed_archive_is_replaced(self):
+        self.directory.mkdir(mode=0o700)
+        (self.directory / (STAGED_NAME + '.tar.age')).write_bytes(AGE_HEADER + b'other')
+        result, error = self.download([StagedResponse(self.data)])
+        self.assertIsNone(error)
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual((self.directory / (STAGED_NAME + '.tar.age')).read_bytes(), self.data)
 
 
 class BundleTests(unittest.TestCase):

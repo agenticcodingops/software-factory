@@ -476,15 +476,38 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   policy refuses `tailnet-policy-unverified`; a failed receipt write refuses
   `tailnet-join-receipt-unavailable` and the rebuild is resumable. Both open a
   `restore-failed` alert in ph-restore and a `deploy-failed` alert in ph-deploy.
-- P-S: the restore refuses `restore-fetch-unavailable` before the ephemeral key
-  until a kit command and runcmd entry fetch the staged blob with an encrypted
-  read SAS.
-- P-T: a restored VM carries no `sf-approved-sha`; the run raises
-  `restore-pending`, and the upgrade (ADR step 6) is deferred to ph-deploy after
-  the first ph-ops backup.
-- P-U: no Tailscale device-delete helper exists under the production
-  federation; the destroy reports the device as `operator-pending` and raises
-  `teardown-failed`.
+- P-S (implemented, disabled until the operator accepts that a 1 h read SAS
+  reaches the host encrypted, and live probes confirm the restore identity's
+  blob-scoped user-delegation SAS, `/data/restore-staged` under the agent's
+  data-mount checks, and `sfctl messaging off` after a restore):
+  `restore.fetch_staged` has the host fetch the staged
+  blob itself with `sfctl fetch-staged`, run from the agent-verified checkout of
+  the workflow's SHA, with a 1 h read SAS for that one blob
+  (`azure.blob_read_sas`) that reaches the host only encrypted to the pinned
+  host delivery recipient (`sf-delivery-recipient`); the staged blob itself is
+  encrypted to the ephemeral restore key. While `restore.STAGED_FETCH` is False the restore refuses
+  `restore-fetch-unavailable` before the ephemeral key; a reviewed PR flips it.
+- P-T (implemented, disabled until the operator approves main's four ops caller
+  entries as the approval source for a restored VM): with
+  `deploy.REAUTHORIZE_RESTORED` True, ph-deploy re-authorizes a rebuilt and
+  restored VM of an approved installation (no `sf-approved-sha`, no recovery
+  tags, no `install-complete-<vmGuid>` record) when all four caller entries name
+  its SHA (otherwise `reauthorize-release-mismatch`): first data backup, kit at
+  the release with its journal completed, port scan, then `sf-approved-sha`
+  with readback, `install-complete-<vmGuid>`, and the `restore-pending` alert
+  resolved. While the flag is False a restored VM carries no `sf-approved-sha`,
+  the run raises `restore-pending`, ph-deploy refuses `restore-required`, and
+  the upgrade (ADR step 6) is deferred to ph-deploy after the first ph-ops
+  backup.
+- P-U (implemented, disabled until a live probe under the production Tailscale
+  credential confirms the token exchange, the device delete and the node fields
+  of `tailscale status --json`): a first install records the joined node as
+  `tailnet-node-<vmGuid>` (best effort; never fails the join), and with
+  `teardown.DEVICE_DELETE` True a destroy deletes exactly the recorded nodes
+  through `sfwf/tailscale.py` after verifying each one's node ID, tag and DNS
+  name, and reads each back absent. While the flag is False, and for a VM with
+  no node record (a rebuilt VM, or one joined before this release), the destroy
+  reports the device as `operator-pending` and raises `teardown-failed`.
 - P-B: VM replacement is park then rebuild until plan-guard allows a
   single-run replacement.
 - Destroy resume: a destroy interrupted after the data disk was deleted is
@@ -505,8 +528,9 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
 
 Live acceptance (release-blocking, operator): teardown park and destroy with
 injected failures between the preparatory apply and the destroy and during
-partial destruction; key-rotation restore and restore with rebuild (blocked on
-P-S; P-F needs live probe Q-D of the ACL readback); P19; L-pin; P3.
+partial destruction; key-rotation restore and restore with rebuild (blocked
+while `restore.STAGED_FETCH` is False; P-F needs live probe Q-D of the ACL
+readback); P19; L-pin; P3.
 
 Move (`sfwf/move.py`, `sf-workflow.py resolve --move` and `move-<phase>`):
 ph-move runs one host job per phase, and each holds the group of the target it
@@ -520,8 +544,8 @@ the source's approved SHA from main's caller entries at main's head
 `move-manifest-unreadable`. Prepare refuses `tailnet-join-receipt-unavailable`
 before any Azure change while `move.JOIN_RECEIPT_WRITER` is False (issues 97,
 98 and 99; the kit writer `sfctl join-receipt` exists, issue 83 P-F), and a drill prepare also refuses `restore-fetch-unavailable` while
-`restore.staged_delivery` is `None`, so no VM is provisioned that prepare
-cannot finish. The fence and restore refuse
+`restore.staged_delivery` is `None` (`restore.STAGED_FETCH` is False), so no
+VM is provisioned that prepare cannot finish. The fence and restore refuse
 `vault-move-in-progress` while a vault move is fencing or while the source and
 destination select different backups accounts (`ops.account`). The fence needs
 a `pre_stop_backup_window_minutes` of more than 5 minutes

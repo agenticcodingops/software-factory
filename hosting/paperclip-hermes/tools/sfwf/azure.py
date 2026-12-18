@@ -253,6 +253,18 @@ def user_delegation_sas(target, account, container, *, expires, now, permissions
               "--expiry", expiry, target=target, identity=identity, side="vault")
 
 
+def blob_read_sas(target, account, blob, *, expires, now, identity):
+    """Issue 83 P-S: a read-only user-delegation SAS for one restore-staging blob, at most 1 h."""
+    # https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-generate-sas
+    expiry = timeguard.instant(timeguard.capped(expires, timedelta(hours=1), now=now)).strftime("%Y-%m-%dT%H:%MZ")
+    if (not isinstance(account, str) or not re.fullmatch(r"[a-z0-9]{3,24}", account)
+            or not isinstance(blob, str) or not re.fullmatch(r"restore/[a-z0-9][a-z0-9-]{0,30}-[0-9]{1,20}-[0-9]{1,6}", blob)):
+        raise ValueError("SAS scope refused")
+    return az("storage", "blob", "generate-sas", "--account-name", account, "--container-name", "restore-staging", "--name", blob,
+              "--auth-mode", "login", "--as-user", "--https-only", "--permissions", "r",
+              "--expiry", expiry, target=target, identity=identity, side="vault")
+
+
 def delegation_key_probe():
     target = os.environ["SF_TARGET"]
     _login_entry(target, side="vault")

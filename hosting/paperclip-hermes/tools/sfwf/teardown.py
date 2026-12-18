@@ -43,7 +43,7 @@ import shutil
 import tempfile
 import time
 
-from . import alerts, config, context, deploy, ops, plan, restore, runcmd, selfref, terraform, timeguard
+from . import alerts, config, context, deploy, ops, plan, restore, runcmd, selfref, tailscale, terraform, timeguard
 
 WORKFLOW = "ph-teardown.yml"
 MODES = ("park", "destroy")
@@ -101,12 +101,24 @@ def sleep(seconds):
     time.sleep(seconds)
 
 
-def delete_device(target):
-    """P-U seam: no Tailscale device-delete helper exists under the production federation.
+# Issue 83 P-U: the recorded device delete stays off until the operator runs live probe Q-F under the production
+# Tailscale credential; a reviewed PR flips it. A module constant, not an instance setting, because it changes who
+# deletes tailnet devices.
+DEVICE_DELETE = False
 
-    A follow-up returns True after deleting the target's device; None leaves it to the operator.
+
+def delete_device(target, vm_guid):
+    """P-U seam: None while DEVICE_DELETE is off (the operator deletes the device).
+
+    Otherwise "deleted" or one fixed tailscale.REASONS value. It never raises: after the destroy apply an exception
+    would reach protect() and its disk-gone branch.
     """
-    return None
+    if DEVICE_DELETE is not True:
+        return None
+    try:
+        return tailscale.delete_recorded(target, vm_guid)
+    except Exception:
+        return "helper-failed"
 
 
 class TeardownJob(deploy.Job):
@@ -619,7 +631,7 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
     progress = {"applied": False}
     try:
-        device = window(job, kit, vm, disk, variables, data, authorization, run, progress)
+        device = window(job, kit, vm, guid, disk, variables, data, authorization, run, progress)
     except (KeyboardInterrupt, SystemExit):
         # A cancelled runner has seconds: no Terraform at all; the approved recovery run re-applies protection.
         print(NOTICE.format(t=t), flush=True)
@@ -645,7 +657,7 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
     job.line("then run: " + TRUST_LINE.format(t=t))
 
 
-def window(job, kit, vm, disk, variables, data, authorization, run, progress):
+def window(job, kit, vm, guid, disk, variables, data, authorization, run, progress):
     """Steps 6-11, inside the disk-unprotected window."""
     t = job.target
     workspace = tempfile.mkdtemp(prefix="sf-destroy-", dir=os.environ["RUNNER_TEMP"])
@@ -684,12 +696,20 @@ def window(job, kit, vm, disk, variables, data, authorization, run, progress):
         job.line("destroy applied")
         # Step 10.
         deploy.apply_tailnet(job)
-        device = "deleted" if delete_device(t) is True else "operator-pending"
+        outcome = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
+        device = "deleted" if outcome is True or outcome == "deleted" else "operator-pending"
         if device == "operator-pending":
-            print("NOTICE the tailnet device of " + t + " needs deletion by the operator (P-U follow-up)", flush=True)
+            reason = outcome if outcome in tailscale.REASONS else None
             run_id, attempt = job.stamp()
-            job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: no device-delete helper exists "
-                      "(P-U). Delete it in the tailnet admin console.", key="device-" + run_id + "-" + attempt)
+            if reason is None:
+                print("NOTICE the tailnet device of " + t + " needs deletion by the operator (P-U follow-up)", flush=True)
+                job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: no device-delete helper exists "
+                          "(P-U). Delete it in the tailnet admin console.", key="device-" + run_id + "-" + attempt)
+            else:
+                print("NOTICE the tailnet device of " + t + " needs deletion by the operator (device delete: " + reason + ")",
+                      flush=True)
+                job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: the recorded device delete "
+                          "stopped (" + reason + "). Delete it in the tailnet admin console.", key="device-" + run_id + "-" + attempt)
         job.line("tailnet device: " + device)
         # Step 11.
         if deploy.azure.vm_show(t) is not None:

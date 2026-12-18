@@ -170,6 +170,15 @@ class RebuildTests(RestoreTestCase):
                 self.assertIn("restore-failed", self.alert_kinds())
                 self.assert_lapse()
 
+    def test_rebuild_does_not_record_the_tailnet_node(self):
+        # Issue 83 P-U (brief 6.8 item 2): the rebuild job has no mint identity, so it records no node.
+        self.rebuild_ready()
+        self.join_stdout = json.dumps({"tailnet_node_id": "nExample1CNTRL", "dns_name": "example.example.ts.net"}) + "\n"
+        error = self.run_deploy(restore.rebuild)
+        self.assertIsNone(error, self.stdout)
+        self.assertIn("tailnet node: unrecorded (rebuild job has no mint)", self.stdout)
+        self.assertFalse([name for name in self.records if name.startswith("tailnet-node-")])
+
     def test_rebuild_writes_receipt_before_key(self):
         # Issue 83 P-F: readback < join-receipt < join-key < join-tailnet, all under the verified rebuild job.
         self.absent()
@@ -498,6 +507,8 @@ class RestorePhaseTests(RestoreTestCase):
             self.hooks["ephemeral"] = lambda: setattr(self, "now", self.now + timedelta(minutes=40))
             error = self.run_deploy(restore.restore)
             self.assertEqual(self.reason(error), "staging-timeout")
+            # The key stays (restore-key-ephemeral never overwrites one): the guidance names its removal before a retry.
+            self.assertIn("sudo rm -f -- " + restore.RESTORE_KEY, error.guidance)
             self.assertEqual(self.polls, 60)
             first = self.index(lambda e: e[0] == "staging-list")
             last = max(i for i, e in enumerate(self.log) if e[0] == "staging-list")
@@ -585,6 +596,39 @@ class RestorePhaseTests(RestoreTestCase):
                 self.assertEqual("deferred" in alert["text"], deferred)
                 self.assertFalse(self.has_command("sfctl", "upgrade"))
 
+    def test_reauthorize_pending_text_and_key(self):
+        # Issue 83 P-T: only with deploy.REAUTHORIZE_RESTORED True, and only for ph-restore's own restore.
+        self.assertIs(deploy.REAUTHORIZE_RESTORED, False)
+        old_line = "after the next ph-ops run has taken its first data backup"
+        for kit, deferred in ((w.OLD, True), (w.NEW, False)):
+            with self.subTest("flag True", kit=kit):
+                self.fresh()
+                self.restore_ready()
+                self.patch(mock.patch.object(deploy, "REAUTHORIZE_RESTORED", True))
+                self.blob_props["metadata"]["kit_commit"] = kit
+                self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+                self.assertNotIn(("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT), self.alerts)
+                text = self.alerts[("restore-pending", w.TARGET, "restore-" + self.vm["vmId"])]["text"]
+                self.assertIn("an approved ph-deploy target=demo at the release main's ops caller entries name", text)
+                self.assertNotIn("P-T", text)
+                self.assertNotIn(old_line, text + self.summary())
+                line = "upgrade deferred: demo restored at " + kit + "; the re-authorizing ph-deploy run upgrades it"
+                self.assertEqual(line in self.summary(), deferred)
+                self.assertEqual("deferred" in text, deferred)
+        with self.subTest("flag True: the move restore keeps its text and key"):
+            self.fresh()
+            self.restore_ready()
+            self.patch(mock.patch.object(deploy, "REAUTHORIZE_RESTORED", True))
+            self.blob_props["metadata"]["kit_commit"] = w.OLD
+            step = dict(prepare="fixture prepare", pending="fixture pending text.", deferred="fixture deferred line")
+
+            def entry():
+                restore.guarded(restore.RestoreJob(w.TARGET, "restore"), lambda job: restore._restore(job, next_step=step))
+            self.assertIsNone(self.run_deploy(entry), self.stdout)
+            self.assertEqual(self.alerts[("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT)]["text"],
+                             "fixture pending text. Fixture deferred line.")
+            self.assertNotIn(("restore-pending", w.TARGET, "restore-" + self.vm["vmId"]), self.alerts)
+
     def test_restore_fetch_unavailable(self):
         self.use_phase("restore")
         self.rebuilt()
@@ -594,6 +638,94 @@ class RestorePhaseTests(RestoreTestCase):
         self.assertFalse(self.has_command("sf-host-agent", "fetch"))
         self.assertFalse([e for e in self.log if e[0] in ("staging-list", "keyvault", "sas", "encrypt")])
         self.assertIn("restore-failed", self.alert_kinds())
+
+    # Issue 83 P-S: the staged fetch behind restore.STAGED_FETCH (False in this release).
+    def staged_ready(self):
+        self.use_phase("restore")
+        self.rebuilt()
+        self.stage_after = 1
+        self.use_staged_fetch()
+
+    def test_staged_delivery_is_pure_and_off_by_default(self):
+        self.assertIs(restore.STAGED_FETCH, False)
+        self.assertEqual(restore.STAGED_DIR, "/data/restore-staged")
+        with mock.patch.object(runcmd, "RunCommand", side_effect=AssertionError("I/O")), \
+                mock.patch.object(azure, "az", side_effect=AssertionError("I/O")):
+            self.assertIsNone(restore.staged_delivery(w.TARGET))
+            with mock.patch.object(restore, "STAGED_FETCH", True):
+                self.assertIs(restore.staged_delivery(w.TARGET), restore.fetch_staged)
+            with mock.patch.object(restore, "STAGED_FETCH", "true"):
+                self.assertIsNone(restore.staged_delivery(w.TARGET))
+
+    def test_staged_fetch_order(self):
+        versioned = rw.VERSIONED.format(w.NEW) + "/sfctl"
+        name = rw.STAGING_BLOB.split("/", 1)[1]
+        archive = "/data/restore-staged/" + name + ".tar.age"
+        for kit in (w.OLD, w.NEW):
+            with self.subTest(kit=kit):
+                self.fresh()
+                self.staged_ready()
+                self.use_real_run_command()
+                self.blob_props["metadata"]["kit_commit"] = kit
+                error = self.run_deploy(restore.restore)
+                self.assertIsNone(error, self.stdout)
+                digest = self.staged[rw.STAGING_BLOB]["metadata"]["sha256"]
+                sas = self.index(lambda e: e == ("read-sas", "restore", "examplestaging", rw.STAGING_BLOB, 3600.0))
+                recheck = self.index(lambda e: e[0] == "check_recipient", sas)
+                encrypt = self.index(lambda e: e == ("encrypt", "url", w.RECIPIENT), recheck)
+                refresh = self.maintenance_index(encrypt)
+                verify = self.command_index("sf-host-agent", "fetch", w.NEW)
+                argv = (versioned, "fetch-staged", "--account", "examplestaging", "--name", name, "--sha256", digest)
+                fetch = self.command_index(*argv)
+                again = self.maintenance_index(fetch)
+                restored = self.command_index("restore.sh", "--fenced", "--archive", archive)
+                self.assert_order(sas, recheck, encrypt, refresh, verify, fetch, again, restored)
+                self.assertEqual(self.log[verify][1], ("sf-host-agent", "fetch", w.NEW))
+                self.assertEqual(self.log[fetch][1], argv)
+                self.assertTrue(self.log[fetch][2]["protected"])
+                self.assertFalse([e for e in self.log if e[0] == "sas"])
+                self.assertEqual(self.plaintexts, [("https://examplestaging.blob.core.windows.net/restore-staging/" + rw.STAGING_BLOB
+                                                    + "?" + w.SAS_SECRET).encode("ascii")])
+                for text in (self.stdout, self.summary(), str(self.alerts), json.dumps(self.log, default=str)):
+                    self.assertNotIn(w.SAS_SECRET, text)
+                self.assertIn(("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT), self.alerts)
+
+    def test_staged_fetch_failures(self):
+        def edit(**values):
+            return lambda line: json.dumps(dict(line, **values)) + "\n"
+
+        def drop(key):
+            return lambda line: json.dumps({k: v for k, v in line.items() if k != key}) + "\n"
+        cases = {
+            "verify fetched another SHA": lambda: setattr(self, "verify_edit", lambda v: v.update(fetched=w.OLD)),
+            "verify fetched true": lambda: setattr(self, "verify_edit", lambda v: v.update(fetched=True)),
+            "verify another path": lambda: setattr(self, "verify_edit", lambda v: v.update(path=rw.VERSIONED.format(w.OLD))),
+            "verify current path": lambda: setattr(self, "verify_edit", lambda v: v.update(path=runcmd.KIT)),
+            "verify no path": lambda: setattr(self, "verify_edit", lambda v: v.pop("path")),
+            "verify exits non-zero": lambda: self.hooks.update({"agent-verify": lambda: setattr(self, "agent_present", False)}),
+            "fetch-staged exits non-zero": lambda: setattr(self, "staged_mode", "exit"),
+            "other path": lambda: setattr(self, "staged_edit", edit(path="/data/restore-staged/other-1-1.tar.age")),
+            "other digest": lambda: setattr(self, "staged_edit", edit(sha256="0" * 64)),
+            "size zero": lambda: setattr(self, "staged_edit", edit(size=0)),
+            "size a string": lambda: setattr(self, "staged_edit", edit(size="6")),
+            "size a boolean": lambda: setattr(self, "staged_edit", edit(size=True)),
+            "no size": lambda: setattr(self, "staged_edit", drop("size")),
+            "extra field": lambda: setattr(self, "staged_edit", edit(url="fixture")),
+            "two lines": lambda: setattr(self, "staged_edit", lambda line: (json.dumps(line) + "\n") * 2),
+            "not JSON": lambda: setattr(self, "staged_edit", lambda line: "placed\n"),
+        }
+        for case, change in cases.items():
+            with self.subTest(case=case):
+                self.fresh()
+                self.staged_ready()
+                change()
+                error = self.run_deploy(restore.restore)
+                self.assertEqual(self.reason(error), "restore-fetch-failed", self.stdout)
+                self.assertFalse(self.has_command("restore.sh"))
+                self.assertIn("restore-failed", self.alert_kinds())
+                self.assertNotIn("restore-pending", self.alert_kinds())
+                for text in (self.stdout, self.summary(), str(self.alerts)):
+                    self.assertNotIn(w.SAS_SECRET, text)
 
     def test_ops_guard_across_phases(self):
         self.rebuild_ready()
