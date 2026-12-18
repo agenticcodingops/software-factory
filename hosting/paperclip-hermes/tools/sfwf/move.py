@@ -12,9 +12,15 @@ the restore keeps ph-restore's deferred upgrade, and authorize takes the pre-upg
 source's approved SHA; (3) release-source deletes the source's tailnet device under the source's group, and cutover
 only checks the device list; (4) the fence refuses an uninitialized source; (5) PR1's test-runner contract.
 
-Workflows never write configuration and ph-move has no push job: prepare, fence and cutover print canonical manifests
-(config/receipts/move-prepare-<to>.json, move-fence-<from>.json, move-cutover-<to>.json) that the operator commits
-through review. Every dispatch input reaches Python through ops.event_input (the caller's workflow_dispatch event).
+Workflows never write configuration and ph-move has no push job: prepare, fence, release-source and cutover print
+canonical manifests (config/receipts/move-prepare-<to>.json, move-fence-<from>.json, move-release-<from>.json,
+move-cutover-<to>.json) that the operator commits through review. Every dispatch input reaches Python through
+ops.event_input (the caller's workflow_dispatch event).
+
+Move evidence (PR15, issues 97, 98 and 99): cutover requires release-source's committed RELEASE manifest for the
+fence of record; only trusted vault fence receipts count (oldest blob version, a successful ph-move fence run on
+GitHub), and Azure evidence of a source start supersedes one; authorize requires the destination kit's
+last-restore.json to name the fence backup.
 
 Seams (each fails closed at the base):
 - device_holders(hostname) and delete_device(node_id): no Tailscale device read or delete helper exists (PR9 P-U);
@@ -23,12 +29,12 @@ Seams (each fails closed at the base):
 - rename_node(target, hostname): sfctl set-hostname only rewrites TAILSCALE_HOSTNAME and restarts Compose; Tailscale
   and Serve run on the host and keep the join name. The follow-up host command renames the node and its Serve config
   (tailscale set --hostname) before the MagicDNS readback. The kit has sfctl complete-upgrade (issue 83 P-E), but the
-  move does not call it yet (issues 97-99), so set-hostname and messaging refuse after authorize. Cutover refuses
+  move does not call it yet (the flag-flip follow-up), so set-hostname and messaging refuse after authorize. Cutover refuses
   cutover-host-commands-unavailable and the fence refuses move-prerequisites-unavailable while CUTOVER_HOST_COMMANDS
   is False.
 - subscription_state(target): GET subscriptions/{id} with a management token; SUBSCRIPTION_ENDPOINT is injectable.
 - Inherited refusals: deploy.join_receipt (issue 83 P-F; the kit has sfctl join-receipt, the move is not wired to it,
-  issues 97-99) and restore.staged_delivery (issue 83 P-S restore-fetch-unavailable while restore.STAGED_FETCH is
+  the flag-flip follow-up) and restore.staged_delivery (issue 83 P-S restore-fetch-unavailable while restore.STAGED_FETCH is
   False). Prepare refuses tailnet-join-receipt-unavailable before any Azure change while JOIN_RECEIPT_WRITER is False,
   and a drill prepare also refuses restore-fetch-unavailable while the staged fetch is off, so no VM is provisioned
   that cannot finish. The restore phase and the fence's prerequisites check the fetch too.
@@ -96,19 +102,20 @@ ACTIVITY_LAG = timedelta(minutes=30)
 # The part of pre_stop_backup_window_minutes the fence keeps for the deallocation (as ph-ops).
 DEALLOCATION_RESERVE = timedelta(minutes=5)
 # Issue 83 added the kit command (sfctl complete-upgrade); a move destination's completion stays with the cutover follow-up.
-MOVE_JOURNAL_NOTICE = "journal completion for a move destination is owned by the cutover follow-up (issues 97-99)"
+MOVE_JOURNAL_NOTICE = "journal completion for a move destination is owned by the cutover wiring of the flag-flip follow-up"
 
+# The three move flags stay False until issues 97, 98 and 99 close; the flag-flip follow-up sets them True.
 # Set to True by the follow-up that implements device_holders and delete_device (the fence requires it).
 TAILNET_DEVICE_HELPER = False
 # Set to True by the follow-up that wires both host commands cutover needs (the fence and cutover require it): the kit
 # has sfctl complete-upgrade (issue 83 P-E), but the move's journal completion after the handoff and a node rename that
-# also moves the Serve config remain (issues 97-99).
+# also moves the Serve config remain (the flag-flip follow-up).
 CUTOVER_HOST_COMMANDS = False
-# deploy.join_receipt and sfctl join-receipt exist (issue 83 P-F); prepare requires this flag before any change. The
-# flip no longer waits for a writer: it depends on the drill stop owner (issue 97) and the move wiring (issues 98, 99).
-# Without a stop owner prepare would create or start a drill VM that nothing stops: between prepare and authorize a
-# drill VM has no staged ph-ops or ph-power caller, so stage the drill callers before provisioning or deallocate on a
-# failed drill prepare (issue 97).
+# Set to True by the flag-flip follow-up. deploy.join_receipt and sfctl join-receipt exist (issue 83 P-F); prepare
+# requires this flag before any change. The flip no longer waits for a writer: it depends on a drill stop owner and the
+# move wiring (the flag-flip follow-up). Without a stop owner prepare would create or start a drill VM that nothing
+# stops: between prepare and authorize a drill VM has no staged ph-ops or ph-power caller, so stage the drill callers
+# before provisioning or deallocate on a failed drill prepare (the flag-flip follow-up).
 JOIN_RECEIPT_WRITER = False
 
 PREPARE_KEYS = frozenset(("from_target", "to_target", "vm_id", "vm_guid", "prepared_at", "run_id", "attempt", "workflow_sha"))
@@ -134,7 +141,7 @@ SOURCE_SHA = "dispatch ph-move from a caller pinned at the source's approved rel
 VAULT_MOVE = ("finish ph-vault-move first: a move cannot fence or restore while a vault move is fencing or while the "
               "source and destination select different backups accounts; nothing was changed")
 DECOMMISSION_HOLD = ("decommission opens only after the move host commands (TAILNET_DEVICE_HELPER and CUTOVER_HOST_COMMANDS) "
-                     "and a target-scoped recovery hold for the destroy window exist (issue 97); nothing was changed")
+                     "and a target-scoped recovery hold for the destroy window exist (the flag-flip follow-up); nothing was changed")
 RETAKE = ("the final backup failed or left too little of the backup window; the source was deallocated and no fence "
           "receipt or manifest was written. Re-dispatch the fence: the writers stay stopped after a pre-stop backup, so a "
           "second one cannot run on this start")
@@ -1474,7 +1481,7 @@ def fenced_vm(job, f, fence):
 def _decommission_checks(job):
     inputs = _start(job, "decommission", mint=True)
     f, t = job.target, inputs["to_target"]
-    # Closed until the move host commands and a recovery hold for the destroy window exist (issue 97).
+    # Closed until the move host commands and a recovery hold for the destroy window exist (the flag-flip follow-up).
     if TAILNET_DEVICE_HELPER is not True or CUTOVER_HOST_COMMANDS is not True:
         raise deploy.refused("move-prerequisites-unavailable", DECOMMISSION_HOLD)
     fence = read_manifest(fence_path(f), fence_manifest_valid, f, t)

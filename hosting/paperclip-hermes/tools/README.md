@@ -520,8 +520,10 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   are reported as `ph-move phase=decommission`. Decommission refuses
   `move-prerequisites-unavailable` until `TAILNET_DEVICE_HELPER` and
   `CUTOVER_HOST_COMMANDS` are set, which needs a target-scoped recovery hold for
-  the destroy window first (issue 97). It refuses a skipped fence, reads the
-  vault fence receipt, and passes the fenced VM's ID and `vmId` as
+  the destroy window first (the flag-flip follow-up). It refuses a skipped fence,
+  reads the vault fence receipt through `move._trusted_fence_receipts` (the
+  committed manifest must name the newest trusted receipt, else
+  `move-manifest-invalid`), and passes the fenced VM's ID and `vmId` as
   `expected_vm`, so the protocol refuses `vm-identity-changed` before any
   backup or deallocation if the live or parked VM is another instance.
   ph-teardown passes no `expected_vm`.
@@ -535,23 +537,26 @@ readback); P19; L-pin; P3.
 Move (`sfwf/move.py`, `sf-workflow.py resolve --move` and `move-<phase>`):
 ph-move runs one host job per phase, and each holds the group of the target it
 touches. It reads every input with `ops.event_input`, and prints the prepare,
-fence and cutover manifests for the operator to commit (no push job). It reads
+fence, release and cutover manifests for the operator to commit (no push job). It reads
 the source's approved SHA from main's caller entries at main's head
 (`main_callers`), and a subscription's state with `GET subscriptions/{id}`
 (`subscription_state`; the fence skips only for `Disabled`, `Deleted` and
 `SubscriptionNotFound`). A committed manifest is absent only on a 404
 (`config.ConfigMissing`); any other read failure refuses
 `move-manifest-unreadable`. Prepare refuses `tailnet-join-receipt-unavailable`
-before any Azure change while `move.JOIN_RECEIPT_WRITER` is False (issues 97,
-98 and 99; the kit writer `sfctl join-receipt` exists, issue 83 P-F), and a drill prepare also refuses `restore-fetch-unavailable` while
+before any Azure change while `move.JOIN_RECEIPT_WRITER` is False (the
+flag-flip follow-up, after issues 97, 98 and 99; the kit writer `sfctl join-receipt` exists, issue 83 P-F), and a drill prepare also refuses `restore-fetch-unavailable` while
 `restore.staged_delivery` is `None` (`restore.STAGED_FETCH` is False), so no
 VM is provisioned that prepare cannot finish. The fence and restore refuse
 `vault-move-in-progress` while a vault move is fencing or while the source and
 destination select different backups accounts (`ops.account`). The fence needs
 a `pre_stop_backup_window_minutes` of more than 5 minutes
 (`move.DEALLOCATION_RESERVE`) and refuses `invalid-state` before it touches the
-VM. It checks the backup's age again after writing the backup record and just
-before the deallocation, and takes a stale backup again. Release-source
+VM. It takes one pre-stop backup and checks its age again after writing the
+backup record and just before the deallocation; a failed or stale backup
+deallocates and refuses `fence-backup-failed` (re-dispatch the fence: the
+writers stay stopped after a pre-stop backup, so a second one cannot run on the
+same start). Release-source
 refuses unless the final instance view shows exactly one power state,
 `deallocated`. The Tailscale seams `device_holders` and
 `delete_device` return `None` until a device helper exists, so release-source
@@ -574,6 +579,45 @@ target file has `is_drill: true`, `status: active`, the vault subscription and
 same check after 3 h of uptime (`ops.DRILL_CAP`). Prepare prices the drill at
 12 h (`move.DRILL_HOURS`): the 3 h cap, the longest gap between ph-ops runs
 (8 h overnight) and 1 h for the stop.
+
+Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
+
+- Release (issue 97). Release-source prints the RELEASE manifest
+  `config/receipts/move-release-<from>.json` (`move.RELEASE_KEYS`,
+  `release_manifest_valid`: the fence's run, attempt, backup ID, `fenced_at` and
+  source SHA, the device outcome `deleted` or `absent`, and a `released_at` at
+  least `ACTIVITY_LAG` after `fenced_at`), only after a normal fence and a device
+  step. Cutover reads it before any host change and again just before the first
+  one; it refuses `move-manifest-missing` or `move-manifest-invalid` like any
+  manifest and `move-release-invalid` when it does not name the committed fence
+  or comes from the fence's own run. Cutover logs a destination that already
+  holds the hostname and refuses `old-device-present` when two devices name it.
+- Fence receipts (issue 98). `_trusted_fence_receipts` lists
+  `receipts/<from>/move-fence-<run>-<attempt>.json`, reads each one's oldest blob
+  version (`az storage blob list --include v`, then `download --version-id`),
+  requires a complete non-skipped fence record of the source whose stamp is its
+  name's, and a run attempt that the GitHub API shows as a ph-move run whose job
+  `run / fence` concluded `success` across `fenced_at` (`move.FENCE_JOB`, a
+  live-probe assumption). Untrusted receipts are logged and alerted
+  (`deploy-failed`, key `fence-receipt-untrusted-<name>`) and ignored; two
+  trusted receipts that disagree refuse `fence-receipts-invalid`. The fence
+  re-prints the newest trusted receipt only while the source is deallocated and
+  `_logged_start` finds no start since its final backup; otherwise a fresh fence
+  runs. Inside `ACTIVITY_LAG` of `fenced_at` it refuses `source-state-unknown`,
+  and a receipt for another destination refuses `phase-finished`. Authorize and
+  decommission require the committed fence manifest to equal the newest trusted
+  receipt's (`move-manifest-invalid`).
+- Restore evidence (issue 99). A move restore refuses
+  `restore-evidence-unsupported` before the ephemeral key when the backup's kit
+  has no `last-restore` status key, passes `restore.sh --backup-id --blob --vm-id`
+  (runcmd allows the three together, with the move blob shape only), and refuses
+  `restore-failed` unless the kit's `last-restore.json` names them. ph-restore and
+  ph-vault-move never send the flags. Authorize refuses `move-restore-unproven`
+  on every non-drill path (proof `restore` or `backup`, the re-emission of a
+  published SHA, and the final pass) unless the record names the fence backup on
+  this VM after its creation. The fence refuses `restore-evidence-unsupported`
+  before messaging off when the source's kit lacks the key.
+
 The run order is in the bootstrap README, under
 [Moving a target](../bootstrap/README.md#moving-a-target).
 

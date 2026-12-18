@@ -204,6 +204,63 @@ class FlagsTripwireTests(unittest.TestCase):
             with self.subTest(flag=module.__name__ + "." + name):
                 self.assertIs(getattr(module, name), False, module.__name__ + "." + name + ": " + message)
 
+    FLAGS = {"TAILNET_DEVICE_HELPER": "move", "CUTOVER_HOST_COMMANDS": "move", "JOIN_RECEIPT_WRITER": "move",
+             "STAGED_FETCH": "restore", "REAUTHORIZE_RESTORED": "deploy", "DEVICE_DELETE": "teardown"}
+
+    def test_move_flags_named_in_flag_comments(self):
+        """PR15 E (pin): move.py says each move flag is set True only by the follow-up, and no code path assigns any of
+        the six flags outside its module-level False definition (AST scan of sfwf/*.py)."""
+        import ast
+        lines = (TOOLS / "sfwf" / "move.py").read_text().splitlines()
+        for name in ("TAILNET_DEVICE_HELPER", "CUTOVER_HOST_COMMANDS", "JOIN_RECEIPT_WRITER"):
+            with self.subTest(comment=name):
+                index = lines.index(name + " = False")
+                block = []
+                while index > 0 and lines[index - 1].startswith("#"):
+                    index -= 1
+                    block.insert(0, lines[index])
+                text = " ".join(block)
+                self.assertTrue("follow-up" in text or "flip" in text, (name, text))
+        definitions = []
+        for path in sorted((TOOLS / "sfwf").glob("*.py")):
+            tree = ast.parse(path.read_text(), str(path))
+            top = set(map(id, tree.body))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Global):
+                    self.assertFalse(set(node.names) & set(self.FLAGS), (path.name, node.lineno))
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr":
+                    names = [arg.value for arg in node.args if isinstance(arg, ast.Constant)]
+                    self.assertFalse(set(names) & set(self.FLAGS), (path.name, node.lineno))
+                if isinstance(node, ast.Assign):
+                    targets = list(node.targets)
+                elif isinstance(node, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr)):
+                    targets = [node.target]
+                elif isinstance(node, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
+                    targets = [node.target] if hasattr(node, "target") else [item.optional_vars for item in node.items]
+                else:
+                    continue
+                flat = []
+                while targets:
+                    target = targets.pop()
+                    if isinstance(target, (ast.Tuple, ast.List)):
+                        targets.extend(target.elts)
+                    elif isinstance(target, ast.Starred):
+                        targets.append(target.value)
+                    elif target is not None:
+                        flat.append(target)
+                for target in flat:
+                    name = target.id if isinstance(target, ast.Name) else target.attr if isinstance(target, ast.Attribute) else None
+                    if name not in self.FLAGS:
+                        continue
+                    if isinstance(target, ast.Name) and path.stem != self.FLAGS[name]:
+                        continue  # another module's own name (move.STAGED_FETCH is a guidance string), not the flag
+                    with self.subTest(assignment=path.name + ":" + str(node.lineno)):
+                        self.assertTrue(isinstance(node, ast.Assign) and id(node) in top and isinstance(target, ast.Name)
+                                        and path.stem == self.FLAGS[name] and isinstance(node.value, ast.Constant)
+                                        and node.value.value is False, (path.name, node.lineno, name))
+                        definitions.append((path.stem, name))
+        self.assertEqual(sorted(definitions), sorted((module, name) for name, module in self.FLAGS.items()))
+
 
 # ---------------------------------------------------------------- shared world
 
@@ -581,7 +638,7 @@ class PrepareTests(MoveTestCase):
             self.assertNotIn("join-key-output", self.names())
             self.assertFalse(self.has("sfctl", "join-tailnet"))
         with self.subTest("flag True: the real deploy.join_receipt(job) under the verified prepare job"):
-            # Issue 83 P-F call-site signatures only; JOIN_RECEIPT_WRITER itself stays False (tripwire, issues 97-99).
+            # Issue 83 P-F call-site signatures only; JOIN_RECEIPT_WRITER itself stays False (tripwire: issues 97, 98 and 99 and the flag-flip follow-up).
             self.setup_world()
             self.ready_prepare()
             self.real_join = True
@@ -1522,7 +1579,7 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": S}])
         self.assertIn(("owner-trust-step", "demo", S), self.alerts)
         self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
-        self.assertIn("journal completion for a move destination is owned by the cutover follow-up (issues 97-99)", self.stdout)
+        self.assertIn("journal completion for a move destination is owned by the cutover wiring of the flag-flip follow-up", self.stdout)
         self.assertIn("next: dispatch ph-move phase=release-source from_target=primary to_target=demo", self.stdout)
 
     def test_authorize_refuses_when_pre_upgrade_backup_fails(self):

@@ -689,9 +689,9 @@ operator commits through review:
 
 `ph-move` moves a target to another subscription, one approved phase at a time
 (ADR 0001, "Moving subscriptions"). Each phase holds the host group of the target
-it touches. Workflows never push: prepare, fence and cutover print manifests
-(`config/receipts/move-prepare-<new>.json`, `move-fence-<old>.json`,
-`move-cutover-<new>.json`) that you commit through review.
+it touches. Workflows never push: prepare, fence, release-source and cutover
+print manifests (`config/receipts/move-prepare-<new>.json`, `move-fence-<old>.json`,
+`move-release-<old>.json`, `move-cutover-<new>.json`) that you commit through review.
 
 **Never do:** do not run a live fence, or any real-move phase after prepare, until
 issue 83's staged fetch is enabled (P-S: implemented, disabled while
@@ -700,8 +700,8 @@ the kit's join-receipt writer and upgrade journal completion (P-E; the kit
 commands exist, the move does not call them yet), a Tailscale device helper and
 a tailnet node rename command have landed, and a prepare has completed and its manifest is committed. The fence
 enforces this (`move-prerequisites-unavailable`). At this release no move runs
-end to end. While `move.JOIN_RECEIPT_WRITER` is False (issues 97, 98, 99),
-prepare refuses `tailnet-join-receipt-unavailable` before it changes anything,
+end to end. While `move.JOIN_RECEIPT_WRITER` is False (the flag-flip follow-up;
+issues 97, 98 and 99 must close first), prepare refuses `tailnet-join-receipt-unavailable` before it changes anything,
 so it creates and starts no VM. A drill prepare also refuses `restore-fetch-unavailable`
 before any change while `restore.STAGED_FETCH` is False.
 
@@ -715,6 +715,10 @@ the instance keys `tailnet_hostname` and `tailnet_domain`.
 
 Real move, in order:
 
+0. Upgrade the old target to a release whose kit records restore evidence
+   (`last-restore.json`, PR15) before its fence. The move restore runs the fence
+   backup's own kit, so the fence refuses `restore-evidence-unsupported` before it
+   changes messaging when the old host's `sfctl status` has no `last-restore` key.
 1. `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`.
    A real target may add at most one foreign tenant: a second refuses
    (`Multiple foreign target tenants require an Owner-reviewed root composition`).
@@ -722,33 +726,60 @@ Real move, in order:
    `config/host-NEW.tfvars.json` and `bootstrap.json` `backends.host-NEW` through
    review.
 2. `dispatch ph-move phase=prepare from_target=OLD to_target=NEW` and approve it
-   (production). While `move.JOIN_RECEIPT_WRITER` is False (issues 97, 98, 99)
-   it refuses `tailnet-join-receipt-unavailable` before any change; once it completes,
+   (production). While `move.JOIN_RECEIPT_WRITER` is False (the flag-flip
+   follow-up; issues 97, 98 and 99 must close first) it refuses
+   `tailnet-join-receipt-unavailable` before any change; once it completes,
    commit the printed prepare manifest.
 3. `dispatch ph-move phase=fence from_target=OLD to_target=NEW` (production), only
    once the never-do conditions above hold. It turns the old host's messaging
-   off, takes the final backup and deallocates. Commit the fence manifest and the
-   `fenced` status the same day, before any scheduled start. A second fence
-   refuses. Do not start a vault move between the fence and cutover: the fence
-   and restore refuse `vault-move-in-progress` while a vault move is fencing.
+   off, takes one final backup and deallocates. Commit the fence manifest and the
+   `fenced` status the same day, before any scheduled start. While the old host
+   stays deallocated, a second fence re-prints the same manifest (see "Retrying
+   the move after an abort"). If the final backup fails or leaves too little of
+   the backup window, the fence deallocates and refuses `fence-backup-failed`:
+   dispatch the fence again (a second backup cannot run on the same start). Do
+   not start a vault move between the fence and cutover: the fence and restore
+   refuse `vault-move-in-progress` while a vault move is fencing.
 4. `dispatch ph-move phase=restore from_target=OLD to_target=NEW blob=BLOB`
-   (restore), with the fence manifest's blob.
+   (restore), with the fence manifest's blob. The new host's kit records the
+   restored backup in `last-restore.json`; the restore refuses `restore-failed`
+   ("restore evidence not recorded") if it does not, and then the new target
+   needs a rebuild (`ph-teardown mode=destroy`, prepare and restore again). It
+   refuses `restore-evidence-unsupported` before restoring anything when the
+   backup's kit records no evidence (see step 0).
 5. `dispatch ph-move phase=authorize from_target=OLD to_target=NEW` (production),
-   from a caller pinned at the old target's approved release. Within 24 h of the
+   from a caller pinned at the old target's approved release. It refuses
+   `move-manifest-invalid` unless the committed fence manifest names the newest
+   trusted fence receipt, and `move-restore-unproven` unless the new host's
+   `last-restore.json` names the fence backup on this VM; then rebuild the new
+   target (`ph-teardown mode=destroy`, prepare and restore again). Within 24 h of the
    new target's `sf-approved-sha`, do the decision-4 Owner step for its four ops
    refs: `sf-bootstrap.sh oidc-probe --apply`, then
    `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`
    (it stages the callers), then `sf-handoff.py` with the manifest, review and
    merge (see "Deploy handoff").
 6. `dispatch ph-move phase=release-source from_target=OLD to_target=NEW`
-   (production). It deletes only the single device the old target owns, by node
-   ID, and refuses `device-ambiguous` otherwise.
+   (production), about 30 minutes after the fence: inside the Activity Log's lag
+   it refuses `source-state-unknown`, and so it does for 30 minutes after any VM
+   tag write on the old host; a later retry passes. It deletes only the single
+   device the old target owns, by node ID, and refuses `device-ambiguous`
+   otherwise. It prints the RELEASE manifest
+   (`config/receipts/move-release-OLD.json`): commit it through review before
+   cutover. While no device helper exists it records `operator-pending` and prints
+   no manifest; re-run release-source once the helper exists.
 7. `dispatch ph-move phase=cutover from_target=OLD to_target=NEW` (production). It
-   refuses `tailnet-device-list-unavailable` until a Tailscale device helper
-   exists, and `cutover-host-commands-unavailable` while `move.CUTOVER_HOST_COMMANDS`
-   is False: the kit's journal completion exists, but the move's wiring to it
-   and the node rename command do not yet (issues 97, 98, 99). Afterwards commit the cutover manifest and
-   `default_target`, and do the re-sign-ins on the checklist issue.
+   refuses `move-manifest-missing` until the RELEASE manifest is committed, and
+   `move-release-invalid` when it names another fence, backup or source release
+   than the committed fence manifest, or comes from the fence's own run: commit
+   the manifest release-source printed for this fence. It also refuses
+   `tailnet-device-list-unavailable` until a Tailscale device helper
+   exists, `old-device-present` when another device, or more than one device,
+   holds the configured hostname, and `cutover-host-commands-unavailable` while
+   `move.CUTOVER_HOST_COMMANDS` is False: the kit's journal completion exists, but
+   the move's wiring to it and the node rename command do not yet (the flag-flip
+   follow-up; issues 97, 98 and 99 must close first). A resumed cutover whose new
+   host already holds the hostname continues. Afterwards commit the cutover
+   manifest and `default_target`, and do the re-sign-ins on the checklist issue.
 8. After N days (default 7), once the cutover manifest and `default_target` are
    committed: `dispatch ph-move phase=decommission from_target=OLD to_target=NEW confirm=OLD_RG confirm_destroy=DESTROY OLD`
    (production), with no `backup_receipt` while the old VM exists. Give
@@ -760,11 +791,16 @@ Real move, in order:
 
 **Abort after a fence** (a later phase cannot finish). First restore the source
 service: revert the committed fence manifest and the `fenced` status through
-review, then start the old host with `ph-power`. Its messaging stays off;
-turning it back on is an operator decision. If cutover ran, check its log first.
-Cutover only tries to turn destination messaging off after a failure, and a
-`deploy-failed` alert means it could not. Confirm that destination messaging is
-off, or turn it off, before starting the old host.
+review. Before the old host starts, check in the Tailscale admin console (or
+`tailscale status`) that no device of the new target holds the configured
+hostname; if one does, stop here, keep destination messaging off and raise it
+with the operator (this revision has no supported recovery for it). Then start
+the old host with `ph-power`. Its messaging stays off; turning it back on is an
+operator decision. If cutover ran, check its log first. Cutover only tries to
+turn destination messaging off after a failure, and a `deploy-failed` alert
+means it could not. Confirm that destination messaging is off, or turn it off,
+before starting the old host. A later retry of the move needs a rebuilt new
+target when the restore ran (see below).
 
 **No abort after release-source.** This revision does not support an abort
 once release-source has deleted the old host's tailnet device. `ph-power`
@@ -772,15 +808,36 @@ starts the VM but does not rejoin the tailnet, and after cutover's rename the
 configured hostname can still point at the new host, so the old host is not
 reachable under it. Do not start the old host as a recovery. Keep destination
 messaging off, leave every receipt in place, and raise it with the operator.
-The recovery hold is tracked in issue #97.
+The recovery hold is a follow-up issue the orchestrator files; it blocks the
+flag flip.
 
-**Retrying the move after an abort.** The fence receipt in the vault stays and
-is the fence of record. A later fence refuses `phase-finished` while the old
-host runs, and re-prints the old manifest with the old backup once it is
-deallocated, so a restore from it would miss writes made after the abort. This
-revision has no supported way to supersede that receipt, so a new fence after
-an abort is blocked until issue #98 lands. Do not delete the receipt or any
-other evidence.
+**Retrying the move after an abort.** Every fence receipt stays in the vault
+(never delete or rename one). The newest trusted receipt is the fence of
+record until Azure shows the old host started after it: a fence re-prints its
+manifest while the old host stays deallocated with no start in the Activity
+Log, and runs a fresh fence (a new final backup and a new receipt) once the old
+host is running or a start is logged. To retry:
+
+1. Revert the fence manifest and the `fenced` status through review (the abort
+   above), with the hostname check.
+2. Start the old host with `ph-power`. For a fence older than 89 days this start
+   is required: the Activity Log no longer covers it, so a fence on a
+   deallocated old host refuses `source-state-unknown`.
+3. If the restore ran, rebuild the new target, because the restore, the kit and
+   prepare all refuse a used destination: `dispatch ph-teardown target=NEW mode=destroy`,
+   then prepare again and commit the new prepare manifest.
+4. Wait 30 minutes after the start (inside the Activity Log's lag the fence
+   refuses `source-state-unknown`), then dispatch the fence again.
+
+Only trusted receipts count: one whose oldest blob version is a complete fence
+record of the old target and whose run GitHub shows as a successful ph-move
+fence job. Hosts can write receipts (the backups SAS), so any other receipt is
+ignored, stays in the vault and raises a `deploy-failed` alert keyed
+`fence-receipt-untrusted-<name>`: investigate it as a possible host compromise.
+Two trusted receipts that disagree refuse `fence-receipts-invalid`: stop and
+investigate both receipts and their runs with the operator, since a real fence
+needs a running old host. A receipt for another destination refuses
+`phase-finished`: finish or abort that move first.
 
 Drill, in order. Drill targets are config only: they live in the vault
 subscription in `rg-<prefix>-drill`, never enter `trust` and never count as a
@@ -796,7 +853,8 @@ foreign tenant.
    inputs. Prepare refuses when the drill's cost headroom cannot be read. Prepare
    refuses before any change, so no drill VM is created or started:
    `tailnet-join-receipt-unavailable` while `move.JOIN_RECEIPT_WRITER` is False
-   (issues 97, 98, 99), and `restore-fetch-unavailable` while
+   (the flag-flip follow-up; issues 97, 98 and 99 must close first), and
+   `restore-fetch-unavailable` while
    `restore.STAGED_FETCH` is False. Restore also refuses
    `restore-fetch-unavailable`.
 4. `sf-bootstrap.sh target --drill drill --apply` again, to stage the drill's ops
