@@ -5,7 +5,11 @@ variable "policy" {
 
 variable "operator_login" {
   type        = string
-  description = "Operator login from private configuration."
+  description = "Tailscale operator user (name@domain), fed from instance tailnet_operator_login; never the bare GitHub login in bootstrap.json operator_login."
+  validation {
+    condition     = can(regex("^[^@\\s:*]+@[^@\\s:*]+$", var.operator_login))
+    error_message = "operator_login must be a Tailscale login name@domain (instance tailnet_operator_login), not a bare GitHub login."
+  }
 }
 
 variable "mode" {

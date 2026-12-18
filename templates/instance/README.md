@@ -60,6 +60,11 @@ the run's job summary. The operator or an agent (the machine user) then opens th
 that summary. Do this once the bootstrap is complete (including `tailscale --apply` and
 `rulesets --apply`), and again after a break-glass console edit.
 
+The tailnet operator is `tailnet_operator_login` in `config/instance.tfvars.json`: the operator's
+Tailscale login as `name@domain` (for example `octocat@github`), not the bare GitHub login that
+`bootstrap.json` `operator_login` holds. Import, plan, policy-lint and deploy refuse with
+`instance-setting-missing` while it is absent or not of that form.
+
 1. Dispatch `ph-tailnet-import` on the default branch, from the Actions tab or with
    `gh workflow run ph-tailnet-import.yml --ref main`. A failed run publishes no files: fix the
    reason in its summary and run it again.

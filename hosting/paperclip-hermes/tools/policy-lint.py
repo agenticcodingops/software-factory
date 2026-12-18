@@ -224,6 +224,9 @@ def main():
     parser.add_argument("--operation", choices=("plan", "apply", "join"), default="plan")
     args = parser.parse_args()
     try:
+        # Issue 130: the operator is a Tailscale login (instance tailnet_operator_login), never a bare GitHub login.
+        if not re.fullmatch(r"[^@\s:*]+@[^@\s:*]+", args.operator):
+            raise ValueError("--operator must be a Tailscale login name@domain (tailnet_operator_login)")
         text = args.policy.read_text()
         loaded = load_policy(text)
         try:

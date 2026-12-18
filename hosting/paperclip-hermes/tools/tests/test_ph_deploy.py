@@ -1382,6 +1382,29 @@ class JoinReceiptTests(DeployTestCase):
                 deploy.policy_lint(job)
             self.assertIsNone(job.policy_sha256)
 
+    def test_policy_lint_uses_tailnet_operator_login(self):
+        """Issue 130: deploy lints with instance tailnet_operator_login (name@domain) and fails closed without it."""
+        job = deploy.Job(w.TARGET, "ph-deploy.yml")
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.policy_lint(job)
+        self.assertEqual(self.lint_operators, ["operator@example.com"])
+        for bad in (None, "octocat", "", "operator@example.com@x", "*@example.com", 7):
+            with self.subTest(value=bad):
+                self.log.clear()
+                self.lint_operators.clear()
+                if bad is None:
+                    self.values.pop("tailnet_operator_login", None)
+                else:
+                    self.values["tailnet_operator_login"] = bad
+                job.policy_sha256 = "a" * 64
+                with self.assertRaises(context.WorkflowError) as caught:
+                    deploy.policy_lint(job)
+                self.assertEqual(caught.exception.outcome, "instance-setting-missing")
+                self.assertIn("tailnet_operator_login", str(caught.exception))
+                self.assertIsNone(job.policy_sha256)
+                self.assertEqual(self.lint_operators, [])
+                self.assertNotIn(("policy-lint", "enforcing"), self.log)
+
     def test_resume_after_joined_sends_no_receipt_or_key(self):
         real, stopped = self.host_command, []
 
