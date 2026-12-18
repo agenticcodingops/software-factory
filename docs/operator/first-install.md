@@ -14,8 +14,12 @@ The guide has four parts:
 - [Before a flag is turned on](before-flags.md): steps for later. They are **not** needed for the
   first install.
 
-Steps marked **(check: ...)** are steps where the code did not settle the exact action. Do the
-step as written, then report what you saw, so the step can be corrected.
+Two markers are used:
+
+- **Blocked:** the code at this release cannot complete the step as written. The note says what
+  is missing. Stop there and report; do not work around it.
+- **If you see ...:** only a live run can settle the step. The note says what to look for and
+  what to report.
 
 ## Values you will use
 
@@ -39,7 +43,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<target-rg>` | Resource group for the host, for example `rg-<prefix>-<target>` | You choose; never `rg-<prefix>-drill` |
 | `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; globally unique |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
-| `<tailnet-login>` | Your Tailscale login as it appears in the policy file | Tailscale admin console, Users page |
+| `<tailnet-login>` | Your Tailscale login as it appears in the policy file, in lowercase, for example `<name>@github` or `<name>@example.com` | Tailscale admin console, Users page |
 
 ## Prerequisites
 
@@ -55,8 +59,10 @@ Write these down before you start. Every command uses these placeholders.
 2. **Azure.** Your own user login (not a service principal) with the **Owner** role on the
    vault subscription and on the target subscription. `trust` checks this with
    `az role assignment list` and refuses otherwise.
-3. **Microsoft Entra ID.** Rights to create an app registration for the budget alert webhook
-   (step A15 item 7), for example the Application Developer role.
+3. **Microsoft Entra ID**, in the target subscription's tenant: the **Application
+   Administrator** role, to create the app registration for the budget alert webhook and give
+   Azure Monitor's service principal a role on it (step A12 item 2). Microsoft's secure webhook
+   procedure requires that role.
 4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
    turned on (admin console, DNS page). You need the right to create API access tokens and to
    edit the policy file.
@@ -107,11 +113,15 @@ Its main files:
 `--source-repo`. The workflows read every file at the commit on `main`, never from your laptop,
 so a local change has no effect until it is merged.
 
-Bootstrap writes into `<instance-dir>`. This guide makes `<instance-dir>` a Git working copy of
-the instance repository, so every change goes through a reviewed pull request. **(check: the
-bootstrap README says configuration goes "through review" and that you "pull the merged branch
-before any later sf-bootstrap.sh command", but it does not say in so many words that the
-instance directory is a clone of the instance repository.)**
+Bootstrap never runs Git. It reads and writes plain files in `<instance-dir>` (for example
+`bootstrap.json`, `config/instance.tfvars.json`, `config/receipts/*.json`), and it changes the
+repository only through the GitHub API: the bootstrap pull requests it opens and the variables it
+sets. The workflows read every file from `main`. So the files bootstrap writes locally reach the
+workflows only when you commit them through a pull request, and bootstrap reads only what is in
+`<instance-dir>`. This guide therefore makes `<instance-dir>` a Git working copy of the instance
+repository (step A4): you commit bootstrap's output through reviewed pull requests, and after
+every merge you pull `main` before the next bootstrap command, so the files bootstrap reads are
+the ones on `main`.
 
 Every bootstrap mode is a **dry run** unless you add `--apply`. Run each command once without
 `--apply`, read what it would do, then run it again with `--apply`. A successful `--apply` ends
@@ -240,11 +250,17 @@ which.
    migration.json
    pilot-closure.json
    recovery/
+   terraform-run-*/
+   *.new-*
    config/age-pending.json
    ```
 
-   These files are working state of the bootstrap on your machine, not configuration
-   **(check: the bootstrap README does not list which files to commit)**.
+   These are bootstrap's working files on your machine: its lock, the role-assignment and
+   storage-lock recovery ledgers, the pending probe nonce, the cost query, a Terraform recovery
+   copy, its temporary Terraform trees and write files. No workflow reads them. Commit
+   everything else bootstrap writes: `bootstrap.json` and everything under `config/` (the
+   workflows read `bootstrap.json`, `config/instance.tfvars.json`, `config/targets/`,
+   `config/host-*.tfvars.json`, `config/tailnet/` and `config/receipts/` from `main`).
 
 ### A5. Fill in the instance configuration
 
@@ -329,9 +345,23 @@ Repeat A6 every time you change `workflow_refs`.
 
 ### A7. Create the cost query
 
-Create `<instance-dir>/cost-query.json`. `trust` posts it to the Azure Cost Management
-[Forecast API](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage) for the
-target subscription and refuses if no rows come back. Example for the current month:
+Create `<instance-dir>/cost-query.json` (the top of the instance directory, not under
+`config/`; it stays local). `trust` reads it and posts it unchanged, as the request body, to the
+Azure Cost Management
+[Forecast API](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage),
+`POST /subscriptions/<target-subscription-id>/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01`.
+It runs this read in the dry run as well as with `--apply`.
+
+Bootstrap does not check the body itself. It checks the response: it refuses
+`Verified cost forecast and monthly_credit required for cost headroom` when the response has no
+rows (or `monthly_credit` is missing), and
+`Forecast must identify exactly one cost amount column` unless exactly one response column is
+named `Cost`, `TotalCost` or `PreTaxCost` (any case; Microsoft's documented response names it
+`PreTaxCost`). It then prints `monthly_credit` minus the sum of that column over every row. With
+`includeActualCost` true the rows hold the actual cost so far and the forecast for the rest of
+the period, so the period must be your whole current billing period. This file only feeds the
+headroom line that `trust` prints; `ph-deploy` computes its own forecast. A body for a billing
+period that starts on the 1st:
 
 ```json
 {
@@ -344,7 +374,8 @@ target subscription and refuses if no rows come back. Example for the current mo
 }
 ```
 
-Update the dates whenever you rerun `trust` in a new month.
+Set `from` to the first day of your current billing period and `to` to its last second. Update
+the dates whenever you rerun `trust` in a new billing period.
 
 ### A8. Create the vault and identities (`trust`)
 
@@ -399,10 +430,15 @@ arguments must contain no secrets.
 ### A10. Federate Tailscale (`tailscale`)
 
 1. In the Tailscale admin console, DNS page, confirm MagicDNS and HTTPS certificates are on.
-2. **(check: tag ownership.)** The production identity is created with the tag `tag:pc-deployer`,
-   and Tailscale may refuse a tag nobody owns. Before this step, add these owners to the policy
-   file in the admin console (Access controls page), exactly as the hardening PR will later
-   contain them:
+2. Define the two tags in the live policy file **now**, before this step and before the baseline
+   import. The production identity is created with the tag `tag:pc-deployer` (bootstrap,
+   `tailscale` mode), and Tailscale refuses a tag that the policy file does not define: "To apply
+   a tag, it must already exist in the tailnet policy file"
+   ([Tailscale: tags](https://tailscale.com/kb/1068/tags)). The bootstrap README's advice to
+   "finish the separate hardening PR and retry" does not work for this tag: the hardening PR is
+   applied by the first `ph-deploy` run, which logs in to Tailscale with this production
+   identity. In the admin console, **Access controls** page, add this to the policy file and
+   save it:
 
    ```json
    "tagOwners": {
@@ -411,8 +447,17 @@ arguments must contain no secrets.
    }
    ```
 
-   The bootstrap README instead says to "finish the separate hardening PR and retry", but the
-   hardening is applied by `ph-deploy`, which needs this identity. Report which way worked.
+   These are exactly the owners policy-lint requires (`tools/policy-lint.py`: `tag:pcpilot` owned
+   by exactly `tag:pc-deployer`, `tag:pc-deployer` by exactly the operator; but see the
+   operator-login gap in A13 step 5), and
+   `tag:pc-deployer` must own `tag:pcpilot` so that the production identity can create the
+   host's join key tagged `tag:pcpilot`. The baseline import in A13 then carries them, and the
+   hardening PR keeps them. The full order is: these tag owners, A10, A11, A12, the baseline
+   import PR (A13 step 1), the hardening PR (A13 steps 2-4), then the first deploy, which applies
+   the hardening.
+
+   **If you see** `Tailscale federation readback mismatch` or a failed `POST tailnet/-/keys` in
+   step 5 although the tags are saved, stop and report the line.
 3. Print the subjects, for your record:
 
    ```sh
@@ -437,7 +482,34 @@ arguments must contain no secrets.
 ### A11. Rulesets and the merge gate (`rulesets`)
 
 Every workflow's Azure login refuses with `merge-gate-missing` until a valid
-`config/receipts/rulesets.json` is on `main`. Follow the
+`config/receipts/rulesets.json` is on `main`, and only `rulesets --apply` writes that receipt.
+
+**Who runs it.** `rulesets` writes five rulesets with your own `gh` login (bootstrap refuses any
+GitHub write when the signed-in user is not `operator_login`):
+
+| Ruleset | Written to | You need |
+| --- | --- | --- |
+| `public-repo`, `public-release-tags` | `<source-repo>` | admin of `<source-repo>` |
+| `org-release-notes-gate` | the organization that owns `<source-repo>` | owner of that organization |
+| `org-merge-gate` | `<org>` | owner of `<org>` |
+| `instance-repo` | `<org>/<instance-repo>` | admin (you created it) |
+
+It saves the receipt only after all of them are written and read back. If the dry run stops
+reading an organization's rulesets, add the organization scope to your `gh` login
+(`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
+
+**If you do not own `<source-repo>`** (you install from the public repository of another
+organization), you cannot apply these rulesets, so you cannot get a receipt and every login
+refuses. **Blocked:** this release cannot install from a source repository you do not
+administer. The route the code supports instead is to fork the repository into an organization
+you own, publish a `vX.Y.Z` release in the fork (init refuses a SHA without a published,
+non-prerelease release), and use the fork as `<source-repo>`
+from A3 on: `rulesets` then writes to your fork and your organizations. The bootstrap README
+notes the limits of a fork: the merge gate, the monitor's write gate, the caller parser and the
+Renovate instance preset recognise only the upstream repository, so caller bumps need CODEOWNER
+review and the monitor only reports.
+
+Follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
 commands are:
 
@@ -448,18 +520,17 @@ $B rulesets --check
 $B init --machine-user <machine-user> --apply
 ```
 
-Expected: `rulesets --check` reports five `match` lines. The last `init` opens a bootstrap PR
-with the receipt and CODEOWNERS; merge it and run `init --machine-user <machine-user> --apply`
-again.
-
-**(check: `rulesets` writes rulesets on the source repository and its organization. An adopter
-who does not own `<source-repo>` cannot apply those; the repository does not describe that
-case.)**
+Expected: `rulesets --check` reports five `match` lines. Without `--release-team` the
+`public-release-tags` ruleset is skipped: `--check` then prints `public-release-tags: skipped`
+and refuses `Rulesets check did not match all five payloads`, although the receipt was written
+and `init` still runs in operator-only merge mode. The last `init` opens a bootstrap PR with the
+receipt and CODEOWNERS; merge it and run `init --machine-user <machine-user> --apply` again.
 
 ### A12. Commit the instance configuration
 
-1. Add the Terraform backends to `<instance-dir>/bootstrap.json`. `trust` already wrote
-   `backends.trust`; copy its `storage_account_name`, `resource_group_name` and `tenant_id`:
+1. Add the Terraform backends to `<instance-dir>/bootstrap.json`. Nothing writes these two
+   entries for you: `trust` writes only `backends.trust`. Add `tailnet` and `host-<target>` beside
+   it, in the same `backends` object, so that it reads:
 
    ```json
    "backends": {
@@ -471,10 +542,26 @@ case.)**
    }
    ```
 
-   `ph-deploy` refuses `instance-setting-missing` unless `host-<target>` names the target's
-   subscription and tenant, and `tailnet` the vault's. **(check: no file names the state keys;
-   the key names above are a suggestion. When the vault and target subscriptions differ, it is
-   unverified that the backend then finds the state account in the vault subscription.)**
+   Take `<vault-tenant-id>` and `<target-tenant-id>` from `vault_tenant_id` and
+   `target_tenant_id` in `config/instance.tfvars.json` (`trust` wrote them). The workflows
+   (`plan.init` in `hosting/paperclip-hermes/tools/sfwf/plan.py`, used by `ph-plan`,
+   `ph-tailnet-import` and `ph-deploy`) check each entry and refuse
+   `instance-setting-missing: backends.<name>` unless:
+   - it has exactly the keys `storage_account_name`, `resource_group_name`, `subscription_id`,
+     `tenant_id` and `key`, all non-empty strings (`container_name` may be added, and must then be
+     `tfstate`);
+   - `tailnet` names the vault subscription and tenant;
+   - `host-<target>` names the **target** subscription and tenant, even though its state lives in
+     the vault's state account.
+
+   The `key` is the blob name in the `tfstate` container. Any unique name works; use the names
+   above, which match `trust.tfstate` and the repository's tests, and never change a key after
+   its first use. The host entry naming the target subscription works with state in the vault
+   subscription: the backend uses Microsoft Entra authentication on the storage data plane
+   (`use_azuread_auth`), so Terraform reaches `<state-account>.blob.core.windows.net` by name and
+   does not look the account up in that subscription. This guide assumes the vault and target
+   subscriptions are in the same tenant. **If you see** `terraform-failed` at the host `init`
+   with two different tenants, stop and report it.
 
 2. Create `<instance-dir>/config/host-<target>.tfvars.json`:
 
@@ -489,21 +576,77 @@ case.)**
      "deallocator_role_id": "<deallocator_role_id from config/receipts/trust-deallocator-roles.json>",
      "operator_email": "<an inbox you read>",
      "tenant_id": "<target-tenant-id>",
-     "alert_application": {"object_id": "<app object ID>", "identifier_uri": "<app ID URI>", "monitor_application_id": "<Azure Monitor sender app ID>"},
+     "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "461e8683-5575-4561-ac7f-899cc907d62a"},
      "headroom": 20,
      "monthly_credit": 150,
-     "timezone": "Europe/London",
+     "timezone": "UTC",
      "shutdown_time": "2200",
      "backup_time": "2115"
    }
    ```
 
-   - `timezone` is an IANA name. ph-deploy reads it to refuse runs within 150 minutes of
-     `shutdown_time`; without it every run refuses `shutdown-window`.
-   - `alert_application` describes an Entra app for Azure Monitor's secure webhook. **(check:
-     the repository has no procedure for creating it; see
-     [action groups](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/action-groups)
-     for the secure webhook setup.)**
+   - `timezone`: use `"UTC"`, and give `shutdown_time` and `backup_time` in UTC. The same key
+     goes to two readers that take different names. Terraform passes it to the VM's Azure
+     auto-shutdown schedule, which accepts only Windows time zone IDs (for example
+     `GMT Standard Time`). The workflows' Python guards read it with `ZoneInfo`, which accepts
+     only IANA names (for example `Europe/London`): `ph-deploy` refuses `shutdown-window` within
+     150 minutes of `shutdown_time` and also when it cannot read the zone, and `ph-ops` closes its
+     duty window. `UTC` is valid in both. The guards read `shutdown_time` and `timezone` from
+     `config/instance.tfvars.json` first and from this file only when the key is absent there;
+     the instance template already sets `"shutdown_time": "2200"`, so keep the two values equal.
+     (To run on local time instead, put the Windows ID here and the matching IANA name as
+     `"timezone"` in `config/instance.tfvars.json`; this guide does not cover that.)
+   - `alert_application` describes the Entra app that protects the budget webhook. The host
+     stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
+     webhook**, and the Logic App accepts only tokens whose issuer is
+     `https://sts.windows.net/<target-tenant-id>/`, whose audience is `identifier_uri` and whose
+     `appid` is `monitor_application_id` (`terraform/modules/guardrails/main.tf`). Nothing in the
+     repository creates this app. Create it once, in the target tenant, after A8, following
+     Microsoft's [secure webhook procedure](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook)
+     with the Azure CLI:
+
+     ```sh
+     az login --tenant <target-tenant-id>
+     az ad app create --display-name sf-<prefix>-budget-webhook --query "{appId:appId, objectId:id}" -o json
+     ```
+
+     Write down `appId` as `<app-id>` and `id` as `<app-object-id>`. Then:
+
+     ```sh
+     az ad app update --id <app-id> --identifier-uris api://<app-id>
+     cat > approle.json <<'EOF'
+     [{"allowedMemberTypes": ["Application"], "description": "Azure Monitor action groups",
+       "displayName": "ActionGroupsSecureWebhook", "isEnabled": true,
+       "value": "ActionGroupsSecureWebhook", "id": "<a new GUID from uuidgen>"}]
+     EOF
+     az ad app update --id <app-id> --app-roles @approle.json
+     az ad sp create --id <app-id>
+     az ad sp show --id 461e8683-5575-4561-ac7f-899cc907d62a --query id -o tsv \
+       || az ad sp create --id 461e8683-5575-4561-ac7f-899cc907d62a --query id -o tsv
+     ```
+
+     The last command prints the object ID of Azure Monitor's **AzNS AAD Webhook** service
+     principal (`<azns-sp-id>`); it creates it if your tenant has none. Get your app's service
+     principal object ID with `az ad sp show --id <app-id> --query id -o tsv` (`<app-sp-id>`) and
+     give AzNS AAD Webhook the app role:
+
+     ```sh
+     az rest --method POST \
+       --uri https://graph.microsoft.com/v1.0/servicePrincipals/<azns-sp-id>/appRoleAssignments \
+       --body '{"principalId": "<azns-sp-id>", "resourceId": "<app-sp-id>", "appRoleId": "<the GUID in approle.json>"}'
+     ```
+
+     Leave the app's access token version at its default (do not set
+     `accessTokenAcceptedVersion` to 2, although Microsoft's page suggests it): the Logic App
+     checks the version 1 issuer and the `appid` claim. `461e8683-5575-4561-ac7f-899cc907d62a`
+     is the AzNS AAD Webhook application ID that Microsoft's procedure fixes ("Required. Do not
+     change."). Delete `approle.json` afterwards.
+
+     **If you see** the first deploy's `host apply` fail while creating the action group
+     `<target>-deallocate` with an error that says the caller must own the Entra application,
+     stop and report it. Microsoft's page says the identity that creates a secure webhook action
+     must be an owner of the app; here that would be the `id-sf-deploy` managed identity. Do not
+     add it as an owner without a decision, because an owner can add credentials to the app.
 
 3. Set the receipt account variable:
 
@@ -532,8 +675,19 @@ case.)**
 6. Pull `main` into `<instance-dir>` before any later bootstrap command:
    `git switch main && git pull`.
 
-Do not set `default_target` in `config/instance.tfvars.json` during this guide. With it set,
-every merge that touches `config/**` or the `ph-deploy` caller starts a production deploy.
+Leave `default_target` unset in `config/instance.tfvars.json` during this guide (the template
+does not set it). A merge to `main` that changes `config/**` (except `config/receipts/**`) or the
+`ph-deploy` caller starts a push run of `ph-deploy`, which picks its target from the changed files
+(`hosting/paperclip-hermes/tools/sfwf/pushresolve.py`):
+
+- Any changed path other than `config/targets/<target>.json` and `config/host-<target>.tfvars.json`
+  is instance-wide and means `default_target`. Unset, the run stops at `push-check` with
+  `push-check: default-target-missing` and opens `push-target-ambiguous: all`; close the issue.
+  With it set, the run is a production deploy of that target, waiting for approval.
+- A merge that changes **only** `config/targets/<target>.json` and/or
+  `config/host-<target>.tfvars.json` names `<target>` itself, so it starts a production deploy of
+  `<target>` even with `default_target` unset. It waits for `production` approval: reject it
+  unless you meant it. Every merge in this guide also changes another file, so none does this.
 
 ### A13. Tailnet baseline and hardening
 
@@ -557,20 +711,40 @@ every merge that touches `config/**` or the `ph-deploy` caller starts a producti
      denied, if you set one;
    - add `sshTests`: `{"src": "<tailnet-login>", "dst": ["tag:pcpilot"], "check": ["admin"]}`.
 
-3. In the same PR, edit `config/instance.tfvars.json`: set `"mode": "hardening"`,
-   `"hardening_applied": true`, and `isolation_destinations` to a sample of every other tag,
-   user and `host:port` in the policy, in the form `tag:name:port`.
+3. In the same PR, edit `config/instance.tfvars.json` and set these three keys:
 
-   **(check: the Terraform README calls `hardening_applied` "an attestation from the approved
-   workflow's applied-policy receipt", but no workflow sets it. ph-deploy refuses the first
-   install with `tailnet-not-hardened` unless it is `true`, and it is the first install's tailnet
-   apply that applies the hardening.)**
+   ```json
+   "mode": "hardening",
+   "hardening_applied": true,
+   "isolation_destinations": ["tag:<other-tag>:<port>", "<user>@<domain>:<port>", "<host-alias>:<port>"]
+   ```
+
+   `isolation_destinations` is a sample of every other tag, user and `host:port` in the policy.
+   `hardening_applied` is an instance setting that you commit, in this reviewed PR, before the
+   first install; no workflow writes it. `ph-deploy` reads both keys from
+   `config/instance.tfvars.json` on `main` and refuses the first install with
+   `tailnet-not-hardened` unless `mode` is `hardening` and `hardening_applied` is `true`
+   (`apply_tailnet` in `hosting/paperclip-hermes/tools/sfwf/deploy.py`). The first install then
+   applies this hardened policy, and before any join key exists `deploy.verify_applied_policy`
+   reads the policy back from Tailscale through a second, never-applied tailnet plan and
+   requires no diff and the bytes that passed enforcing lint (live check
+   [Q-D](live-checks.md#q-d-tailnet-policy-read-back)). That read-back is the evidence the
+   Terraform README's "attestation" refers to; the join key is issued only after it.
 
 4. Open the PR. `ph-plan` must pass policy-lint in **enforcing** mode. Fix every finding it
    lists, then merge.
 
-5. Check `operator_login`: bootstrap passes `bootstrap.json`'s `operator_login` (your GitHub
-   login) to policy-lint as the operator. **(check: if your tailnet login differs, for example
-   `<operator-login>@github`, policy-lint may not recognise your grant. Report the lint output.)**
+5. **Blocked: the operator login.** Policy-lint and the tailnet stack take the operator from one
+   key, `operator_login` in `bootstrap.json` (`plan.instance_setting("operator_login")`). The
+   lint requires that the only source of every grant and SSH rule reaching `tag:pcpilot`, and
+   the only owner of `tag:pc-deployer`, is exactly that value, and the tailnet module renders it
+   into the grant, SSH rule and tests. But bootstrap requires the same key to be your **GitHub**
+   login: it refuses every GitHub write unless `gh api user` returns `operator_login`, and
+   `init` writes it back. A GitHub login has no `@`, so it is not a Tailscale user: policy-lint
+   rejects it as `unknown or unsupported selector`, and a policy using `<tailnet-login>` fails
+   `tagOwners: tag:pc-deployer requires exactly ['<operator-login>']` and
+   `only the operator may reach tag:pcpilot`. Step 4 cannot pass. Do steps 1 to 3, open the PR,
+   and stop: report the enforcing lint lines from its `ph-plan` summary. The baseline PR in step
+   1 still merges, because its lint only reports.
 
 Next: [the first deploy](first-deploy.md).

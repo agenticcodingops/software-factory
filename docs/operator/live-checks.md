@@ -74,7 +74,19 @@ Each merge of such a PR also starts a push run of `ph-deploy` that stops with
 the run you want by hand.
 
 The order below is deliberate. A finalize removes the recovery tags, after which no rollback is
-possible, so the rollbacks come before the last finalize.
+possible, so the rollbacks come before the last finalize. It follows `decide`, `rollback` and
+`finalize` in `hosting/paperclip-hermes/tools/sfwf/deploy.py`:
+
+- A run at R1 while `sf-recovery-sha` is R1 is a rollback (C3). Before the deadline it rolls
+  back and removes the recovery tags; after `sf-recovery-until` it refuses `recovery-expired`
+  before touching the VM (C4).
+- After C3 the host's journal is `rolled-back`, a resolved phase, so the next run at R2 is a new
+  upgrade (C4).
+- `finalize_handoff` runs only at `sf-approved-sha`, and only once the four ops callers on
+  `main` are at that SHA (C5). Removing the recovery tags is allowed after the deadline, because
+  it only removes authority.
+- `trust` treats a SHA as approved only while it is `sf-approved-sha` or an unexpired
+  `sf-recovery-sha` on the VM. That is why C5 removes the R1 ops refs after the window.
 
 ### C1. Finalize the first install
 
@@ -172,10 +184,16 @@ during this run.
    the four at R1. After the window, `trust` refuses `Stale ops SHAs` while the R1 entries stay,
    and lists the exact entries to remove. Repeat [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe), then `trust --apply`.
 
-   Expected: the target's existing caller entries stay at R1 (the handoff in step 4 moves them).
-   The ops logins at R1 stop working until the handoff merges. **(check: whether `trust` also
-   prints `Static caller changes staged ...` here; commit nothing under `.github/` from this
-   step if `git status` shows the target's entries unchanged.)**
+   Expected: four lines
+   `Preserving existing <target>/<workflow> caller <R1 ref> for reviewed deployment handoff`,
+   then `Static caller changes staged in the private instance directory; submit them for CODEOWNER review.`
+   `trust` prints that last line on every run that reaches caller staging, even when it staged
+   nothing (`ops_callers` in `bootstrap.py`). It leaves an existing entry for the target as it
+   is, so the four callers stay at R1 (the handoff in step 4 moves them). It writes a caller file
+   only when that file's header is out of date, and then also prints
+   `<caller> header restaged for CODEOWNER review`; commit any such file in step 3. Otherwise
+   `git status` shows no change under `.github/`. The ops logins at R1 stop working until the
+   handoff merges, because R1 is no longer in `workflow_refs.ops`.
 3. Commit and merge the configuration change.
 4. Hand off the callers, from the public checkout:
 

@@ -37,11 +37,17 @@ az storage blob generate-sas --account-name <prefix>staging --container-name res
   --expiry <UTC time at most 1 hour ahead, as YYYY-MM-DDTHH:MMZ> -o tsv
 ```
 
-**(check: no workflow runs this as the restore identity while the flag is off, and you cannot
-sign in as that identity locally. The steps below run it under your own login, which proves the
-SAS shape your Azure CLI version produces, not the restore identity's rights. Your login needs
-a role that can get a user delegation key on `<prefix>staging`, for example Storage Blob
-Delegator.)**
+Run this probe under **your own** `az login`; it can be run no other way in this release. The
+command above is `azure.blob_read_sas` in `hosting/paperclip-hermes/tools/sfwf/azure.py`, and its
+only caller, `restore.py`, uses it only while `STAGED_FETCH` is on. With the flag off, `ph-restore`
+mints a container-wide read SAS instead (`azure.user_delegation_sas`), so no workflow runs this
+command, and the restore identity is a managed identity you cannot sign in as from your machine.
+The probe therefore proves the SAS fields that the `az` CLI produces for this command, not the
+restore identity's rights; the workflow's own run proves those once the flag is on. Your login
+needs the right to get a user delegation key on `<prefix>staging`
+(`Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action`): the Owner
+role on the vault subscription from the prerequisites includes it, and so does Storage Blob
+Delegator.
 
 1. Use a probe name of the required form, for example `restore/probe-1-1`. The blob need not
    exist.
@@ -139,9 +145,15 @@ The helper exchanges the job's GitHub OIDC token for a Tailscale access token:
 OIDC token, audience = that entry's `audience`). The response must be JSON with an
 `access_token`.
 
-**(check: no workflow in this release runs this exchange alone, and the OIDC token exists only
-inside a `production` job of the instance. The repository does not describe how to run the
-probe; it needs a reviewed scratch workflow or the flag-on code on a test target.)**
+**Blocked: not runnable yet.** No workflow in this release runs this exchange on its own: the
+helper (`hosting/paperclip-hermes/tools/sfwf/tailscale.py`) is called only from
+`teardown.delete_device`, which returns at once while `DEVICE_DELETE` is off, and the GitHub OIDC
+token it needs exists only inside a `production` job of the instance. No probe workflow exists,
+and issue #125 (flip `DEVICE_DELETE`) requires Q-F first but does not add one. A probe needs a
+reviewed change to the public repository first. Until then, the first deploy gives partial
+evidence: its `tailnet applied` line shows that the `sf-production-...` identity's exchange
+works through the Tailscale Terraform provider, but not the helper's own HTTP call or the field
+names it reads. Skip parts 1 and 2 until a probe is released.
 
 > **Report back (Q-F part 1):** the HTTP status and the top-level JSON field names of the
 > response (never the token).
