@@ -115,6 +115,10 @@ FENCE_KEYS = frozenset(("from_target", "to_target", "fence_skipped", "subscripti
                         "attempt", "workflow_sha"))
 CUTOVER_KEYS = frozenset(("from_target", "to_target", "sha", "cutover_at", "run_id", "attempt", "workflow_sha"))
 BACKUP_KEYS = frozenset(("blob", "backup_id", "completed_at"))
+# PR15 (issue 97): release-source's evidence for cutover, a manifest the operator commits (cutover holds deploy only).
+RELEASE_KEYS = frozenset(("from_target", "to_target", "fence_run_id", "fence_attempt", "backup_id", "fenced_at",
+                          "source_approved_sha", "device", "released_at", "run_id", "attempt", "workflow_sha"))
+DEVICE_OUTCOMES = ("deleted", "absent")
 
 PREREQUISITES = ("the move cannot complete yet: prepare, the staged restore fetch, a Tailscale device helper, the upgrade "
                  "journal completion (issue 83 P-E) and a tailnet node rename command must all be available before a "
@@ -384,6 +388,10 @@ def cutover_path(to_target):
     return "config/receipts/move-cutover-" + to_target + ".json"
 
 
+def release_path(from_target):
+    return "config/receipts/move-release-" + from_target + ".json"
+
+
 def _time(value):
     return isinstance(value, str) and re.fullmatch(config._TIME, value) is not None and timeguard.instant(value) is not None
 
@@ -430,6 +438,21 @@ def cutover_manifest_valid(value, from_target, to_target):
         return (isinstance(value, dict) and set(value) == CUTOVER_KEYS and value["from_target"] == from_target
                 and value["to_target"] == to_target and re.fullmatch(SHA, value["sha"]) is not None
                 and _time(value["cutover_at"]) and _stamped(value))
+    except Exception:
+        return False
+
+
+def release_manifest_valid(value, from_target, to_target):
+    """PR15 (issue 97): release-source's manifest. released_at is at least ACTIVITY_LAG after fenced_at, because
+    release-source cannot pass its Activity Log lag check earlier, so an earlier value is no real release."""
+    try:
+        return (isinstance(value, dict) and set(value) == RELEASE_KEYS and value["from_target"] == from_target
+                and value["to_target"] == to_target and _stamped(value)
+                and re.fullmatch(RUN, value["fence_run_id"]) is not None and re.fullmatch(RUN, value["fence_attempt"]) is not None
+                and re.fullmatch(BACKUP_ID, value["backup_id"]) is not None and _time(value["fenced_at"])
+                and _time(value["released_at"]) and re.fullmatch(SHA, value["source_approved_sha"]) is not None
+                and value["device"] in DEVICE_OUTCOMES
+                and timeguard.instant(value["released_at"]) >= timeguard.instant(value["fenced_at"]) + ACTIVITY_LAG)
     except Exception:
         return False
 
@@ -1117,19 +1140,46 @@ def _release_source(job):
         job.line("NOTICE the tailnet device of " + f + " needs deletion by the operator (PR9 P-U follow-up)")
         job.alert("teardown-failed", "The tailnet device of " + f + " needs deletion by the operator (PR9 P-U follow-up).",
                   key="move-device-" + run + "-" + attempt)
+        # The device was not released, so there is no RELEASE manifest and cutover cannot pass.
+        job.line("no RELEASE manifest: re-run release-source once the tailnet device helper exists")
+        job.line("next: " + dispatch("release-source", inputs))
+        return
+    node = _source_node(holders, hostname, f, t, fence)
+    if node is None:
+        device = "absent"
+        job.line("tailnet device: already absent")
     else:
-        node = _source_node(holders, hostname, f, t, fence)
-        if node is None:
-            job.line("tailnet device: already absent")
-        else:
-            if delete_device(node) is not True:
-                raise deploy.refused("device-delete-failed", "the source's tailnet device was not deleted")
-            job.line("tailnet device: deleted")
+        if delete_device(node) is not True:
+            raise deploy.refused("device-delete-failed", "the source's tailnet device was not deleted")
+        device = "deleted"
+        job.line("tailnet device: deleted")
+    # PR15 (issue 97): the release evidence cutover requires. A skipped fence prints none (cutover refuses it anyway).
+    if not fence["fence_skipped"]:
+        run, attempt = job.stamp()
+        manifest = dict(from_target=f, to_target=t, fence_run_id=fence["run_id"], fence_attempt=fence["attempt"],
+                        backup_id=fence["backup"]["backup_id"], fenced_at=fence["fenced_at"],
+                        source_approved_sha=fence["source_approved_sha"], device=device, released_at=now().isoformat(),
+                        run_id=run, attempt=attempt, workflow_sha=job.sha)
+        if not release_manifest_valid(manifest, f, t):
+            raise context.WorkflowError("invalid-state", "release manifest malformed")
+        emit(job, "RELEASE", release_path(f), manifest)
     job.line("next: " + dispatch("cutover", inputs))
 
 
 def cutover():
     return _run_phase("cutover", _cutover)
+
+
+def _release_evidence(f, t, fence):
+    """PR15 (issue 97): the committed RELEASE manifest of release-source's run for this fence (D1)."""
+    release = read_manifest(release_path(f), release_manifest_valid, f, t)
+    if (release["fence_run_id"] != fence["run_id"] or release["fence_attempt"] != fence["attempt"]
+            or release["backup_id"] != fence["backup"]["backup_id"] or release["fenced_at"] != fence["fenced_at"]
+            or release["source_approved_sha"] != fence["source_approved_sha"]
+            or (release["run_id"], release["attempt"]) == (fence["run_id"], fence["attempt"])):
+        raise deploy.refused("move-release-invalid", "commit the RELEASE manifest that release-source printed for the fence of "
+                             "record in " + fence_path(f) + " (" + release_path(f) + ")")
+    return release
 
 
 def _cutover_checks(job, hostname, sha):
@@ -1138,11 +1188,16 @@ def _cutover_checks(job, hostname, sha):
     if holders is None:
         raise deploy.refused("tailnet-device-list-unavailable", "follow-up: a Tailscale device read helper (PR9 P-U)")
     try:
-        others = [owner for _, name, owner in holders if name == hostname and owner != t]
+        named = [owner for _, name, owner in holders if name == hostname]
     except (TypeError, ValueError):
         raise deploy.refused("tailnet-device-list-unavailable", "the tailnet device list is malformed") from None
-    if others:
+    if any(owner != t for owner in named):
         raise deploy.refused("old-device-present", "another device holds the configured hostname")
+    if len(named) > 1:
+        raise deploy.refused("old-device-present", "more than one device holds the configured hostname")
+    if named:
+        # A resumed cutover (for example after a failed messaging on) already renamed the destination's node.
+        job.line("tailnet: destination already holds " + hostname)
     vm = azure.vm_show(t)
     if (vm is None or not isinstance(sha, str) or not re.fullmatch(SHA, sha) or vm["tags"].get("sf-approved-sha") != sha
             or not all_equal(main_callers(t, job.source), sha)):
@@ -1156,11 +1211,13 @@ def _cutover(job):
     fence = read_manifest(fence_path(f), fence_manifest_valid, f, t)
     if fence["fence_skipped"]:
         raise deploy.refused("secret-rotation-unavailable", ROTATION)
+    _release_evidence(f, t, fence)
     hostname, fqdn = _hostname()
     sha = fence["source_approved_sha"]
     vm = _cutover_checks(job, hostname, sha)  # the final pass immediately before the first host change
     if CUTOVER_HOST_COMMANDS is not True:
         raise deploy.refused("cutover-host-commands-unavailable", HOST_COMMANDS)
+    _release_evidence(f, t, fence)  # rule 18: again immediately before the first host change
     restore.prepare(job, vm)
     # set-hostname and messaging need a resolved upgrade journal; authorize leaves it awaiting handoff.
     status = runcmd.kit_status(t)

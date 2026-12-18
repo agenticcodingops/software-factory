@@ -314,6 +314,7 @@ class MoveTestCase(World, unittest.TestCase):
     def ready_cutover(self):
         self.use_phase("cutover")
         self.commit(move.fence_path("primary"), mw.fence_manifest())
+        self.commit(move.release_path("primary"), mw.release_manifest())
         self.tags["sf-approved-sha"] = S
         self.main_entries["demo"] = {caller: S for caller in mw.callers.CALLERS}
         self.holders = lambda: [("n2", mw.HOSTNAME if self.renamed else mw.HOSTNAME + "-next", "demo")]
@@ -1856,6 +1857,151 @@ class ReleaseCutoverTests(MoveTestCase):
                 change()
                 self.refused(self.run_phase("cutover"), reason)
                 self.assertFalse([e for e in self.log if e[0] in ("command", "start")])
+
+
+class ReleaseEvidenceTests(MoveTestCase):
+    """PR15 A (issue 97): release-source prints a RELEASE manifest that cutover requires (D1)."""
+
+    def release(self):
+        lines = self.stdout.splitlines()
+        return __import__("json").loads(lines[lines.index("RELEASE MANIFEST config/receipts/move-release-demo.json") + 1])
+
+    def test_release_source_prints_release_manifest(self):
+        fence = mw.fence_manifest("demo", "sample", vm_id=w.vm_id(), tailnet_node_id="n1")
+        for outcome, holders in (("deleted", None), ("absent", [("n2", mw.HOSTNAME + "-next", "sample")])):
+            with self.subTest(outcome=outcome):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_release()
+                if holders is not None:
+                    self.holders = holders
+                device_step = []
+                real = self.device_list
+
+                def listing(hostname):
+                    self.now += timedelta(minutes=1)
+                    device_step.append(self.now)
+                    return real(hostname)
+                self.patch(mock.patch.object(move, "device_holders", listing))
+                self.assertIsNone(self.run_phase("release_source"), self.stdout)
+                manifest = self.release()
+                self.assertTrue(move.release_manifest_valid(manifest, "demo", "sample"))
+                self.assertEqual(set(manifest), move.RELEASE_KEYS)
+                self.assertEqual((manifest["fence_run_id"], manifest["fence_attempt"], manifest["backup_id"], manifest["fenced_at"],
+                                  manifest["source_approved_sha"]),
+                                 (fence["run_id"], fence["attempt"], fence["backup"]["backup_id"], fence["fenced_at"],
+                                  fence["source_approved_sha"]))
+                self.assertEqual((manifest["device"], manifest["run_id"], manifest["attempt"], manifest["workflow_sha"]),
+                                 (outcome, w.RUN, w.ATTEMPT, S))
+                self.assertGreaterEqual(datetime_of(manifest["released_at"]), device_step[-1])
+                self.assertIn("NEXT commit config/receipts/move-release-demo.json with exactly this content through review",
+                              self.stdout)
+                self.assertIn("next: dispatch ph-move phase=cutover from_target=demo to_target=sample", self.stdout)
+                self.assertEqual(self.github_writes, [])
+
+    def test_release_source_no_manifest_while_operator_pending(self):
+        self.ready_release()
+        self.holders = None
+        self.assertIsNone(self.run_phase("release_source"), self.stdout)
+        self.assertIn("tailnet device: operator-pending", self.stdout)
+        self.assertIn(("teardown-failed", "demo", "move-device-" + KEY), self.alerts)
+        self.assertNotIn("RELEASE MANIFEST", self.stdout)
+        self.assertIn("no RELEASE manifest: re-run release-source once the tailnet device helper exists", self.stdout)
+        self.assertIn("next: dispatch ph-move phase=release-source from_target=demo to_target=sample", self.stdout)
+        self.assertNotIn("phase=cutover", self.stdout)
+
+    def test_release_source_no_manifest_after_skipped_fence(self):
+        self.ready_release()
+        self.commit(move.fence_path("demo"), mw.skipped_manifest("demo", "sample"))
+        self.main_entries["demo"] = {caller: S for caller in mw.callers.CALLERS}
+        self.subscription = (200, {"state": "Deleted"})
+        self.assertIsNone(self.run_phase("release_source"), self.stdout)
+        self.assertEqual(self.deleted, ["n1"])
+        self.assertNotIn("RELEASE MANIFEST", self.stdout)
+
+    def assert_no_host_change(self):
+        self.assertFalse([e for e in self.log if e[0] in ("command", "start", "tags", "rename-node")], self.log)
+        self.assertNotIn("CUTOVER MANIFEST", self.stdout)
+
+    def test_cutover_refuses_without_release_manifest(self):
+        self.ready_cutover()
+        self.files.pop(move.release_path("primary"))
+        error = self.run_phase("cutover")
+        self.refused(error, "move-manifest-missing")
+        self.assertIn(move.release_path("primary"), error.guidance)
+        self.assert_no_host_change()
+        self.assertNotIn("device-list", self.names())
+
+    def test_cutover_refuses_invalid_release_manifest(self):
+        for name, change in (("extra key", dict(extra=True)), ("another destination", dict(to_target="sample")),
+                             ("device unknown", dict(device="pending")), ("malformed backup ID", dict(backup_id="x" * 32)),
+                             ("source SHA null", dict(source_approved_sha=None)), ("malformed stamp", dict(run_id="0"))):
+            with self.subTest(name):
+                self.setup_world()
+                self.ready_cutover()
+                self.commit(move.release_path("primary"), mw.release_manifest(**change))
+                self.refused(self.run_phase("cutover"), "move-manifest-invalid")
+                self.assert_no_host_change()
+
+    def test_cutover_refuses_release_for_another_fence(self):
+        for name, change in (("fence_run_id", dict(fence_run_id="6")), ("fence_attempt", dict(fence_attempt="2")),
+                             ("backup_id", dict(backup_id="2" * 32)),
+                             ("fenced_at", dict(fenced_at="2026-11-30T10:31:00+00:00")),
+                             ("source_approved_sha", dict(source_approved_sha=w.OTHER))):
+            with self.subTest(name):
+                self.setup_world()
+                self.ready_cutover()
+                self.commit(move.release_path("primary"), mw.release_manifest(**change))
+                self.refused(self.run_phase("cutover"), "move-release-invalid")
+                self.assert_no_host_change()
+
+    def test_cutover_refuses_release_from_fence_run(self):
+        self.ready_cutover()
+        self.commit(move.release_path("primary"), mw.release_manifest(run_id="7", attempt="1"))
+        self.refused(self.run_phase("cutover"), "move-release-invalid")
+        self.assert_no_host_change()
+        with self.subTest("another attempt of the fence's run is a separate release-source run"):
+            self.setup_world()
+            self.ready_cutover()
+            self.commit(move.release_path("primary"), mw.release_manifest(run_id="7", attempt="2"))
+            self.assertIsNone(self.run_phase("cutover"), self.stdout)
+
+    def test_cutover_rechecks_release_before_first_host_change(self):
+        self.ready_cutover()
+        listed = self.holders
+
+        def holders():
+            if "device-list" not in self.names()[:-1]:
+                self.commit(move.release_path("primary"), mw.release_manifest(backup_id="2" * 32))
+            return listed()
+        self.holders = holders
+        self.refused(self.run_phase("cutover"), "move-release-invalid")
+        self.assert_no_host_change()
+        self.assertFalse(self.maintenance_writes())
+
+    def test_cutover_two_devices_name_hostname(self):
+        self.ready_cutover()
+        self.holders = [("n2", mw.HOSTNAME, "demo"), ("n3", mw.HOSTNAME, "demo")]
+        self.refused(self.run_phase("cutover"), "old-device-present")
+        self.assert_no_host_change()
+
+    def test_cutover_destination_already_holds_hostname(self):
+        self.ready_cutover()
+        self.renamed = True  # a resumed cutover: the destination's node already carries the configured hostname
+        self.assertIsNone(self.run_phase("cutover"), self.stdout)
+        self.assertIn("tailnet: destination already holds " + mw.HOSTNAME, self.stdout)
+        self.assertIn("CUTOVER MANIFEST config/receipts/move-cutover-demo.json", self.stdout)
+
+    def test_release_manifest_inside_activity_log_lag_invalid(self):
+        fenced = datetime_of(mw.FENCED_AT)
+        for minutes, valid in ((29, False), (30, True), (60, True)):
+            with self.subTest(minutes=minutes):
+                value = mw.release_manifest(released_at=(fenced + timedelta(minutes=minutes)).isoformat())
+                self.assertIs(move.release_manifest_valid(value, "primary", "demo"), valid)
+        self.ready_cutover()
+        self.commit(move.release_path("primary"), mw.release_manifest(released_at=(fenced + timedelta(minutes=10)).isoformat()))
+        self.refused(self.run_phase("cutover"), "move-manifest-invalid")
+        self.assert_no_host_change()
 
 
 class DecommissionTests(TeardownBase, unittest.TestCase):
