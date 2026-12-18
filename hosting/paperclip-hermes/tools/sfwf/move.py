@@ -52,7 +52,9 @@ https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-comm
 from datetime import datetime, timedelta, timezone
 import json
 import os
+from pathlib import Path
 import re
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -793,6 +795,158 @@ def _one_backups_account(f, t):
         raise deploy.refused("vault-move-in-progress", VAULT_MOVE)
 
 
+# ---------------------------------------------------------------- fence receipts (PR15, issue 98)
+
+# Any name of this shape is a candidate (so junk is listed and alerted); only RUN-shaped stamps can be trusted.
+FENCE_RECEIPT = r"move-fence-([0-9]{1,40})-([0-9]{1,40})\.json"
+RECEIPT_KEYS = (FENCE_KEYS - {"receipt_blob"}) | {"vm_guid", "stop_operation_id"}
+# The fence job's name in a run of the instance's ph-move caller: the template caller job "run" (templates/instance/
+# .github/workflows/ph-move.yml) calling the reusable job "fence" (live-probe assumption M-F, as ops.job_deadline's).
+FENCE_JOB = "run / fence"
+WORKFLOW_PATH = ".github/workflows/" + WORKFLOW
+RUN_JOB_PAGES = 10
+UNTRUSTED = ("fence receipt {name} is not trusted and is ignored (unreadable, malformed, or no successful ph-move fence "
+             "run made it); it stays in the vault. Hosts can write receipts (the backups SAS), so investigate it as a "
+             "possible host compromise.")
+
+
+def _prefix(target):
+    return "receipts/" + target + "/"
+
+
+def _version_key(version):
+    stamp, _, fraction = version[:-1].partition(".")
+    return stamp, fraction.ljust(7, "0")
+
+
+def _oldest_receipt(login, f, short):
+    """The oldest blob version of receipts/<f>/<short> (M-G): a later overwrite by a host only adds a current version.
+
+    Read with the mint session of the job's own target (login), which lists and reads the shared backups container.
+    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list (--include v)
+    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (--version-id)"""
+    name = receipts.resolve(_prefix(f) + short, receipts.migration_map(f))
+    account = ops.account(f)
+    items = azure.az("storage", "blob", "list", "--account-name", account, "--container-name", "backups", "--prefix", name,
+                     "--include", "v", "--auth-mode", "login", target=login, identity="mint", side="vault")
+    versions = [item.get("versionId") for item in items if isinstance(item, dict) and item.get("name") == name]
+    if not versions or any(not isinstance(v, str) or not re.fullmatch(restore.VERSION, v) for v in versions):
+        raise ValueError("receipt versions unreadable")
+    oldest = min(versions, key=_version_key)
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "receipt.json"
+        azure.az("storage", "blob", "download", "--account-name", account, "--container-name", "backups", "--name", name,
+                 "--version-id", oldest, "--file", str(path), "--auth-mode", "login", target=login, identity="mint",
+                 side="vault")
+        if path.stat().st_size > 1048576:
+            raise ValueError("oversized receipt")
+        return json.loads(path.read_bytes())
+
+
+def _receipt_valid(f, short, value):
+    """The receipt's content is a complete, non-skipped fence record of f whose stamp is its name's."""
+    try:
+        match = re.fullmatch(FENCE_RECEIPT, short)
+        if match is None or not isinstance(value, dict) or set(value) != RECEIPT_KEYS:
+            return False
+        run, attempt = match[1], match[2]
+        return (value["from_target"] == f and value["run_id"] == run and value["attempt"] == attempt
+                and value["fence_skipped"] is False and isinstance(value["to_target"], str)
+                and re.fullmatch(NAME, value["to_target"]) is not None and value["to_target"] != f
+                and fence_manifest_valid(_fence_manifest(value, _prefix(f) + short), f, value["to_target"])
+                and config.guid(value["vm_guid"]) == value["vm_guid"] and value["stop_operation_id"] == run + "-" + attempt
+                and timeguard.instant(value["backup"]["completed_at"]) < timeguard.instant(value["fenced_at"]))
+    except Exception:
+        return False
+
+
+def _fence_run_real(run, attempt, fenced_at):
+    """A ph-move run attempt of this instance whose fence job concluded success and ran across fenced_at (M-F).
+
+    https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt
+    https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
+    Any read failure makes the receipt untrusted (fail toward a fresh fence)."""
+    try:
+        base = context.repo_path() + "/actions/runs/" + run + "/attempts/" + attempt
+        value = context.github(base)
+        if (not isinstance(value, dict) or str(value.get("id")) != run or str(value.get("run_attempt")) != attempt
+                or not isinstance(value.get("path"), str) or value["path"].split("@", 1)[0] != WORKFLOW_PATH):
+            return False
+        jobs = []
+        for page in range(1, RUN_JOB_PAGES + 1):
+            items = context.github(base + "/jobs?per_page=100&page=" + str(page))["jobs"]
+            if not isinstance(items, list):
+                return False
+            jobs.extend(items)
+            if len(items) < 100:
+                break
+        else:
+            return False
+        fences = [item for item in jobs if isinstance(item, dict) and item.get("name") == FENCE_JOB]
+        if len(fences) != 1 or fences[0].get("conclusion") != "success":
+            return False
+        at = timeguard.instant(fenced_at)
+        return timeguard.instant(fences[0]["started_at"]) < at < timeguard.instant(fences[0]["completed_at"])
+    except Exception:
+        return False
+
+
+def _trusted_fence_receipts(job, f):
+    """[(name, oldest-version content)] of f's trusted fence receipts, oldest fence first (6.2.2).
+
+    Untrusted receipts are listed, alerted once per name and ignored; they never block a fence. Two trusted receipts
+    must agree: each older fence ended before the next one's final backup (a later fence needed a running source)."""
+    prefix = _prefix(f)
+    try:
+        items = azure.blob_list(job.target, ops.account(f), "backups", prefix, identity="mint")
+        names = sorted({item["name"][len(prefix):] for item in items if item["name"].startswith(prefix)})
+    except Exception:
+        raise context.WorkflowError("invalid-state", "install-state-unreadable") from None
+    trusted = []
+    for short in names:
+        if not re.fullmatch(FENCE_RECEIPT, short):
+            continue
+        try:
+            value = _oldest_receipt(job.target, f, short)
+        except Exception:
+            value = None
+        if _receipt_valid(f, short, value) and _fence_run_real(value["run_id"], value["attempt"], value["fenced_at"]):
+            trusted.append((short, value))
+            continue
+        job.line("fence receipt " + short + ": untrusted, ignored")
+        job.alert("deploy-failed", UNTRUSTED.format(name=prefix + short), key="fence-receipt-untrusted-" + short)
+    trusted.sort(key=lambda entry: (timeguard.instant(entry[1]["fenced_at"]), int(entry[1]["run_id"]), int(entry[1]["attempt"])))
+    for (older_name, older), (newer_name, newer) in zip(trusted, trusted[1:]):
+        if timeguard.instant(older["fenced_at"]) >= timeguard.instant(newer["backup"]["completed_at"]):
+            raise deploy.refused("fence-receipts-invalid", "trusted fence receipts " + older_name + " and " + newer_name
+                                 + " disagree: the newer fence's backup is not after the older fence; nothing was changed")
+    return trusted
+
+
+def _superseded(f, candidate):
+    """Azure evidence that the source started after the receipt's fence (6.2.3): (a) the power state is not
+    deallocated (the fence confirmed deallocation before fenced_at); else (b) a start logged in the Activity Log since
+    its final backup. Stop records and the instance view's deallocated time are never a signal (hosts can write stop
+    records; a tag write may move that time, M-H)."""
+    if azure.power_state(f) != "deallocated":
+        return True
+    return _logged_start(f, candidate["vm_id"], candidate["backup"]["completed_at"], now())
+
+
+def _manifest_names_trusted(job, f, manifest):
+    """The committed fence manifest is the newest trusted receipt's, byte for byte (6.2.4); its content, else refuses.
+
+    Authorize holds no login for the source's subscription, so it cannot run the supersede checks; release-source's
+    no-start check and the RELEASE manifest cover a start after the fence (see the report's Deviations)."""
+    trusted = _trusted_fence_receipts(job, f)
+    if trusted:
+        short, record = trusted[-1]
+        if manifest.get("receipt_blob") == _prefix(f) + short and _fence_manifest(record, _prefix(f) + short) == manifest:
+            return record
+    raise deploy.refused("move-manifest-invalid", "the committed " + fence_path(f) + " does not name the newest trusted "
+                         "fence receipt; commit the manifest of the fence of record")
+
+
 def _fence(job):
     inputs = _start(job, "fence", mint=True)
     f, t = job.target, inputs["to_target"]
@@ -814,15 +968,22 @@ def _fence(job):
                         source_approved_sha=None, tailnet_node_id=None, messaging=None, fenced_at=now().isoformat(),
                         receipt_blob=None, run_id=run, attempt=attempt, workflow_sha=job.sha)
         return _fence_done(job, manifest, f, t)
-    # No second fence: an existing receipt blob is the fence of record.
-    existing = [name for name in deploy.record_names(f) if re.fullmatch(r"move-fence-[0-9]+-[0-9]+\.json", name)]
-    if existing:
-        if len(existing) != 1 or azure.power_state(f) != "deallocated":
-            raise deploy.refused("phase-finished", "source already fenced")
-        name = "receipts/" + f + "/" + existing[0]
-        manifest = _fence_manifest(deploy.read_record(f, existing[0]), name)
-        job.line("fence receipt found; re-printing its manifest")
-        return _fence_done(job, manifest, f, t)
+    # PR15 (issue 98): only trusted receipts count; the newest one is the fence of record unless Azure shows the source
+    # started after it (an aborted fence), and then a fresh fence runs. Read before deploy.prepare starts anything, so
+    # this run's own start cannot supersede the receipt it resumes.
+    trusted = _trusted_fence_receipts(job, f)
+    if trusted:
+        short, candidate = trusted[-1]
+        if _superseded(f, candidate):
+            job.line("fence receipt " + short + " superseded (source started after " + candidate["fenced_at"] + ")")
+        else:
+            if now() - timeguard.instant(candidate["fenced_at"]) < ACTIVITY_LAG:
+                raise deploy.refused("source-state-unknown", "the fence of record is inside the Activity Log lag, so a "
+                                     "start may not be logged yet; retry after 30 minutes")
+            if candidate["to_target"] != t:
+                raise deploy.refused("phase-finished", "source fenced for another destination")
+            job.line("fence receipt " + short + " found; re-printing its manifest")
+            return _fence_done(job, _fence_manifest(candidate, _prefix(f) + short), f, t)
     # Step 3; the backup window is checked before the VM is touched.
     window = _backup_window(f)
     vm = azure.vm_show(f)
@@ -949,6 +1110,9 @@ def _authorize(job):
         fence = read_manifest(fence_path(f), fence_manifest_valid, f, inputs["to_target"])
         if not fence["fence_skipped"] and fence["source_approved_sha"] != sha:
             raise deploy.refused("source-sha-mismatch", SOURCE_SHA)
+        if not fence["fence_skipped"]:
+            # PR15 (issue 98): an old run-A manifest committed after run B's fence names a superseded receipt.
+            _manifest_names_trusted(job, f, fence)
     if job.sha != sha:
         raise deploy.refused("source-sha-mismatch", SOURCE_SHA)
     tag = release_tag(sha, job.source)
@@ -977,7 +1141,7 @@ def _authorize(job):
         # PR15 (issue 99): for proof restore and proof backup alike (the kit's last-restore.json survives backups).
         _restore_evidence(job, status_value, vm, fence)
     last = status_value.get("last-op") or {}
-    done =(last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
+    done = (last.get("operation") == "upgrade" and last.get("phase") == "healthy-awaiting-handoff"
             and last.get("candidate_sha") == sha)
     if not done and last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
         raise deploy.refused("previous-upgrade-unresolved", "the destination's last upgrade is unresolved")
@@ -1021,6 +1185,29 @@ def release_source():
     return _run_phase("release-source", _release_source)
 
 
+def _logged_start(f, vm_id, since, end):
+    """True when the Activity Log shows a start (STARTS) of vm_id between since and end (shared by release-source and
+    the fence's supersede rule). A window older than the 90-day retention, an unreadable log or one at the event cap
+    refuses source-state-unknown."""
+    if end - timeguard.instant(since) >= ACTIVITY_RETENTION:
+        raise deploy.refused("source-state-unknown", "the fence is older than the Activity Log's 90-day retention")
+    started = False
+    try:
+        events = azure.az("monitor", "activity-log", "list", "--resource-id", vm_id, "--start-time",
+                          since, "--end-time", end.isoformat(), "--max-events", str(ACTIVITY_MAX_EVENTS),
+                          target=f)
+        if not isinstance(events, list) or len(events) >= ACTIVITY_MAX_EVENTS:
+            raise ValueError()
+        for event in events:
+            value = event["operationName"]["value"]
+            if not isinstance(value, str):
+                raise ValueError()
+            started |= value.lower() in STARTS
+    except Exception:
+        raise deploy.refused("source-state-unknown", "the source's Activity Log is unreadable") from None
+    return started
+
+
 def _no_start_since(f, fence):
     """No VM start since the fence, from the Activity Log and the deallocated status time (6.8 step 2).
 
@@ -1032,22 +1219,9 @@ def _no_start_since(f, fence):
     Azure often leaves the deallocated status without a time, so the ProvisioningState times back it: each start or
     deallocate updates them. If the last operation finished after fenced_at and inside the Activity Log's lag, the log
     may not show it yet, so the source's state is unknown until the lag has passed."""
-    started = False
     end = now()
-    since = fence["backup"]["completed_at"]
-    if end - timeguard.instant(since) >= ACTIVITY_RETENTION:
-        raise deploy.refused("source-state-unknown", "the fence is older than the Activity Log's 90-day retention")
+    started = _logged_start(f, fence["vm_id"], fence["backup"]["completed_at"], end)
     try:
-        events = azure.az("monitor", "activity-log", "list", "--resource-id", fence["vm_id"], "--start-time",
-                          since, "--end-time", end.isoformat(), "--max-events", str(ACTIVITY_MAX_EVENTS),
-                          target=f)
-        if not isinstance(events, list) or len(events) >= ACTIVITY_MAX_EVENTS:
-            raise ValueError()
-        for event in events:
-            value = event["operationName"]["value"]
-            if not isinstance(value, str):
-                raise ValueError()
-            started |= value.lower() in STARTS
         view = azure.az("vm", "get-instance-view", "--ids", fence["vm_id"], target=f)
         fenced_at = timeguard.instant(fence["fenced_at"])
         powers, times = [], []
@@ -1275,22 +1449,24 @@ def _cutover(job):
 FENCE_RECEIPT_MATCH = ("from_target", "to_target", "vm_id", "backup", "run_id", "attempt", "workflow_sha")
 
 
-def fenced_vm(f, fence):
-    """(vm_id, vm_guid) of the fenced VM from the vault fence receipt that only the fence writes (mint identity).
+def fenced_vm(job, f, fence):
+    """(vm_id, vm_guid) of the fenced VM from its vault fence receipt, read through _trusted_fence_receipts (its oldest
+    blob version, content checks and a successful ph-move fence run); the committed manifest must name the newest one.
 
     The committed manifest alone is not proof of a fence: it holds only the ARM ID, which a VM rebuilt under the same
     name keeps, so the receipt's vm_guid ties the destroy to the fenced instance."""
-    prefix = "receipts/" + f + "/"
-    name = fence["receipt_blob"]
     try:
-        if not isinstance(name, str) or not name.startswith(prefix):
-            raise ValueError()
-        record = deploy.read_record(f, name[len(prefix):])
+        record = _manifest_names_trusted(job, f, fence)
         if (any(record.get(key) != fence[key] for key in FENCE_RECEIPT_MATCH) or record.get("fence_skipped") is not False
                 or config.guid(record["vm_guid"]) != record["vm_guid"]):
             raise ValueError()
-    except (context.WorkflowError, KeyError, TypeError, ValueError, AttributeError):
-        raise deploy.refused("move-manifest-invalid", "the vault fence receipt is missing or differs from "
+    except context.WorkflowError as exc:
+        if deploy.reason_of(exc) == "fence-receipts-invalid":
+            raise
+        raise deploy.refused("move-manifest-invalid", "the vault fence receipt is missing, untrusted or differs from "
+                             + fence_path(f)) from None
+    except (KeyError, TypeError, ValueError, AttributeError):
+        raise deploy.refused("move-manifest-invalid", "the vault fence receipt is missing, untrusted or differs from "
                              + fence_path(f)) from None
     return fence["vm_id"], record["vm_guid"]
 
@@ -1316,7 +1492,7 @@ def _decommission_checks(job):
         raise deploy.refused("destination-unauthorized", "main's four ops caller entries of " + t + " must equal the cutover SHA")
     if fence["messaging"] != "off":
         raise deploy.refused("move-manifest-invalid", fence_path(f))
-    job.expected_vm = fenced_vm(f, fence)
+    job.expected_vm = fenced_vm(job, f, fence)
     job.line("decommission checks passed; the ph-teardown destroy protocol follows")
 
 
