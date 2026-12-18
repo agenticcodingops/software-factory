@@ -397,6 +397,16 @@ class RestorePhaseTests(RestoreTestCase):
         self.assertIn(w.SAS_SECRET.encode(), self.plaintexts[0])
         self.assertEqual(os.environ["SF_IDENTITIES"], "deploy restore")
 
+    def test_restore_capable_kit_sends_no_evidence_flags(self):
+        """PR15 (issue 99): only a move restore sends the evidence flags; ph-restore keeps its argv on a capable kit."""
+        self.restore_ready()
+        self.kit["last-restore"] = None
+        self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+        argv = ("restore.sh", "--fenced", "--archive", rw.DELIVERED, "--identity", "/run/paperclip-hermes/restore.key", "--staged",
+                "--target", "/opt/software-factory/restored", "--work-dir", "/data")
+        self.assertEqual([c for c in self.commands() if c[0] == "restore.sh"], [argv])
+        self.assertIsNone(self.kit["last-restore"])
+
     def test_restore_starts_deallocated_vm_under_maintenance(self):
         self.restore_ready()
         self.power = "deallocated"

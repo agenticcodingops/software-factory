@@ -283,6 +283,8 @@ class MoveTestCase(World, unittest.TestCase):
         self.use_delivery()
         self.stage_after = 1
         self.blob_props["metadata"]["target"] = "primary"
+        # PR15 (issue 99): the backup's kit records restore evidence (sfctl status names last-restore).
+        self.kit["last-restore"] = None
 
     def ready_authorize(self, drill=False):
         if drill:
@@ -1130,6 +1132,60 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertFalse([e for e in self.log if e[0] in ("start", "command", "tags", "sas")], self.log)
         self.assertEqual(self.power, "deallocated")
 
+    def test_move_restore_records_restore_evidence(self):
+        """PR15 (issue 99): a move restore on a capable kit passes the evidence flags and verifies the kit's record."""
+        self.ready_restore()
+        self.assertIsNone(self.run_phase("restore_phase"), self.stdout)
+        argv = [c for c in self.commands() if c[0] == "restore.sh"]
+        self.assertEqual(len(argv), 1, self.log)
+        self.assertEqual(argv[0][-6:], ("--backup-id", rw.BACKUP_ID, "--blob", rw.BLOB, "--vm-id", self.vm["id"]))
+        self.assertEqual({key: self.kit["last-restore"][key] for key in ("backup_id", "blob", "vm_id")},
+                         {"backup_id": rw.BACKUP_ID, "blob": rw.BLOB, "vm_id": self.vm["id"]})
+        with self.subTest("drill restore"):
+            self.setup_world()
+            self.ready_restore(drill=True)
+            self.assertIsNone(self.run_phase("restore_phase"), self.stdout)
+            self.assertEqual(self.kit["last-restore"]["backup_id"], rw.BACKUP_ID)
+
+    def test_move_restore_refuses_unrecorded_evidence(self):
+        created = datetime_of(w.NOW.isoformat()) - timedelta(hours=1)
+        for name, edit in (("another backup", lambda r: r.update(backup_id="2" * 32)),
+                           ("another blob", lambda r: r.update(blob=rw.BLOB.replace("1" * 32, "2" * 32))),
+                           ("another VM", lambda r: r.update(vm_id=w.vm_id("other"))),
+                           ("before the VM's creation", lambda r: r.update(completed_at=(created - timedelta(minutes=1)).isoformat())),
+                           ("malformed time", lambda r: r.update(completed_at="yesterday")),
+                           ("record cleared", lambda r: r.clear())):
+            with self.subTest(name):
+                self.setup_world()
+                self.ready_restore()
+                self.evidence_edit = edit
+                error = self.run_phase("restore_phase")
+                self.refused(error, "restore-failed")
+                self.assertIn("restore evidence not recorded", str(error))
+                self.assertTrue(self.has("restore.sh"))
+                self.assertFalse(self.has("sfctl", "messaging"))
+                self.assertNotIn(("restore-pending", "demo", KEY), self.alerts)
+        with self.subTest("VM ID compared case-insensitively"):
+            self.setup_world()
+            self.ready_restore()
+            self.evidence_edit = lambda r: r.update(vm_id=r["vm_id"].upper())
+            self.assertIsNone(self.run_phase("restore_phase"), self.stdout)
+
+    def test_move_restore_refuses_kit_without_evidence(self):
+        """The backup's kit has no last-restore key: refused before the ephemeral key; ph-restore would continue."""
+        for drill in (False, True):
+            with self.subTest(drill=drill):
+                self.setup_world()
+                self.ready_restore(drill=drill)
+                del self.kit["last-restore"]
+                error = self.run_phase("restore_phase")
+                self.refused(error, "restore-evidence-unsupported")
+                self.assertEqual(error.guidance, restore.EVIDENCE_UNSUPPORTED)
+                self.assertTrue(self.has("sf-host-agent", "fetch", w.OLD, "--prepare-only"))
+                self.assertFalse(self.has("sfctl", "restore-key-ephemeral"))
+                self.assertFalse(self.has("restore.sh"))
+                self.assertNotIn("sas", self.names())
+
     def test_authorize_sequence(self):
         self.ready_authorize()
         self.assertIsNone(self.run_phase("authorize"), self.stdout)
@@ -1234,6 +1290,7 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.use_delivery()
         self.stage_after = 1
         self.blob_props["metadata"]["target"] = "primary"
+        self.kit["last-restore"] = None
         self.assertIsNone(self.run_phase("restore_phase"), self.stdout)
         states.append(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]))
         before = (dict(self.tags), dict(self.vm))

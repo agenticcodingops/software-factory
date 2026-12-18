@@ -869,6 +869,16 @@ class VerifyTests(VaultMoveTestCase):
         self.assertEqual(set(manifest), vaultmove.VERIFY_KEYS)
         self.assertTrue(vaultmove.verify_manifest_valid(TARGET, manifest, v.DESTINATION, v.migration_map()["entries"]))
 
+    def test_vault_move_verify_capable_kit_sends_no_evidence_flags(self):
+        """PR15 (issue 99): the evidence flags never reach a MIGRATED-blob restore, even on a kit that records them."""
+        self.kit["last-restore"] = None
+        self.assertIsNone(self.verify(), self.stdout)
+        argv = [c for c in self.commands() if c[0] == "restore.sh"]
+        self.assertEqual(len(argv), 1, self.log)
+        self.assertFalse({"--backup-id", "--blob", "--vm-id"} & set(argv[0]), argv)
+        self.assertIsNone(self.kit["last-restore"])
+        self.assertIn("VERIFY MANIFEST config/receipts/vault-move-verify-" + TARGET + ".json", self.stdout)
+
     def test_verify_refusals(self):
         cases = {
             "staged delivery unavailable": (lambda: self.patch(mock.patch.object(restore, "staged_delivery", lambda target: None)),
