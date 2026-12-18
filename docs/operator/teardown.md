@@ -80,9 +80,10 @@ this release), the destroy never deletes the host's tailnet device; its receipt 
    `<host-dns-name>` you used for SSH). It shows as offline.
 3. Make sure it is the right machine: only one should carry `tag:pcpilot` for this target. If
    more than one matches, stop and report.
-4. Open the machine's menu (the three-dot button at the end of its row) and choose **Remove**,
-   then confirm. **(check: the console wording; Tailscale's documentation page for removing a
-   machine was not read for this guide.)**
+4. Select the **...** (ellipsis) menu next to the machine, then select **Remove**. In the
+   confirmation dialog, select **Remove machine**
+   ([Tailscale: remove a device](https://tailscale.com/docs/features/access-control/device-management/how-to/remove)).
+   You need to be an Owner, Admin or IT admin of the tailnet.
 5. Expected: the machine is no longer listed.
 
 ## Park instead of destroy
