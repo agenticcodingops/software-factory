@@ -250,6 +250,7 @@ else:
             "VM ID alone": EVIDENCE[4:],
             "two of three": EVIDENCE[:4],
             "backup ID and VM ID": EVIDENCE[:2] + EVIDENCE[4:],
+            "verify-only run": ["--verify-only"] + EVIDENCE,
         }
         for name, flags in rejected.items():
             with self.subTest(rejected=name), self.assertRaises(ValueError):

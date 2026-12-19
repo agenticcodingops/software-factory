@@ -157,6 +157,9 @@ def validate(argv, mode="normal", *, canary=False):
         # PR15 (issue 99): the restore evidence flags go together or not at all (kit last-restore.json).
         if len({key in flags for key in RESTORE_EVIDENCE}) != 1:
             raise ValueError("restore evidence flags go together")
+        # A verify-only restore imports nothing, so it never carries restore evidence.
+        if "--verify-only" in flags and "--backup-id" in flags:
+            raise ValueError("restore evidence needs a real restore")
         return [KIT + "/restore.sh", *argv[1:]], 7200, "kit"
     raise ValueError("command refused")
 

@@ -213,6 +213,9 @@ def restore_evidence(args):
         return None
     if len(given) != len(values):
         fail('Restore evidence needs ' + ', '.join(flag for _, flag in EVIDENCE_FLAGS) + ' together')
+    if getattr(args, 'verify_only', False):
+        # A verify-only run imports nothing, so it must never record (or overwrite) restore evidence.
+        fail('Restore evidence cannot be recorded by a verify-only run')
     return values
 
 

@@ -1536,6 +1536,13 @@ class RestoreEvidenceTests(unittest.TestCase):
         args = recovery.parser().parse_args(RESTORE_ARGV + EVIDENCE_ARGV)
         self.assertEqual(recovery.restore_evidence(args), EVIDENCE)
 
+    def test_verify_only_with_evidence_fails_before_work(self):
+        previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
+        self.write('last-restore.json', previous)
+        operation = self.main(RESTORE_ARGV + ['--verify-only'] + EVIDENCE_ARGV, failure='verify-only run')
+        operation.assert_not_called()
+        self.assertEqual(self.read('last-restore.json'), previous)
+
     def test_restore_without_flags_writes_no_record(self):
         self.main(RESTORE_ARGV)
         self.assertEqual(self.read('last-op.json')['phase'], 'complete')
