@@ -1484,6 +1484,10 @@ class RestoreEvidenceTests(unittest.TestCase):
     def main(self, argv, *, failure=None):
         operation = MagicMock(side_effect=recovery.RecoveryError(failure) if failure else None)
         name = 'backup' if argv[0] == 'backup' else 'restore'
+        # main() sets a process-wide umask 077; restore it so later suites (uid 10000 children) can read their files.
+        previous = os.umask(0o022)
+        os.umask(previous)
+        self.addCleanup(os.umask, previous)
         with patch.object(recovery, 'STATE_DIR', self.state), patch.object(recovery, 'locked', contextlib.nullcontext), \
              patch.object(recovery, name, operation), patch.object(recovery.signal, 'signal'):
             if failure:
