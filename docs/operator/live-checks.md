@@ -39,12 +39,25 @@ Steps:
 
    and an open issue `deploy-failed: <target>`.
 4. On a fail, **stop**. Do not rerun the deploy, even though the message says it is resumable: a
-   provider that rewrites the policy fails the same way every time. The fix is a reviewed PR to
-   the public repository that sets `ACL_READBACK = "noop-and-committed-hash"` in
-   `hosting/paperclip-hermes/tools/sfwf/deploy.py` and a new release. Leave the VM as it is; the
-   install resumes at the join after that release.
-5. Also note which of the two places failed: after `tailnet applied` (before the host was
-   created) or before the join receipt (after the host was created).
+   provider that rewrites the policy fails the same way every time. The code fix is a reviewed PR
+   to the public repository that sets `ACL_READBACK = "noop-and-committed-hash"` in
+   `hosting/paperclip-hermes/tools/sfwf/deploy.py`, and a new release. Leave the VM and the
+   target as they are and report; do not start a recovery on your own. What that release can do
+   depends on where the read-back failed (`first_install` and `select_path` in `deploy.py`):
+   - **After `tailnet applied`, before any `host applied` or `step-3 receipt recorded` line:** no
+     VM, disk or install record exists yet. A run at the new release finds no VM and no records
+     and starts a fresh install of the same target.
+   - **Before the join (after `recipient pin:`):** the VM exists and the install has recorded
+     its `pinned`, `fetched` and `delivered` phases at the original release SHA. A run at any
+     other SHA refuses `install-sha-changed: re-run the approved deployment at the recorded SHA`
+     (`phases_done`), and a run at the original SHA fails Q-D again, so **no release resumes this
+     install**. The host never joined, holds no data and was never backed up. Removing it is not
+     covered by this release either: `ph-teardown mode=destroy` refuses `backup-receipt-required`
+     for an uninitialized host, and even with the VM gone `ph-deploy` refuses `restore-required`
+     for a target that has install records. Report it, with the run URL; recovering this target
+     (or installing a new target name instead) is a decision to take with the maintainers, not a
+     step in this guide.
+5. Also note which of the two places failed, as above.
 
 > **Report back (Q-D):** pass or fail; the run URL; both `tailnet policy` lines or the
 > `refused:` line exactly as printed; if failed, whether the line came after `tailnet applied` or
@@ -153,7 +166,7 @@ during this run.
 
 | Refusal | Meaning |
 | --- | --- |
-| `recovery-expired` | the window had already passed: go on to C4 instead |
+| `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now resumes the C2 upgrade and refuses `recovery-expired` too, because the expired deadline is never renewed: `decide` and `publish_tags` in `deploy.py`). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
 | `rollback-failed` | `sfctl rollback` did not return a healthy host, or the host was unhealthy before the tag removal; the recovery tags are kept; report it |
 | `rollback-handoff-pending` | the R2 ops handoff had been merged; follow the bootstrap README "Deploy handoff", rollback end states |
 
@@ -201,6 +214,8 @@ during this run.
    python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --run-id <C4 upgrade run-id>
    python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --run-id <C4 upgrade run-id> --apply
    ```
+
+   If C3 refused `recovery-expired` and you skipped C4, use the C2 upgrade run ID here instead.
 
    Expected: `CHECK manifest ok`, `CHECK target ok`, `CHECK tag ok`, `CHECK recomputed ok`, then
    `PR <number> <url>` for branch `sf/ops-ref-<target>-<R2-sha>`. Another account approves it
@@ -272,26 +287,42 @@ Do it during C3 (rollback) and C5 (finalize).
 ## Data-disk free space
 
 **Why.** Every upgrade leaves a local rollback point under `/data/rollback` and nothing prunes
-them yet. An upgrade needs free space of 2.2 times the application volumes (plus a database
-dump) on the data disk, or the kit refuses it with
-`Insufficient free space: require twice volumes plus dump estimate, plus 10 percent`.
+them yet. Before an upgrade the kit requires free bytes on the data disk of at least
+`2.2 * (volume bytes + database bytes)`, or it refuses with
+`Insufficient free space: require twice volumes plus dump estimate, plus 10 percent`
+(`required_space` in `hosting/paperclip-hermes/kit/kit-control.py`). The volume bytes are the
+summed file sizes of the `paperclip-hermes` project's Docker volumes; the database bytes are
+PostgreSQL's `pg_database_size('paperclip')`.
 
 Check after the first install and after every upgrade:
 
-1. Connect over the tailnet (Tailscale SSH in check mode may ask you to sign in again in the
-   browser):
+1. Open a shell on the host over the tailnet (Tailscale SSH in check mode may ask you to sign in
+   again in the browser):
 
    ```sh
-   tailscale ssh admin@<host-dns-name> df -h /data
-   tailscale ssh admin@<host-dns-name> sudo du -sh /data/docker/volumes /data/rollback
+   tailscale ssh admin@<host-dns-name>
    ```
 
-2. Read `Size`, `Used`, `Avail` and `Use%` for `/data`, and the two `du` totals.
-3. Report a problem when either holds:
+2. On the host, measure the three numbers in bytes:
+
+   ```sh
+   df -B1 --output=size,used,avail,pcent /data
+   sudo du -sb /data/docker/volumes /data/rollback
+   PG=$(sudo docker ps -q --filter label=com.docker.compose.project=paperclip-hermes \
+     --filter label=com.docker.compose.service=postgres)
+   sudo docker exec "$PG" psql -XAt -U paperclip -d paperclip -c "SELECT pg_database_size('paperclip')"
+   ```
+
+   `du -sb` counts apparent file sizes, as the kit does. It covers every volume under
+   `/data/docker/volumes`, so it can only overstate the kit's figure. `/data/rollback` may not
+   exist before the first upgrade. If the `docker exec` line fails because no `postgres`
+   container is running, the host is unhealthy: report that instead.
+3. Compute `required = 2.2 * (<volumes du bytes> + <database bytes>)`. Report a problem when
+   either holds:
    - `Use%` is 70% or more (the kit's capacity limit for disks);
-   - `Avail` is less than 2.2 times the `/data/docker/volumes` total.
+   - `Avail` is less than `required`: the next upgrade will refuse.
 
 Do not delete anything under `/data/rollback` while an upgrade is not finalized.
 
-> **Report back (disk):** the `df` line and the two `du` lines, after the first install and after
-> each upgrade, and whether a threshold was crossed.
+> **Report back (disk):** the `df` line, the two `du` lines, the database size and `required`,
+> after the first install and after each upgrade, and whether a threshold was crossed.

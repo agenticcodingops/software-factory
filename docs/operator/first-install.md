@@ -21,6 +21,19 @@ Two markers are used:
 - **If you see ...:** only a live run can settle the step. The note says what to look for and
   what to report.
 
+## Who approves a review
+
+Every "approve" of a `production` or `restore` review in this guide
+must be done by a login in `<reviewer-login>`. `init` sets both environments to exactly those
+reviewers and, when there are two or more, turns on GitHub's "prevent self-review"
+(`configure_environments` in `hosting/paperclip-hermes/bootstrap/bootstrap.py`), so the login that
+started the run cannot approve it. Bootstrap starts its probe runs as `<operator-login>`, and you
+dispatch the workflows yourself, so:
+
+- one reviewer: that reviewer approves (it may be `<operator-login>`);
+- two or more reviewers: a reviewer **other than the login that started the run** approves. If
+  only you are available, the run waits; ask another reviewer.
+
 ## Values you will use
 
 Write these down before you start. Every command uses these placeholders.
@@ -36,7 +49,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<release-tag>` | The release you install, for example `v0.8.0` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
-| `<target-subscription-id>` | Subscription for the host; may equal the vault subscription | Azure portal, Subscriptions |
+| `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
 | `<target>` | Short name of the host target, for example `pilot` (lowercase letters, digits, hyphens; not `drill`) | You choose |
 | `<prefix>` | Instance prefix, 1-17 lowercase letters and digits; storage names derive from it | You choose; must make `<prefix>backups` and `<prefix>staging` globally unique |
 | `<region>` | Azure region, for example `uksouth` | You choose |
@@ -144,8 +157,9 @@ which.
 
 2. Write down the 40-character SHA that the last command prints. It is `<release-sha>`.
 
-   Expected: `git status` shows `HEAD detached at <release-tag>`. Run every later
-   `sf-bootstrap.sh` command from this checkout: `init` copies the callers from it.
+   Expected: `git status` shows `HEAD detached at <release-tag>`. Every later `sf-bootstrap.sh`
+   command must be this checkout's script: `init` copies the callers from the checkout that holds
+   the script (`bootstrap.py` finds it from its own path, not from your current directory).
 
 ### A2. Create the instance directory
 
@@ -156,8 +170,17 @@ which.
    export SF_INSTANCE_DIR=<instance-dir>
    ```
 
-2. Set `B=hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh` in the shell you run the commands
-   from (the steps below write `$B`).
+2. While still in the public checkout, set `B` to the script's **absolute** path in the shell you
+   run the commands from (the steps below write `$B`, and A4 changes to `<instance-dir>`, where a
+   relative path would fail with `No such file or directory`):
+
+   ```sh
+   B="$PWD/hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh"
+   test -x "$B" && echo "$B"
+   ```
+
+   Expected: the absolute path, starting with `/`. If you open a new shell later, set `B` and
+   `SF_INSTANCE_DIR` again before the next bootstrap command.
 
 ### A3. Create the instance repository (`init`)
 
@@ -210,9 +233,12 @@ which.
    If it says `Harmless probe did not wait for both reviewer gates`, the environments are not
    protected: stop and report.
 
-8. Approve the probe run: open the run page, select **Review deployments**, tick
-   **production** and **restore**, then select **Approve and deploy**. Wait until the run
-   succeeds.
+8. Have the probe run approved by an eligible reviewer (see
+   [Who approves a review](#who-approves-a-review): with two or
+   more reviewers, not `<operator-login>`, because `init` started this run as you). The reviewer
+   opens the run page, selects **Review deployments**, ticks **production** and **restore**, then
+   selects **Approve and deploy**. Wait until the run succeeds. If **Review deployments** shows
+   no environment you can tick, you are not an eligible reviewer for this run.
 
 9. Collect its claims:
 
@@ -328,8 +354,8 @@ What each value means:
 
    Expected: `Probe dispatched on main. ...`.
 
-3. Approve the run (the `production` jobs wait for review; `plan` jobs do not). Wait for
-   success.
+3. Have an eligible reviewer approve the run, as in A3 step 8 (the `production` jobs wait for
+   review; `plan` jobs do not). Wait for success.
 
 4. Collect it:
 
@@ -385,6 +411,23 @@ the dates whenever you rerun `trust` in a new billing period.
    $B trust --vault-subscription <vault-subscription-id> --target <target> \
      --subscription <target-subscription-id> --resource-group <target-rg> --location <region>
    ```
+
+   **If `<vault-subscription-id>` equals `<target-subscription-id>`**, add
+   `--vault-mode same-subscription` to this command and to every later `trust` command (the mode
+   is not saved; without it `trust` defaults to `separate-subscription` and refuses
+   `vault_mode and selected subscriptions disagree`; with it and two different subscriptions it
+   refuses the same way). In that mode `trust` also reads the subscription's spending limit:
+
+   ```sh
+   az account show --subscription <target-subscription-id> --query subscriptionPolicies.spendingLimit -o tsv
+   ```
+
+   - `Off` or `CurrentPeriodOff`: nothing more is needed.
+   - `On`: `trust` refuses `Spending-limited same-subscription vault refused; --accept-vault-risk required`.
+     With a spending limit on, exhausted credit can make the vault (state, backups, Key Vault)
+     unavailable together with the VM (bootstrap README, `trust`). Prefer a separate
+     vault subscription. Add `--accept-vault-risk` only if you accept that risk; it, too, is needed
+     on every later `trust` run.
 
    Expected: `READ` and `APPLY` lines listing provider registrations, the vault group
    `rg-<prefix>-vault`, the state account and the Terraform apply. Nothing is changed.
@@ -523,8 +566,35 @@ $B init --machine-user <machine-user> --apply
 Expected: `rulesets --check` reports five `match` lines. Without `--release-team` the
 `public-release-tags` ruleset is skipped: `--check` then prints `public-release-tags: skipped`
 and refuses `Rulesets check did not match all five payloads`, although the receipt was written
-and `init` still runs in operator-only merge mode. The last `init` opens a bootstrap PR with the
-receipt and CODEOWNERS; merge it and run `init --machine-user <machine-user> --apply` again.
+and `init` still runs in operator-only merge mode.
+
+The last `init` does more than publish the receipt. Every `init --apply` without `--probe-run`
+that gets past its pull request dispatches a new reviewer probe and rewrites
+`config/receipts/bootstrap.json` with `"gates_verified": false` (`init` in
+`hosting/paperclip-hermes/bootstrap/bootstrap.py`). Until you verify the gates again,
+`oidc-probe` and `tailscale` (and `trust`, which runs the same check) refuse
+`init reviewer probe must be verified first`. Finish it now, in the same shell:
+
+1. `$B init --machine-user <machine-user> --apply`. Expected: it stages
+   `config/receipts/rulesets.json` and `.github/CODEOWNERS` and ends with the
+   "Merge bootstrap pull request" refusal. Review and merge that pull request.
+2. Run the same command again. Expected: it stages the initial probe caller
+   `.github/workflows/sf-bootstrap-probe.yml` again (A6 replaced it on `main`) and ends with the
+   same refusal. Merge that pull request.
+3. Run the same command again. Expected: `Probe dispatched on main. ...`, then
+   `REFUSED: Setup incomplete: rerun init --probe-run RUN after both production and restore are waiting for review`.
+4. Find the run ID and wait until it shows **Waiting**, as in A3 step 6. Do not approve it yet.
+5. Run the same command with `--probe-run <run-id>` added. Expected:
+   `Reviewer gates verified. Approve the harmless probe, then run oidc-probe --probe-run RUN to collect claims.`
+   `config/receipts/bootstrap.json` now has `"gates_verified": true`.
+6. Have an eligible reviewer approve the run, as in A3 step 8, so it does not stay waiting.
+   **Do not** run `oidc-probe --probe-run` for this run: that would replace the claims A6 put in
+   `config/receipts/oidc.json` with this probe's only, and the next `trust` or `tailscale` would
+   refuse `Owner allowlist differs from real probe claims; re-probe before federation`. If you
+   did, repeat A6.
+
+If step 5 says `Harmless probe did not wait for both reviewer gates`, stop and report, as in A3.
+A12 then commits the new `config/receipts/bootstrap.json` with the rest of the configuration.
 
 ### A12. Commit the instance configuration
 
@@ -746,5 +816,14 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    `only the operator may reach tag:pcpilot`. Step 4 cannot pass. Do steps 1 to 3, open the PR,
    and stop: report the enforcing lint lines from its `ph-plan` summary. The baseline PR in step
    1 still merges, because its lint only reports.
+
+   Issue #130 tracks the change: a separate `tailnet_operator_login` key in
+   `config/instance.tfvars.json` for the Tailscale operator, while `operator_login` in
+   `bootstrap.json` stays your GitHub login. Once #130 merges and you install a release that
+   contains it, set `"tailnet_operator_login": "<operator-login>@github"` (a user who signs in to
+   Tailscale with GitHub is written `username@github` in the policy file:
+   [Tailscale: policy syntax](https://tailscale.com/kb/1337/policy-syntax)), or your other
+   Tailscale login if you do not sign in with GitHub, and use the same value as `<tailnet-login>`
+   in A10 and in steps 2-3. Until then this step stays blocked.
 
 Next: [the first deploy](first-deploy.md).
