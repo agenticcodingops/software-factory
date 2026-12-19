@@ -90,8 +90,14 @@ others, and it needs free space of three times the archive size.
 3. Check whether `/data/restore-staged` already exists:
    `tailscale ssh admin@<host-dns-name> sudo stat -c '%n %U %a' /data/restore-staged`.
    Expected: absent, or `root 700`.
-4. Note the free space (`df -h /data`) against your largest backup archive (its size is in the
-   `backups` container of `<prefix>backups`).
+4. Check the free space on the host's data disk, where the archive will be staged:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> df -h /data
+   ```
+
+   Compare `Avail` with three times your largest backup archive (its size is in the `backups`
+   container of `<prefix>backups`). Report a problem when `Avail` is smaller.
 
 > **Report back (#123 data mount):** the outputs of steps 1-4.
 
@@ -160,12 +166,31 @@ names it reads. Skip parts 1 and 2 until a probe is released.
 
 ### Q-F part 2: may `tag:pc-deployer` delete `tag:pcpilot` devices
 
-With the same token, the helper reads `GET /api/v2/device/<node-id>` and then deletes it with
-`DELETE /api/v2/device/<node-id>`, and expects a 404 afterwards. Your policy's `tagOwners` gives
-`tag:pc-deployer` ownership of `tag:pcpilot`. Confirm on a disposable tagged device (never the
-live host) that the delete succeeds and the read then returns 404.
+With the same token, the helper reads `GET /api/v2/device/<node-id>`, checks the device, then
+deletes it with `DELETE /api/v2/device/<node-id>` and expects a 404 afterwards. Your policy's
+`tagOwners` gives `tag:pc-deployer` ownership of `tag:pcpilot`. Confirm on a disposable device
+tagged `tag:pcpilot` (never the live host) that the delete succeeds and the read then returns
+404.
 
-> **Report back (Q-F part 2):** the status codes of the read, the delete and the read after.
+Status codes alone are not enough. Before any delete, `delete_recorded` in
+`hosting/paperclip-hermes/tools/sfwf/tailscale.py` compares the read response with the node
+record and stops with `device-unverified` (the device then stays for you to delete) unless all
+three hold:
+
+- `nodeId` equals the recorded node ID, which the kit takes from `Self.ID` of
+  `tailscale status --json`;
+- `name` equals the recorded DNS name, which is `Self.DNSName` **without its trailing dot**
+  (for example `probe.<tailnet>.ts.net`);
+- `tags` is a list that contains `tag:pcpilot`.
+
+On the disposable device, take `Self.ID` and `Self.DNSName` from `tailscale status --json`, strip
+the trailing dot from the name, and compare them with `nodeId`, `name` and `tags` in the 200 read
+response. These are the Tailscale API's device fields; part 3 checks the host's `Self` fields,
+not these.
+
+> **Report back (Q-F part 2):** the status codes of the read, the delete and the read after, and
+> for each of `nodeId`, `name` and `tags` whether it matched (`tags` may be pasted; never the
+> token).
 
 ### Q-F part 3: `tailscale status --json` fields
 

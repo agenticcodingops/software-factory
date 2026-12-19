@@ -37,8 +37,6 @@ The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
    - `final backup <backup-id> (stop operation <run>-<attempt>)`
    - `deallocated after the final backup`
    - `destroy authorized: <target>; data disk ...; verified backup ...`
-   - `NOTICE URGENT: the data disk of <target> may be unprotected` (expected: the window in which
-     protection is off has started)
    - `preparatory apply: no deletes; protection rendered off`
    - `destroy applied`
    - `tailnet applied`
@@ -61,6 +59,7 @@ If the run stops:
 | `refused: ... final-backup-failed` | nothing was deleted; dispatch again |
 | `destroy interrupted; protection restored` | protection is back on; dispatch again |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
+| `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch `ph-deploy`, `ph-ops`, `ph-power`, `ph-restore` or anything else for this target (nothing reads the issue, so nothing else stops them). Report the run URL and this line; the recovery is an approved `ph-teardown` run that re-applies protection or resumes the destroy (tools README, `ph-teardown`), to be decided with the maintainers |
 
 **About `--remove-target`.** The printed `trust ... --remove-target` command refuses to remove the
 last target and the trust home (the target of your first `trust`). With one target, skip it: the
@@ -88,13 +87,37 @@ this release), the destroy never deletes the host's tailnet device; its receipt 
 
 ## Park instead of destroy
 
-`park` stops compute charges but keeps the data disk, so you can rebuild later with
-`ph-restore phase=rebuild target=<target>`:
+`park` stops compute charges but keeps the data disk (protected) and the backups. **In this
+release a parked host cannot be brought back into service.** Service stays down after a park
+until the restore work of #123 and #124 ships (see [Before a flag is turned on](before-flags.md)):
+
+- `ph-restore phase=rebuild target=<target>` creates a new VM and rejoins the tailnet, but it
+  restores no data and no service: the new OS disk has no kit checkout and the VM has no backup
+  since its creation, so the workflows treat it as uninitialized (`restore.py` module notes).
+- `ph-restore phase=restore` refuses `restore-fetch-unavailable` while `restore.STAGED_FETCH` is
+  off (#123, `_restore` in `hosting/paperclip-hermes/tools/sfwf/restore.py`).
+- `ph-deploy` refuses `restore-required` on a rebuilt VM while
+  `deploy.REAUTHORIZE_RESTORED` is off (#124, `select_path` in `deploy.py`).
+
+A parked target can still be destroyed, but only for 24 hours after the park's final backup:
+`destroy` then needs `-f backup_receipt=<backup-id>`, the ID from the park's
+`final backup <backup-id> (stop operation ...)` line, and refuses once that backup is older than
+24 hours (`evidence` and `fresh` in `teardown.py`). After that, destroying it needs a restore to a
+fenced host, which is not available in this release, so the disk keeps costing money until #123
+ships. A host that was never initialized takes no final backup when parked and cannot be
+destroyed this way at all.
+
+**Which to choose.** If you do not need this host back, **destroy** it (above): every backup and
+the vault stay. Park only if you plan to wait for #123 and #124 to bring this host back, and you
+accept paying for the disk until then.
 
 ```sh
 gh workflow run ph-teardown.yml --repo <org>/<instance-repo> --ref main \
   -f target=<target> -f mode=park -f confirm=<target-rg>
 ```
 
-Expected end: `parked: <target>; the data disk is retained and protected; restore with ph-restore phase=rebuild target=<target> ...`.
+Expected end: `parked: <target>; the data disk is retained and protected; restore with ph-restore phase=rebuild target=<target>, then phase=restore target=<target> blob=<blob>`.
+The second half of that line names the path for a release with #123 and #124; in this release
+the `phase=restore` step refuses as described above. Write down the `final backup <backup-id>`
+line in case you destroy within 24 hours.
 Do not pass `confirm_destroy` or `backup_receipt` with `park`; it refuses them.
