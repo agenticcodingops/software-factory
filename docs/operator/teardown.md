@@ -59,7 +59,7 @@ If the run stops:
 | `refused: ... final-backup-failed` | nothing was deleted; dispatch again |
 | `destroy interrupted; protection restored` | protection is back on; dispatch again |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
-| `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch `ph-deploy`, `ph-ops`, `ph-power`, `ph-restore` or anything else for this target (nothing reads the issue, so nothing else stops them). Report the run URL and this line; the recovery is an approved `ph-teardown` run that re-applies protection or resumes the destroy (tools README, `ph-teardown`), to be decided with the maintainers |
+| `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch `ph-deploy`, `ph-ops`, `ph-power`, `ph-restore` or anything else for this target (nothing reads the issue, so nothing else stops them). Then see [After an unprotected-disk notice](#after-an-unprotected-disk-notice) |
 
 **About `--remove-target`.** The printed `trust ... --remove-target` command refuses to remove the
 last target and the trust home (the target of your first `trust`). With one target, skip it: the
@@ -67,6 +67,32 @@ target stays registered with no host.
 
 > **Report back (teardown):** the run URL, every `NOTICE` line, the `tailnet device:` line and
 > the destroy JSON line.
+
+## After an unprotected-disk notice
+
+A cancelled run prints the notice without checking anything, so it may come before or after the
+destroy apply deleted the VM and the data disk. Find out which, without changing anything:
+
+```sh
+az vm list --resource-group <target-rg> --subscription <target-subscription-id> -o table
+az disk list --resource-group <target-rg> --subscription <target-subscription-id> -o table
+```
+
+- **The data disk is gone.** No workflow can finish this destroy: a `ph-teardown` retry
+  refuses, because there is no VM and no park receipt to take a final backup from
+  (`evidence` in `teardown.py`). Follow the manual completion in the tools README
+  (`hosting/paperclip-hermes/tools/README.md`, `ph-teardown`): remove the remaining host
+  resources in `<target-rg>` and the tailnet device by hand, and record the outcome for review
+  together with the run's authorization record `receipts/<target>/destroy-auth-<run-id>-<attempt>.json`
+  in the `backups` container of `<prefix>backups`. No destroy receipt or manifest was written, so
+  do not run `trust ... --remove-target`.
+- **The data disk still exists.** Its protection may be off. A `ph-teardown` run that re-applies
+  protection or resumes the destroy is the intended recovery, but a retry may refuse before it
+  gets there: a live VM must still take a fresh final backup, and a parked target's
+  `backup_receipt` must be under 24 hours old (`evidence`, `fresh`). Do not retry on your own.
+
+In both cases report the run URL, the notice, and the two `az` outputs. Issue #133 tracks the
+recovery of this state; until it lands, recovery is decided with the maintainers.
 
 ## Delete the tailnet device by hand
 

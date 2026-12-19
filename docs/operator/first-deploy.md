@@ -23,7 +23,8 @@ This page continues the [bootstrap](first-install.md). Placeholders are the ones
 
 2. Open the run (`gh run list --repo <org>/<instance-repo> --workflow ph-deploy.yml --limit 1`).
    The `resolve` job finishes, then the `deploy` job waits for `production`.
-3. Select **Review deployments**, tick **production**, select **Approve and deploy**.
+3. An eligible reviewer ([Who approves a review](first-install.md#who-approves-a-review)) selects
+   **Review deployments**, ticks **production** and selects **Approve and deploy**.
 
 ## B3. Read the log
 
@@ -38,10 +39,10 @@ these lines in this order:
 | `<target>: headroom <n>` and `<target>: projected spending-limit date <date>` | the cost guard |
 | `first install: fresh; VM absent` | the first-install path was chosen |
 | `tailnet applied` | the hardened tailnet policy was applied |
-| `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Live checks](live-checks.md#q-d-tailnet-policy-read-back)) |
+| `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Live checks](live-checks.md#q-d-tailnet-policy-read-back)); a release that sets `ACL_READBACK = "noop-and-committed-hash"` prints `tailnet policy verified (noop-and-committed-hash)` instead |
 | `step-3 receipt recorded` | the VM exists and its creation record is stored |
 | `recipient pin: <outcome>` | the host's delivery key is pinned |
-| `tailnet policy verified (bytes)` | Q-D again, just before the join |
+| `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
 | `join-tailnet policy receipt written` | the host wrote its join receipt |
 | `tailnet node: recorded` or `tailnet node: unrecorded` | the host's tailnet node was or was not recorded (both are allowed) |
 | `health: healthy` | the kit started and passed its health check |
@@ -66,7 +67,7 @@ dispatch the same command again; it continues at the recorded phase.
 
 | Reason | What to do |
 | --- | --- |
-| `tailnet-policy-unverified` | **Stop. Do not rerun.** Report it: see [Q-D](live-checks.md#q-d-tailnet-policy-read-back) |
+| `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
 | `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
