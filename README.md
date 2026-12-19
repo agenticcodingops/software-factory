@@ -9,6 +9,8 @@ cloud CLIs, and this repository contains no evidence of a live Azure deployment.
 
 **Start here:** [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md).
 
+**First Azure install:** [step-by-step operator guide with live checks](docs/operator/first-install.md).
+
 ## Status
 
 Status of this tree. [version.txt](version.txt) is `0.7.1`, and the changelog's latest release is 0.7.1 on 2026-12-15. Commits after that release are already on `main` and are included below. The four labels mean:
