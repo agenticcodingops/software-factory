@@ -171,8 +171,9 @@ which.
    ```
 
 2. While still in the public checkout, set `B` to the script's **absolute** path in the shell you
-   run the commands from (the steps below write `$B`, and A4 changes to `<instance-dir>`, where a
-   relative path would fail with `No such file or directory`):
+   run the commands from. The steps below write `"$B"`, quoted, so that a path with spaces still
+   works; and A4 changes to `<instance-dir>`, where a relative path would fail with
+   `No such file or directory`:
 
    ```sh
    B="$PWD/hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh"
@@ -187,7 +188,7 @@ which.
 1. Dry run:
 
    ```sh
-   $B init --operator-login <operator-login> --org <org> --instance-repo <instance-repo> \
+   "$B" init --operator-login <operator-login> --org <org> --instance-repo <instance-repo> \
      --reviewer <reviewer-login> --source-repo <source-repo> --release-sha <release-sha>
    ```
 
@@ -243,7 +244,7 @@ which.
 9. Collect its claims:
 
    ```sh
-   $B oidc-probe --probe-run <run-id> --apply
+   "$B" oidc-probe --probe-run <run-id> --apply
    ```
 
    Expected: success line; `<instance-dir>/config/receipts/oidc.json` now exists.
@@ -343,14 +344,14 @@ What each value means:
 1. Dry run, then apply:
 
    ```sh
-   $B oidc-probe
-   $B oidc-probe --apply
+   "$B" oidc-probe
+   "$B" oidc-probe --apply
    ```
 
    Expected: the apply stages a new `sf-bootstrap-probe.yml` and ends with the
    "Merge bootstrap pull request" refusal. Review and merge that pull request.
 
-2. Run `$B oidc-probe --apply` again.
+2. Run `"$B" oidc-probe --apply` again.
 
    Expected: `Probe dispatched on main. ...`.
 
@@ -360,7 +361,7 @@ What each value means:
 4. Collect it:
 
    ```sh
-   $B oidc-probe --probe-run <run-id> --apply
+   "$B" oidc-probe --probe-run <run-id> --apply
    ```
 
    Expected: success line. A refusal naming `Probe nonce/issuer/audience mismatch` or
@@ -408,7 +409,7 @@ the dates whenever you rerun `trust` in a new billing period.
 1. Dry run:
 
    ```sh
-   $B trust --vault-subscription <vault-subscription-id> --target <target> \
+   "$B" trust --vault-subscription <vault-subscription-id> --target <target> \
      --subscription <target-subscription-id> --resource-group <target-rg> --location <region>
    ```
 
@@ -459,8 +460,8 @@ arguments must contain no secrets.
 1. Run:
 
    ```sh
-   $B age-key --custody operator --escrow-cmd /absolute/path/to/your-escrow-adapter
-   $B age-key --custody operator --escrow-cmd /absolute/path/to/your-escrow-adapter --apply
+   "$B" age-key --custody operator --escrow-cmd /absolute/path/to/your-escrow-adapter
+   "$B" age-key --custody operator --escrow-cmd /absolute/path/to/your-escrow-adapter --apply
    ```
 
    Expected: `Public recipient: age1...; fingerprint: <64 hex>`. `config/instance.tfvars.json`
@@ -504,7 +505,7 @@ arguments must contain no secrets.
 3. Print the subjects, for your record:
 
    ```sh
-   $B tailscale --print-subject
+   "$B" tailscale --print-subject
    ```
 
 4. Create a short-lived API access token (`tskey-api-...`) in the admin console, Keys page.
@@ -512,7 +513,7 @@ arguments must contain no secrets.
 
    ```sh
    read -rs TS_TOKEN
-   printf '%s' "$TS_TOKEN" | $B tailscale --token-stdin --apply
+   printf '%s' "$TS_TOKEN" | "$B" tailscale --token-stdin --apply
    unset TS_TOKEN
    ```
 
@@ -557,10 +558,10 @@ Follow the
 commands are:
 
 ```sh
-$B rulesets --source-repo <source-repo> --release-sha <release-sha> --release-team <team-slug>
-$B rulesets --source-repo <source-repo> --release-sha <release-sha> --release-team <team-slug> --apply
-$B rulesets --check
-$B init --machine-user <machine-user> --apply
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --release-team <team-slug>
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --release-team <team-slug> --apply
+"$B" rulesets --check
+"$B" init --machine-user <machine-user> --apply
 ```
 
 Expected: `rulesets --check` reports five `match` lines. Without `--release-team` the
@@ -575,7 +576,7 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
 `oidc-probe` and `tailscale` (and `trust`, which runs the same check) refuse
 `init reviewer probe must be verified first`. Finish it now, in the same shell:
 
-1. `$B init --machine-user <machine-user> --apply`. Expected: it stages
+1. `"$B" init --machine-user <machine-user> --apply`. Expected: it stages
    `config/receipts/rulesets.json` and `.github/CODEOWNERS` and ends with the
    "Merge bootstrap pull request" refusal. Review and merge that pull request.
 2. Run the same command again. Expected: it stages the initial probe caller
@@ -592,6 +593,36 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
    `config/receipts/oidc.json` with this probe's only, and the next `trust` or `tailscale` would
    refuse `Owner allowlist differs from real probe claims; re-probe before federation`. If you
    did, repeat A6.
+
+7. **Only if these runs print `MERGE MODE required-workflow`** (you passed `--release-team`, set a
+   machine user, and every merge-gate check passed; `merge_mode` in `bootstrap.py`): A3 wrote
+   the merge-gate clearance variable `SF_MERGE_GATE_CLEARANCE` in `operator-only` mode, and
+   `init` never replaces an existing clearance. Steps 2-3 then print
+   `NOTICE clearance mode differs from CODEOWNERS mode or is not canonical: logins refuse until sf-bootstrap.sh gate-clear`
+   (`first_clearance`), and every workflow's Azure login refuses until you run `gate-clear`.
+   Run it now, after both pull requests have merged and while `"$B" rulesets --check` still
+   reports `org-merge-gate: match` (the command refuses
+   `merge gate window is open; restore the rule or re-run init --apply first` while the
+   org-merge-gate ruleset is not active):
+
+   ```sh
+   "$B" gate-clear
+   ```
+
+   Read every `REVIEW commit <sha>` line (the commits to `.github/workflows` and CODEOWNERS since
+   the old clearance; each must be one you reviewed and merged in this guide) and any
+   `REVIEW latch ...` line, and confirm you wrote the old value (bootstrap's A3 run did). Then
+   apply with the SHA the dry run prints in `DRY-RUN: confirm with --confirm <sha> --apply`:
+
+   ```sh
+   "$B" gate-clear --confirm <sha> --apply
+   ```
+
+   Expected: `CLEARANCE ...` and `NEXT: the monitor resolves the merge-gate-missing alert on its next clean run`.
+   If it refuses `the new anchor carries a latch status; wait for the next commit`, or names a
+   commit you do not recognise, stop and report. Run it as `<operator-login>`, never as the
+   machine user (it refuses `gate-clear must not run as the machine user`). With
+   `MERGE MODE operator-only`, skip this step.
 
 If step 5 says `Harmless probe did not wait for both reviewer gates`, stop and report, as in A3.
 A12 then commits the new `config/receipts/bootstrap.json` with the rest of the configuration.

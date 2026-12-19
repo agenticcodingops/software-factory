@@ -29,8 +29,18 @@ check finds out.
 
 Steps:
 
-1. Open the first-install run log and search for `tailnet policy`.
-2. Expected (pass): two lines, each exactly `tailnet policy verified (bytes)`.
+1. Open the first-install run log and search for `tailnet policy`, and also note the
+   `first install: <path>; VM <absent|present>` line printed before `tailnet applied`.
+2. Expected (pass): two lines, each exactly `tailnet policy verified (<mode>)`, where `<mode>`
+   is the release's `ACL_READBACK` value in `hosting/paperclip-hermes/tools/sfwf/deploy.py`:
+   - `tailnet policy verified (bytes)` (this release and any release that keeps the default):
+     the second plan made no change, and the SHA-256 of the policy text Tailscale returned
+     equals that of the linted policy on `main`.
+   - `tailnet policy verified (noop-and-committed-hash)` (a release that sets that mode, the fix
+     for a provider that rewrites the HuJSON): the second plan made no change, and the committed
+     policy hashes to the linted value. It does not compare the bytes Tailscale returned.
+
+   A line naming a mode other than your release's `ACL_READBACK` is unexpected: report it.
 3. Fail: a line
 
    ```text
@@ -38,30 +48,44 @@ Steps:
    ```
 
    and an open issue `deploy-failed: <target>`.
-4. On a fail, **stop**. Do not rerun the deploy, even though the message says it is resumable: a
-   provider that rewrites the policy fails the same way every time. The code fix is a reviewed PR
-   to the public repository that sets `ACL_READBACK = "noop-and-committed-hash"` in
-   `hosting/paperclip-hermes/tools/sfwf/deploy.py`, and a new release. Leave the VM and the
-   target as they are and report; do not start a recovery on your own. What that release can do
-   depends on where the read-back failed (`first_install` and `select_path` in `deploy.py`):
-   - **After `tailnet applied`, before any `host applied` or `step-3 receipt recorded` line:** no
-     VM, disk or install record exists yet. A run at the new release finds no VM and no records
-     and starts a fresh install of the same target.
-   - **Before the join (after `recipient pin:`):** the VM exists and the install has recorded
-     its `pinned`, `fetched` and `delivered` phases at the original release SHA. A run at any
-     other SHA refuses `install-sha-changed: re-run the approved deployment at the recorded SHA`
-     (`phases_done`), and a run at the original SHA fails Q-D again, so **no release resumes this
-     install**. The host never joined, holds no data and was never backed up. Removing it is not
-     covered by this release either: `ph-teardown mode=destroy` refuses `backup-receipt-required`
-     for an uninitialized host, and even with the VM gone `ph-deploy` refuses `restore-required`
-     for a target that has install records. Report it, with the run URL; recovering this target
-     (or installing a new target name instead) is a decision to take with the maintainers, not a
-     step in this guide.
-5. Also note which of the two places failed, as above.
+4. On a fail, find the cause. `verify_applied_policy` in `deploy.py` gives this same refusal for
+   every failure inside the read-back: a byte mismatch, a diff in the second plan (for example
+   after someone edits the policy in the admin console), and a failed Terraform plan or provider
+   call (Terraform's output is captured, not logged). **Nothing in the log tells them apart.** So:
+   1. Check that nobody changed the policy file in the Tailscale admin console since the
+      hardening PR merged. If someone did, put the policy back to the file on `main` (or merge
+      the change through a reviewed PR first), then continue with the next item.
+   2. Dispatch the same `ph-deploy` run again, **once**, at the same release, and have it
+      approved. The install is resumable at the same SHA. If the read-back now passes, the
+      failure was transient: report both run URLs and go on.
+   3. If the retry fails the same way, treat it as a persistent mismatch: **stop** and report.
+      Do not dispatch again. The likely cause is the provider rewriting the HuJSON, whose fix is
+      a reviewed PR to the public repository that sets `ACL_READBACK = "noop-and-committed-hash"`
+      and a new release; the maintainers decide that, because a persistent plan failure would
+      not be fixed by it.
+5. Before installing any later release on this target, classify the state from the **first**
+   failed run's `first install:` line and the lines before the refusal (`first_install` and
+   `select_path` in `deploy.py`), not only from whether the refusing run printed
+   `step-3 receipt recorded`:
+   - **`first install: fresh; VM absent`, and the refusal came right after `tailnet applied`**
+     (no `step-3 receipt recorded` line in any run so far): no VM, disk or install record
+     exists. A run at another release finds nothing and starts a fresh install of the same
+     target.
+   - **Anything else**: `first install: resume; VM present` in any run, or a refusal after
+     `recipient pin:`. A resumed run checks the policy right after `tailnet applied` too, so a
+     refusal there does not mean the target is clean. The VM exists, and its install records
+     carry the original release SHA once any phase was recorded. A run at another SHA then
+     refuses `install-sha-changed: re-run the approved deployment at the recorded SHA`
+     (`phases_done`), so **no other release resumes this install**. The host never joined,
+     holds no data and was never backed up. Removing it is not covered by this release:
+     `ph-teardown mode=destroy` refuses `backup-receipt-required` for an uninitialized host, and
+     even with the VM gone `ph-deploy` refuses `restore-required` for a target that has install
+     records. Stop and report; issue #133 tracks removing a host whose first install stopped
+     before the join. Do not start a recovery of your own.
 
-> **Report back (Q-D):** pass or fail; the run URL; both `tailnet policy` lines or the
-> `refused:` line exactly as printed; if failed, whether the line came after `tailnet applied` or
-> after `recipient pin:`.
+> **Report back (Q-D):** pass or fail; the run URL of every run; both `tailnet policy` lines or
+> the `refused:` line exactly as printed; each run's `first install:` line; whether the refusal
+> came after `tailnet applied` or after `recipient pin:`; and the result of the one retry.
 
 ## Live test (c): install, finalize, upgrade, rollback
 
