@@ -677,7 +677,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      "deallocator_role_id": "<deallocator_role_id from config/receipts/trust-deallocator-roles.json>",
      "operator_email": "<an inbox you read>",
      "tenant_id": "<target-tenant-id>",
-     "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "461e8683-5575-4561-ac7f-899cc907d62a"},
+     "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "<azns-app-id>"},
      "headroom": 20,
      "monthly_credit": 150,
      "timezone": "UTC",
@@ -722,8 +722,8 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      EOF
      az ad app update --id <app-id> --app-roles @approle.json
      az ad sp create --id <app-id>
-     az ad sp show --id 461e8683-5575-4561-ac7f-899cc907d62a --query id -o tsv \
-       || az ad sp create --id 461e8683-5575-4561-ac7f-899cc907d62a --query id -o tsv
+     az ad sp show --id <azns-app-id> --query id -o tsv \
+       || az ad sp create --id <azns-app-id> --query id -o tsv
      ```
 
      The last command prints the object ID of Azure Monitor's **AzNS AAD Webhook** service
@@ -739,9 +739,12 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
 
      Leave the app's access token version at its default (do not set
      `accessTokenAcceptedVersion` to 2, although Microsoft's page suggests it): the Logic App
-     checks the version 1 issuer and the `appid` claim. `461e8683-5575-4561-ac7f-899cc907d62a`
-     is the AzNS AAD Webhook application ID that Microsoft's procedure fixes ("Required. Do not
-     change."). Delete `approle.json` afterwards.
+     checks the version 1 issuer and the `appid` claim. `<azns-app-id>`
+     is the fixed AzNS AAD Webhook application ID that Microsoft's procedure gives ("Required. Do
+     not change."). Copy it from the script in Microsoft's
+     [secure webhook](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#secure-webhook)
+     section; this guide does not print it because the repository's deny-list rejects every
+     literal GUID. Delete `approle.json` afterwards.
 
      **If you see** the first deploy's `host apply` fail while creating the action group
      `<target>-deallocate` with an error that says the caller must own the Entra application,
