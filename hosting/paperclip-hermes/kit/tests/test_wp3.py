@@ -2292,3 +2292,20 @@ def test_fetch_staged_runs_under_the_operation_lock():
         assert c.main() == 0
     assert entered == [True]
     assert lock.return_value.__exit__.called
+
+
+def test_status_reports_last_restore_key(tmp_path, capsys):
+    """PR15 (issue 99): the last-restore key is always present, null when absent; its presence marks the capability."""
+    state = tmp_path / 'state'
+    with patch.object(c, 'STATE', state), patch.object(r.signal, 'signal'), patch.object(sys, 'argv', ['sfctl', 'status']):
+        assert c.main() == 0
+        first = json.loads(capsys.readouterr().out)
+        record = {'protocol': 1, 'backup_id': '1' * 32, 'blob': 'backups/paperclip-hermes-20261130T100000Z-' + '1' * 32 + '.tar.age',
+                  'vm_id': '/subscriptions/' + str(uuid.UUID(int=1)) + '/resourceGroups/rg-example/providers/'
+                           'Microsoft.Compute/virtualMachines/example', 'completed_at': NOW.isoformat()}
+        r.atomic_json(state / 'last-restore.json', record)
+        assert c.main() == 0
+        second = json.loads(capsys.readouterr().out)
+    assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore'}
+    assert first['last-restore'] is None
+    assert second['last-restore'] == record

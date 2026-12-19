@@ -97,6 +97,10 @@ PENDING_REAUTHORIZE = ("ph-restore restored {t} from its backup. The host is fen
                        "and it carries no sf-approved-sha: ph-ops will only deallocate it until an approved ph-deploy target={t} "
                        "at the release main's ops caller entries name takes its first data backup and re-authorizes it.")
 DEFERRED_REAUTHORIZE = "upgrade deferred: {t} restored at {kit}; the re-authorizing ph-deploy run upgrades it"
+# PR15 (issue 99): the operator action when the backup's kit records no restore evidence; nothing was restored.
+EVIDENCE_UNSUPPORTED = ("the backup's kit records no restore evidence: the source must run a release whose kit writes "
+                        "last-restore.json (PR15) before its fence backup; abort, upgrade the source and fence again; "
+                        "nothing was restored")
 
 
 def now():
@@ -105,6 +109,24 @@ def now():
 
 def sleep(seconds):
     time.sleep(seconds)
+
+
+def evidence_capable(status):
+    """True when the kit's sfctl status names the last-restore key (null or set): the kit records restore evidence."""
+    return isinstance(status, dict) and "last-restore" in status
+
+
+def evidence_matches(record, backup_id, blob, vm):
+    """The kit's last-restore record names this backup ID, blob and VM, and completed after the VM's creation.
+
+    The backup ID and blob are the restore job's claim, relayed and recorded by the host (kit last-restore.json)."""
+    try:
+        return (isinstance(record, dict) and isinstance(backup_id, str) and record.get("backup_id") == backup_id
+                and isinstance(blob, str) and record.get("blob") == blob and isinstance(record.get("vm_id"), str)
+                and isinstance(vm.get("id"), str) and record["vm_id"].lower() == vm["id"].lower()
+                and timeguard.instant(record.get("completed_at")) >= timeguard.instant(vm["timeCreated"]))
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def staged_delivery(target):
@@ -596,6 +618,12 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         if again.get("current") != kit:
             raise deploy.refused("kit-checkout-failed", "the agent did not move to the backup's kit commit")
     job.line("kit checked out at the backup's kit commit")
+    # PR15 (issue 99): a move restore records the restored backup on the host (kit last-restore.json), which only a kit
+    # whose sfctl status has the last-restore key writes. The restore runs the backup's kit, so the fence backup must
+    # come from such a kit. ph-restore and ph-vault-move keep working with older kits and never send the flags.
+    evidence = source_target is not None
+    if evidence and not evidence_capable(runcmd.kit_status(t)):
+        raise deploy.refused("restore-evidence-unsupported", EVIDENCE_UNSUPPORTED)
     # Step 7.
     result = deploy._run(t, "sf-restore-key", ["sfctl", "restore-key-ephemeral"])
     line = result.stdout.removesuffix("\n")
@@ -638,13 +666,20 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         raise deploy.refused("restore-fetch-unavailable", "the staged archive path is malformed")
     # Step 11.
     refresh(job)
-    restored = deploy._run(t, "sf-restore", ["restore.sh", "--fenced", "--archive", path, "--identity", RESTORE_KEY, "--staged",
-                                             "--target", RESTORE_TARGET, "--work-dir", RESTORE_WORK_DIR])
+    argv = ["restore.sh", "--fenced", "--archive", path, "--identity", RESTORE_KEY, "--staged", "--target", RESTORE_TARGET,
+            "--work-dir", RESTORE_WORK_DIR]
+    if evidence:
+        # The restore job's claim, relayed to the host: the archive itself does not carry the backup ID or blob.
+        argv += ["--backup-id", meta["backup_id"], "--blob", blob, "--vm-id", vm["id"]]
+    restored = deploy._run(t, "sf-restore", argv)
     if restored.exit_code:
         raise deploy.refused("restore-failed", "restore.sh failed; applications stay stopped")
     # Step 12.
-    if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) != "restore":
+    recorded = runcmd.kit_status(t)
+    if runcmd.host_initialized(recorded, vm["id"], vm["timeCreated"]) != "restore":
         raise deploy.refused("restore-failed", "restore not recorded")
+    if evidence and not evidence_matches((recorded or {}).get("last-restore"), meta["backup_id"], blob, vm):
+        raise deploy.refused("restore-failed", "restore evidence not recorded")
     job.line("restore.sh --fenced complete; the ephemeral key was removed by --staged")
     # Step 13.
     if deploy._run(t, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code:

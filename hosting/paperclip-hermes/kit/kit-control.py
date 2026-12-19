@@ -868,7 +868,8 @@ def main():
         return 0 if health() else 1
     if args.command == 'status':
         result = {}
-        for name in ('last-op', 'last-backup', 'github-token', 'service-op'):
+        # last-restore (the restore evidence) is always a key, null when absent: its presence marks a kit that records it.
+        for name in ('last-op', 'last-backup', 'github-token', 'service-op', 'last-restore'):
             path = STATE / (name + '.json')
             result[name] = json.loads(r.read_private(path)) if path.exists() else None
         receipt = result['github-token']
