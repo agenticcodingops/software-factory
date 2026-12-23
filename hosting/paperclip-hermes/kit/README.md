@@ -590,7 +590,7 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/fstab`, `/var/lib/tailscale` | Host only | Operator-managed mount and tailnet state; handle node re-enrolment deliberately on restore |
 | `/etc/paperclip-hermes/config.json` (0600 root) | Host only | Timezone, shutdown time, backup target and VM resource identity |
 | `/etc/paperclip-hermes/delivery.key` (0600 root) | **Never mounted** | Host delivery identity for encrypted join and backup-credential envelopes; not the long-term backup decryption identity |
-| `/data/paperclip-hermes/{last-backup,last-canary,last-op,github-token}.json` | Host only | Durable receipts, operation journal and fixture-token expiry; excluded from application recovery payloads |
+| `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence and fixture-token expiry; excluded from application recovery payloads |
 | `/data/rollback/<run>` (0700 root) | Host only | Local upgrade rollback point; sensitive plaintext, separate from encrypted off-site recovery |
 | `/run/paperclip-hermes/{op.lock,restore.key}` | Host only, volatile | Shared operation lock and one-use staged-restore identity |
 | `/opt/software-factory/current` | Host only | Active kit symlink; project name stays stable across checkouts |
@@ -901,8 +901,10 @@ upload has non-secret metadata: kit commit, image-pin and schema digests with co
 target/VM identity, backup ID, completion time and reason. Archives use unique
 `backups/` names and successful receipts use unique `receipts/<target>/` objects.
 Receipts include the ciphertext SHA-256, size and returned blob version/ETag.
-`last-backup.json`, `last-canary.json` and `last-op.json` are atomic, durable files under
-`/data/paperclip-hermes/`; an unresolved upgrade journal survives routine backups.
+`last-backup.json`, `last-canary.json`, `last-op.json` and `last-restore.json` are atomic,
+durable files under `/data/paperclip-hermes/`; an unresolved upgrade journal survives routine
+backups, and only a restore given the evidence flags writes `last-restore.json` (every full
+restore removes the previous one before its first data change).
 A receipt publication failure fails the operation even if its encrypted archive
 has already landed.
 
@@ -1155,6 +1157,19 @@ and the required target argument. A verification with `--staged` consumes the
 identity too, so generate a new ephemeral identity and re-encrypt again before a
 subsequent full restore. Local offline drills use throwaway identities and may
 omit `--staged`.
+
+Restore evidence (ph-move): `--backup-id <32 hex>`, `--blob backups/paperclip-hermes-<UTC>-<32 hex>.tar.age`
+and `--vm-id <ARM VM ID>` go together (a partial set fails before any work). They are the
+restore job's claim of which backup this is and which VM it runs on; the archive itself does
+not carry the backup ID. After a successful restore the kit writes
+`/data/paperclip-hermes/last-restore.json` (`protocol`, `backup_id`, `blob`, `vm_id` and the
+same `completed_at` as `last-op.json`), also while an unresolved upgrade keeps `last-op.json`.
+Backups, upgrades and verifications never touch it, so it survives the backups that overwrite
+`last-op.json`. Every full restore removes it just before its first data change: a restore that then
+fails, or has no evidence flags, leaves no record, because the old one would name replaced data. A
+restore refused before that point keeps it. `sfctl status` always reports a
+`last-restore` key (`null` when the file is absent); ph-move uses that key to recognize a kit
+that records restore evidence, and authorize checks the record against the fence backup.
 
 The target must not exist yet (it is created root-only, mode 0700) or be an
 empty root-owned 0700 directory, and every parent must be root-owned and not

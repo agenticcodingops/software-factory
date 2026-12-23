@@ -178,7 +178,45 @@ def parser():
     restore.add_argument('--work-dir', type=Path, default=Path('/var/tmp'))
     restore.add_argument('--verify-only', action='store_true')
     restore.add_argument('--staged', action='store_true', help='Require an ephemeral identity in /run; destroy it afterwards')
+    # Restore evidence (ph-move): the restore job's claim of which backup this is, recorded in last-restore.json
+    # after a successful restore. All three or none; the archive itself does not carry them.
+    restore.add_argument('--backup-id', type=evidence_value(EVIDENCE_BACKUP_ID, 'backup ID'),
+                         help='Backup ID the restore job names (32 lowercase hex)')
+    restore.add_argument('--blob', type=evidence_value(EVIDENCE_BLOB, 'backup blob name'),
+                         help='Backup blob name the restore job names')
+    restore.add_argument('--vm-id', type=evidence_value(EVIDENCE_VM_ID, 'ARM VM ID'),
+                         help='ARM ID of the VM this restore runs on')
     return result
+
+
+# The restore evidence shapes: the backup ID and blob name publish_backup produces (sfwf restore.BLOB) and an ARM VM ID.
+EVIDENCE_BACKUP_ID = r'[0-9a-f]{32}'
+EVIDENCE_BLOB = r'backups/paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age'
+EVIDENCE_VM_ID = (r'(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]+'
+                  r'/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]+)')
+EVIDENCE_FLAGS = (('backup_id', '--backup-id'), ('blob', '--blob'), ('vm_id', '--vm-id'))
+
+
+def evidence_value(pattern, name):
+    def check(value):
+        if not re.fullmatch(pattern, value):
+            raise argparse.ArgumentTypeError('Invalid ' + name)
+        return value
+    return check
+
+
+def restore_evidence(args):
+    """The restore job's evidence claim (backup_id, blob, vm_id), or None; a partial set fails before any work."""
+    values = {key: getattr(args, key, None) for key, _ in EVIDENCE_FLAGS}
+    given = [key for key, value in values.items() if value is not None]
+    if not given:
+        return None
+    if len(given) != len(values):
+        fail('Restore evidence needs ' + ', '.join(flag for _, flag in EVIDENCE_FLAGS) + ' together')
+    if getattr(args, 'verify_only', False):
+        # A verify-only run imports nothing, so it must never record (or overwrite) restore evidence.
+        fail('Restore evidence cannot be recorded by a verify-only run')
+    return values
 
 
 def _utcnow():
@@ -1343,6 +1381,14 @@ def remove_import_undo(home):
             path.unlink()
 
 
+def drop_restore_evidence():
+    # Issue 99: evidence of an earlier restore must not outlive the data it names.
+    path = STATE_DIR / 'last-restore.json'
+    if path.exists():
+        path.unlink()
+        sync_directory(STATE_DIR)
+
+
 def restore(args):
     # Defense in depth for direct callers as well as argparse's required flag.
     if not args.fenced:
@@ -1430,6 +1476,8 @@ def restore(args):
                 for item in override_config['services'].values():
                     item['labels'] = {'org.software-factory.recovery-run': intent['run_id']}
                 override.write_text(json.dumps(override_config))
+            # Before the first data change: a restore that fails from here on may have replaced data.
+            drop_restore_evidence()
             compose('create', '--build')
             # The policy is this kit's; defence in depth: check it against the
             # validator's own safety baseline with the pinned image's YAML
@@ -1517,6 +1565,7 @@ def interrupted(signum, frame):
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    evidence = restore_evidence(args) if args.command == 'restore' else None
     if os.geteuid() != 0:
         fail('Run the host recovery job as root')
     os.umask(0o077)
@@ -1550,8 +1599,15 @@ def main(argv=None):
                 status['phase'] = 'failed'
                 raise
             finally:
+                # One completion time for last-op.json and last-restore.json.
+                completed = utc()
                 if not preserve:
-                    atomic_json(old, {**status, 'completed_at': utc()})
+                    atomic_json(old, {**status, 'completed_at': completed})
+                # The restore evidence lives in its own file, which no backup or upgrade overwrites; it is written
+                # even while an unresolved upgrade keeps last-op.json. restore() removes the old one before its first
+                # data change, so a restore that fails later, or has no flags, leaves none.
+                if evidence is not None and status['phase'] == 'complete':
+                    atomic_json(STATE_DIR / 'last-restore.json', {'protocol': 1, **evidence, 'completed_at': completed})
         elif args.command == 'rollback-point':
             require_no_service_operation()
             prior_path = STATE_DIR / 'last-op.json'

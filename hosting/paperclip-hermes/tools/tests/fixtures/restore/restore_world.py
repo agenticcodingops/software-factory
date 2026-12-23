@@ -135,6 +135,8 @@ class RestoreWorld(w.DeployWorld):
         self.deliver_path = DELIVERED
         # Issue 83 P-S knobs (use_staged_fetch): edits to the agent's verify-fetch result and the fetch-staged line.
         self.verify_edit, self.staged_mode, self.staged_edit = None, None, None
+        # PR15 (issue 99): an edit to the kit's last-restore record after restore.sh (kits without the key ignore it).
+        self.evidence_edit = None
         old = copy.deepcopy(azure.LOGINS)
         self.addCleanup(lambda: (azure.LOGINS.clear(), azure.LOGINS.update(old)))
         azure.LOGINS[(TARGET, "deploy", "target")] = {"client_id": DEPLOY_ID, "directory": str(self.directory)}
@@ -265,6 +267,12 @@ class RestoreWorld(w.DeployWorld):
             if self.restore_exit:
                 return self.result(self.restore_exit)
             self.kit["last-op"] = {"protocol": 1, "operation": "restore", "phase": "complete", "completed_at": self.now.isoformat()}
+            # PR15 (issue 99): a kit whose status has the last-restore key records the evidence flags it was given.
+            if "--backup-id" in argv and "last-restore" in self.kit:
+                self.kit["last-restore"] = {"protocol": 1, "backup_id": option(argv, "--backup-id"), "blob": option(argv, "--blob"),
+                                            "vm_id": option(argv, "--vm-id"), "completed_at": self.now.isoformat()}
+                if self.evidence_edit:
+                    self.evidence_edit(self.kit["last-restore"])
             return self.result(0)
         if argv[:2] == ["sfctl", "messaging"]:
             self.messaging = argv[2]

@@ -75,6 +75,24 @@ def prepare_manifest(f="demo", t="sample", **changes):
     return value
 
 
+def fence_receipt(f="primary", t="demo", **changes):
+    """PR15 (issue 98): the vault fence receipt the fence wrote for fence_manifest(f, t) (run 7, attempt 1)."""
+    manifest = fence_manifest(f, t)
+    value = {key: manifest[key] for key in manifest if key != "receipt_blob"}
+    value.update(vm_guid=guid(78), stop_operation_id=value["run_id"] + "-" + value["attempt"])
+    value.update(changes)
+    return value
+
+
+def release_manifest(f="primary", t="demo", **changes):
+    """PR15 (issue 97): release-source's RELEASE manifest for fence_manifest(f, t)'s fence (run 7, attempt 1)."""
+    value = dict(from_target=f, to_target=t, fence_run_id="7", fence_attempt="1", backup_id=rw.BACKUP_ID, fenced_at=FENCED_AT,
+                 source_approved_sha=S, device="deleted", released_at="2026-11-30T11:30:00+00:00", run_id="8", attempt="1",
+                 workflow_sha=S)
+    value.update(changes)
+    return value
+
+
 def cutover_manifest(f="demo", t="sample", at=None, **changes):
     value = dict(from_target=f, to_target=t, sha=S, cutover_at=(at or NOW - timedelta(days=8)).isoformat(), run_id="9",
                  attempt="1", workflow_sha=S)
@@ -133,6 +151,9 @@ class MoveMixin:
         # provisioned_at: the ProvisioningState time, which the fence's own deallocation set (not after fenced_at).
         self.activity, self.deallocated_at, self.provisioned_at = [], FENCED_AT, FENCED_AT
         self.renamed = False
+        # PR15 (issue 98): GitHub run attempts and their jobs ({(run, attempt): {"run": ..., "jobs": [...]}}), and receipt
+        # blob versions ({short name: [(version ID, content)]}; default: one version, the current record).
+        self.fence_runs, self.receipt_versions = {}, {}
         self.endpoint = self.start_http()
 
     # ------------------------------------------------------------ phases
@@ -159,6 +180,25 @@ class MoveMixin:
 
     def commit(self, path, value):
         self.files[path] = copy.deepcopy(value)
+
+    def fence_run(self, run, attempt, fenced_at, *, name="run / fence", conclusion="success",
+                  path=".github/workflows/ph-move.yml"):
+        """A ph-move run attempt whose fence job ran from 30 minutes before fenced_at to 5 minutes after it."""
+        at = datetime.fromisoformat(fenced_at)
+        self.fence_runs[(str(run), str(attempt))] = {
+            "run": {"id": int(run), "run_attempt": int(attempt), "path": path, "status": "completed", "conclusion": conclusion},
+            "jobs": [{"name": "run / resolve", "conclusion": "success", "started_at": (at - timedelta(minutes=40)).isoformat(),
+                      "completed_at": (at - timedelta(minutes=35)).isoformat()},
+                     {"name": name, "conclusion": conclusion, "started_at": (at - timedelta(minutes=30)).isoformat(),
+                      "completed_at": (at + timedelta(minutes=5)).isoformat()}]}
+
+    def trusted_receipt(self, f="primary", t="demo", **changes):
+        """A fence receipt in the vault with its successful fence run; returns its short name."""
+        value = fence_receipt(f, t, **changes)
+        short = "move-fence-" + value["run_id"] + "-" + value["attempt"] + ".json"
+        self.records[short] = value
+        self.fence_run(value["run_id"], value["attempt"], value["fenced_at"])
+        return short
 
     def restored(self):
         """The destination after the move restore: pinned, kit at the job SHA, last-op a completed restore."""
@@ -200,6 +240,17 @@ class MoveMixin:
         if args and args[0] not in (None, "GET") or kwargs.get("method") not in (None, "GET"):
             self.github_writes.append(path)
             raise AssertionError("ph-move never writes to GitHub")
+        if "/actions/runs/" in path:
+            # PR15 (issue 98): run attempts and their jobs; an unknown run is GitHub's 404.
+            self.log.append(("github", path))
+            if "runs-unreadable" in self.failing:
+                raise RuntimeError("fixture")
+            run, attempt = path.split("/actions/runs/", 1)[1].split("?", 1)[0].split("/attempts/")
+            attempt, _, jobs = attempt.partition("/")
+            entry = self.fence_runs.get((run, attempt))
+            if entry is None:
+                raise RuntimeError("fixture 404")
+            return copy.deepcopy({"jobs": entry["jobs"], "total_count": len(entry["jobs"])} if jobs else entry["run"])
         if path.endswith("/git/ref/heads/main"):
             self.log.append(("github", path))
             if "main-ref" in self.failing:
@@ -256,6 +307,19 @@ class MoveMixin:
                 except (KeyError, TypeError, ValueError):
                     return True
             return copy.deepcopy([event for event in self.activity if inside(event)][:int(cap or 50)])
+        if a[:3] == ["storage", "blob", "list"] and "--include" in a and (rw.option(a, "--prefix") or "").startswith("receipts/"):
+            # PR15 (issue 98): the versions of one receipt blob.
+            name = rw.option(a, "--prefix")
+            self.log.append(("versions", name, identity, side))
+            short = name.split("/", 2)[2]
+            return [{"name": name, "versionId": version, "isCurrentVersion": index == len(self.versions(short)) - 1}
+                    for index, (version, _) in enumerate(self.versions(short))]
+        if a[:3] == ["storage", "blob", "download"] and (rw.option(a, "--name") or "").startswith("receipts/") and "--version-id" in a:
+            name, version = rw.option(a, "--name"), rw.option(a, "--version-id")
+            self.log.append(("read-version", name, version))
+            content = dict(self.versions(name.split("/", 2)[2]))[version]
+            Path(rw.option(a, "--file")).write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
+            return None
         if a[:2] == ["vm", "get-instance-view"]:
             self.log.append(("instance-view",))
             status = {"code": "PowerState/" + (self.power or "deallocated")}
@@ -266,6 +330,13 @@ class MoveMixin:
                 provisioning["time"] = self.provisioned_at
             return {"instanceView": {"statuses": [provisioning, status]}}
         return super().az(*args, target=target, identity=identity, side=side, timeout=timeout)
+
+    def versions(self, short):
+        if short in self.receipt_versions:
+            return self.receipt_versions[short]
+        if short in self.records:
+            return [("2026-11-30T10:30:00.1234567Z", self.records[short])]
+        return []
 
     # ------------------------------------------------------------ local HTTP fakes (Retail Prices, subscription read)
 

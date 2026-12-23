@@ -1015,6 +1015,8 @@ class RestoreFlowTests(unittest.TestCase):
         target, work, volume = root / 'target', root / 'work', root / 'volume'
         for path in (target, work, volume):
             path.mkdir()
+        (root / 'state').mkdir(mode=0o700)
+        (root / 'state/last-restore.json').write_text('{}')
         seen = {}
         def run(args, **kwargs):
             if args[0] == 'age':
@@ -1028,6 +1030,8 @@ class RestoreFlowTests(unittest.TestCase):
             (destination / '.secrets').mkdir()
             (destination / '.secrets/compose.env').write_text('TAILSCALE_HOSTNAME=source.example.ts.net\n')
         def compose_call(*args, **kwargs):
+            if args[0] == 'create':
+                seen['evidence_at_create'] = (root / 'state/last-restore.json').exists()
             if args[0] == fail_at:
                 raise recovery.RecoveryError(fail_at + ' failed')
             return ''
@@ -1081,8 +1085,18 @@ class RestoreFlowTests(unittest.TestCase):
                     volume=volume,
                     target=sorted(path.name for path in target.iterdir()), work=list(work.iterdir()))
         seen['settings'] = (target / '.secrets/compose.env').read_text() if seen['target'] else None
+        seen['evidence'] = (root / 'state/last-restore.json').exists()
         seen['journal'] = json.loads((root / 'state/service-op.json').read_text()) if completion_error else None
         return seen
+
+    def test_evidence_removed_before_the_first_data_change(self):
+        """Issue 99: authorize must not accept the record of an earlier restore for data a failed restore replaced."""
+        for fail_at, kept in (('config', True), ('create', False), ('exec', False), ('up', False), (None, False)):
+            with self.subTest(fail_at=fail_at):
+                seen = self.restore(fail_at=fail_at)
+                self.assertEqual(seen['error'] is None, fail_at is None)
+                self.assertEqual(seen['evidence'], kept)
+                self.assertFalse(seen.get('evidence_at_create', False))
 
     def test_success_turns_messaging_off_and_prints_the_checked_recovery_point(self):
         seen = self.restore()
@@ -1464,6 +1478,184 @@ class ComposeTests(unittest.TestCase):
         self.assertIn('--entrypoint', args)
         self.assertIn('--messaging-off', args)
         self.assertIn('--no-deps', args)
+
+
+EVIDENCE = {'backup_id': '1' * 32, 'blob': 'backups/paperclip-hermes-20261130T100000Z-' + '1' * 32 + '.tar.age',
+            'vm_id': '/subscriptions/' + str(uuid.UUID(int=1)) + '/resourceGroups/rg-example/providers/'
+                     'Microsoft.Compute/virtualMachines/example'}
+EVIDENCE_ARGV = ['--backup-id', EVIDENCE['backup_id'], '--blob', EVIDENCE['blob'], '--vm-id', EVIDENCE['vm_id']]
+RESTORE_ARGV = ['restore', '--fenced', '--archive', 'archive', '--identity', 'key', '--target', 'target']
+
+
+class RestoreEvidenceTests(unittest.TestCase):
+    """PR15 (issue 99): the restore job's evidence claim in last-restore.json, beside the unchanged last-op.json."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.state = Path(directory.name) / 'state'
+
+    def main(self, argv, *, failure=None):
+        operation = MagicMock(side_effect=recovery.RecoveryError(failure) if failure else None)
+        name = 'backup' if argv[0] == 'backup' else 'restore'
+        # main() sets a process-wide umask 077; restore it so later suites (uid 10000 children) can read their files.
+        previous = os.umask(0o022)
+        os.umask(previous)
+        self.addCleanup(os.umask, previous)
+        with patch.object(recovery, 'STATE_DIR', self.state), patch.object(recovery, 'locked', contextlib.nullcontext), \
+             patch.object(recovery, name, operation), patch.object(recovery.signal, 'signal'):
+            if failure:
+                with self.assertRaisesRegex(recovery.RecoveryError, failure):
+                    recovery.main(argv)
+            else:
+                recovery.main(argv)
+        return operation
+
+    def read(self, name):
+        path = self.state / name
+        return json.loads(path.read_text()) if path.exists() else None
+
+    def write(self, name, record):
+        with patch.object(recovery, 'STATE_DIR', self.state):
+            recovery.atomic_json(self.state / name, record)
+
+    def test_restore_records_last_restore(self):
+        self.main(RESTORE_ARGV + EVIDENCE_ARGV)
+        last, evidence = self.read('last-op.json'), self.read('last-restore.json')
+        self.assertEqual((last['operation'], last['phase']), ('restore', 'complete'))
+        self.assertEqual(set(last), {'protocol', 'operation', 'phase', 'started_at', 'completed_at'})
+        self.assertEqual(evidence, {'protocol': 1, **EVIDENCE, 'completed_at': last['completed_at']})
+        self.assertRegex(evidence['completed_at'], recovery.UTC_TIME)
+        self.assertEqual((self.state / 'last-restore.json').stat().st_mode & 0o777, 0o600)
+
+    def test_restore_records_last_restore_while_upgrade_preserved(self):
+        journal = {'protocol': 1, 'operation': 'upgrade', 'phase': 'healthy-awaiting-handoff', 'candidate_sha': 'b' * 40}
+        self.write('last-op.json', journal)
+        self.main(RESTORE_ARGV + EVIDENCE_ARGV)
+        self.assertEqual(self.read('last-op.json'), journal)
+        evidence = self.read('last-restore.json')
+        self.assertEqual({key: evidence[key] for key in EVIDENCE}, EVIDENCE)
+        self.assertRegex(evidence['completed_at'], recovery.UTC_TIME)
+
+    def test_restore_partial_evidence_flags_fail_before_work(self):
+        for flags in (EVIDENCE_ARGV[:2], EVIDENCE_ARGV[:4], EVIDENCE_ARGV[2:], EVIDENCE_ARGV[:2] + EVIDENCE_ARGV[4:]):
+            with self.subTest(flags=flags[::2]):
+                operation = self.main(RESTORE_ARGV + flags, failure='Restore evidence needs')
+                operation.assert_not_called()
+                self.assertFalse(self.state.exists())
+        for flag, value in (('--backup-id', 'A' * 32), ('--backup-id', '1' * 31), ('--blob', 'backups/migrated/' + 'a' * 64 + '.age'),
+                            ('--blob', EVIDENCE['blob'] + '.x'), ('--vm-id', 'local'), ('--vm-id', EVIDENCE['vm_id'] + '/x/y')):
+            with self.subTest(invalid=flag), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                recovery.parser().parse_args(RESTORE_ARGV + [flag, value])
+        args = recovery.parser().parse_args(RESTORE_ARGV + EVIDENCE_ARGV)
+        self.assertEqual(recovery.restore_evidence(args), EVIDENCE)
+
+    def test_verify_only_with_evidence_fails_before_work(self):
+        previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
+        self.write('last-restore.json', previous)
+        operation = self.main(RESTORE_ARGV + ['--verify-only'] + EVIDENCE_ARGV, failure='verify-only run')
+        operation.assert_not_called()
+        self.assertEqual(self.read('last-restore.json'), previous)
+
+    def test_restore_without_flags_writes_no_record(self):
+        self.main(RESTORE_ARGV)
+        self.assertEqual(self.read('last-op.json')['phase'], 'complete')
+        self.assertIsNone(self.read('last-restore.json'))
+
+    def test_verify_only_keeps_previous_record(self):
+        previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
+        self.write('last-restore.json', previous)
+        self.main(RESTORE_ARGV + ['--verify-only'])
+        self.assertEqual(self.read('last-restore.json'), previous)
+
+    def test_restore_refused_before_any_change_keeps_previous_record(self):
+        previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
+        self.write('last-restore.json', previous)
+        other = dict(EVIDENCE, backup_id='2' * 32)
+        self.main(RESTORE_ARGV + ['--backup-id', other['backup_id'], '--blob', other['blob'], '--vm-id', other['vm_id']],
+                  failure='restore failed')
+        self.assertEqual(self.read('last-op.json')['phase'], 'failed')
+        self.assertEqual(self.read('last-restore.json'), previous)
+
+    def test_backup_never_touches_last_restore(self):
+        self.main(['backup'])
+        self.assertIsNone(self.read('last-restore.json'))
+        previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
+        self.write('last-restore.json', previous)
+        self.main(['backup'])
+        self.main(['backup'], failure='backup failed')
+        self.assertEqual(self.read('last-op.json')['operation'], 'backup')
+        self.assertEqual(self.read('last-restore.json'), previous)
+
+
+class PreStopRetakeTests(unittest.TestCase):
+    """M-B (PR15 6.4.3): after a successful pre-stop backup the writers stay stopped, so a second pre-stop backup on the
+    same start fails within wait_stack's bounded wait (61 polls, 5 s apart) instead of hanging."""
+
+    def test_second_pre_stop_backup_fails_not_hangs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            upload, work, volume = root / 'upload', root / 'work', root / 'volume'
+            for path in (upload, work, volume):
+                path.mkdir()
+            running = {'postgres', *recovery.SERVICES}
+            calls = []
+            def compose(*args, **kwargs):
+                calls.append(args)
+                if args[:3] == ('ps', '--services', '--status'):
+                    return '\n'.join(sorted(running))
+                if args[0] == 'stop':
+                    running.difference_update(args[3:])
+                elif args[0] == 'up':
+                    running.update(service for service in args if service in recovery.SERVICES)
+                elif args[0] == 'exec' and 'pg_dump' in args:
+                    kwargs['output'].write(b'fixture dump')
+                return ''
+            fake = MagicMock(side_effect=compose)
+            fake.services.return_value = ['postgres', *recovery.SERVICES]
+            fake.container.side_effect = lambda service: 'fixture-' + service
+            fake.mount.return_value = volume
+            fake.images.return_value = {service: {} for service in ('postgres', *recovery.SERVICES)}
+            fake.hermes.side_effect = lambda stage, *args: (stage / 'hermes.zip').write_bytes(b'fixture')
+            def run(args, **kwargs):
+                if args[:2] == ['docker', 'inspect']:
+                    return 'healthy\n'
+                if '-cf' in args:
+                    Path(args[args.index('-cf') + 1]).write_bytes(b'fixture files')
+                return ''
+            class Age:
+                def __init__(self, args, **kwargs):
+                    self.stdin, self.returncode = io.BytesIO(), 0
+                    kwargs['stdout'].write(b'age-encryption.org/v1\n')
+                def communicate(self):
+                    return None, b''
+            def arguments():
+                return SimpleNamespace(local_dir=upload, recipient=public_key(), project='fixture', work_dir=work,
+                                       reason='pre-stop', stop_operation_id='7-1', target=None, vm_id=None, canary=False)
+            published = []
+            with patch.object(recovery, 'private_directory'), patch.object(recovery, 'validate_config'), \
+                 patch.object(recovery, 'Compose', return_value=fake), \
+                 patch.object(recovery, 'schema_state', return_value={'applied': [{'id': 1}]}), \
+                 patch.object(recovery, 'run', side_effect=run), \
+                 patch.object(recovery, 'kit_commit', return_value='unknown'), \
+                 patch.object(recovery, 'kit_modified', return_value=False), \
+                 patch.object(recovery, 'config_backup', side_effect=lambda stage: (stage / 'config.tar').write_bytes(b'c')), \
+                 patch.object(recovery.os, 'chown', create=True), \
+                 patch.object(recovery.subprocess, 'Popen', side_effect=Age), \
+                 patch.object(recovery, 'STATE_DIR', root / 'state'), \
+                 patch.object(recovery, 'publish_backup', side_effect=lambda *a: published.append(a[4]) or {'blob': a[4]}), \
+                 patch.object(recovery.time, 'sleep') as sleep, contextlib.redirect_stdout(io.StringIO()):
+                recovery.backup(arguments())
+                self.assertEqual(len(published), 1)
+                self.assertEqual(running, {'postgres'})  # the writers stay stopped after a pre-stop backup
+                sleep.assert_not_called()
+                calls.clear()
+                with self.assertRaisesRegex(recovery.RecoveryError, 'healthy within five minutes; not running: '):
+                    recovery.backup(arguments())
+            self.assertEqual(sleep.call_count, 60)
+            self.assertEqual(len(published), 1)
+            self.assertEqual([call for call in calls if call[0] in ('stop', 'up')], [])  # never started, never stopped
+            self.assertEqual(running, {'postgres'})
 
 
 class ClaudeBackupContractTests(unittest.TestCase):
