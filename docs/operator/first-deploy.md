@@ -8,7 +8,17 @@ This page continues the [bootstrap](first-install.md). Placeholders are the ones
 1. Confirm no VM exists in `<target-rg>`:
    `az vm list --resource-group <target-rg> --subscription <target-subscription-id> -o table`
    prints nothing.
-2. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
+2. Confirm the subscription can create the VM. `<vm-size>` is `vm_size` in
+   `config/host-<target>.tfvars.json`; without it, `Standard_B4as_v2` (4 vCPUs) when `apps` has both
+   apps and `Standard_B2as_v2` (2 vCPUs) with one. In the `vCPU headroom:` line that `trust` printed
+   ([A8](first-install.md#a8-create-the-vault-and-identities-trust)), both `cores` (the regional
+   total) and the family of the VM size must have at least as many vCPUs available as the size
+   needs. Check that the size is offered to you in the region:
+   `az vm list-skus --location <region> --size <vm-size> --subscription <target-subscription-id> -o table`
+   must list it with `None` under **Restrictions**. Do not skip this: if Azure refuses the VM after
+   the data disk was created, neither a new `ph-deploy` run nor `ph-teardown` can continue
+   (issue #137), and you must stop and report.
+3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
    approve within 60 minutes (the default `approval_hold_minutes`).
 
 ## B2. Dispatch and approve
