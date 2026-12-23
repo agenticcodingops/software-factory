@@ -235,7 +235,8 @@ fails its precondition. Parking removes compute/network resources and retains th
 `tools/render-host.py SOURCE DESTINATION` copies only Terraform source to a new isolated directory.
 The destroy form additionally requires `--allow-disk-destroy --authorization RECEIPT --target NAME --run-id RUN`.
 It checks production approval, typed confirmation and a successful, verified, stopped-writer final
-backup less than 24 hours old for that target/run, then changes only the two protection literals.
+backup less than 24 hours old for that target/run (or, for a first install that never held data, the
+teardown's `uninitialized` proof of the same age instead), then changes only the two protection literals.
 The disk address stays the same and the source tree stays protected. Pass `allow_disk_destroy=true`
 to the rendered root for the preparatory apply and destroy.
 

@@ -815,6 +815,246 @@ class DestroyTests(TeardownTestCase):
                 self.assertEqual(list(Path(directory).iterdir()), [])
 
 
+class UninitializedDestroyTests(TeardownTestCase):
+    """Issue 133: destroy removes a first install that stopped before the host held data, and only that."""
+
+    REINSTALL = "to install demo again instead, skip that commit and command and dispatch ph-deploy"
+
+    def stopped_install(self, *phases):
+        """A first install of this VM that stopped after these phases; the kit reports no backup or restore."""
+        self.destroy_inputs()
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        self.tags = {"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}
+        self.records.pop("install-complete-" + w.GUID + ".json")
+        self.records["render-90-1.json"] = {"custom_data": w.CUSTOM_OLD, "run_id": "90", "attempt": "1"}
+        for phase in phases:
+            self.records["install-phase-" + w.GUID + "-" + phase + ".json"] = {"sha": w.OLD, "run_id": "90", "attempt": "1"}
+
+    def never_pinned(self):
+        self.stopped_install()
+        self.tags, self.agent_present, self.status_mode = {}, False, "fail"
+
+    def assert_destroyed(self, phases):
+        self.assertFalse(self.data_disk_present or self.vm_present)
+        self.assertEqual(self.backups(), [])
+        self.assertFalse([e for e in self.log if e[0] == "blob-show"])
+        authorization = self.records["destroy-auth-" + KEY + ".json"]
+        record = self.records["destroy-" + KEY + ".json"]
+        for value in (authorization, record):
+            self.assertNotIn("backup", value)
+            self.assertEqual((value["uninitialized"]["vm_id"], value["uninitialized"]["vm_guid"]), (w.vm_id(), w.GUID))
+            self.assertEqual(value["uninitialized"]["install_phases"], list(phases))
+        self.assertIn(MANIFEST, self.stdout.splitlines())
+        self.assertIn(self.REINSTALL, self.stdout.splitlines())
+        self.assertTrue(self.resolved("disk-unprotected"))
+
+    def test_destroys_a_first_install_that_never_held_data(self):
+        for phases in ((), ("pinned",), ("pinned", "fetched"), ("pinned", "fetched", "delivered")):
+            for power in ("running", "deallocated"):
+                with self.subTest(phases=phases, power=power):
+                    self.fresh()
+                    self.stopped_install(*phases)
+                    self.power = power
+                    self.assertIsNone(self.run_teardown(), self.stdout)
+                    self.assert_destroyed(phases)
+                    # The writers stop and the authorization and marker exist before any Terraform change.
+                    self.assert_order(self.index(lambda e: e == ("deallocate",)), self.written("destroy-auth-" + KEY + ".json"),
+                                      self.index(lambda e: e == ("alert", "disk-unprotected", KEY)),
+                                      self.index(lambda e: e[0] == "apply" and e[-1] == "prep"),
+                                      self.index(lambda e: e[0] == "apply" and e[-1] == "destroy"),
+                                      self.written("destroy-" + KEY + ".json"))
+
+    def test_destroys_a_silent_host_only_before_the_agent_was_pinned(self):
+        self.never_pinned()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assert_destroyed(())
+        for name, target in (("readiness", "prepare"), ("the kit status", "host_proof")):
+            with self.subTest("run command transport fails at " + name):
+                self.fresh()
+                self.never_pinned()
+                failure = mock.Mock(side_effect=teardown.runcmd.RunCommandTransportError("fixture"))
+                with mock.patch.object(teardown, target, failure):
+                    self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assert_destroyed(())
+                self.fresh()
+                self.stopped_install("pinned")
+                with mock.patch.object(teardown, target, failure):
+                    self.assertEqual(self.reason(self.run_teardown()), "run-command-transport")
+                self.assert_no_protection_change()
+        for name, change in (("a pinned phase", lambda: self.records.update({"install-phase-" + w.GUID + "-pinned.json": {"sha": w.OLD}})),
+                             ("a recipient tag", lambda: self.tags.update({"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}))):
+            with self.subTest(name):
+                self.fresh()
+                self.never_pinned()
+                change()
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+                self.assert_no_protection_change()
+                self.assertTrue(self.data_disk_present and self.vm_present)
+
+    def test_refuses_once_any_evidence_of_data_exists(self):
+        phase, day = "install-phase-" + w.GUID + "-", w.NOW - timedelta(days=3)
+        other = "00000000-0000-0000-0000-000000000000"
+        cases = {
+            # The kit bootstrap starts the applications before the initialized phase is written.
+            "joined phase": lambda: self.records.update({phase + "joined.json": {"sha": w.OLD}}),
+            # Written before the join key exists: a run that dies in the join leaves a host that people can reach.
+            "a join that started": lambda: self.records.update({"install-joining-" + w.GUID + ".json": {}}),
+            # An unapproved rebuilt VM can reach the resume path too; only the apply that creates the disk records it.
+            "a step-3 receipt without a new data disk": lambda: self.records["install-" + w.GUID + ".json"].update(new_data_disk=None),
+            "a step-3 receipt of an older release": lambda: self.records["install-" + w.GUID + ".json"].pop("new_data_disk"),
+            "another data disk under the same name": lambda: setattr(self, "disk_unique", "disk-unique-2"),
+            "a listing that may be cut short": lambda: self.records.update(
+                {"start-" + str(n) + "-1.json": {} for n in range(1000, 1000 + deploy.LISTING_CAP)}),
+            "initialized phase": lambda: self.records.update({phase + "initialized.json": {"sha": w.OLD}}),
+            "backed-up phase": lambda: self.records.update({phase + "backed-up.json": {"sha": w.OLD}}),
+            "another VM's initialized phase": lambda: self.records.update({"install-phase-" + other + "-initialized.json": {}}),
+            "completed install": lambda: self.records.update({"install-complete-" + w.GUID + ".json": {"sha": w.OLD}}),
+            "another VM's completed install": lambda: self.records.update({"install-complete-" + other + ".json": {"sha": w.OLD}}),
+            "kit backup receipt": lambda: self.records.update({"a" * 32 + ".json": self.backup(day)}),
+            "ops backup receipt": lambda: self.records.update({"backup-100-1-" + "a" * 32 + ".json": {}}),
+            "re-authorized VM": lambda: self.records.update({"reauthorize-" + w.GUID + "-" + w.OLD + ".json": {}}),
+            "a receipt of an unknown kind": lambda: self.records.update({"future-100-1.json": {}}),
+            "a stop of an initialized host": lambda: self.records.update({"stop-100-1.json": {"initialized": True}}),
+            "a stop receipt without the field": lambda: self.records.update({"stop-100-1.json": {}}),
+            "approved VM": lambda: self.tags.update({"sf-approved-sha": w.OLD}),
+            # A rebuilt, restored or moved VM has no step-3 receipt: its data disk may be an old one.
+            "no step-3 receipt for this VM": lambda: self.records.pop("install-" + w.GUID + ".json"),
+            "status unreadable after the kit was fetched": lambda: setattr(self, "status_mode", "fail"),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.stopped_install("pinned", "fetched")
+                change()
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+                self.assert_no_protection_change()
+                self.assertTrue(self.data_disk_present and self.vm_present)
+                self.assertNotIn(("deallocate",), self.log)
+        with self.subTest("a stop of an uninitialized host is no evidence of data"):
+            self.fresh()
+            self.stopped_install("pinned", "fetched")
+            self.records.update({"stop-100-1.json": {"initialized": False}, "stop-observed-101-1.json": {"initialized": False}})
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assert_destroyed(("pinned", "fetched"))
+        with self.subTest("a host that reports a backup takes its final backup, whatever the journal says"):
+            self.fresh()
+            self.stopped_install("pinned")
+            self.kit["last-backup"] = self.backup(w.NOW - timedelta(hours=1))
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(len(self.backups()), 1)
+            self.assertIn("backup", self.records["destroy-" + KEY + ".json"])
+
+    def test_data_that_appears_before_an_apply_stops_the_destroy(self):
+        self.stopped_install("pinned")
+        self.hooks["plan-destroy"] = lambda: self.records.update({"install-phase-" + w.GUID + "-initialized.json": {}})
+        self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+        self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"])
+        self.assertTrue(self.data_disk_present)
+
+    def test_a_disk_replaced_before_an_apply_stops_the_destroy(self):
+        self.stopped_install("pinned")
+        self.hooks["plan-destroy"] = lambda: setattr(self, "disk_unique", "disk-unique-2")
+        self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+        self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"])
+        self.assertTrue(self.data_disk_present)
+
+    def test_move_decommission_never_uses_the_uninitialized_path(self):
+        self.stopped_install("pinned")
+        self.workflow, self.job_id = "ph-move.yml", "decommission"
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(context.WorkflowError) as caught:
+            teardown.run_destroy_protocol(w.TARGET, None, confirm="rg-example", confirm_destroy="DESTROY demo",
+                                          expected_vm=(w.vm_id(), w.GUID))
+        self.assertEqual(self.reason(caught.exception), "backup-receipt-required")
+        self.assert_no_protection_change()
+
+    def test_parked_uninitialized_host_is_destroyed(self):
+        phases = ("pinned", "fetched", "delivered")
+
+        def park(**edit):
+            self.fresh()
+            self.stopped_install(*phases)
+            self.records["park-100-1.json"] = dict({"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": None,
+                                                    "parked_at": (w.NOW - timedelta(days=9)).isoformat()}, **edit)
+            self.vm_present, self.in_state, self.power = False, False, None
+        park()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assert_destroyed(phases)
+        for name, edit in (("with a backup", {"backup_id": "a" * 32}), ("another VM", {"vm_guid": "00000000-0000-0000-0000-000000000000"}),
+                           ("another target", {"target": "other"})):
+            with self.subTest(name):
+                park(**edit)
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+                self.assert_no_protection_change()
+
+        with self.subTest("the retained disk was replaced after the park"):
+            park()
+            self.disk_unique = "disk-unique-2"
+            self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+            self.assert_no_protection_change()
+        with self.subTest("another first-install VM that no park or destroy accounts for"):
+            park()
+            other = "install-00000000-0000-0000-0000-000000000000.json"
+            self.records[other] = dict(self.records["install-" + w.GUID + ".json"])
+            self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+            self.assert_no_protection_change()
+
+    def interrupt_after_vm_delete(self):
+        """The destroy apply deletes the VM and stops: the data disk remains, and protection is re-applied."""
+        def partial():
+            self.vm_present, self.in_state, self.power = False, False, None
+            raise context.WorkflowError("terraform-failed", "saved plan operation")
+        self.hooks["apply-destroy"] = partial
+        self.assertEqual(self.reason(self.run_teardown()), "terraform-failed")
+        self.assertTrue(self.data_disk_present)
+        self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
+        self.hooks.clear()
+        self.log.clear()
+
+    def next_run(self):
+        self.patch(mock.patch.dict(os.environ, GITHUB_RUN_ID="201"))
+        self.now += timedelta(hours=1)
+
+    def test_interrupted_uninitialized_destroy_resumes(self):
+        self.stopped_install("pinned")
+        self.interrupt_after_vm_delete()
+        self.next_run()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertIn("uninitialized", self.records["destroy-201-1.json"])
+        self.assertFalse(self.data_disk_present)
+
+    def test_interrupted_destroy_of_a_data_host_never_reuses_its_backup(self):
+        """VM gone, data disk present: writes after that backup cannot be excluded, so the operator decides by hand."""
+        self.destroy_inputs()
+        self.interrupt_after_vm_delete()
+        self.next_run()
+        for receipt, expected in (("", "backup-receipt-required"), (self.kit["last-backup"]["backup_id"], "backup-receipt-invalid")):
+            with self.subTest(receipt=bool(receipt)):
+                self.log.clear()
+                self.destroy_inputs(receipt)
+                self.assertEqual(self.reason(self.run_teardown()), expected)
+                self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply", "write")], self.log)
+                self.assertTrue(self.data_disk_present)
+
+    def test_cancelled_destroy_with_a_live_vm_is_dispatched_again(self):
+        """The documented recovery after disk-unprotected when the VM still exists: the same dispatch, a new final backup."""
+        self.destroy_inputs()
+
+        def cancel():
+            raise SystemExit(143)
+        self.hooks["plan-destroy"] = cancel
+        with self.assertRaises(SystemExit):
+            self.run_teardown()
+        self.assertNotIn(("resolve", "disk-unprotected", KEY), self.log)
+        self.hooks.clear()
+        self.log.clear()
+        self.next_run()
+        self.power = "deallocated"
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertEqual(len(self.backups()), 1)
+        self.assertFalse(self.data_disk_present)
+        self.assertIn(("resolve", "disk-unprotected", KEY), self.log)
+
+
 class TeardownSourceTests(unittest.TestCase):
     def test_allow_disk_destroy_only_on_destroy_path(self):
         def findings(path):

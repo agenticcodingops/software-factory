@@ -465,6 +465,51 @@ manifest is written. The operator removes the remaining host resources and the
 tailnet device by hand and records the outcome for review with the run's
 `receipts/<t>/destroy-auth-<run>-<attempt>.json`.
 
+Host that never held data (issue 133). The workflow starts the applications, and people can
+reach the host over the tailnet, only after the join. When a first install stops before the join
+starts, there is nothing to back up, and `mode=destroy` removes the host without a final backup. The approval, the typed
+confirmation, the marker and every plan check stay the same. It needs all of:
+
+- a step-3 receipt `install-<vmGuid>.json` for this VM whose `new_data_disk` is the Azure
+  `uniqueId` of the data disk that exists now. It is recorded only when one apply created both the
+  VM and the empty disk, so rebuilt, restored and moved hosts, resumed creates, replaced disks and
+  installs by a release before this one do not qualify; and no `sf-approved-sha` tag;
+- no receipt of the target that shows data: `install-joining-<vmGuid>.json` (written before the join
+  key is issued), a `joined` or later phase, a completed install, any backup (a canary too), a stop
+  of an initialized host, or a receipt of a kind the check does not know
+  (`deploy.never_held_data`; receipts never expire). The receipts and the disk are read again
+  before each apply;
+- a host that itself reports no backup and no restore. Only a host whose agent was never pinned
+  may be silent.
+
+No record shows work done by hand through Azure (serial console or run command): never start the kit
+by hand on a host that has not joined.
+
+Anything else refuses, mostly with `backup-receipt-required`, before any Terraform change or
+deletion. The run may already have started a stopped VM to read its status, and leaves it running. After the join, finish the
+install at its own release; the host then takes a normal final backup. If it cannot finish, removal
+is the operator's decision, by hand. A host parked before the join is destroyed the same way, with
+no `backup_receipt`. The destroy receipt records `uninitialized` instead of `backup`, and ph-deploy
+accepts a new first install on the target once the VM and the data disk are gone; skip the manifest
+commit and `trust --remove-target` in that case.
+
+Recovery after the `disk-unprotected` notice. The protection is the literal `prevent_destroy` of
+the committed Terraform tree; Azure holds no lock. Only the rendered tree of the destroy run
+lacked it, so no other workflow can plan the disk's deletion. Wait until the interrupted run has
+ended, then check whether the VM and the data disk (the ID on the run's `destroy authorized`
+line) still exist:
+
+- VM present: dispatch the same destroy again without `backup_receipt`. It takes a new final backup.
+- VM gone, data disk present: a host that never held data is dispatched again without
+  `backup_receipt`. Any other target refuses: nothing proves that the disk was not written after the
+  interrupted run's backup. The disk stays, and deleting it is the operator's decision, by hand,
+  after checking that the final backup is in the vault.
+- Data disk gone: finish by hand as above.
+
+If the new run stops with `terraform-failed` before any plan, the cancelled run may still hold
+the lease on the `host-<t>` state blob; make sure no run is active before breaking it. A completed
+destroy closes the markers of the earlier interrupted runs too.
+
 The destroy receipt is printed as a manifest the operator commits as
 `config/receipts/destroy-<t>.json` through review (P-C: workflow_policy rules d
 and i allow no push job after a host job). The summary then prints
@@ -514,7 +559,7 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
 - P-B: VM replacement is park then rebuild until plan-guard allows a
   single-run replacement.
 - Destroy resume: a destroy interrupted after the data disk was deleted is
-  finished by hand until ph-teardown can resume it from the run's
+  finished by hand until ph-teardown can resume that state from the run's
   `destroy-auth` record (finish the destroy plan, the tailnet cleanup, the
   receipt and the manifest).
 - `run_destroy_protocol` also serves the ph-move decommission job:

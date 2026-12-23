@@ -177,6 +177,25 @@ class RendererTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             renderer.authorize({}, "alpha", "7")
 
+    def test_uninitialized_proof_replaces_the_backup_only_when_complete(self):
+        """Issue 133: a host that never held data has no backup; its proof is checked instead, never alongside one."""
+        def receipt(**edit):
+            value = self.receipt()
+            backup = value.pop("backup")
+            value["uninitialized"] = dict({"target": "alpha", "vm_id": "/mock/vm", "vm_guid": "fixture", "verified": True,
+                                           "writers_stopped": True, "checked_at": RENDER_NOW.isoformat()}, **edit)
+            return value, backup
+        renderer.authorize(receipt()[0], "alpha", "7")
+        for edit in ({"target": "beta"}, {"vm_id": None}, {"vm_guid": ""}, {"verified": False}, {"writers_stopped": 1},
+                     {"checked_at": None}, {"checked_at": "2000-01-01T00:00:00Z"}, {"checked_at": "9999-01-01T00:00:00Z"}):
+            with self.subTest(edit=edit), self.assertRaises(ValueError):
+                renderer.authorize(receipt(**edit)[0], "alpha", "7")
+        value, backup = receipt()
+        for changed in (dict(value, backup=backup), dict(value, uninitialized=None), dict(value, uninitialized=True),
+                        dict(value, approved=False), dict(value, confirm_destroy="DESTROY beta")):
+            with self.assertRaises(ValueError):
+                renderer.authorize(changed, "alpha", "7")
+
 
 class MockPlanTests(unittest.TestCase):
     def test_budget_payload_thresholds_respect_maintenance(self):
