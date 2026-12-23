@@ -9,7 +9,7 @@ from test_sfwf_stdlib import ROOT
 
 PH = ("plan", "deploy", "power", "ops", "host-monitor", "cost-guard", "backup-verify", "restore", "move", "vault-move",
       "teardown", "tailnet-import", "rotate-age", "selftest")
-CORE = ("ci.yml", "kit-e2e.yml", "release.yml", "release-notes-gate.yml", "sf-merge-gate.yml")
+CORE = ("ci.yml", "release.yml", "release-notes-gate.yml", "sf-merge-gate.yml")
 CALLERS = ("ph-deploy.yml", "ph-restore.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-plan.yml", "ph-tailnet-import.yml",
            "ph-move.yml", "ph-rotate-age.yml", "ph-selftest.yml", "ph-host-monitor.yml")
 OPS = ("ph-ops.yml", "ph-power.yml", "ph-cost-guard.yml", "ph-backup-verify.yml")

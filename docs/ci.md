@@ -90,7 +90,10 @@ plan for secret resources, private key material and network/storage controls. Th
 Without organization required workflows, retain `merge_mode: operator-only`: the operator
 merges every caller change. Ops credentials require owner-authorized exact workflow identities; environment-only
 federation is unavailable. Live token-exchange and controller acceptance still block deployment release.
-The `kit-e2e` workflow exercises container upgrade rollback and cross-version restore.
+The `kit-e2e` job exercises container upgrade rollback and cross-version restore. It is part of the
+required `checks` status on `main`, in the merge queue, on dispatch and on every pull request, except
+one that changes only `docs/` or top-level Markdown files ([policy](../ci/kit_e2e_scope.py)). The
+weekly scheduled CI run runs it too.
 Azure and GitHub settings checks require later packages and operator infrastructure.
 Install Docker Compose v2.33.1 or later for the unit-test profile matrix (no daemon needed).
 The kit unit tests use sudo when needed to exercise root-only ownership protections.

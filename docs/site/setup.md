@@ -56,7 +56,7 @@ Notes:
 
 ## 2. Kit container suite (`kit-e2e`)
 
-Needs root, Docker with Compose, `age`, and Python with the requirements file ([ci/kit-e2e.sh](../../ci/kit-e2e.sh); [kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). CI uses Python 3.12 for this job ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). On Ubuntu and Debian, `python3 -m venv` needs the `python3-venv` package, so the first command below installs it; the venv in section 1 needs it too.
+Needs root, Docker with Compose, `age`, and Python with the requirements file ([ci/kit-e2e.sh](../../ci/kit-e2e.sh); [ci.yml](../../.github/workflows/ci.yml)). CI uses Python 3.12 for this job ([ci.yml](../../.github/workflows/ci.yml)). On Ubuntu and Debian, `python3 -m venv` needs the `python3-venv` package, so the first command below installs it; the venv in section 1 needs it too.
 
 ```sh
 sudo apt-get install -y age python3-venv
@@ -70,7 +70,7 @@ Use a disposable host with no live `paperclip-hermes` project. The suite creates
 
 **CI-proven.** Run [46358009199](https://github.com/agenticcodingops/software-factory/actions/runs/46358009199) on `main` at `dcb7555`, 2026-11-30, reported "8 passed in 603.09s".
 
-**Not verified:** the venv creation and activation steps above. CI uses `actions/setup-python` without a venv ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)).
+**Not verified:** the venv creation and activation steps above. CI uses `actions/setup-python` without a venv ([ci.yml](../../.github/workflows/ci.yml)).
 
 **Not verified:** the legacy `tests/e2e-backup-restore.sh` drill. The kit README says its fixture must be migrated before it can run again ([kit README](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
 

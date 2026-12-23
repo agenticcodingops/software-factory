@@ -23,7 +23,7 @@ Status of this tree. [version.txt](version.txt) is `0.9.0`, and the changelog's 
 | Component | Status | Path |
 | --- | --- | --- |
 | Compose kit: Paperclip, PostgreSQL, Hermes, Caddy and an isolated tool sandbox, with Tailscale-only ingress, metadata-service firewalling, encrypted backups to Azure Blob and fenced restore | Implemented | [hosting/paperclip-hermes/kit/](hosting/paperclip-hermes/kit/README.md) |
-| Kit end-to-end test (container upgrade rollback and cross-version restore) | Implemented | [.github/workflows/kit-e2e.yml](.github/workflows/kit-e2e.yml), [ci/kit-e2e.sh](ci/kit-e2e.sh) |
+| Kit end-to-end test (container upgrade rollback and cross-version restore) | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml) (`kit-e2e` job), [ci/kit-e2e.sh](ci/kit-e2e.sh) |
 | CI: unit tests, ShellCheck, Bats, actionlint, zizmor, gitleaks, Markdown lint, Terraform validate and test, TFLint, Checkov and vulnerability scans | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml), [ci/check.sh](ci/check.sh), [docs/ci.md](docs/ci.md) |
 | Release automation (Release Please, kit tarball and SHA-256 checksum) | Implemented; v0.1.0 published | [.github/workflows/release.yml](.github/workflows/release.yml), [CHANGELOG.md](CHANGELOG.md) |
 | Deny-list of identifiers that must not appear in the public tree | Implemented | [deny-list/](deny-list/README.md) |
