@@ -2187,8 +2187,8 @@ PYCASE
   wp6_second_target removed
   run boot trust --target beta --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-second --location example-region --remove-target --apply
   [ "$status" -eq 0 ]
-  # Read once to prove that no VM is left; never read for approval tags.
-  [ "$(grep -cF 'vm list --resource-group rg-second' "$CALLS")" -eq 1 ]
+  # Read twice to prove that no VM is left: first, and again right before the apply. Never read for approval tags.
+  [ "$(grep -cF 'vm list --resource-group rg-second' "$CALLS")" -eq 2 ]
   python3 - <<'PY'
 import json, os
 from pathlib import Path
