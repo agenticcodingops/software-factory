@@ -500,7 +500,8 @@ def main():
         try:
             api.request(f"repos/{repo}/issues/{number}/labels", {"labels": ["needs-operator"]})
         except Exception as error:
-            print(f"release-notes-gate: could not add needs-operator label: {type(error).__name__}")
+            # The status code only: a response body could carry text for workflow commands.
+            print(f"release-notes-gate: could not add needs-operator label: {type(error).__name__} {getattr(error, 'code', '')}".rstrip())
             return 1
     # Avoid emitting upstream text into workflow command processing.
     print(f"release-notes-gate: {'needs-operator' if findings else 'passed'} ({len(findings)} finding(s))")

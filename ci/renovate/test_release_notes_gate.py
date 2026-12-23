@@ -109,11 +109,11 @@ class NotesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             gate.notes_findings("v0.23.4", "v2026.9.24", [], r"v0\.\d+\.\d+")
 
-    def invoke(self, api, base="main"):
+    def invoke(self, api, base="main", output=None):
         with tempfile.TemporaryDirectory() as temp:
             event = Path(temp) / "event.json"
             event.write_text(json.dumps({"number": 7, "repository": {"default_branch": "main"}, "pull_request": {"base": {"ref": base}}}))
-            with patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": "fixture/repo", "GH_TOKEN": "fixture"}), patch.object(gate, "GitHub", return_value=api), redirect_stdout(StringIO()):
+            with patch.dict(os.environ, {"GITHUB_EVENT_PATH": str(event), "GITHUB_REPOSITORY": "fixture/repo", "GH_TOKEN": "fixture"}), patch.object(gate, "GitHub", return_value=api), redirect_stdout(output or StringIO()):
                 return gate.main()
 
     def test_risk_labels_and_fails_actual_head_status(self):
@@ -134,6 +134,15 @@ class NotesTests(unittest.TestCase):
         self.assertIn((labels, {"labels": ["needs-operator"]}), api.calls)
         self.assertLess(next(i for i, (_, p) in enumerate(api.calls) if p and p.get("state") == "failure"),
                         next(i for i, (path, _) in enumerate(api.calls) if path == labels))
+
+    def test_label_failure_names_the_http_status_only(self):
+        from urllib.error import HTTPError
+        api = FakeAPI("breaking")
+        api.responses["repos/fixture/repo/issues/7/labels"] = HTTPError("https://api.github.com/x", 403, "secret text", {}, None)
+        output = StringIO()
+        self.assertEqual(self.invoke(api, output=output), 1)
+        self.assertIn("could not add needs-operator label: HTTPError 403\n", output.getvalue())
+        self.assertNotIn("secret text", output.getvalue())
 
     def test_safe_notes_pass(self):
         api = FakeAPI()
