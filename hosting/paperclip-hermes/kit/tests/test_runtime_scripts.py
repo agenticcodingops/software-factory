@@ -495,7 +495,7 @@ record = dict(argv=sys.argv[1:], updates=[os.getenv('DISABLE_AUTOUPDATER'),
 with pathlib.Path(os.environ['FIXTURE_CALLS']).open('a') as stream:
     stream.write(json.dumps(record) + '\\n')
 if sys.argv[1:] == ['--version']:
-    print(os.getenv('FIXTURE_VERSION', '2.1.325 (Claude Code)'))
+    print(os.getenv('FIXTURE_VERSION', '2.1.346 (Claude Code)'))
     sys.exit(int(os.getenv('FIXTURE_VERSION_EXIT', '0')))
 print(json.dumps(record))
 ''')
@@ -528,7 +528,7 @@ print(json.dumps(record))
     def test_clean_environment_execs_pinned_binary_with_arguments_unchanged(self):
         result = self.invoke()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stderr, 'claude-subscription: preflight passed (Claude Code 2.1.325; '
+        self.assertEqual(result.stderr, 'claude-subscription: preflight passed (Claude Code 2.1.346; '
                          f'refused variables absent; config dir {self.auth})\n')
         calls = self.records()
         self.assertEqual([call['argv'] for call in calls], [['--version'], ['argument with spaces', '--fixture']])
@@ -562,10 +562,10 @@ print(json.dumps(record))
 
     def test_version_mismatch_or_garbage_refused(self):
         for version, code in [('0.0.1 (Claude Code)', '0'), ('', '0'), ('garbage', '0'),
-                              ('2.1.325 (Claude Code)', '1')]:
+                              ('2.1.346 (Claude Code)', '1')]:
             with self.subTest(version=version, code=code):
                 self.calls.unlink(missing_ok=True)
-                self.refused(self.invoke({'FIXTURE_VERSION': version, 'FIXTURE_VERSION_EXIT': code}), '2.1.325')
+                self.refused(self.invoke({'FIXTURE_VERSION': version, 'FIXTURE_VERSION_EXIT': code}), '2.1.346')
                 self.assertEqual(len(self.records()), 1)
                 self.assertEqual(self.records()[0]['updates'], ['1', '1'])
 

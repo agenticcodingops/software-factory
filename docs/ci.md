@@ -44,7 +44,7 @@ The `vulnerabilities` CI job audits `ci/requirements.txt` with pip-audit and run
 file and every Compose build target in `Dockerfile.hermes`, including `runtime`
 and `sandbox`. Only `linux/amd64` is scanned: the kit's Azure host and CI runner
 use that architecture, and other architectures can contain different packages.
-The job summary lists every finding. Critical findings with a fix fail the job;
+The job summary lists every finding, and the step log names each one that fails the job. Critical findings with a fix fail the job;
 npm critical advisories also fail when its package-wide fix flag cannot establish
 that the individual advisory is unfixable.
 
@@ -70,7 +70,7 @@ exception from covering another image, version or embedded binary. Ignored
 findings remain visible as `Ignored until <date>: <reason>`. Expired, malformed,
 duplicate or unmatched entries fail the job. Expiry dates are inclusive in UTC;
 remove exceptions when upgrading images. The current upstream exceptions expire
-by 2027-01-14 and explain why a fix requires an upstream image rebuild.
+by 2027-02-21 and explain why a fix requires an upstream image rebuild.
 
 To run the scan locally, install that Trivy version, start Docker, install
 `ci/requirements-audit.txt` with pip and run `bash ci/check.sh --vulnerabilities`.

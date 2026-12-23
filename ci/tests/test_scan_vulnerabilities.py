@@ -72,12 +72,17 @@ class ScanVulnerabilitiesTests(unittest.TestCase):
                     "VulnerabilityID": "FIXED-CRITICAL", "PkgName": "demo", "InstalledVersion": "1",
                     "Severity": "CRITICAL", "FixedVersion": "2",
                 })
-                self.assertEqual(scanner.main(today=date(2026, 11, 30)), 1)
+                log = io.StringIO()
+                with contextlib.redirect_stderr(log):
+                    self.assertEqual(scanner.main(today=date(2026, 11, 30)), 1)
                 self.assertEqual(commands.call_count, 14)
             output = summary.read_text(encoding="utf-8")
         self.assertIn("UNFIXED-CRITICAL | example 1 | CRITICAL | - | Report", output)
         self.assertIn("FIXED-HIGH | sample 1 | HIGH | 2 | Report", output)
         self.assertIn("FIXED-CRITICAL | demo 1 | CRITICAL | 2 | Fail", output)
+        self.assertIn("FIXED-CRITICAL in demo 1, fixed in 2", log.getvalue())
+        self.assertNotIn("UNFIXED-CRITICAL", log.getvalue())
+        self.assertNotIn("FIXED-HIGH", log.getvalue())
         self.assertIn("Hermes runtime", output)
         self.assertIn("Hermes sandbox", output)
 

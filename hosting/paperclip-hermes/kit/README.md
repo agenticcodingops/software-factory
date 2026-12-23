@@ -45,12 +45,13 @@ listener binding is deferred until a live Docker test proves both the Caddy
 upstream and the `127.0.0.1:9119` publish/Serve route still work; this revision
 does not claim that network isolation. The acceptance check below records it.
 
-Registry index digests were resolved on 25 November 2026, verified against
-the manifest bytes and checked for Linux AMD64 and ARM64 entries:
+Registry index digests were resolved on 25 November 2026 (Paperclip: 23 December
+2026), verified against the manifest bytes and checked for Linux AMD64 and ARM64
+entries:
 
 | Image | Multi-platform index digest |
 |---|---|
-| `ghcr.io/paperclipai/paperclip:2026.1117.0` | `sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1` |
+| `ghcr.io/paperclipai/paperclip:2026.1214.0` | `sha256:c02c4afdcd7557abb4c710fad5c0a8dd0c2d03fe5780e6444ba08775b93c13fc` |
 | `nousresearch/hermes-agent:v0.23.4` | `sha256:ef0650d523ee1b5ab32c779acabc446d9936869a9932591553688a62bcf0c42f` |
 | `postgres:17` | `sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf` |
 | `caddy:2-alpine` | `sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0` |
@@ -85,13 +86,13 @@ update; do not remove the version constraint. Docker's key fingerprint was
 verified against its [published signing key](https://download.docker.com/linux/ubuntu/gpg).
 All container bases and runtime images retain immutable digest pins.
 
-Claude Code **2.1.325** is the upstream unmodified npm install bundled in the
+Claude Code **2.1.346** is the upstream unmodified npm install bundled in the
 Paperclip image pinned above; no derived image or CLI replacement is built.
 The dispatch operator read `/usr/local/bin/claude` and its exact output
-`2.1.325 (Claude Code)` on 2026-12-06, using the pinned image with no network:
+`2.1.346 (Claude Code)` on 2026-12-23, using the pinned image with no network:
 
 ```sh
-docker run --rm --network none --entrypoint sh ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1 -c 'command -v claude; readlink -f "$(command -v claude)"; claude --version'
+docker run --rm --network none --entrypoint sh ghcr.io/paperclipai/paperclip:2026.1214.0@sha256:c02c4afdcd7557abb4c710fad5c0a8dd0c2d03fe5780e6444ba08775b93c13fc -c 'command -v claude; readlink -f "$(command -v claude)"; claude --version'
 ```
 
 The wrapper checks `--version` before every run, with update paths disabled;
@@ -410,6 +411,12 @@ URL derives from the same name with port 9443. Its trusted proxy is the gateway
 of the dedicated dashboard bridge. If its subnet conflicts, change both
 `DASHBOARD_SUBNET` and `DASHBOARD_GATEWAY` before starting.
 
+Paperclip always serves its own MCP endpoint at `/mcp/paperclip`; since
+v2026.1202.0 there is no setting that turns it off. Here it is reachable only
+from the tailnet, and a client gets access only after a person signs in and
+approves it for one company. Review and revoke those approvals in Paperclip, and
+never expose port 3100 or its Serve route outside the tailnet.
+
 The operator completes these steps:
 
 1. Claim the Paperclip instance and create the human login through its private
@@ -450,7 +457,7 @@ The operator completes these steps:
 
    **Attach no Paperclip AI connection**, and never connect a Claude or
    Anthropic subscription through Paperclip AI connections. The pinned
-   [managed connection runtime](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/services/ai-connection-runtime.ts)
+   [managed connection runtime](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/services/ai-connection-runtime.ts)
    stores the credential as a company secret, in the database dump and every
    backup, contrary to the vendor's credential-intermediation limit. The wrapper
    refuses its empty `ANTHROPIC_API_KEY` and relocated `CLAUDE_CONFIG_DIR`, but
@@ -476,14 +483,14 @@ The operator completes these steps:
    banner (with the configured version and directory):
 
    ```text
-   claude-subscription: preflight passed (Claude Code 2.1.325; refused variables absent; config dir /claude-auth/.claude)
+   claude-subscription: preflight passed (Claude Code 2.1.346; refused variables absent; config dir /claude-auth/.claude)
    ```
 
    A run without this banner bypassed the preflight: stop and fix the agent
    config (L3). L5 confirms that the interactive login is the one the agent
    uses; L6 confirms runtime uid/gid 1000:1000 and upstream ownership repair.
    Paperclip's "subscription" billing label is not proof: the pinned
-   [adapter](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/execute.ts)
+   [adapter](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/execute.ts)
    derives it from API-key and Bedrock settings, so `ANTHROPIC_AUTH_TOKEN`,
    `apiKeyHelper` and Vertex/Foundry auth can also be labelled subscription.
 
@@ -1398,12 +1405,12 @@ fenced fresh-host restore contract above.
 
 ## Sources
 
-- Paperclip [tagged deployment environment](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/deploy/environment-variables.md),
-  [Docker guide](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/deploy/docker.md),
-  [storage](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/deploy/storage.md),
-  [GitHub credential selection](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/services/heartbeat/execution-configuration.ts),
-  [broker Git environment](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapter-utils/src/github-launcher.ts),
-  and [trusted-origin derivation](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/auth/better-auth.ts).
+- Paperclip [tagged deployment environment](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/docs/deploy/environment-variables.md),
+  [Docker guide](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/docs/deploy/docker.md),
+  [storage](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/docs/deploy/storage.md),
+  [GitHub credential selection](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/services/heartbeat/execution-configuration.ts),
+  [broker Git environment](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapter-utils/src/github-launcher.ts),
+  and [trusted-origin derivation](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/auth/better-auth.ts).
 - Hermes [v0.23.4 Docker guide](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/website/docs/user-guide/docker.md),
   [SSH backend/configuration](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/website/docs/user-guide/configuration.md)
   and [security guide](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/website/docs/user-guide/security.md).
@@ -1415,16 +1422,16 @@ fenced fresh-host restore contract above.
   Tailscale [Serve](https://tailscale.com/kb/1242/tailscale-serve) and
   [policy syntax](https://tailscale.com/kb/1337/policy-syntax).
 
-- Claude integration sources, pinned Paperclip v2026.1117.0:
-  [image and HOME](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/Dockerfile),
-  [CLI config schema](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/config-schema.ts),
-  [adapter docs](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/adapters/claude-local.md),
-  [adapter overview](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/adapters/overview.md),
-  [CLI execution](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/execute.ts),
-  [config resolution and remote seeding](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/claude-config.ts),
-  [ACP implementation](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/acp.ts),
-  [managed AI connections](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/services/ai-connection-runtime.ts)
-  and [wake scheduling](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/server/src/services/heartbeat/scheduling.ts).
+- Claude integration sources, pinned Paperclip v2026.1214.0:
+  [image and HOME](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/Dockerfile),
+  [CLI config schema](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/config-schema.ts),
+  [adapter docs](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/docs/adapters/claude-local.md),
+  [adapter overview](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/docs/adapters/overview.md),
+  [CLI execution](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/execute.ts),
+  [config resolution and remote seeding](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/claude-config.ts),
+  [ACP implementation](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/acp.ts),
+  [managed AI connections](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/services/ai-connection-runtime.ts)
+  and [wake scheduling](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/services/heartbeat/scheduling.ts).
 - Claude/Paperclip current docs, checked 2026-12-06 (supplied facts; live probes
   L1-L9 above remain operator work):
   [classic adapter](https://docs.paperclip.ing/reference/adapters/claude-code/),
