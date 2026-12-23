@@ -204,7 +204,10 @@ tailscale ssh admin@<host-dns-name> tailscale status --json | jq '.Self | {ID, D
 
 Expected: an `ID` of letters, digits, `_` and `-`, and a `DNSName` ending in `.ts.net.`.
 
-If the first install printed `tailnet node: recorded`, compare them with the stored record. Get
+If the first install printed `tailnet node: recorded`, compare them with the stored record. Skip
+this for a VM that was rebuilt since: it has a new `<vm-guid>` and no record, which is expected. If
+you moved the vault, skip it too and say so in the report: the record then has another account and
+path. Get
 `<vm-guid>` first, then read the record (your login needs Storage Blob Data Reader on the account):
 
 ```sh

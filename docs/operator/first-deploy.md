@@ -92,7 +92,8 @@ Resuming needs the same release. If the fix is in a later release:
 To move the instance to a later release, do steps 1 to 3 of
 [C2](live-checks.md#c2-upgrade-to-r2), with the later release as R2. Changing the caller alone is
 not enough: Azure and Tailscale trust only the exact release you authorized, so the run would be
-refused.
+refused. From then on, `<release-tag>` and `<release-sha>` mean the later release in every step,
+B6 included.
 
 | Reason | What to do |
 | --- | --- |
@@ -149,7 +150,8 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    `ph-backup-verify.yml` with a `target-<target>` job pinned to `<release-sha>`.
 
 4. Commit the configuration and the four callers in one PR, as in
-   [A12](first-install.md#a12-commit-the-instance-configuration) step 4, get CODEOWNER approval
+   [A12](first-install.md#a12-commit-the-instance-configuration) step 4 but with the branch
+   `chore/ops-callers` in both the `git push` and the `gh pr create` command, get CODEOWNER approval
    and merge.
 5. Confirm the handoff tool agrees, from the public checkout:
 

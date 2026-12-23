@@ -118,18 +118,17 @@ checking anything, so it may come before or after the VM and the data disk were 
    ```sh
    gh workflow disable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow disable ph-cost-guard.yml --repo <org>/<instance-repo>
-   for s in queued in_progress requested waiting pending; do
-     gh run list --repo <org>/<instance-repo> --status "$s" --limit 1000 \
-       --json databaseId,workflowName,status,displayTitle --jq '.[]'
-   done
+   gh api --paginate "repos/<org>/<instance-repo>/actions/runs?per_page=100" \
+     --jq '.workflow_runs[] | select(.status != "completed") | [.id, .name, .status, .display_title] | @tsv'
    ```
 
    With one target this pauses nothing else; with more, it pauses their nightly stop and cost
    guard too. Cancel every queued or waiting run for this target with
-   `gh run cancel <run-id> --repo <org>/<instance-repo>`. Wait until every run in progress has
-   ended, the interrupted destroy and any `ph-cost-guard` run included: a cost guard run that is
-   still active can dispatch a park. Then run the loop again, and cancel a park it dispatched.
-   Go on only when the loop prints nothing.
+   `gh run cancel <run-id> --repo <org>/<instance-repo>`. Wait until every run in progress
+   that can touch this target has ended: the interrupted destroy, and any `ph-ops` or
+   `ph-cost-guard` run, because those cover every target and a cost guard run can dispatch a park.
+   Then run the last command again, and cancel a park it dispatched. Go on only when no such run is
+   left. A run for another target only can stay.
 2. Find the data disk's resource ID: it is on the interrupted run's
    `destroy authorized: <target>; data disk <disk-id>; ...` line. Then list what exists:
 
@@ -213,8 +212,9 @@ fenced host, which is not available in this release, so the disk keeps costing m
 ships. A host parked before its first join takes no final backup. It can be destroyed with no
 `backup_receipt`, at any time, but only with the same proof as a running one
 ([Remove a first install that stopped](#remove-a-first-install-that-stopped), step 2): the install
-recorded its new data disk, the park recorded that disk as empty (it did not print
-`parked disk not recorded as empty`), and nothing attached the disk since. Otherwise the destroy
+recorded its new data disk, the park receipt `receipts/<target>/park-<run-id>-<attempt>.json` holds an `empty_disk` with a
+`unique_id` and an `owned_at` (the log does not always say when it is missing), and nothing attached
+the disk since. Otherwise the destroy
 refuses `backup-receipt-required` and no workflow can remove the disk. So **destroy** a stopped first
 install; do not park it.
 
