@@ -1548,6 +1548,27 @@ class RestoreEvidenceTests(unittest.TestCase):
         self.assertEqual(self.read('last-op.json')['phase'], 'complete')
         self.assertIsNone(self.read('last-restore.json'))
 
+    def test_restore_without_flags_removes_previous_record(self):
+        previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
+        self.write('last-restore.json', previous)
+        self.main(RESTORE_ARGV + ['--verify-only'])
+        self.assertEqual(self.read('last-restore.json'), previous)
+        self.main(RESTORE_ARGV)
+        self.assertEqual(self.read('last-op.json')['phase'], 'complete')
+        self.assertIsNone(self.read('last-restore.json'))
+
+    def test_unwritten_evidence_never_leaves_the_previous_record(self):
+        self.write('last-restore.json', {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'})
+        real = recovery.atomic_json
+
+        def write(path, record):
+            if path.name == 'last-restore.json':
+                raise OSError('disk full')
+            real(path, record)
+        with patch.object(recovery, 'atomic_json', side_effect=write), self.assertRaisesRegex(OSError, 'disk full'):
+            self.main(RESTORE_ARGV + EVIDENCE_ARGV)
+        self.assertIsNone(self.read('last-restore.json'))
+
     def test_failed_restore_keeps_previous_record(self):
         previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
         self.write('last-restore.json', previous)

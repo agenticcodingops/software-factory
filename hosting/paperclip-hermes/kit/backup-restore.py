@@ -1584,6 +1584,10 @@ def main(argv=None):
                     finally:
                         if args.staged:
                             args.identity.unlink(missing_ok=True)
+                    if not args.verify_only:
+                        # Earlier evidence names data this restore replaced; the new record, if any, is written below.
+                        (STATE_DIR / 'last-restore.json').unlink(missing_ok=True)
+                        sync_directory(STATE_DIR)
                 status['phase'] = 'complete'
             except BaseException:
                 status['phase'] = 'failed'
@@ -1594,7 +1598,8 @@ def main(argv=None):
                 if not preserve:
                     atomic_json(old, {**status, 'completed_at': completed})
                 # The restore evidence lives in its own file, which no backup or upgrade overwrites; it is written
-                # even while an unresolved upgrade keeps last-op.json, and a failed restore leaves the old one.
+                # even while an unresolved upgrade keeps last-op.json. A failed restore leaves the old one; a completed
+                # restore without the flags leaves none.
                 if evidence is not None and status['phase'] == 'complete':
                     atomic_json(STATE_DIR / 'last-restore.json', {'protocol': 1, **evidence, 'completed_at': completed})
         elif args.command == 'rollback-point':
