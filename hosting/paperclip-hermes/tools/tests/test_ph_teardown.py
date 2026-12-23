@@ -823,7 +823,7 @@ class UninitializedDestroyTests(TeardownTestCase):
     def stopped_install(self, *phases):
         """A first install of this VM that stopped after these phases; the kit reports no backup or restore."""
         self.destroy_inputs()
-        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None, "join-started": None}
         self.tags = {"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}
         self.records.pop("install-complete-" + w.GUID + ".json")
         self.records["render-90-1.json"] = {"custom_data": w.CUSTOM_OLD, "run_id": "90", "attempt": "1"}
@@ -919,6 +919,9 @@ class UninitializedDestroyTests(TeardownTestCase):
             "approved VM": lambda: self.tags.update({"sf-approved-sha": w.OLD}),
             # A rebuilt, restored or moved VM has no step-3 receipt: its data disk may be an old one.
             "no step-3 receipt for this VM": lambda: self.records.pop("install-" + w.GUID + ".json"),
+            # A rebuild joins this host without a receipt (it has no mint identity): only the host can tell.
+            "a join that only the host recorded": lambda: self.kit.update({"join-started": {"protocol": 1}}),
+            "a kit that does not record joins": lambda: self.kit.pop("join-started"),
             "status unreadable after the kit was fetched": lambda: setattr(self, "status_mode", "fail"),
         }
         for name, change in cases.items():
@@ -974,13 +977,16 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.fresh()
             self.stopped_install(*phases)
             self.records["park-100-1.json"] = dict({"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": None,
+                                                    "empty_disk": {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at},
                                                     "parked_at": (w.NOW - timedelta(days=9)).isoformat()}, **edit)
             self.vm_present, self.in_state, self.power = False, False, None
         park()
         self.assertIsNone(self.run_teardown(), self.stdout)
         self.assert_destroyed(phases)
         for name, edit in (("with a backup", {"backup_id": "a" * 32}), ("another VM", {"vm_guid": "00000000-0000-0000-0000-000000000000"}),
-                           ("another target", {"target": "other"})):
+                           ("another target", {"target": "other"}),
+                           ("a park that did not prove the disk empty", {"empty_disk": None}),
+                           ("no ownership time", {"empty_disk": {"unique_id": self.disk_unique, "owned_at": None}})):
             with self.subTest(name):
                 park(**edit)
                 self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
@@ -991,12 +997,46 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.disk_unique = "disk-unique-2"
             self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
             self.assert_no_protection_change()
-        with self.subTest("another first-install VM that no park or destroy accounts for"):
-            park()
-            other = "install-00000000-0000-0000-0000-000000000000.json"
-            self.records[other] = dict(self.records["install-" + w.GUID + ".json"])
+        with self.subTest("Azure reports no ownership time, then or now"):
+            park(empty_disk={"unique_id": self.disk_unique, "owned_at": None})
+            self.disk_owned_at = None
             self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
             self.assert_no_protection_change()
+        with self.subTest("a rebuild attached the disk after the park, and its VM is gone again"):
+            park()
+            self.disk_owned_at = "2026-11-02T00:00:00+00:00"
+            self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+            self.assert_no_protection_change()
+        with self.subTest("the disk was attached between the checks and the destroy"):
+            park()
+            self.hooks["plan-destroy"] = lambda: setattr(self, "disk_owned_at", "2026-11-02T00:00:00+00:00")
+            self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+            self.assertTrue(self.data_disk_present)
+        with self.subTest("a newer park took a backup"):
+            park()
+            self.records["park-101-1.json"] = dict(self.records["park-100-1.json"], backup_id="a" * 32,
+                                                   parked_at=(w.NOW - timedelta(days=1)).isoformat())
+            self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+            self.assert_no_protection_change()
+
+    def test_park_records_the_disk_only_when_no_join_started(self):
+        def park(**kit):
+            self.fresh()
+            self.stopped_install("pinned", "fetched")
+            self.kit.update(kit)
+            self.use_phase("park")
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            return self.records["park-" + KEY + ".json"]
+        self.assertEqual(park()["empty_disk"], {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at})
+        self.log.clear()
+        self.destroy_inputs()
+        self.next_run()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertFalse(self.data_disk_present)
+        self.assertIn("uninitialized", self.records["destroy-201-1.json"])
+        os.environ["GITHUB_RUN_ID"] = "200"
+        self.assertIsNone(park(**{"join-started": {"protocol": 1}})["empty_disk"])
+        self.assertNotIn("empty_disk", park(**{"last-backup": self.backup(w.NOW - timedelta(hours=1))}))
 
     def interrupt_after_vm_delete(self):
         """The destroy apply deletes the VM and stops: the data disk remains, and protection is re-applied."""
@@ -1014,13 +1054,14 @@ class UninitializedDestroyTests(TeardownTestCase):
         self.patch(mock.patch.dict(os.environ, GITHUB_RUN_ID="201"))
         self.now += timedelta(hours=1)
 
-    def test_interrupted_uninitialized_destroy_resumes(self):
+    def test_interrupted_uninitialized_destroy_is_finished_by_hand(self):
+        """No park recorded the disk, so nothing proves that a rebuild did not attach it after the interrupted run."""
         self.stopped_install("pinned")
         self.interrupt_after_vm_delete()
         self.next_run()
-        self.assertIsNone(self.run_teardown(), self.stdout)
-        self.assertIn("uninitialized", self.records["destroy-201-1.json"])
-        self.assertFalse(self.data_disk_present)
+        self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+        self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply", "write")], self.log)
+        self.assertTrue(self.data_disk_present)
 
     def test_interrupted_destroy_of_a_data_host_never_reuses_its_backup(self):
         """VM gone, data disk present: writes after that backup cannot be excluded, so the operator decides by hand."""

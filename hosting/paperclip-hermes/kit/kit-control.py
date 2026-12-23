@@ -663,6 +663,9 @@ def join_tailnet(receipt):
             or evidence.get('applied_policy_sha256') != evidence['policy_sha256']):
         r.fail('Join requires reviewed, enforcing hardening with matching applied policy evidence')
     key = decrypt_input().strip()
+    # Issue 133: durable, on the data disk and before the join. From here on people can reach this host, so teardown
+    # never treats the disk as empty again, whichever workflow joined it.
+    r.atomic_json(STATE / 'join-started.json', {'protocol': 1, 'started_at': r.utc()})
     with tempfile.TemporaryDirectory(dir='/run') as directory:
         path = Path(directory) / 'join.key'
         atomic_secret(path, key.encode())
@@ -869,7 +872,8 @@ def main():
     if args.command == 'status':
         result = {}
         # last-restore (the restore evidence) is always a key, null when absent: its presence marks a kit that records it.
-        for name in ('last-op', 'last-backup', 'github-token', 'service-op', 'last-restore'):
+        # The same holds for join-started (issue 133).
+        for name in ('last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started'):
             path = STATE / (name + '.json')
             result[name] = json.loads(r.read_private(path)) if path.exists() else None
         receipt = result['github-token']

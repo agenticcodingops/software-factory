@@ -479,8 +479,10 @@ confirmation, the marker and every plan check stay the same. It needs all of:
   of an initialized host, or a receipt of a kind the check does not know
   (`deploy.never_held_data`; receipts never expire). The receipts and the disk are read again
   before each apply;
-- a host that itself reports no backup and no restore. Only a host whose agent was never pinned
-  may be silent.
+- a host that itself reports no backup, no restore and no join that started (`join-started` in
+  `sfctl status`; the kit writes it to the data disk just before every join, so it also covers a
+  ph-restore rebuild, which has no mint identity and writes no receipt). A kit that does not report the key does
+  not qualify. Only a host whose agent was never pinned may be silent.
 
 No record shows work done by hand through Azure (serial console or run command): never start the kit
 by hand on a host that has not joined.
@@ -489,9 +491,13 @@ Anything else refuses, mostly with `backup-receipt-required`, before any Terrafo
 deletion. The run may already have started a stopped VM to read its status, and leaves it running. After the join, finish the
 install at its own release; the host then takes a normal final backup. If it cannot finish, removal
 is the operator's decision, by hand. A host parked before the join is destroyed the same way, with
-no `backup_receipt`. The destroy receipt records `uninitialized` instead of `backup`, and ph-deploy
-accepts a new first install on the target once the VM and the data disk are gone; skip the manifest
-commit and `trust --remove-target` in that case.
+no `backup_receipt`, when its park receipt holds `empty_disk`: the disk's `uniqueId` and Azure's
+`LastOwnershipUpdateTime`, which must both be unchanged. A rebuild after the park attaches the disk and
+changes the time. The destroy receipt records `uninitialized` instead of `backup`, and ph-deploy
+accepts a new first install on the target once the VM and the data disk are gone. Choose one: reinstall,
+or commit the manifest and run `trust --remove-target`. The manifest names the target, not the VM, so
+once a reinstall was dispatched never commit it, and remove it if it was staged: it would let bootstrap
+remove the trust of the new host.
 
 Recovery after the `disk-unprotected` notice. The protection is the literal `prevent_destroy` of
 the committed Terraform tree; Azure holds no lock. Only the rendered tree of the destroy run
@@ -500,10 +506,11 @@ ended, then check whether the VM and the data disk (the ID on the run's `destroy
 line) still exist:
 
 - VM present: dispatch the same destroy again without `backup_receipt`. It takes a new final backup.
-- VM gone, data disk present: a host that never held data is dispatched again without
-  `backup_receipt`. Any other target refuses: nothing proves that the disk was not written after the
-  interrupted run's backup. The disk stays, and deleting it is the operator's decision, by hand,
-  after checking that the final backup is in the vault.
+- VM gone, data disk present: a host that was parked before the destroy is dispatched again as before.
+  Any other target refuses, also one that never held data: nothing proves that the disk was not
+  attached and written after the interrupted run's checks, and network resources may remain. The disk stays, and deleting it
+  and the rest is the operator's decision, by hand, after checking that the final backup is in the
+  vault or that the run printed `the host never held data`. ph-deploy accepts a reinstall after that too.
 - Data disk gone: finish by hand as above.
 
 If the new run stops with `terraform-failed` before any plan, the cancelled run may still hold

@@ -410,14 +410,20 @@ def removed_uninitialized(target, names):
     return bool(removed) and installed <= removed and never_held_data(target, names)
 
 
-def data_disk_ids(target):
-    """{uniqueId: resource ID} of the disks in the host resource group. Azure sets uniqueId once, when it creates a disk."""
+def data_disks(target):
+    """{uniqueId: (resource ID, ownership time)} of the disks in the host resource group.
+
+    Azure sets uniqueId once, when it creates a disk. LastOwnershipUpdateTime changes when the disk is attached or
+    detached, or when its VM is started or deallocated; it is empty on a new disk.
+    https://learn.microsoft.com/en-us/azure/virtual-machines/windows/find-unattached-disks
+    """
     host = config.host(target)
     values = azure.az("disk", "list", "--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"],
                       target=target, identity="deploy")
     if not isinstance(values, list) or any(not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in values):
         raise context.WorkflowError("invalid-state", "disk list")
-    return {item["uniqueId"]: item["id"] for item in values if isinstance(item.get("uniqueId"), str) and item["uniqueId"]}
+    return {item["uniqueId"]: (item["id"], item.get("lastOwnershipUpdateTime") or item.get("LastOwnershipUpdateTime"))
+            for item in values if isinstance(item.get("uniqueId"), str) and item["uniqueId"]}
 
 
 def new_data_disk(job, result):
@@ -428,7 +434,7 @@ def new_data_disk(job, result):
     if result.created_data_disk is None:
         return None
     try:
-        found = [unique for unique, disk in data_disk_ids(job.target).items()
+        found = [unique for unique, (disk, _) in data_disks(job.target).items()
                  if disk.rsplit("/", 1)[-1].lower() == result.created_data_disk.lower()]
     except Exception:
         found = []

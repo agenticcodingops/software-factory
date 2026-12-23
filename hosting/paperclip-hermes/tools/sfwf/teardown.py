@@ -400,8 +400,8 @@ def park(job):
 def _park(job, vm, run, attempt):
     t = job.target
     prepare(job, vm)
-    proof, _ = host_proof(job, vm)
-    backup = None
+    proof, status = host_proof(job, vm)
+    backup = empty = None
     if proof == "initialized":
         backup = final_backup(job, vm)
     else:
@@ -431,11 +431,13 @@ def _park(job, vm, run, attempt):
             raise context.WorkflowError("invalid-state", "park state unexpected")
         if disks(t) != [disk]:
             raise context.WorkflowError("invalid-state", "the resource group must hold only the data disk")
+        if backup is None:
+            empty = untouched_disk(job, disk, status)
     # P-M: the VM is gone, so no maintenance tag remains to lapse.
     job.maintenance, job.vm = False, None
     deploy.write_record(t, "park", run + "-" + attempt, dict(
         target=t, vm_id=vm["id"], vm_guid=vm["vmId"], backup_id=backup["backup_id"] if backup else None,
-        run_id=run, attempt=attempt, sha=job.sha, parked_at=now().isoformat()), create_only=True)
+        **({} if backup else {"empty_disk": empty}), run_id=run, attempt=attempt, sha=job.sha, parked_at=now().isoformat()), create_only=True)
     job.backed_up = False
     blob = backup["blob"] if backup and isinstance(backup.get("blob"), str) and re.fullmatch(BLOB, backup["blob"]) else "<blob>"
     job.line("parked: " + t + "; the data disk is retained and protected; restore with ph-restore phase=rebuild target=" + t
@@ -480,11 +482,37 @@ def check_expected(expected_vm, vm_id, vm_guid):
         raise deploy.refused("vm-identity-changed", "the VM is not the instance the move fenced; nothing was changed")
 
 
-def uninitialized_proof(target, vm_id, guid, names, unique, disk):
+def never_joined(status):
+    """The kit reports that no join started on this data disk, or no kit was ever prepared (status None, host_proof).
+
+    A kit that does not report the key proves nothing. A rebuild can join this host too and writes no receipt.
+    """
+    return status is None or "join-started" in status and status["join-started"] is None
+
+
+def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None):
     prefix = "install-phase-" + guid + "-"
     return dict(target=target, vm_id=vm_id, vm_guid=guid, verified=True, writers_stopped=True, checked_at=now().isoformat(),
-                data_disk=disk, data_disk_unique_id=unique,
+                data_disk=disk, data_disk_unique_id=unique, data_disk_owned_at=owned_at,
                 install_phases=[phase for phase in deploy.PHASES if prefix + phase + ".json" in names])
+
+
+def untouched_disk(job, disk, status):
+    """Park without a backup: the disk's identity and ownership time now that the VM is gone, else None.
+
+    A later rebuild attaches the disk and so changes the time, even though that job can write no receipt.
+    """
+    if not never_joined(status):
+        return None
+    try:
+        found = [(unique, owned) for unique, (name, owned) in deploy.data_disks(job.target).items()
+                 if name.lower() == disk.lower() and owned]
+    except context.WorkflowError:
+        found = []
+    if len(found) != 1:
+        job.line("parked disk not recorded as empty; a destroy will need a final backup")
+        return None
+    return {"unique_id": found[0][0], "owned_at": found[0][1]}
 
 
 def fresh_install(target, guid, names):
@@ -498,50 +526,38 @@ def fresh_install(target, guid, names):
     return deploy.read_record(target, short).get("new_data_disk") or None
 
 
-def live_uninitialized(target, vm, proof):
+def live_uninitialized(target, vm, proof, status):
     """Issue 133: the proof that this VM is a first install that never held data, else None.
 
-    The host must also report that it is uninitialized. Only a host whose agent was never pinned may be silent: no
-    workflow has run the kit on it.
+    The host must also report that it is uninitialized and never started a join. Only a host whose agent was never
+    pinned may be silent: no workflow has run the kit on it.
     """
     names = deploy.record_names(target)
     unique = None if "sf-approved-sha" in vm["tags"] else fresh_install(target, vm["vmId"], names)
-    disk = deploy.data_disk_ids(target).get(unique)
+    disk, _ = deploy.data_disks(target).get(unique, (None, None))
     if unique is None or disk is None:
         return None
     value = uninitialized_proof(target, vm["id"], vm["vmId"], names, unique, disk)
-    if proof != "uninitialized" and (value["install_phases"] or "sf-delivery-recipient" in vm["tags"]):
-        return None
-    return value
+    if proof == "uninitialized":
+        return value if never_joined(status) else None
+    return None if value["install_phases"] or "sf-delivery-recipient" in vm["tags"] else value
 
 
-def absent_uninitialized(target):
-    """The same proof once the VM is gone: a park or an interrupted destroy recorded that VM as uninitialized."""
-    names = deploy.record_names(target)
-    found = []
-    for name in names:
-        if re.fullmatch(r"park-[0-9]+-[0-9]+\.json", name):
-            record = deploy.read_record(target, name)
-            if record.get("target") != target or record.get("backup_id", "") is not None:
-                return None
-            found.append(record)
-        elif re.fullmatch(r"destroy-auth-[0-9]+-[0-9]+\.json", name):
-            found.append(deploy.read_record(target, name).get("uninitialized"))
-    for record in found:
-        if (not isinstance(record, dict) or not isinstance(record.get("vm_id"), str) or not isinstance(record.get("vm_guid"), str)
-                or not fresh_install(target, record["vm_guid"], names)):
-            return None
-    recorded = {record["vm_guid"]: record["vm_id"] for record in found}
-    installed = {name for name in names if re.fullmatch(r"install-[0-9a-fA-F-]{36}\.json", name)}
-    # Every VM a first install created here must be accounted for; the disk that remains must be one of theirs.
-    if not recorded or installed != {"install-" + guid + ".json" for guid in recorded}:
+def parked_uninitialized(target):
+    """The same proof for a parked host: its park recorded the empty disk, and nothing has attached the disk since.
+
+    A destroy that was interrupted after it deleted the VM leaves no such record, so it is finished by hand.
+    """
+    park, names = newest_park(target), deploy.record_names(target)
+    empty = (park or {}).get("empty_disk")
+    if (not isinstance(empty, dict) or park.get("target") != target or park.get("backup_id", "") is not None
+            or not isinstance(park.get("vm_id"), str) or not isinstance(park.get("vm_guid"), str) or not empty.get("owned_at")):
         return None
-    live = deploy.data_disk_ids(target)
-    for guid, vm_id in recorded.items():
-        unique = fresh_install(target, guid, names)
-        if unique in live:
-            return uninitialized_proof(target, vm_id, guid, names, unique, live[unique])
-    return None
+    unique = fresh_install(target, park["vm_guid"], names)
+    disk, owned_at = deploy.data_disks(target).get(unique, (None, None))
+    if unique is None or disk is None or (unique, owned_at) != (empty.get("unique_id"), empty["owned_at"]):
+        return None
+    return uninitialized_proof(target, park["vm_id"], park["vm_guid"], names, unique, disk, owned_at)
 
 
 def evidence(job, receipt, expected_vm=None):
@@ -555,7 +571,7 @@ def evidence(job, receipt, expected_vm=None):
         check_expected(expected_vm, vm.get("id"), vm.get("vmId"))
         if receipt is not None:
             raise deploy.refused("backup-receipt-invalid", "a live VM takes its own final backup")
-        proof, unready = None, None
+        proof, status, unready = None, None, None
         try:
             prepare(job, vm)
         except runcmd.RunCommandTransportError as exc:
@@ -566,14 +582,14 @@ def evidence(job, receipt, expected_vm=None):
             unready = exc
         if unready is None:
             try:
-                proof, _ = host_proof(job, vm)
+                proof, status = host_proof(job, vm)
             except runcmd.RunCommandTransportError as exc:
                 unready = exc
             except context.WorkflowError as exc:
                 if deploy.reason_of(exc) != "host-status-unavailable":
                     raise
         if proof != "initialized":
-            never = live_uninitialized(t, vm, proof) if expected_vm is None else None
+            never = live_uninitialized(t, vm, proof, status) if expected_vm is None else None
             if never is None:
                 raise unready or deploy.refused("backup-receipt-required", UNINITIALIZED)
             deallocate(job)
@@ -593,7 +609,7 @@ def evidence(job, receipt, expected_vm=None):
             raise deploy.refused("backup-receipt-invalid", "the final backup is not this run's") from None
         return kit, vm, vm["id"], vm["vmId"], None
     if receipt is None:
-        never = absent_uninitialized(t) if expected_vm is None else None
+        never = parked_uninitialized(t) if expected_vm is None else None
         if never is None:
             raise deploy.refused("backup-receipt-required", PARKED)
         job.line("no final backup: the first install stopped before the join")
@@ -648,8 +664,10 @@ def verify_blob(target, kit):
 def fresh(target, kit, disk, authorization):
     """Rule 18, before each apply: the backup is still fresh, or the target still shows no data on the same new disk."""
     if kit is None:
-        live = deploy.data_disk_ids(target).get(authorization["uninitialized"]["data_disk_unique_id"])
+        proof = authorization["uninitialized"]
+        live, owned_at = deploy.data_disks(target).get(proof["data_disk_unique_id"], (None, None))
         if (live is None or live.lower() != disk.lower()
+                or proof["data_disk_owned_at"] is not None and owned_at != proof["data_disk_owned_at"]
                 or not deploy.never_held_data(target, deploy.record_names(target))):
             raise deploy.refused("backup-receipt-required", UNINITIALIZED)
         return
