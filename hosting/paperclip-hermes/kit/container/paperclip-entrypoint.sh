@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 # Server credentials reach every child; API-key agents carry keys in agent env.
-# https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/execute.ts
+# https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/execute.ts
 # https://docs.paperclip.ing/reference/adapters/claude-code/
 /bin/sh /kit/claude-subscription.sh --server-check
 # Directory metadata only, never recursive: the kit never handles login files.

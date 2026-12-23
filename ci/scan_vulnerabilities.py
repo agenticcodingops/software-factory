@@ -126,6 +126,10 @@ def report_scan(title, findings, summary, ignores=None, target=None):
         ignored = ignores.match(target, advisory, package) if ignores else None
         blocking = severity.upper() == "CRITICAL" and bool(fix) and not ignored
         failed |= blocking
+        if blocking:
+            # The summary page is not in the log or the API, so name the cause here too.
+            print(f"{markdown_cell(title)}: {markdown_cell(advisory)} in {markdown_cell(package)}, fixed in "
+                  f"{markdown_cell(fix)}", file=sys.stderr)
         cells = (advisory, package, severity.upper(), fix or "-", ignored or ("Fail" if blocking else "Report"))
         summary.append("| " + " | ".join(map(markdown_cell, cells)) + " |")
     summary.append("")

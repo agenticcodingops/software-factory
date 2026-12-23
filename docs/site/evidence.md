@@ -102,7 +102,7 @@ On Python 3.11, `python -m unittest discover` over an empty directory prints "Ra
 
 ## Pinned upstream versions
 
-Image digests were resolved on 25 November 2026: Paperclip `2026.1117.0`, Hermes `v0.23.4`, `postgres:17`, `caddy:2-alpine` ([kit README](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins)). Provider versions were resolved on 2026-11-26: AzureRM 4.81.0, AzAPI 2.14.0, Tailscale 0.30.0 ([terraform README](../../hosting/paperclip-hermes/terraform/README.md#version-decisions)).
+Image digests were resolved on 25 November 2026 for Hermes `v0.23.4`, `postgres:17` and `caddy:2-alpine`, and on 23 December 2026 for Paperclip `2026.1214.0` ([kit README](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins)). Provider versions were resolved on 2026-11-26: AzureRM 4.81.0, AzAPI 2.14.0, Tailscale 0.30.0 ([terraform README](../../hosting/paperclip-hermes/terraform/README.md#version-decisions)).
 
 ## What is not evidence
 

@@ -50,33 +50,33 @@ contracts the scripts rely on; recheck them before changing image pins.
   honors explicit HERMES_HOME. The one-shot CLI uses /opt/data, matching the kit
   image's mounted home, and uid/gid 10000.
 
-## Paperclip v2026.1117.0
+## Paperclip v2026.1214.0
 
-- [Image CLI install and HOME](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/Dockerfile)
+- [Image CLI install and HOME](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/Dockerfile)
   put unmodified Claude Code in the image with HOME=/paperclip. Its default
   credential would land in the fully backed-up home. The opt-in wrapper instead
   selects /claude-auth/.claude on an unbacked volume; no service exports that
-  config directory. [Config resolution and remote seeding](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/claude-config.ts)
+  config directory. [Config resolution and remote seeding](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/claude-config.ts)
   explain why filesystem scopes and remote targets are excluded: they relocate
   or copy config/credentials. Restores require fresh projects and a new Claude
   sign-in; upgrade rollback leaves this volume as it is.
 
-- [Storage guide](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/docs/deploy/storage.md)
+- [Storage guide](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/docs/deploy/storage.md)
   locates the default instance config below the instance directory and explains
   external storage. The kit sets PAPERCLIP_HOME=/paperclip and instance default.
   Backing up the entire /paperclip volume captures instructions and agent homes
   as well as local storage; a database dump alone cannot do that.
-- [Built-in db:backup command](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/cli/src/commands/db-backup.ts)
+- [Built-in db:backup command](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/cli/src/commands/db-backup.ts)
   accepts DATABASE_URL, configures a database backup directory/retention and
   invokes the database package. It does not bundle the kit secret settings,
   instance files or Caddy CA. This kit uses PostgreSQL 17 pg_dump/pg_restore
   explicitly to pair that logical dump with all of those files.
-- [Migration discovery](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/db/src/client.ts)
+- [Migration discovery](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/db/src/client.ts)
   uses __drizzle_migrations in drizzle or public. The manifest records the actual
   full journal rows (IDs, hashes, timestamps and any additional columns), not
   an invented application schema-version setting. The pinned
-  [journal](https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/db/src/migrations/meta/_journal.json)
-  ends at 0451_budget_resume_claims. Its journal format version is distinct from
+  [journal](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/db/src/migrations/meta/_journal.json)
+  ends at 0520_fuzzy_rafael_vega. Its journal format version is distinct from
   the applied database schema. Restore compares applied rows before starting
   Paperclip, so it cannot silently claim an unverified migration state.
 

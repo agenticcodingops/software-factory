@@ -7,15 +7,15 @@ set -eu
 
 # Issue 55 operator decision, 2026-12-05: refuse only these names (even empty).
 # Child env inherits server env plus adapter env:
-# https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/execute.ts
+# https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/execute.ts
 # Server ACP credentials affect every agent:
 # https://docs.paperclip.ing/reference/adapters/claude-code/
 REFUSED_AUTH_NAMES='ANTHROPIC_API_KEY|ACPX_AUTH_[A-Za-z0-9_]*'
 CLAUDE_BIN=/usr/local/bin/claude
-CLAUDE_CODE_VERSION=2.1.325
+CLAUDE_CODE_VERSION=2.1.346
 CLAUDE_AUTH_DIR=/claude-auth/.claude
 STRAY_CLAUDE_DIR=/paperclip/.claude
-# Dispatch addendum, 2026-12-06, pinned v2026.1117.0 bundle: these reasons
+# Dispatch addendum, 2026-12-06, rechecked 2026-12-23 in the v2026.1214.0 source: these reasons
 # permit board-user actions, but ALSO permit agents. No caller identity is in
 # the run env, and an unset reason does not prove an interactive session.
 ALLOWED_WAKE_REASONS='issue_commented task_retry retry_failed_run'
@@ -63,7 +63,7 @@ export DISABLE_AUTOUPDATER=1 DISABLE_UPDATES=1
 # Upstream installs @latest during image build; agent-merged digest bumps can
 # change the bundled binary. Fix a mismatch with a reviewed constant/README pin
 # update, never by removing this guard:
-# https://github.com/paperclipai/paperclip/blob/v2026.1117.0/Dockerfile
+# https://github.com/paperclipai/paperclip/blob/v2026.1214.0/Dockerfile
 found=unparseable
 if output=$("$CLAUDE_BIN" --version 2>/dev/null); then
     parsed=$(printf '%s\n' "$output" | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\) (Claude Code)$/\1/p')
@@ -85,8 +85,8 @@ if { [ "${CLAUDE_CONFIG_DIR+set}" = set ] && [ "$CLAUDE_CONFIG_DIR" != "$CLAUDE_
 fi
 export CLAUDE_CONFIG_DIR="$CLAUDE_AUTH_DIR"
 # Fixed image HOME, not a possibly sandbox-relocated HOME. Test existence only.
-# https://github.com/paperclipai/paperclip/blob/v2026.1117.0/Dockerfile
-# https://github.com/paperclipai/paperclip/blob/v2026.1117.0/packages/adapters/claude-local/src/server/claude-config.ts
+# https://github.com/paperclipai/paperclip/blob/v2026.1214.0/Dockerfile
+# https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/claude-config.ts
 if [ ! -d "$STRAY_CLAUDE_DIR" ] \
     || [ "$(stat -Lc '%d:%i' -- "$STRAY_CLAUDE_DIR")" != "$(stat -Lc '%d:%i' -- "$CLAUDE_AUTH_DIR")" ]; then
     for file in .credentials.json credentials.json; do
