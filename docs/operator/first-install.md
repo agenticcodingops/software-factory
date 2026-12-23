@@ -721,50 +721,26 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
      webhook**, and the Logic App accepts only tokens whose issuer is
      `https://sts.windows.net/<target-tenant-id>/`, whose audience is `identifier_uri` and whose
-     `appid` is `monitor_application_id` (`terraform/modules/guardrails/main.tf`). Nothing in the
-     repository creates this app. Create it once, in the target tenant, after A8, following
-     Microsoft's [secure webhook procedure](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook)
-     with the Azure CLI:
+     `appid` is `monitor_application_id` (`terraform/modules/guardrails/main.tf`). Create the app
+     once, in the target tenant, after A8. First copy `<azns-app-id>`, the fixed application ID of
+     Azure Monitor's **AzNS AAD Webhook**, from the script in Microsoft's
+     [secure webhook](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#secure-webhook)
+     section ("Required. Do not change."); this guide does not print it because the repository's
+     deny-list rejects every literal GUID. Then, from the release checkout:
 
      ```sh
      az login --tenant <target-tenant-id>
-     az ad app create --display-name sf-<prefix>-budget-webhook --query "{appId:appId, objectId:id}" -o json
+     python3 hosting/paperclip-hermes/tools/alert-app.py --tenant <target-tenant-id> --prefix <prefix> \
+       --monitor-application-id <azns-app-id>
+     python3 hosting/paperclip-hermes/tools/alert-app.py --tenant <target-tenant-id> --prefix <prefix> \
+       --monitor-application-id <azns-app-id> --apply
      ```
 
-     Write down `appId` as `<app-id>` and `id` as `<app-object-id>`. Then:
-
-     ```sh
-     az ad app update --id <app-id> --identifier-uris api://<app-id>
-     cat > approle.json <<'EOF'
-     [{"allowedMemberTypes": ["Application"], "description": "Azure Monitor action groups",
-       "displayName": "ActionGroupsSecureWebhook", "isEnabled": true,
-       "value": "ActionGroupsSecureWebhook", "id": "<a new GUID from uuidgen>"}]
-     EOF
-     az ad app update --id <app-id> --app-roles @approle.json
-     az ad sp create --id <app-id>
-     az ad sp show --id <azns-app-id> --query id -o tsv \
-       || az ad sp create --id <azns-app-id> --query id -o tsv
-     ```
-
-     The last command prints the object ID of Azure Monitor's **AzNS AAD Webhook** service
-     principal (`<azns-sp-id>`); it creates it if your tenant has none. Get your app's service
-     principal object ID with `az ad sp show --id <app-id> --query id -o tsv` (`<app-sp-id>`) and
-     give AzNS AAD Webhook the app role:
-
-     ```sh
-     az rest --method POST \
-       --uri https://graph.microsoft.com/v1.0/servicePrincipals/<azns-sp-id>/appRoleAssignments \
-       --body '{"principalId": "<azns-sp-id>", "resourceId": "<app-sp-id>", "appRoleId": "<the GUID in approle.json>"}'
-     ```
-
-     Leave the app's access token version at its default (do not set
-     `accessTokenAcceptedVersion` to 2, although Microsoft's page suggests it): the Logic App
-     checks the version 1 issuer and the `appid` claim. `<azns-app-id>`
-     is the fixed AzNS AAD Webhook application ID that Microsoft's procedure gives ("Required. Do
-     not change."). Copy it from the script in Microsoft's
-     [secure webhook](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#secure-webhook)
-     section; this guide does not print it because the repository's deny-list rejects every
-     literal GUID. Delete `approle.json` afterwards.
+     The first run changes nothing. Expected from the second: an `"alert_application": {...}` line;
+     copy it into this file. It is safe to run again if it stops partway. It creates the app
+     `sf-<prefix>-budget-webhook` with one app role, assigns that role to Azure Monitor, and adds no
+     owner and no credential. It keeps version 1 access tokens, although Microsoft's page suggests
+     version 2, because the Logic App checks the version 1 issuer and the `appid` claim.
 
      **If you see** the first deploy's `host apply` fail while creating the action group
      `<target>-deallocate` with an error that says the caller must own the Entra application,
