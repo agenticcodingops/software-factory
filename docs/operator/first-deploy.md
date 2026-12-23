@@ -18,9 +18,8 @@ This page continues the [bootstrap](first-install.md). Placeholders are the ones
    `az vm list-usage --location <region> --subscription <target-subscription-id> -o table`.
    Check that the size is offered to you in the region:
    `az vm list-skus --location <region> --size <vm-size> --subscription <target-subscription-id> -o table`
-   must list it with `None` under **Restrictions**. Do not skip this: if Azure refuses the VM after
-   the data disk was created, neither a new `ph-deploy` run nor `ph-teardown` can continue
-   (issue #137), and you must stop and report.
+   must list it with `None` under **Restrictions**. If Azure refuses the VM anyway, see
+   "Only a disk exists" [below](#b4-when-the-run-stops).
 3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
    approve within 60 minutes (the default `approval_hold_minutes`).
 
@@ -87,7 +86,14 @@ Resuming needs the same release. If the fix is in a later release:
   the later release as below, then dispatch again.
 - **The VM exists**: remove the stopped host first:
   [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped).
-- **Only a disk exists**: stop and report (issue #137).
+- **Only a disk exists**: Azure refused the VM after the data disk was created, for example for
+  quota or capacity. Fix the cause, then dispatch the same command again. The run prints
+  `first install: continuing after a host apply that created no VM`, and uses the empty disk. It
+  does this only if no VM ever attached that disk; otherwise it refuses with `restore-required`,
+  and you must stop and report. To change the region or the release first, delete the disk: check
+  that `az disk list --resource-group <target-rg> -o table` shows exactly one disk, and that
+  `az disk show --ids <disk-id> --query "[diskState, lastOwnershipUpdateTime, LastOwnershipUpdateTime]"`
+  prints `Unattached` and no time, then run `az disk delete --ids <disk-id>`.
 
 To move the instance to a later release, do steps 1 to 3 of
 [C2](live-checks.md#c2-upgrade-to-r2), with the later release as R2. Changing the caller alone is

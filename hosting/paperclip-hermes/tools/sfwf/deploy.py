@@ -139,6 +139,7 @@ class Job:
         self.lines, self.maintenance, self.cancelled = [], False, False
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
+        self.unused_disk = None  # set by select_path (issue 137)
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
         self.policy_sha256, self.applied_policy_sha256 = None, None
@@ -426,13 +427,33 @@ def data_disks(target):
             for item in values if isinstance(item.get("uniqueId"), str) and item["uniqueId"]}
 
 
+def never_attached_disk(disks):
+    """Issue 137: the uniqueId when the only disk is the empty data disk that no VM has ever attached, else None.
+
+    A disk whose VM was deleted by hand keeps an ownership time, so it does not match.
+    """
+    try:
+        (disk,) = disks
+        if (disk["creationData"]["createOption"] == "Empty" and disk["diskState"] == "Unattached" and not disk.get("managedBy")
+                and not disk.get("lastOwnershipUpdateTime") and not disk.get("LastOwnershipUpdateTime")
+                and isinstance(disk["uniqueId"], str)):
+            return disk["uniqueId"] or None
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def new_data_disk(job, result):
     """Issue 133: the uniqueId of the empty data disk that this apply created together with the VM, else None.
 
+    A run that failed before the VM existed may have created the disk; select_path then proved it was never attached.
     Best effort: without it the install goes on, and only a destroy without a final backup is refused later.
     """
     if result.created_data_disk is None:
-        return None
+        try:
+            return job.unused_disk if job.unused_disk in data_disks(job.target) else None
+        except Exception:
+            return None
     try:
         found = [unique for unique, (disk, _) in data_disks(job.target).items()
                  if disk.rsplit("/", 1)[-1].lower() == result.created_data_disk.lower()]
@@ -1331,13 +1352,18 @@ def select_path(job, vm, directory):
                 and not removed_uninitialized(t, names)):
             raise refused("restore-required", guidance)
         addresses = terraform.tf(directory, "state", "list", target=t, identity="deploy", side="target").splitlines()
-        if any("azurerm_managed_disk.data" in address for address in addresses):
-            raise refused("restore-required", guidance)
+        in_state = any("azurerm_managed_disk.data" in address for address in addresses)
         disks = azure.az("disk", "list", "--resource-group", config.host(t)["resource_group_name"], target=t, identity="deploy")
         if not isinstance(disks, list):
             raise context.WorkflowError("invalid-state", "disk list")
-        if disks:
-            raise refused("restore-required", guidance)
+        if in_state or disks:
+            # Issue 137: a host apply that failed before the VM existed leaves its render record and at most the empty disk.
+            job.unused_disk = never_attached_disk(disks)
+            if not (in_state and (job.unused_disk or not disks) and never_held_data(t, names)
+                    and any(re.fullmatch(r"render-[0-9]+-[0-9]+\.json", name) for name in names)):
+                raise refused("restore-required", guidance)
+            job.line("first install: continuing after a host apply that created no VM; the data disk "
+                     + ("was never attached" if disks else "is gone"))
         return "fresh", names
     guid = vm["vmId"]
     if backups and "install-phase-" + guid + "-backed-up.json" not in names:
