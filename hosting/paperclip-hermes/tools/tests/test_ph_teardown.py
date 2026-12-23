@@ -844,6 +844,9 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.assertNotIn("backup", value)
             self.assertEqual((value["uninitialized"]["vm_id"], value["uninitialized"]["vm_guid"]), (w.vm_id(), w.GUID))
             self.assertEqual(value["uninitialized"]["install_phases"], list(phases))
+        self.assertEqual(record["tailnet_device"], "never-joined")
+        self.assertNotIn(("teardown-failed", w.TARGET, "device-" + KEY), self.alerts)
+        self.assertNotIn("needs deletion by the operator", self.stdout)
         self.assertIn(MANIFEST, self.stdout.splitlines())
         self.assertIn(self.REINSTALL, self.stdout.splitlines())
         self.assertTrue(self.resolved("disk-unprotected"))
@@ -962,13 +965,22 @@ class UninitializedDestroyTests(TeardownTestCase):
         self.assertTrue(self.data_disk_present)
 
     def test_move_decommission_never_uses_the_uninitialized_path(self):
-        self.stopped_install("pinned")
-        self.workflow, self.job_id = "ph-move.yml", "decommission"
-        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(context.WorkflowError) as caught:
-            teardown.run_destroy_protocol(w.TARGET, None, confirm="rg-example", confirm_destroy="DESTROY demo",
-                                          expected_vm=(w.vm_id(), w.GUID))
-        self.assertEqual(self.reason(caught.exception), "backup-receipt-required")
-        self.assert_no_protection_change()
+        for parked in (False, True):
+            with self.subTest(parked=parked):
+                self.fresh()
+                self.stopped_install("pinned")
+                if parked:
+                    self.records["park-100-1.json"] = {
+                        "target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": None,
+                        "empty_disk": {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at},
+                        "parked_at": (w.NOW - timedelta(days=1)).isoformat()}
+                    self.vm_present, self.in_state, self.power = False, False, None
+                self.workflow, self.job_id = "ph-move.yml", "decommission"
+                with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(context.WorkflowError) as caught:
+                    teardown.run_destroy_protocol(w.TARGET, None, confirm="rg-example", confirm_destroy="DESTROY demo",
+                                                  expected_vm=(w.vm_id(), w.GUID))
+                self.assertEqual(self.reason(caught.exception), "backup-receipt-required")
+                self.assert_no_protection_change()
 
     def test_parked_uninitialized_host_is_destroyed(self):
         phases = ("pinned", "fetched", "delivered")

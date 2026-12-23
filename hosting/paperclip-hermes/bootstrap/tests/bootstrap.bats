@@ -975,8 +975,19 @@ PY
 import json,os
 from pathlib import Path
 (Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/destroy-beta.json').write_text(json.dumps({'target':'beta','destroyed':True}))
+p=Path(os.environ['SF_INSTANCE_DIR'])/'config/instance.tfvars.json';v=json.loads(p.read_text());v['targets']['beta']['resource_group_name']='rg-second';p.write_text(json.dumps(v))
 PY
-  run boot trust --target beta --vault-subscription "$VAULT_SUB" --subscription "$SECOND_SUB" --resource-group rg-example --location example-region --remove-target --apply
+  # Issue 133: the receipt names the target only, so a VM (a reinstalled host) stops the removal before any change.
+  run boot trust --target beta --vault-subscription "$VAULT_SUB" --subscription "$SECOND_SUB" --resource-group rg-second --location example-region --remove-target --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'A VM exists in the target'* ]]
+  refute_match 'assignment create|^terraform ' "$CALLS"
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']);v=json.loads(p.read_text());v['missing_rgs']=['rg-second'];p.write_text(json.dumps(v))
+PY
+  run boot trust --target beta --vault-subscription "$VAULT_SUB" --subscription "$SECOND_SUB" --resource-group rg-second --location example-region --remove-target --apply
   [ "$status" -eq 0 ]
   python3 - <<'PY'
 import json,os,shlex
@@ -2143,7 +2154,8 @@ PYCASE
   wp6_second_target removed
   run boot trust --target beta --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-second --location example-region --remove-target --apply
   [ "$status" -eq 0 ]
-  refute_match 'vm list --resource-group rg-second' "$CALLS"
+  # Read once to prove that no VM is left; never read for approval tags.
+  [ "$(grep -cF 'vm list --resource-group rg-second' "$CALLS")" -eq 1 ]
   python3 - <<'PY'
 import json, os
 from pathlib import Path

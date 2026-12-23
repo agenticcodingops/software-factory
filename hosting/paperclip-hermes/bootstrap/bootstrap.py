@@ -1605,7 +1605,7 @@ class Bootstrap:
             destroyed = self.load(f"config/receipts/destroy-{target}.json", {})
             require(destroyed.get("destroyed") is True and destroyed.get("target") == target, "Verified destruction receipt required before --remove-target")
             require(target in targets and len(targets) > 1, "Cannot remove unknown or last target")
-            del targets[target]
+            removed = targets.pop(target)
         else:
             owner = ("host" if self.a.scope == "subscription" else "trust") if self.a.scope else previous.get(target, {}).get("rg_managed_by", "trust")
             targets[target] = {"subscription_resource_id": f"/subscriptions/{sub}", "resource_group_name": self.cfg("resource_group"),
@@ -1615,6 +1615,8 @@ class Bootstrap:
             ops_refs = variables.get("workflow_refs", {}).get("ops", {})
             caller_refs = (self.ops_caller_refs(target, ops_refs, variables)
                            if ops_refs and not self.a.remove_target else None)
+            if self.a.remove_target:
+                self.require_no_vm(removed)
         require(variables.get("target_tenant_id", target_tenant) == target_tenant, "Multiple foreign target tenants require an Owner-reviewed root composition")
         require(variables["role_home_target"] in targets, "Trust home must be a registered target")
         if home in previous:
@@ -1842,6 +1844,15 @@ class Bootstrap:
         self.save("config/receipts/pilot-closure.json", {"account": account, "pilot_end_date": variables["pilot_end_date"],
                   "versions_locked": count, "inventory_verified": True, "temporary_roles_removed": True,
                   "lock_id": self.pilot_config(variables)["lock_id"]})
+
+    def require_no_vm(self, target):
+        """The destruction receipt names the target, not the VM: an old one must not remove a reinstalled host's trust."""
+        subscription, group = target["subscription_resource_id"].split("/")[2], target["resource_group_name"]
+        exists = self.az("group", "exists", "--name", group, "--subscription", subscription)
+        require(isinstance(exists, bool), "Resource group existence could not be read uniquely")
+        if exists:
+            require(self.az("vm", "list", "--resource-group", group, "--subscription", subscription) == [],
+                    "A VM exists in the target's resource group; destroy it before --remove-target")
 
     def live_target_tags(self, target):
         subscription = target["subscription_resource_id"].split("/")[2]

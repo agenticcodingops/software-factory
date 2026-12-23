@@ -377,9 +377,9 @@ def phases_done(target, vm_guid, sha, names):
 
 
 # Issue 133: the receipt kinds that can exist while a target never held application data. Receipts never expire (the
-# storage lifecycle rules cover backups/ and restore-staging/ only), so a target whose names all match was never sent
-# a tailnet join key (install-joining precedes it): no workflow started the applications and nobody could reach the host
-# over the tailnet to do so. Any other name, known or not, counts as data.
+# storage lifecycle rules cover backups/ and restore-staging/ only). Any other name, known or not, counts as data.
+# Matching names are necessary, not sufficient: a ph-restore rebuild joins without a receipt, so a destroy without a
+# backup also needs the host's own join-started record or the parked disk's ownership time (teardown.py).
 _GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 PRE_DATA_RECORD = re.compile(r"(?:(?:install|pin|tailnet-node)-" + _GUID + r"|install-phase-" + _GUID
                              + r"-(?:pinned|fetched|delivered)|(?:render|sas|start|stop|stop-observed|park|destroy-auth|destroy)-"

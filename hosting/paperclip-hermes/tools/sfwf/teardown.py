@@ -832,8 +832,12 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
         job.line("destroy applied")
         # Step 10.
         deploy.apply_tailnet(job)
-        outcome = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
-        device = "deleted" if outcome is True or outcome == "deleted" else "operator-pending"
+        if kit is None:
+            # Issue 133: no join ever started, so no device exists. Asking for its deletion could later hit a reinstall.
+            outcome, device = None, "never-joined"
+        else:
+            outcome = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
+            device = "deleted" if outcome is True or outcome == "deleted" else "operator-pending"
         if device == "operator-pending":
             reason = outcome if outcome in tailscale.REASONS else None
             run_id, attempt = job.stamp()

@@ -493,11 +493,14 @@ install at its own release; the host then takes a normal final backup. If it can
 is the operator's decision, by hand. A host parked before the join is destroyed the same way, with
 no `backup_receipt`, when its park receipt holds `empty_disk`: the disk's `uniqueId` and Azure's
 `LastOwnershipUpdateTime`, which must both be unchanged. A rebuild after the park attaches the disk and
-changes the time. The destroy receipt records `uninitialized` instead of `backup`, and ph-deploy
+changes the time. The destroy receipt records `uninitialized` instead of `backup` and
+`tailnet_device: never-joined` (there is no device to delete), and ph-deploy
 accepts a new first install on the target once the VM and the data disk are gone. Choose one: reinstall,
 or commit the manifest and run `trust --remove-target`. The manifest names the target, not the VM, so
-once a reinstall was dispatched never commit it, and remove it if it was staged: it would let bootstrap
-remove the trust of the new host.
+once a reinstall was dispatched never commit it, and remove it if it was staged. Bootstrap refuses
+`--remove-target` while a VM exists in the target's resource group. A target whose resource group the
+host stack owns (`rg_managed_by: host`) loses the group and its grants in the destroy: the Owner runs
+`sf-bootstrap.sh trust` for it again before the reinstall.
 
 Recovery after the `disk-unprotected` notice. The protection is the literal `prevent_destroy` of
 the committed Terraform tree; Azure holds no lock. Only the rendered tree of the destroy run
@@ -510,7 +513,10 @@ line) still exist:
   Any other target refuses, also one that never held data: nothing proves that the disk was not
   attached and written after the interrupted run's checks, and network resources may remain. The disk stays, and deleting it
   and the rest is the operator's decision, by hand, after checking that the final backup is in the
-  vault or that the run printed `the host never held data`. ph-deploy accepts a reinstall after that too.
+  vault or that the run printed `the host never held data`. Deleting the disk in Azure leaves
+  `module.host.azurerm_managed_disk.data` in the `host-<t>` state, and ph-deploy refuses `restore-required`
+  until a reviewed state change removes it while no run holds the state lease. A host with a final
+  backup cannot be installed fresh at all: it comes back through ph-restore.
 - Data disk gone: finish by hand as above.
 
 If the new run stops with `terraform-failed` before any plan, the cancelled run may still hold
