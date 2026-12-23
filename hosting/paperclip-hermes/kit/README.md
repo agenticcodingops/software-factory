@@ -1064,7 +1064,8 @@ and SIGTERM, SIGINT, SIGHUP or SIGQUIT remove any one-off Hermes CLI container
 and delete staged plaintext first, then restart the originally running writers;
 further signals are ignored until cleanup ends. Ordinary backups restart writers
 after capture, before encryption/upload, so upload failures leave them running.
-Successful pre-stop/final backups keep writers stopped through publication;
+Successful pre-stop/final backups keep writers stopped through publication; only
+a repeat of the same pre-stop operation starts them again, to take a newer backup;
 a failure after stopping them restarts them with a health wait. Restarts use
 `compose up --no-recreate --no-build --pull never --wait`, which also works
 with Compose 2.38 (whose `start` command has no `--wait` option). Restore failures

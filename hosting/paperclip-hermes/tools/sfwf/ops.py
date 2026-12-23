@@ -713,9 +713,10 @@ def intervals(starts, stops, now, current=None):
     for start in starts:
         begin = timeguard.instant(start["started_at"])
         ends = [timeguard.instant(stop["stopped_at"]) for stop in stops if timeguard.instant(stop["stopped_at"]) >= begin]
-        values.append((begin, min(ends) if ends else now))
+        # A receipt may be stamped up to five minutes ahead of this runner's clock (issue 58).
+        values.append((begin, min(ends) if ends else max(now, begin)))
     if current is not None:
-        values.append((timeguard.instant(current), now))
+        values.append((timeguard.instant(current), max(now, timeguard.instant(current))))
     merged = []
     for begin, end in sorted(values):
         if end < begin:
@@ -1196,7 +1197,14 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             hours = 14
             run.failed = True
             run.lines.append("start: invalid daily_run_hours; using 14 h hard cap")
-        started = []
+        # Issue 58: starting a VM that already runs must not restart its runtime clock with a new receipt.
+        started, known, failed, lines = [], False, run.failed, len(run.lines)
+        try:
+            known = azure.power_state(target) == "running" and running_start(run) is not None
+        except Exception:
+            pass  # without this evidence the receipt is written, as for any start
+        run.failed = failed
+        del run.lines[lines:]
         def start_and_wait():
             azure.start(target)
             started.append(run.now())
@@ -1212,7 +1220,9 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                 run.sleep(10)
             raise context.WorkflowError("start-failed", "VM did not become running")
         run.duty("start", start_and_wait)
-        if started:
+        if started and known:
+            run.lines.append("start: the VM was already running; its runtime clock is unchanged")
+        elif started:
             run.duty("start receipt", lambda: write_receipt(target, "start", operation(), dict(target=target,
                 vm_id=run.vm["id"], started_at=started[0].isoformat(),
                 stop_due_at=(started[0]+timedelta(hours=hours)).isoformat())))

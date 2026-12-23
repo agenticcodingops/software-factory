@@ -936,6 +936,20 @@ def wait_stack(compose):
          + ('; not running: ' + ', '.join(missing) if missing else '; some are not healthy'))
 
 
+def restart_for_same_stop(args, compose):
+    # Issue 56: a successful pre-stop backup leaves the writers stopped. When the
+    # same stop operation asks again (its first backup is too old by now), start
+    # what that backup stopped; the new backup stops it again. Any other stopped
+    # project was stopped on purpose and is never started here.
+    path = STATE_DIR / 'last-backup.json'
+    if not path.exists():
+        return
+    last = json.loads(read_private(path))
+    if (last.get('success') is True and last.get('reason') == 'pre-stop' and last.get('target') == args.target
+            and last.get('vm_id') == args.vm_id and last.get('stop_operation_id') == args.stop_operation_id):
+        restart_services(compose, [service for service in SERVICES if service in compose.services()])
+
+
 def service_operation(args, compose, running=None, stage=None):
     if not getattr(args, '_track_service_operation', False):
         return
@@ -1024,6 +1038,8 @@ def data_backup(args):
     compose = Compose(KIT, args.project)
     if container:
         compose.require_host_only(args.env_file)
+    if reason == 'pre-stop':
+        restart_for_same_stop(args, compose)
     running = wait_stack(compose)
     started = utc()
     work_dir = args.work_dir.resolve()

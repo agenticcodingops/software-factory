@@ -35,6 +35,7 @@ class PowerTests(Fixture, unittest.TestCase):
         return ("stop-"+op+".json", dict(target="primary", vm_id=RESOURCE, stop_operation_id=op, initialized=True, stopped_at=stopped.isoformat()))
 
     def test_start_order(self):
+        self.power_state="deallocated"
         real_decide=opscheck.decide;real_host=ops.host_state;real_remint=ops.remint
         def decide(*a,**k):self.log.append(("decide",));return real_decide(*a,**k)
         def host(*a,**k):self.log.append(("host_state",));return real_host(*a,**k)
@@ -42,7 +43,7 @@ class PowerTests(Fixture, unittest.TestCase):
         with mock.patch.object(opscheck,"decide",side_effect=decide) as decision, mock.patch.object(ops,"host_state",side_effect=host),mock.patch.object(ops,"remint",side_effect=remint),mock.patch.object(ops,"host_initialized",wraps=ops.host_initialized) as initialized:
             self.power();decision.assert_called_once();self.assertTrue(initialized.called)
         names=[v[0] for v in self.log if v[0] not in ("resolve","alert")]
-        expected=["vm_show","decide","start","power_state","write","power_state","kit_status","health","host_state","remint"]
+        expected=["vm_show","decide","power_state","start","power_state","write","power_state","kit_status","health","host_state","remint"]
         self.assertEqual(names[:len(expected)],expected)
         commands=self.commands()
         self.assertEqual(commands[0][1],["sfctl","set-backup-credential"])
@@ -51,6 +52,17 @@ class PowerTests(Fixture, unittest.TestCase):
         started=next(v for n,v in self.writes if "/start-" in n)
         self.assertEqual(started["vm_id"],RESOURCE)
         self.assertEqual(ops.timeguard.instant(started["stop_due_at"])-ops.timeguard.instant(started["started_at"]),timedelta(hours=12))
+
+    def test_start_of_a_running_vm_keeps_its_runtime_clock(self):
+        started = self.now - timedelta(hours=9)
+        old = self.start_receipt("80-1", started, started + timedelta(hours=12))
+        unavailable = mock.patch.object(azure, "start_time", side_effect=context.WorkflowError("azure-error"))
+        for name, records, written in (("clock known", [old], 0), ("no clock evidence", [], 1)):
+            with self.subTest(name), unavailable:
+                self.writes.clear()
+                self.power_state, self.records = "running", list(records)
+                self.power()
+                self.assertEqual(len([1 for blob, _ in self.writes if "/start-" in blob]), written)
 
     def test_refuse_start_and_stop(self):
         self.sha="b"*40
