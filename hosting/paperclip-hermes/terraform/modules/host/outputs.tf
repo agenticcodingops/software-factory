@@ -20,6 +20,7 @@ output "invariants" {
     expires_offset_days   = time_offset.expires.offset_days
     expires_base          = time_static.created.rfc3339
     shutdown              = var.shutdown_time
+    shutdown_timezone     = local.shutdown_timezone
     backup                = var.backup_time
     generated_private_key = var.parked ? null : module.vm[0].admin_generated_ssh_private_key
   }

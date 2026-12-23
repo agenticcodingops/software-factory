@@ -74,7 +74,7 @@ variable "backup_time" {
 
 variable "timezone" {
   type        = string
-  description = "Azure shutdown schedule time zone."
+  description = "IANA time zone of the shutdown and backup times, for example Europe/London."
   default     = "UTC"
 }
 

@@ -113,7 +113,7 @@ Its main files:
 
 | File | Written by | Holds |
 | --- | --- | --- |
-| `bootstrap.json` | bootstrap, plus you (backends) | `org`, `instance_repo`, `operator_login`, `reviewer`, `source_repo`, `release_sha`, vault coordinates and Terraform `backends` |
+| `bootstrap.json` | bootstrap | `org`, `instance_repo`, `operator_login`, `reviewer`, `source_repo`, `release_sha`, vault coordinates and Terraform `backends` |
 | `config/instance.tfvars.json` | you and bootstrap | prefix, region, pilot dates, credit, `workflow_refs`, tailnet settings, targets |
 | `config/targets/<target>.json` | `trust` | the target's subscription, tenant, client IDs and status |
 | `config/host-<target>.tfvars.json` | you | the host stack inputs |
@@ -554,17 +554,30 @@ reading an organization's rulesets, add the organization scope to your `gh` logi
 (`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
 
 **If you do not own `<source-repo>`** (you install from the public repository of another
-organization), you cannot apply these rulesets, so you cannot get a receipt and every login
-refuses. **Blocked:** this release cannot install from a source repository you do not
-administer. The route the code supports instead is to fork the repository into an organization
-you own, publish a `vX.Y.Z` release in the fork (init refuses a SHA without a published,
-non-prerelease release), and use the fork as `<source-repo>`
-from A3 on: `rulesets` then writes to your fork and your organizations. The bootstrap README
-notes the limits of a fork: the merge gate, the monitor's write gate, the caller parser and the
-Renovate instance preset recognise only the upstream repository, so caller bumps need CODEOWNER
-review and the monitor only reports.
+organization, which is the normal case), use `--external-source`:
 
-Follow the
+```sh
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source --apply
+"$B" rulesets --check
+"$B" init --apply
+```
+
+It writes only the `instance-repo` ruleset, so you need no rights on `<source-repo>` and no fork.
+Expected: `EXTERNAL SOURCE: only instance-repo is managed; ...`, then one `instance-repo: match`
+line from `--check`. Bootstrap records the choice, so later runs need no flag. Two things differ
+from owning the source:
+
+- The merge mode is always `operator-only`: you review and merge every change to the workflow
+  callers yourself. The organization-wide merge gate needs a workflow from your own organization.
+- The source's owner protects its branches and release tags, not you. Your callers pin a full
+  commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
+  each upgrade.
+
+Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
+skip step 7.
+
+**If you own `<source-repo>`**, follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
 commands are:
 
@@ -643,13 +656,12 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
 
 ### A12. Commit the instance configuration
 
-1. Add the Terraform backends to `<instance-dir>/bootstrap.json`. Nothing writes these two
-   entries for you: `trust` writes only `backends.trust`. Add `tailnet` and `host-<target>` beside
-   it, in the same `backends` object, so that it reads:
+1. Check the Terraform backends in `<instance-dir>/bootstrap.json`. `trust` wrote all three (A8);
+   change nothing if the `backends` object reads like this:
 
    ```json
    "backends": {
-     "trust": {"...": "written by trust, keep as is"},
+     "trust": {"...": "..."},
      "tailnet": {"storage_account_name": "<state-account>", "resource_group_name": "rg-<prefix>-vault",
                  "subscription_id": "<vault-subscription-id>", "tenant_id": "<vault-tenant-id>", "key": "tailnet.tfstate"},
      "host-<target>": {"storage_account_name": "<state-account>", "resource_group_name": "rg-<prefix>-vault",
@@ -670,8 +682,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      the vault's state account.
 
    The `key` is the blob name in the `tfstate` container. Any unique name works; use the names
-   above, which match `trust.tfstate` and the repository's tests, and never change a key after
-   its first use. The host entry naming the target subscription works with state in the vault
+   above, and never change a key after its first use: `trust` keeps an entry that exists. The host entry naming the target subscription works with state in the vault
    subscription: the backend uses Microsoft Entra authentication on the storage data plane
    (`use_azuread_auth`), so Terraform reaches `<state-account>.blob.core.windows.net` by name and
    does not look the account up in that subscription. This guide assumes the vault and target
@@ -700,17 +711,12 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    }
    ```
 
-   - `timezone`: use `"UTC"`, and give `shutdown_time` and `backup_time` in UTC. The same key
-     goes to two readers that take different names. Terraform passes it to the VM's Azure
-     auto-shutdown schedule, which accepts only Windows time zone IDs (for example
-     `GMT Standard Time`). The workflows' Python guards read it with `ZoneInfo`, which accepts
-     only IANA names (for example `Europe/London`): `ph-deploy` refuses `shutdown-window` within
-     150 minutes of `shutdown_time` and also when it cannot read the zone, and `ph-ops` closes its
-     duty window. `UTC` is valid in both. The guards read `shutdown_time` and `timezone` from
-     `config/instance.tfvars.json` first and from this file only when the key is absent there;
-     the instance template already sets `"shutdown_time": "2200"`, so keep the two values equal.
-     (To run on local time instead, put the Windows ID here and the matching IANA name as
-     `"timezone"` in `config/instance.tfvars.json`; this guide does not cover that.)
+   - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
+     `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
+     `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`. The workflows read
+     `shutdown_time` and `timezone` from `config/instance.tfvars.json` first and from this file only
+     when the key is absent there; the instance template already sets `"shutdown_time": "2200"`, so
+     keep the two values equal.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
      webhook**, and the Logic App accepts only tokens whose issuer is

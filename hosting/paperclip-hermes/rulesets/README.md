@@ -40,6 +40,12 @@ blocks and finds rulesets by name, adopting hand-applied rulesets in place.
 All three blocks remain the documented fallback when bootstrap cannot run,
 including before the first gate release.
 
+`sf-bootstrap.sh rulesets --external-source` is for an instance whose operator does not own the
+source repository. It manages only `instance-repo.json` and records `external_source` in
+`bootstrap.json`; the receipt then lists that one ruleset, so the merge mode stays
+`operator-only`. It refuses a release team, and an instance whose receipt already lists
+source-side rulesets. `--check` then expects one match.
+
 `sf-bootstrap.sh rulesets --check` performs the same resolution and only GETs.
 It writes no receipt or configuration and needs no operator-login verification
 for writes. In payload order it reports `match`, `disabled`, `drift` (absent or

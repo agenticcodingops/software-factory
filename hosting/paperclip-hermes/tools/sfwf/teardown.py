@@ -80,7 +80,7 @@ MOVE_JOB = ("ph-move.yml", "decommission", "production")
 # No workflow resumes a destroy once the data disk is gone: a re-run refuses (no VM and no park receipt, or no data
 # disk in state), so the alert names the operator's steps instead (follow-up: a resume from the destroy-auth record).
 DISK_GONE = ("destroy interrupted after the data disk was deleted; no workflow can resume it and no destroy receipt or "
-             "manifest was written. Operator: remove the remaining host resources and the tailnet device of {t} by hand, "
+             "manifest was written. Operator: remove the remaining host resources of {t}{device} by hand, "
              "then record the outcome for review with the authorization receipts/{t}/destroy-auth-{key}.json")
 
 
@@ -749,7 +749,8 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
     except Exception:
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
-    progress = {"applied": False}
+    progress = {"applied": False, "device": " (it never joined the tailnet, so it has no device there)" if kit is None else
+                " and the tailnet device of its deleted VM (vmId " + str(guid) + ")"}
     try:
         device = window(job, kit, vm, guid, disk, variables, data, authorization, run, progress)
     except (KeyboardInterrupt, SystemExit):
@@ -883,8 +884,9 @@ def protect(job, key, variables, data, disk, progress):
                     present = True
             if not present:
                 alerts.resolve("disk-unprotected", t, key)
-                job.alert("teardown-failed", DISK_GONE.format(t=t, key=key), key=key)
-                job.line(DISK_GONE.format(t=t, key=key))
+                gone = DISK_GONE.format(t=t, key=key, device=progress["device"])
+                job.alert("teardown-failed", gone, key=key)
+                job.line(gone)
                 return
             parked = deploy.azure.vm_show(t) is None
             saved = terraform.host_plan(t, env="production", apply=True, override_replace=False, working_dir=directory,

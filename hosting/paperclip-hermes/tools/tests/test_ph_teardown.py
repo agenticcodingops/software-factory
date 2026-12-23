@@ -604,7 +604,7 @@ class DestroyTests(TeardownTestCase):
                 text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
                 self.assertNotIn("finish with an approved ph-teardown", text)
                 self.assertTrue(text.startswith("destroy interrupted after the data disk was deleted; no workflow can resume it"), text)
-                self.assertIn("remove the remaining host resources and the tailnet device of demo by hand", text)
+                self.assertIn("remove the remaining host resources of demo and the tailnet device of its deleted VM (vmId " + w.GUID + ") by hand", text)
                 self.assertIn("receipts/demo/destroy-auth-" + KEY + ".json", text)
                 self.assertIn(text, self.stdout)
                 self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
@@ -1074,6 +1074,19 @@ class UninitializedDestroyTests(TeardownTestCase):
         self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
         self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply", "write")], self.log)
         self.assertTrue(self.data_disk_present)
+
+    def test_disk_gone_alert_of_a_host_that_never_joined_names_no_device(self):
+        """Issue 142: the operator must not look for, or delete, a tailnet device that never existed."""
+        self.stopped_install("pinned")
+
+        def deleted():
+            self.vm_present, self.in_state, self.power, self.data_disk_present = False, False, None, False
+            raise context.WorkflowError("terraform-failed", "saved plan operation")
+        self.hooks["apply-destroy"] = deleted
+        self.assertEqual(self.reason(self.run_teardown()), "terraform-failed")
+        text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+        self.assertIn("of demo (it never joined the tailnet, so it has no device there) by hand", text)
+        self.assertNotIn("tailnet device", text)
 
     def test_interrupted_destroy_of_a_data_host_never_reuses_its_backup(self):
         """VM gone, data disk present: writes after that backup cannot be excluded, so the operator decides by hand."""

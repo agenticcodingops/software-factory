@@ -223,6 +223,35 @@ PYCODE
   assert_clean
 }
 
+@test 'trust writes the tailnet and host backends once and never changes an existing one' {
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json';c=json.loads(p.read_text());c.pop('backends',None);p.write_text(json.dumps(c))
+PY
+  run trust --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR']);p=home/'bootstrap.json';c=json.loads(p.read_text());b=c['backends']
+v=json.loads((home/'config/instance.tfvars.json').read_text())
+assert set(b)=={'trust','tailnet','host-primary'}, sorted(b)
+assert b['tailnet']==dict(b['trust'],key='tailnet.tfstate')
+sub=v['targets']['primary']['subscription_resource_id'].split('/')[2]
+assert b['host-primary']==dict(b['trust'],key='host-primary.tfstate',subscription_id=sub,tenant_id=v['target_tenant_id'])
+b['tailnet']['key']='custom.tfstate';b['host-primary']['key']='older.tfstate';p.write_text(json.dumps(c))
+PY
+  run trust --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+b=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json').read_text())['backends']
+assert (b['tailnet']['key'],b['host-primary']['key'])==('custom.tfstate','older.tfstate')
+PY
+}
+
 @test 'trust passes the hosts deallocator roles to the deploy condition and records them' {
   # Review 4830368629: after a vault move the destination deploy identity must delete or recreate a host's guardrail
   # assignment that uses the source trust's deallocator role.
@@ -995,6 +1024,10 @@ from pathlib import Path
 home=Path(os.environ['SF_INSTANCE_DIR']);v=json.loads((home/'config/instance.tfvars.json').read_text())
 assert set(v['targets'])=={'primary'} and v['role_home_target']=='primary'
 r=json.loads((home/'config/targets/beta.json').read_text());assert r['status']=='removed'
+# Issue 142: the VM check runs again as the last Azure call before the trust apply.
+lines=[l for l in Path(os.environ['CALLS']).read_text().splitlines() if l.startswith(('az ','terraform '))]
+apply=max(i for i,l in enumerate(lines) if l.startswith('terraform ') and ' apply ' in l)
+assert [l for l in lines[:apply] if l.startswith('az ')][-1].startswith('az group exists --name rg-second'), lines[apply-3:apply+1]
 line=next(l for l in Path(os.environ['CALLS']).read_text().splitlines() if l.startswith('terraform '))
 root=Path(shlex.split(line)[1].split('=',1)[1]);assert not root.exists()
 snapshots=[json.loads(l[len('TF_RENDER '):]) for l in Path(os.environ['CALLS']).read_text().splitlines() if l.startswith('TF_RENDER ')]
@@ -2599,6 +2632,61 @@ PY
   [[ "$output" != *'SKIPPED'* ]]
   grep -F -- '--method GET repos/sample/source/rulesets/2 ' "$CALLS"
   refute_match -- '--method POST' "$CALLS"
+}
+
+@test 'rulesets --external-source manages only the instance repository of someone who does not own the source' {
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+# No rights on the source repository's rulesets or on any organization's rulesets.
+d['forbidden']=['repos/sample/source/rulesets','orgs/']; p.write_text(json.dumps(d))
+PY
+  run ruleset_boot --external-source --release-team example-release-team --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'takes no release team'* ]]
+  run ruleset_boot --external-source
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -c 'APPLY gh api --method POST')" -eq 1 ]
+  no_ruleset_write
+  run ruleset_boot --external-source --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'EXTERNAL SOURCE: only instance-repo is managed'* ]]
+  refute_match -- '--method (POST|PUT|PATCH|DELETE) (orgs/|repos/sample/source)' "$CALLS"
+  python3 -I - "$WP6_CALLER_TOOLS" <<'PY'
+import json, os, sys
+from pathlib import Path
+sys.path.insert(0,sys.argv[1]); from sfwf import gate
+home=Path(os.environ['SF_INSTANCE_DIR'])
+r=gate.load_receipt(json.loads((home/'config/receipts/rulesets.json').read_text()))
+assert set(r['rulesets'])=={'instance-repo'}
+assert json.loads((home/'bootstrap.json').read_text())['external_source'] is True
+PY
+  # The choice is recorded, so the check needs no flag.
+  run ruleset_boot --check
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -c ': match$')" -eq 1 ]
+}
+
+@test 'rulesets --external-source refuses an instance that already manages source rulesets' {
+  ruleset_team
+  run ruleset_boot --release-team example-release-team --apply
+  [ "$status" -eq 0 ]
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; c=json.loads(p.read_text()); c.pop('release_team'); p.write_text(json.dumps(c))
+PY
+  cp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/receipt-before"
+  : > "$CALLS"
+  run ruleset_boot --external-source --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'already manages source-side rulesets'* ]]
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)' "$CALLS"
+  cmp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/receipt-before"
+  run boot init --external-source
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'applies to rulesets mode only'* ]]
 }
 
 @test 'rulesets dry-run renders all five payloads and writes nothing' {
