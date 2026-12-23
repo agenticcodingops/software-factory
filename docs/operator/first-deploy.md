@@ -149,10 +149,20 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    It writes `.github/workflows/ph-ops.yml`, `ph-power.yml`, `ph-cost-guard.yml` and
    `ph-backup-verify.yml` with a `target-<target>` job pinned to `<release-sha>`.
 
-4. Commit the configuration and the four callers in one PR, as in
-   [A12](first-install.md#a12-commit-the-instance-configuration) step 4 but with the branch
-   `chore/ops-callers` in both the `git push` and the `gh pr create` command, get CODEOWNER approval
-   and merge.
+4. Commit the configuration and the four callers on the branch from step 1, in one PR:
+
+   ```sh
+   cd <instance-dir>
+   git add -A
+   git status
+   git commit -m "chore: ops callers"
+   git push origin chore/ops-callers
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/ops-callers --fill
+   ```
+
+   Before committing, check that `git status` lists no ledger file from
+   [A4](first-install.md#a4-make-the-instance-directory-a-working-copy). Get CODEOWNER approval and
+   merge.
 5. Confirm the handoff tool agrees, from the public checkout:
 
    ```sh

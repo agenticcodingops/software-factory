@@ -116,6 +116,7 @@ checking anything, so it may come before or after the VM and the data disk were 
    [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)):
 
    ```sh
+   gh workflow list --all --repo <org>/<instance-repo>   # note the state of both before you change it
    gh workflow disable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow disable ph-cost-guard.yml --repo <org>/<instance-repo>
    gh api --paginate "repos/<org>/<instance-repo>/actions/runs?per_page=100" \
@@ -160,7 +161,8 @@ checking anything, so it may come before or after the VM and the data disk were 
    `<prefix>backups`. No destroy receipt or manifest was written, so do not run
    `trust ... --remove-target`.
 6. When the destroy has completed, it closes the `disk-unprotected: <target>` issues of the earlier
-   runs. After step 5, close them by hand. Then turn the automatic runs back on:
+   runs. After step 5, close them by hand. Then turn the automatic runs back
+   on, but only the workflows that were `active` in step 1:
 
    ```sh
    gh workflow enable ph-ops.yml --repo <org>/<instance-repo>
@@ -212,11 +214,11 @@ fenced host, which is not available in this release, so the disk keeps costing m
 ships. A host parked before its first join takes no final backup. It can be destroyed with no
 `backup_receipt`, at any time, but only with the same proof as a running one
 ([Remove a first install that stopped](#remove-a-first-install-that-stopped), step 2): the install
-recorded its new data disk, the park receipt `receipts/<target>/park-<run-id>-<attempt>.json` holds an `empty_disk` with a
-`unique_id` and an `owned_at` (the log does not always say when it is missing), and nothing attached
-the disk since. Otherwise the destroy
-refuses `backup-receipt-required` and no workflow can remove the disk. So **destroy** a stopped first
-install; do not park it.
+recorded its new data disk, the park receipt
+`receipts/<target>/park-<run-id>-<attempt>.json` holds an `empty_disk` with a `unique_id` and an
+`owned_at` (the log does not always say when it is missing), and nothing attached the disk since.
+Otherwise the destroy refuses `backup-receipt-required` and no workflow can remove the disk. So
+**destroy** a stopped first install; do not park it.
 
 **Which to choose.** If you do not need this host back, **destroy** it (above): every backup and
 the vault stay. Park only if you plan to wait for #123 and #124 to bring this host back, and you
