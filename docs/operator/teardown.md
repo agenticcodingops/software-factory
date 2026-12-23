@@ -57,7 +57,7 @@ If the run stops:
 | `refused: ... invalid-input: confirm` or `confirm_destroy` | retype the confirmation exactly |
 | `refused: ... backup-receipt-required` | nothing was deleted: there is no final backup and the host is not proved empty. Read the guidance on the line; for a stopped first install see [Remove a first install that stopped](#remove-a-first-install-that-stopped) |
 | `refused: ... final-backup-failed` | nothing was deleted; dispatch again |
-| `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone the retry needs `backup_receipt`) |
+| `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, a host with data cannot be retried) |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
 | `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice) |
 
@@ -74,20 +74,28 @@ Use this when a first install stopped and you cannot or do not want to resume it
 release, for example because the fix is in a later release. If the same release can still finish
 it, dispatch `ph-deploy` again instead.
 
+This works only for an install that stopped **before the join**: no run printed
+`join-tailnet policy receipt written`. From then on the host can be reached and used, so it may hold
+data and the destroy refuses `backup-receipt-required`. Never start the kit by hand on a host that
+has not joined: no record would show it. In that case finish the install at its own
+release, then use the normal destroy, which takes a final backup. If it cannot finish, stop and
+report.
+
 1. Dispatch the destroy exactly as in [Destroy the host](#destroy-the-host) step 2, without
    `backup_receipt`, and approve it.
 2. Expected log, instead of the `final backup` lines:
-   - `deallocated; no final backup: the first install stopped before this host held data`
+   - `deallocated; no final backup: the first install stopped before the join`
    - `destroy authorized: <target>; data disk ...; the host never held data (install phases: ...); ...`
    - then the same lines as a normal destroy, ending with
      `to install <target> again instead, skip that commit and command and dispatch ph-deploy`.
 
-   If the host was already initialized, the run takes a normal final backup, or refuses
-   `backup-receipt-required` and deletes nothing. In the second case stop and report: the host may
-   hold data. A kit bootstrap that failed part-way does not count as initialized, so anything that
-   it, or you, left on the data disk is deleted without a backup.
-3. If the host had joined the tailnet,
-   [delete its device by hand](#delete-the-tailnet-device-by-hand).
+   `backup-receipt-required` here means that the records do not prove the host empty: for example, an
+   install interrupted before its `step-3 receipt recorded` line and then resumed, a run that printed
+   `new data disk not recorded`, or a host installed by v0.8.0 or earlier. Nothing was deleted, but a
+   stopped VM may now be running: deallocate it, then report.
+3. The run also reports `tailnet device: operator-pending`. A host that never joined has no device
+   to delete; check that no machine for this target is listed, then close the
+   `teardown-failed: <target>` issue.
 4. To install again on the same target, do **not** commit the destroy JSON line and do **not** run
    `trust ... --remove-target`. Move the instance to the fixed release, then dispatch `ph-deploy`
    as in [the first deploy](first-deploy.md). Expected: `first install: fresh; VM absent`.
@@ -130,12 +138,11 @@ checking anything, so it may come before or after the VM and the data disk were 
    `destroy authorized` line, or you are unsure which disk is which, stop and report.
 3. **The VM exists.** Dispatch the same destroy again, without `backup_receipt`. It starts the VM,
    takes a new final backup and finishes.
-4. **The VM is gone and the data disk exists.** Dispatch the destroy again with
-   `-f backup_receipt=<backup-id>`, the ID from the interrupted run's `final backup <backup-id> ...`
-   line, within 24 hours of that backup. Expected:
-   `resuming the interrupted destroy with its final backup <backup-id>`. If that run printed
-   `no final backup: ...` instead, leave `backup_receipt` out. After 24 hours the run refuses
-   `backup-receipt-invalid`: the disk stays and costs money until you decide, so report it.
+4. **The VM is gone and the data disk exists.** If the interrupted run printed
+   `no final backup: ...`, dispatch the same destroy again without `backup_receipt`. Otherwise stop
+   and report: `ph-teardown` refuses, because nothing proves that the disk was not written after
+   that run's final backup. The disk stays and costs money until you decide. Deleting it is done by
+   hand, after checking that the final backup is in the vault.
 5. **The data disk is gone.** No workflow can finish this destroy. Follow the manual completion in
    the tools README (`hosting/paperclip-hermes/tools/README.md`, `ph-teardown`): remove the
    remaining host resources in `<target-rg>` and the tailnet device by hand, and record the outcome
@@ -193,7 +200,7 @@ A parked target can still be destroyed, but only for 24 hours after the park's f
 `final backup <backup-id> (stop operation ...)` line, and refuses once that backup is older than
 24 hours (`evidence` and `fresh` in `teardown.py`). After that, destroying it needs a restore to a
 fenced host, which is not available in this release, so the disk keeps costing money until #123
-ships. A host that never held data takes no final backup when parked; destroy it with no
+ships. A host parked before its first join takes no final backup; destroy it with no
 `backup_receipt`, at any time
 ([Remove a first install that stopped](#remove-a-first-install-that-stopped)).
 

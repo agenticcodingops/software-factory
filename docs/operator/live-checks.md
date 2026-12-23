@@ -87,7 +87,7 @@ Steps:
      `join-tailnet policy receipt written`, `tailnet node:`, `health: healthy`,
      `installation complete`. Report it. To install a fixed release, the host must be removed
      first: [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped)
-     does that when the host never held data, and refuses otherwise.
+     does that when the install stopped before the join, and refuses otherwise.
 
 > **Report back (Q-D):** pass or fail; the run URL of every run; both `tailnet policy` lines or
 > the `refused:` line exactly as printed; each run's `first install:` line; whether the refusal
