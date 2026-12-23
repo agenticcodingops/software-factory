@@ -40,7 +40,7 @@ az storage blob generate-sas --account-name <prefix>staging --container-name res
 Run this probe under **your own** `az login`; it can be run no other way in this release. The
 command above is `azure.blob_read_sas` in `hosting/paperclip-hermes/tools/sfwf/azure.py`, and its
 only caller, `restore.py`, uses it only while `STAGED_FETCH` is on. With the flag off, `ph-restore`
-mints a container-wide read SAS instead (`azure.user_delegation_sas`), so no workflow runs this
+refuses `restore-fetch-unavailable` before it mints any SAS, so no workflow runs this
 command, and the restore identity is a managed identity you cannot sign in as from your machine.
 The probe therefore proves the SAS fields that the `az` CLI produces for this command, not the
 restore identity's rights; the workflow's own run proves those once the flag is on. Your login
@@ -125,7 +125,7 @@ To see what those entries name today:
 ```sh
 for f in ph-ops ph-power ph-cost-guard ph-backup-verify; do
   gh api "repos/<org>/<instance-repo>/contents/.github/workflows/$f.yml?ref=main" \
-    -H "Accept: application/vnd.github.raw" | grep -A8 "target-<target>:" | grep "uses:"
+    -H "Accept: application/vnd.github.raw" | grep -A15 "target-<target>:" | grep -m1 "uses:"
 done
 ```
 
@@ -157,9 +157,10 @@ helper (`hosting/paperclip-hermes/tools/sfwf/tailscale.py`) is called only from
 token it needs exists only inside a `production` job of the instance. No probe workflow exists,
 and issue #125 (flip `DEVICE_DELETE`) requires Q-F first but does not add one. A probe needs a
 reviewed change to the public repository first. Until then, the first deploy gives partial
-evidence: its `tailnet applied` line shows that the `sf-production-...` identity's exchange
-works through the Tailscale Terraform provider, but not the helper's own HTTP call or the field
-names it reads. Skip parts 1 and 2 until a probe is released.
+evidence: its `tailnet applied` line shows that the `sf-production-phDeployR1` identity's exchange
+works through the Tailscale Terraform provider. It does not test the credential a destroy uses,
+which is the separate `sf-production-phTeardownR1` entry, nor the helper's own HTTP call or the
+field names it reads. The probe must use the `sf-production-phTeardownR1` entry. Skip parts 1 and 2 until a probe is released.
 
 > **Report back (Q-F part 1):** the HTTP status and the top-level JSON field names of the
 > response (never the token).
@@ -201,10 +202,21 @@ live host:
 tailscale ssh admin@<host-dns-name> tailscale status --json | jq '.Self | {ID, DNSName}'
 ```
 
-Expected: an `ID` of letters, digits, `_` and `-`, and a `DNSName` ending in `.ts.net.`. Compare
-with the first install's `tailnet node: recorded` line.
+Expected: an `ID` of letters, digits, `_` and `-`, and a `DNSName` ending in `.ts.net.`.
 
-> **Report back (Q-F part 3):** the `jq` output and the first install's `tailnet node:` line.
+If the first install printed `tailnet node: recorded`, compare them with the stored record. Get
+`<vm-guid>` first, then read the record (your login needs Storage Blob Data Reader on the account):
+
+```sh
+az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].vmId" -o tsv
+az storage blob download --account-name <prefix>backups --container-name backups \
+  --name receipts/<target>/tailnet-node-<vm-guid>.json --auth-mode login --file tailnet-node.json
+jq '{node_id, dns_name}' tailnet-node.json
+```
+
+Expected: `node_id` equals `ID`, and `dns_name` equals `DNSName` without its trailing dot.
+
+> **Report back (Q-F part 3):** both `jq` outputs and the first install's `tailnet node:` line.
 
 Then a reviewed PR sets `teardown.DEVICE_DELETE = True`. Until then, and always for a rebuilt VM
 (which has no node record), delete devices by hand as in [Teardown](teardown.md#delete-the-tailnet-device-by-hand).

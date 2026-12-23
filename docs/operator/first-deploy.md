@@ -84,12 +84,15 @@ Resuming needs the same release. If the fix is in a later release:
 
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
-  the later release: in one reviewed PR, move every production caller to its commit SHA. Renovate
-  proposes that PR if you enabled it
-  ([Upgrades](../../templates/instance/README.md#upgrades)). Then dispatch again.
+  the later release as below, then dispatch again.
 - **The VM exists**: remove the stopped host first:
   [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped).
 - **Only a disk exists**: stop and report (issue #137).
+
+To move the instance to a later release, do steps 1 to 3 of
+[C2](live-checks.md#c2-upgrade-to-r2), with the later release as R2. Changing the caller alone is
+not enough: Azure and Tailscale trust only the exact release you authorized, so the run would be
+refused.
 
 | Reason | What to do |
 | --- | --- |
@@ -118,7 +121,15 @@ Do [Q-D](live-checks.md#q-d-tailnet-policy-read-back) now, from the log of this 
 The open `owner-trust-step: <target>` issue lists the four ops refs at `<release-sha>`. Within
 24 hours:
 
-1. Add them to `workflow_refs` in `config/instance.tfvars.json`, under a new `"ops"` key:
+1. In `<instance-dir>`, start from the current `main` on a new branch (A13 left you on another one):
+
+   ```sh
+   git switch main && git pull
+   git switch -c chore/ops-callers
+   ```
+
+   Then add the four refs to `workflow_refs` in `config/instance.tfvars.json`, under a new `"ops"`
+   key:
 
    ```json
    "ops": {
@@ -137,9 +148,7 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    It writes `.github/workflows/ph-ops.yml`, `ph-power.yml`, `ph-cost-guard.yml` and
    `ph-backup-verify.yml` with a `target-<target>` job pinned to `<release-sha>`.
 
-4. Update `main` in `<instance-dir>`, then create a new branch, for example
-   `git switch -c chore/ops-callers` (`chore/instance-config` from A12 already exists). Commit the
-   configuration and the four callers in one PR, as in
+4. Commit the configuration and the four callers in one PR, as in
    [A12](first-install.md#a12-commit-the-instance-configuration) step 4, get CODEOWNER approval
    and merge.
 5. Confirm the handoff tool agrees, from the public checkout:

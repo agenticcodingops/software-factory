@@ -118,16 +118,18 @@ checking anything, so it may come before or after the VM and the data disk were 
    ```sh
    gh workflow disable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow disable ph-cost-guard.yml --repo <org>/<instance-repo>
-   gh run list --repo <org>/<instance-repo> --limit 30 --json databaseId,workflowName,status,displayTitle \
-     --jq '.[] | select(.status != "completed")'
+   for s in queued in_progress requested waiting pending; do
+     gh run list --repo <org>/<instance-repo> --status "$s" --limit 1000 \
+       --json databaseId,workflowName,status,displayTitle --jq '.[]'
+   done
    ```
 
    With one target this pauses nothing else; with more, it pauses their nightly stop and cost
    guard too. Cancel every queued or waiting run for this target with
    `gh run cancel <run-id> --repo <org>/<instance-repo>`. Wait until every run in progress has
    ended, the interrupted destroy and any `ph-cost-guard` run included: a cost guard run that is
-   still active can dispatch a park. Then list the runs again, and cancel a park it dispatched.
-   Go on only when the list is empty.
+   still active can dispatch a park. Then run the loop again, and cancel a park it dispatched.
+   Go on only when the loop prints nothing.
 2. Find the data disk's resource ID: it is on the interrupted run's
    `destroy authorized: <target>; data disk <disk-id>; ...` line. Then list what exists:
 
@@ -208,9 +210,13 @@ A parked target can still be destroyed, but only for 24 hours after the park's f
 `final backup <backup-id> (stop operation ...)` line, and refuses once that backup is older than
 24 hours (`evidence` and `fresh` in `teardown.py`). After that, destroying it needs a restore to a
 fenced host, which is not available in this release, so the disk keeps costing money until #123
-ships. A host parked before its first join takes no final backup; destroy it with no
-`backup_receipt`, at any time, unless a rebuild used its disk since
-([Remove a first install that stopped](#remove-a-first-install-that-stopped)).
+ships. A host parked before its first join takes no final backup. It can be destroyed with no
+`backup_receipt`, at any time, but only with the same proof as a running one
+([Remove a first install that stopped](#remove-a-first-install-that-stopped), step 2): the install
+recorded its new data disk, the park recorded that disk as empty (it did not print
+`parked disk not recorded as empty`), and nothing attached the disk since. Otherwise the destroy
+refuses `backup-receipt-required` and no workflow can remove the disk. So **destroy** a stopped first
+install; do not park it.
 
 **Which to choose.** If you do not need this host back, **destroy** it (above): every backup and
 the vault stay. Park only if you plan to wait for #123 and #124 to bring this host back, and you

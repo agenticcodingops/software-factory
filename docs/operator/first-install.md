@@ -262,6 +262,8 @@ which.
    git status
    ```
 
+   Use `git reset` exactly as written: `--hard` would delete your configuration.
+
    Expected: `git status` lists `bootstrap.json`, `config/receipts/` and a modified
    `config/instance.tfvars.json` (bootstrap rewrites it in compact JSON). Nothing is lost.
 
