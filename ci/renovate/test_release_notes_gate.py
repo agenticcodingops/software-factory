@@ -402,9 +402,11 @@ class PinExtractionTests(unittest.TestCase):
         for fragment in ("x-foo:\n  -#x\n    y\n", "x-foo:\n  - a:#x\n    y\n", "x-foo:\n  a: &b#x\n    y\n"):
             with self.subTest(fragment=fragment), self.assertRaisesRegex(ValueError, "multi-line plain scalars"):
                 gate.compose_pin(fragment + text, self.paper, "paperclip")
-        self.assertEqual(gate.compose_pin("x-foo:\n  - a: # c\n    b: c\n" + text, self.paper, "paperclip")[0],
-                         "2026.1117.0")
-        self.assertEqual(gate.compose_pin(text, self.paper, "paperclip")[0], "2026.1117.0")
+        # Read the tag from the real file, so an image upgrade does not break this test.
+        tag = tracked.split(self.paper + ":")[1].split("@")[0]
+        self.assertRegex(tag, r"^\d{4}\.\d{3,4}\.\d+$")
+        self.assertEqual(gate.compose_pin("x-foo:\n  - a: # c\n    b: c\n" + text, self.paper, "paperclip")[0], tag)
+        self.assertEqual(gate.compose_pin(text, self.paper, "paperclip")[0], tag)
 
     def test_block_scalars_are_rejected_with_their_own_error(self):
         root = Path(__file__).resolve().parents[2]
@@ -441,7 +443,9 @@ class PinExtractionTests(unittest.TestCase):
         for variant in variants:
             with self.subTest(text=variant), self.assertRaises(ValueError):
                 gate.compose_pin(variant, self.paper, "paperclip")
-        self.assertEqual(gate.compose_pin(text, self.paper, "paperclip")[0], "2026.1117.0")
+        tag = next(line for line in text.splitlines() if line.startswith("    image: " + self.paper + ":"))
+        tag = tag.split(self.paper + ":")[1].split("@")[0]
+        self.assertEqual(gate.compose_pin(text, self.paper, "paperclip")[0], tag)
 
     def test_flow_scan_single_line_rules(self):
         rejected = [
