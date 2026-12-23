@@ -46,6 +46,11 @@
       "version": "2026.1214.0"
     },
     {
+      "digest": "sha256:44a97d91f39f463c365e251a331a5a0f31e69c098ecebaeda621f3494bb52470",
+      "releaseTimestamp": "2026-12-23T07:27:49.548804Z",
+      "version": "2026.1221.0"
+    },
+    {
       "digest": "sha256:23090eb60885f130d460562c401e7b65789e42400c71708ecfcb6be5d6cfa936",
       "releaseTimestamp": "2026-11-28T16:15:40.253413Z",
       "version": "2026.817.0"
