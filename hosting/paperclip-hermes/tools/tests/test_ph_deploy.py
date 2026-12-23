@@ -1076,7 +1076,56 @@ class FirstInstallTests(DeployTestCase):
         receipt = self.records["install-" + w.NEW_GUID + ".json"]
         self.assertEqual(receipt["custom_data"], w.CUSTOM_FRESH)
         self.assertEqual(receipt["agent_sha256"], w.azure.agent_digest(w.CUSTOM_FRESH))
-        self.assertEqual(receipt["source"], "fresh-render")
+        self.assertEqual((receipt["source"], receipt["new_data_disk"]), ("fresh-render", w.DISK_UNIQUE))
+
+    def test_step3_receipt_names_only_a_disk_the_same_apply_created(self):
+        """Issue 133: ph-teardown may delete that disk without a backup, so any doubt records None and the install goes on."""
+        short = "install-" + w.NEW_GUID + ".json"
+        kept = {"id": "/subscriptions/x/disks/example-data", "name": "example-data", "uniqueId": "old"}
+
+        def vm_lost_during_a_resume():
+            # select_path saw a VM, so it did not check for disks; the VM is gone when host_apply looks again.
+            self.vm_present, self.in_state = False, False
+            self.disks.append(kept)
+            self.hooks.pop("apply-tailnet")
+        for name in ("the disk was kept", "the disk list fails", "two disks match"):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                if name == "the disk was kept":
+                    self.hooks["apply-tailnet"] = vm_lost_during_a_resume
+                elif name == "the disk list fails":
+                    self.hooks["applied-host"] = lambda: setattr(self, "disks", None)
+                else:
+                    self.hooks["applied-host"] = lambda: self.disks.append(kept)
+                self.ok(self.run_deploy())
+                self.assertIsNone(self.records[short]["new_data_disk"])
+
+    def test_only_a_plain_create_of_an_empty_disk_counts_as_new(self):
+        def named(actions, option="Empty", address="module.host.azurerm_managed_disk.data"):
+            return deploy.terraform._created_data_disk({"resource_changes": [
+                {"address": address, "change": {"actions": actions, "after": {"name": "example-data", "create_option": option}}}]})
+        self.assertEqual(named(["create"]), "example-data")
+        for actions in (["no-op"], ["update"], ["delete", "create"], ["create", "delete"]):
+            self.assertIsNone(named(actions), actions)
+        self.assertIsNone(named(["create"], option="Copy"))
+        self.assertIsNone(named(["create"], address="module.host.azurerm_managed_disk.other"))
+        self.assertIsNone(deploy.terraform._created_data_disk({"resource_changes": [
+            {"address": "module.host.azurerm_managed_disk.data", "change": {"actions": ["delete"], "after": None}}]}))
+
+    def test_join_marker_precedes_the_join_key(self):
+        real = deploy.join_key
+
+        def dies(job, recipient):
+            raise KeyboardInterrupt()
+        with mock.patch.object(deploy, "join_key", dies), self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        self.assertIn("install-joining-" + w.NEW_GUID + ".json", self.records)
+        self.assertNotIn("install-phase-" + w.NEW_GUID + "-joined.json", self.records)
+        self.assertFalse(deploy.never_held_data(w.TARGET, [n for n in self.records if n.startswith("install-")]))
+        self.assertIs(deploy.join_key, real)
+        self.resume_world()
+        self.ok(self.run_deploy())
 
     def test_recipient_checked_before_every_envelope(self):
         with self.subTest("SAS envelope (upgrade)"):
@@ -1150,6 +1199,33 @@ class FirstInstallTests(DeployTestCase):
                 self.refused(self.run_deploy(), reason)
                 self.assert_untouched()
                 self.absent("plan", "host")
+        proof = {"uninitialized": {"vm_guid": w.GUID}}
+        stopped = {"install-" + w.GUID + ".json": {"vm_id": w.GUID, "custom_data": w.CUSTOM_OLD}, "sas-100-1.json": {},
+                   "install-phase-" + w.GUID + "-delivered.json": {"sha": w.OLD}, "start-100-1.json": {},
+                   "stop-100-1.json": {"initialized": False}, "destroy-auth-110-1.json": proof, "destroy-110-1.json": proof}
+        with self.subTest("issue 133: reinstall after an uninitialized host was destroyed"):
+            self.fresh()
+            self.first_install_world()
+            self.records.update(stopped)
+            self.ok(self.run_deploy())
+        backed = {"backup": {"vm_id": w.vm_id()}}
+        for name, change in (
+                ("the destroyed host held data", lambda: self.records.update({"destroy-auth-110-1.json": backed, "destroy-110-1.json": backed})),
+                ("the removed VM is another one", lambda: self.records.update({key: {"uninitialized": {"vm_guid": w.NEW_GUID}}
+                                                                              for key in ("destroy-auth-110-1.json", "destroy-110-1.json")})),
+                ("a second VM was installed", lambda: self.records.update({"install-00000000-0000-0000-0000-000000000000.json": {}})),
+                ("a joined phase", lambda: self.records.update({"install-phase-" + w.GUID + "-joined.json": {}})),
+                ("an initialized phase", lambda: self.records.update({"install-phase-" + w.GUID + "-initialized.json": {}})),
+                ("a kit backup receipt", lambda: self.records.update({"a" * 32 + ".json": self.backup(self.now - timedelta(days=3))})),
+                ("the data disk is still in state", lambda: self.state_addresses.append("module.host.azurerm_managed_disk.data")),
+                ("a disk is still in the resource group", lambda: self.disks.append({"name": "example-data"}))):
+            with self.subTest("issue 133: no reinstall: " + name):
+                self.fresh()
+                self.first_install_world()
+                self.records.update(stopped)
+                change()
+                self.refused(self.run_deploy(), "restore-required")
+                self.assert_untouched()
         with self.subTest("completed_installation never returns False for a read error"):
             self.fresh()
             self.first_install_world()

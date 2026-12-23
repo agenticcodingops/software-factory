@@ -399,6 +399,7 @@ class TeardownWorld(RestoreWorld):
     def setup_world(self):
         super().setup_world()
         self.data_disk_present, self.host_state_present = True, True
+        self.disk_unique, self.disk_owned_at = w.DISK_UNIQUE, "2026-11-01T00:00:00+00:00"
         self.plans, self.park_edit, self.prep_changes, self.receipt_edit = {}, None, None, None
         self.blob_size, self.blob_fp, self.blob_version, self.status_mode = None, None, None, None
         self.marker_fails = False
@@ -446,7 +447,7 @@ class TeardownWorld(RestoreWorld):
         a = list(args)
         if a[:2] == ["disk", "list"]:
             self.log.append(("disk-list",))
-            return [{"id": disk} for disk in ([DISK_ID] if self.data_disk_present else []) + ([OS_DISK_ID] if self.vm_present else [])]
+            return [{"id": disk, "uniqueId": self.disk_unique if disk == DISK_ID else "os", "LastOwnershipUpdateTime": self.disk_owned_at} for disk in ([DISK_ID] if self.data_disk_present else []) + ([OS_DISK_ID] if self.vm_present else [])]
         if a[:3] == ["storage", "blob", "show"] and option(a, "--container-name") == "backups" and option(a, "--version-id"):
             self.log.append(("blob-show", "backups", option(a, "--name"), identity, option(a, "--version-id")))
             if self.blob_version is not None and option(a, "--version-id") != self.blob_version:

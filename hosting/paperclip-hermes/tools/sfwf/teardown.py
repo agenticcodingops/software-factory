@@ -4,7 +4,9 @@ mode=park deletes the VM, its OS disk, NIC, public IP, NSG and network and keeps
 the protected data disk, after a final backup when the host is initialized.
 mode=destroy also deletes the data disk, only after a typed confirmation, a
 fresh verified final backup, a zero-delete preparatory apply in a tree rendered
-by the merged render-host.py, and a durable disk-unprotected marker. Neither
+by the merged render-host.py, and a durable disk-unprotected marker. A first
+install that stopped before the host held data has nothing to back up: destroy
+removes it on the install journal's evidence instead (issue 133). Neither
 mode writes configuration: the destroy emits the config/receipts manifest for
 the operator to commit through review (P-C; workflow_policy rules d and i allow
 no push job after a host job).
@@ -398,8 +400,8 @@ def park(job):
 def _park(job, vm, run, attempt):
     t = job.target
     prepare(job, vm)
-    proof, _ = host_proof(job, vm)
-    backup = None
+    proof, status = host_proof(job, vm)
+    backup = empty = None
     if proof == "initialized":
         backup = final_backup(job, vm)
     else:
@@ -429,11 +431,13 @@ def _park(job, vm, run, attempt):
             raise context.WorkflowError("invalid-state", "park state unexpected")
         if disks(t) != [disk]:
             raise context.WorkflowError("invalid-state", "the resource group must hold only the data disk")
+        if backup is None:
+            empty = untouched_disk(job, disk, status)
     # P-M: the VM is gone, so no maintenance tag remains to lapse.
     job.maintenance, job.vm = False, None
     deploy.write_record(t, "park", run + "-" + attempt, dict(
         target=t, vm_id=vm["id"], vm_guid=vm["vmId"], backup_id=backup["backup_id"] if backup else None,
-        run_id=run, attempt=attempt, sha=job.sha, parked_at=now().isoformat()), create_only=True)
+        **({} if backup else {"empty_disk": empty}), run_id=run, attempt=attempt, sha=job.sha, parked_at=now().isoformat()), create_only=True)
     job.backed_up = False
     blob = backup["blob"] if backup and isinstance(backup.get("blob"), str) and re.fullmatch(BLOB, backup["blob"]) else "<blob>"
     job.line("parked: " + t + "; the data disk is retained and protected; restore with ph-restore phase=rebuild target=" + t
@@ -478,23 +482,120 @@ def check_expected(expected_vm, vm_id, vm_guid):
         raise deploy.refused("vm-identity-changed", "the VM is not the instance the move fenced; nothing was changed")
 
 
+def never_joined(status):
+    """The kit reports that no join started on this data disk, or no kit was ever prepared (status None, host_proof).
+
+    A kit that does not report the key proves nothing. A rebuild can join this host too and writes no receipt.
+    """
+    return status is None or "join-started" in status and status["join-started"] is None
+
+
+def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None):
+    prefix = "install-phase-" + guid + "-"
+    return dict(target=target, vm_id=vm_id, vm_guid=guid, verified=True, writers_stopped=True, checked_at=now().isoformat(),
+                data_disk=disk, data_disk_unique_id=unique, data_disk_owned_at=owned_at,
+                install_phases=[phase for phase in deploy.PHASES if prefix + phase + ".json" in names])
+
+
+def untouched_disk(job, disk, status):
+    """Park without a backup: the disk's identity and ownership time now that the VM is gone, else None.
+
+    A later rebuild attaches the disk and so changes the time, even though that job can write no receipt.
+    """
+    if not never_joined(status):
+        return None
+    try:
+        found = [(unique, owned) for unique, (name, owned) in deploy.data_disks(job.target).items()
+                 if name.lower() == disk.lower() and owned]
+    except context.WorkflowError:
+        found = []
+    if len(found) != 1:
+        job.line("parked disk not recorded as empty; a destroy will need a final backup")
+        return None
+    return {"unique_id": found[0][0], "owned_at": found[0][1]}
+
+
+def fresh_install(target, guid, names):
+    """The uniqueId of the empty data disk that a first install created together with this VM, else None.
+
+    A resumed install did not create the disk and records None. Rebuilt, restored and moved VMs have no step-3 receipt.
+    """
+    short = "install-" + guid + ".json"
+    if short not in names or not deploy.never_held_data(target, names):
+        return None
+    return deploy.read_record(target, short).get("new_data_disk") or None
+
+
+def live_uninitialized(target, vm, proof, status):
+    """Issue 133: the proof that this VM is a first install that never held data, else None.
+
+    The host must also report that it is uninitialized and never started a join. Only a host whose agent was never
+    pinned may be silent: no workflow has run the kit on it.
+    """
+    names = deploy.record_names(target)
+    unique = None if "sf-approved-sha" in vm["tags"] else fresh_install(target, vm["vmId"], names)
+    disk, _ = deploy.data_disks(target).get(unique, (None, None))
+    if unique is None or disk is None:
+        return None
+    value = uninitialized_proof(target, vm["id"], vm["vmId"], names, unique, disk)
+    if proof == "uninitialized":
+        return value if never_joined(status) else None
+    return None if value["install_phases"] or "sf-delivery-recipient" in vm["tags"] else value
+
+
+def parked_uninitialized(target):
+    """The same proof for a parked host: its park recorded the empty disk, and nothing has attached the disk since.
+
+    A destroy that was interrupted after it deleted the VM leaves no such record, so it is finished by hand.
+    """
+    park, names = newest_park(target), deploy.record_names(target)
+    empty = (park or {}).get("empty_disk")
+    if (not isinstance(empty, dict) or park.get("target") != target or park.get("backup_id", "") is not None
+            or not isinstance(park.get("vm_id"), str) or not isinstance(park.get("vm_guid"), str) or not empty.get("owned_at")):
+        return None
+    unique = fresh_install(target, park["vm_guid"], names)
+    disk, owned_at = deploy.data_disks(target).get(unique, (None, None))
+    if unique is None or disk is None or (unique, owned_at) != (empty.get("unique_id"), empty["owned_at"]):
+        return None
+    return uninitialized_proof(target, park["vm_id"], park["vm_guid"], names, unique, disk, owned_at)
+
+
 def evidence(job, receipt, expected_vm=None):
-    """6.7 step 2: the final backup and the writers-stopped evidence; returns (kit receipt, vm, expected vm_id)."""
+    """6.7 step 2: the final backup and the writers-stopped evidence.
+
+    Returns (kit receipt, vm, vm_id, vm_guid, None), or (None, vm, vm_id, vm_guid, proof) for a host that never held data.
+    """
     t = job.target
     vm = deploy.azure.vm_show(t)
     if vm is not None:
         check_expected(expected_vm, vm.get("id"), vm.get("vmId"))
         if receipt is not None:
             raise deploy.refused("backup-receipt-invalid", "a live VM takes its own final backup")
-        prepare(job, vm)
+        proof, status, unready = None, None, None
         try:
-            proof, _ = host_proof(job, vm)
+            prepare(job, vm)
+        except runcmd.RunCommandTransportError as exc:
+            unready = exc
         except context.WorkflowError as exc:
-            if deploy.reason_of(exc) != "host-status-unavailable":
+            if deploy.reason_of(exc) not in ("retry-later", "agent-unavailable"):
                 raise
-            proof = None
+            unready = exc
+        if unready is None:
+            try:
+                proof, status = host_proof(job, vm)
+            except runcmd.RunCommandTransportError as exc:
+                unready = exc
+            except context.WorkflowError as exc:
+                if deploy.reason_of(exc) != "host-status-unavailable":
+                    raise
         if proof != "initialized":
-            raise deploy.refused("backup-receipt-required", UNINITIALIZED)
+            never = live_uninitialized(t, vm, proof, status) if expected_vm is None else None
+            if never is None:
+                raise unready or deploy.refused("backup-receipt-required", UNINITIALIZED)
+            deallocate(job)
+            job.started = False
+            job.line("deallocated; no final backup: the first install stopped before the join")
+            return None, vm, vm["id"], vm["vmId"], never
         kit = final_backup(job, vm)
         # backup.sh --reason final leaves the writers stopped; deallocation keeps anything from restarting them.
         deallocate(job)
@@ -506,9 +607,13 @@ def evidence(job, receipt, expected_vm=None):
                 raise ValueError()
         except (KeyError, TypeError, ValueError):
             raise deploy.refused("backup-receipt-invalid", "the final backup is not this run's") from None
-        return kit, vm, vm["id"], vm["vmId"]
+        return kit, vm, vm["id"], vm["vmId"], None
     if receipt is None:
-        raise deploy.refused("backup-receipt-required", PARKED)
+        never = parked_uninitialized(t) if expected_vm is None else None
+        if never is None:
+            raise deploy.refused("backup-receipt-required", PARKED)
+        job.line("no final backup: the first install stopped before the join")
+        return None, None, never["vm_id"], never["vm_guid"], never
     park_receipt = newest_park(t)
     if expected_vm is not None:
         check_expected(expected_vm, *((park_receipt.get("vm_id"), park_receipt.get("vm_guid")) if park_receipt else (None, None)))
@@ -522,7 +627,7 @@ def evidence(job, receipt, expected_vm=None):
     except (context.WorkflowError, KeyError, TypeError, ValueError):
         raise deploy.refused("backup-receipt-invalid", "backup_receipt must be the newest park's final backup") from None
     # The VM being gone since that park is the writers-stopped evidence.
-    return kit, None, park_receipt.get("vm_id"), park_receipt.get("vm_guid")
+    return kit, None, park_receipt.get("vm_id"), park_receipt.get("vm_guid"), None
 
 
 def blob_sha256(target, blob, version):
@@ -556,7 +661,16 @@ def verify_blob(target, kit):
     return kit["sha256"]
 
 
-def fresh(kit):
+def fresh(target, kit, disk, authorization):
+    """Rule 18, before each apply: the backup is still fresh, or the target still shows no data on the same new disk."""
+    if kit is None:
+        proof = authorization["uninitialized"]
+        live, owned_at = deploy.data_disks(target).get(proof["data_disk_unique_id"], (None, None))
+        if (live is None or live.lower() != disk.lower()
+                or proof["data_disk_owned_at"] is not None and owned_at != proof["data_disk_owned_at"]
+                or not deploy.never_held_data(target, deploy.record_names(target))):
+            raise deploy.refused("backup-receipt-required", UNINITIALIZED)
+        return
     if not timedelta(0) <= now() - timeguard.instant(kit["completed_at"]) <= FRESHNESS:
         raise deploy.refused("backup-receipt-invalid", "the final backup is older than 24 h")
 
@@ -602,17 +716,24 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
     run, attempt = job.stamp()
     key = run + "-" + attempt
     # Step 2.
-    kit, vm, vm_id, guid = evidence(job, receipt, expected_vm)
-    check_kit_receipt(t, kit, vm_id, now())
+    kit, vm, vm_id, guid, never = evidence(job, receipt, expected_vm)
     # Step 3.
-    digest = verify_blob(t, kit)
+    if kit is not None:
+        check_kit_receipt(t, kit, vm_id, now())
+        digest = verify_blob(t, kit)
     job.backed_up = False  # the VM is deallocated or absent; no failure path deallocates again
     # Step 4.
     authorization = {"target": t, "run_id": run, "environment": "production", "approved": context.job()[2] == "production",
-                     "confirm_destroy": confirm_destroy,
-                     "backup": {"vm_id": kit["vm_id"], "blob": kit["blob"], "version": kit["version"], "ciphertext_sha256": digest,
-                                "recipient_fp": kit["recipient_fp"], "size": kit["size"], "target": t, "verified": True,
-                                "successful": True, "reason": "final", "writers_stopped": True, "completed_at": kit["completed_at"]}}
+                     "confirm_destroy": confirm_destroy}
+    if kit is None:
+        authorization["uninitialized"] = never
+        basis = "the host never held data (install phases: " + (", ".join(never["install_phases"]) or "none") + ")"
+    else:
+        authorization["backup"] = {
+            "vm_id": kit["vm_id"], "blob": kit["blob"], "version": kit["version"], "ciphertext_sha256": digest,
+            "recipient_fp": kit["recipient_fp"], "size": kit["size"], "target": t, "verified": True,
+            "successful": True, "reason": "final", "writers_stopped": True, "completed_at": kit["completed_at"]}
+        basis = "verified backup " + kit["backup_id"] + " " + kit["blob"] + " version " + kit["version"]
     try:
         RENDER.authorize(authorization, t, run)
     except (ValueError, KeyError, TypeError, AttributeError):
@@ -622,8 +743,7 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         disk, state = disk_id(directory, t)
         data, source = custom_data_bytes(t, guid, directory, variables, state)
     deploy.write_record(t, "destroy-auth", key, authorization, create_only=True)
-    job.line("destroy authorized: " + t + "; data disk " + disk + "; verified backup " + kit["backup_id"] + " " + kit["blob"]
-             + " version " + kit["version"] + "; custom_data from " + source)
+    job.line("destroy authorized: " + t + "; data disk " + disk + "; " + basis + "; custom_data from " + source)
     # Step 5: the durable marker exists before any Terraform call of step 6.
     try:
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
@@ -644,17 +764,33 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         alerts.resolve("disk-unprotected", t, key)
     except Exception:
         job.line("disk-unprotected marker resolution failed; close it after checking the destroy receipt")
+    resolve_earlier_markers(job, key)
     # Step 12.
     name = "receipts/" + t + "/destroy-" + key + ".json"
     deploy.write_record(t, "destroy", key, dict(
         target=t, destroyed=True, run_id=run, attempt=attempt, sha=job.sha, completed_at=now().isoformat(),
-        backup={field: authorization["backup"][field] for field in ("vm_id", "blob", "version", "ciphertext_sha256",
-                                                                     "recipient_fp", "size", "completed_at")},
-        authorization="receipts/" + t + "/destroy-auth-" + key + ".json", tailnet_device=device), create_only=True)
+        authorization="receipts/" + t + "/destroy-auth-" + key + ".json", tailnet_device=device,
+        **({"uninitialized": never} if kit is None else
+           {"backup": {field: authorization["backup"][field] for field in ("vm_id", "blob", "version", "ciphertext_sha256",
+                                                                         "recipient_fp", "size", "completed_at")}})),
+        create_only=True)
     manifest = json.dumps({"destroyed": True, "receipt": name, "run_id": run, "target": t}, sort_keys=True, separators=(",", ":"))
     job.line("destroyed: " + t + "; commit this exact content as config/receipts/destroy-" + t + ".json through review:")
     job.line(manifest)
     job.line("then run: " + TRUST_LINE.format(t=t))
+    if kit is None:
+        job.line("to install " + t + " again instead, skip that commit and command and dispatch ph-deploy")
+
+
+def resolve_earlier_markers(job, key):
+    """Issue 133: the disk is gone, so the markers that interrupted destroys of this target left open are settled too."""
+    try:
+        for name in deploy.record_names(job.target):
+            match = re.fullmatch(r"destroy-auth-([0-9]+-[0-9]+)\.json", name)
+            if match and match[1] != key:
+                alerts.resolve("disk-unprotected", job.target, match[1])
+    except Exception:
+        job.line("an earlier disk-unprotected marker may still be open; close it after checking the destroy receipt")
 
 
 def window(job, kit, vm, guid, disk, variables, data, authorization, run, progress):
@@ -665,7 +801,7 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
         # Step 6.
         rendered = RENDER.render(TERRAFORM_SOURCE, Path(workspace) / "terraform", True, authorization, t, run)
         deploy._init(rendered, "host-" + t, t, "target")  # private helper (recorded deviation)
-        fresh(kit)
+        fresh(t, kit, disk, authorization)
         live = deploy.azure.vm_show(t)
         if (live is None) != (vm is None) or vm is not None and (live["id"] != vm["id"] or live["vmId"] != vm["vmId"]):
             raise context.WorkflowError("invalid-state", "VM identity changed")
@@ -675,7 +811,7 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
                                    working_dir=rendered, variables=dict(variables, parked=vm is None), custom_data=data)
         try:
             inspect_preparatory(prep.data)
-            fresh(kit)  # rule 18: immediately before the preparatory apply
+            fresh(t, kit, disk, authorization)  # rule 18: immediately before the preparatory apply
             progress["applied"] = True
             terraform.tf(rendered, "apply", "-input=false", str(prep.path), target=t, identity="deploy")
             destroy_variables = dict(prep.variables, allow_disk_destroy=True)
@@ -683,7 +819,7 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
             prep.close()
         job.line("preparatory apply: no deletes; protection rendered off")
         # Step 7.
-        fresh(kit)
+        fresh(t, kit, disk, authorization)
         path, var_file = Path(workspace) / "destroy.tfplan", Path(workspace) / "destroy-variables.json"
         var_file.write_text(json.dumps(destroy_variables))
         # Not passed to plan-guard: it refuses protected deletes by design (recorded).
@@ -691,13 +827,17 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
                      target=t, identity="deploy")
         inspect_destroy(json.loads(terraform.tf(rendered, "show", "-json", str(path), target=t, identity="deploy")), disk)
         # Step 8.
-        fresh(kit)  # rule 18: immediately before the destroy apply
+        fresh(t, kit, disk, authorization)  # rule 18: immediately before the destroy apply
         terraform.tf(rendered, "apply", "-input=false", str(path), target=t, identity="deploy")
         job.line("destroy applied")
         # Step 10.
         deploy.apply_tailnet(job)
-        outcome = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
-        device = "deleted" if outcome is True or outcome == "deleted" else "operator-pending"
+        if kit is None:
+            # Issue 133: no join ever started, so no device exists. Asking for its deletion could later hit a reinstall.
+            outcome, device = None, "never-joined"
+        else:
+            outcome = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
+            device = "deleted" if outcome is True or outcome == "deleted" else "operator-pending"
         if device == "operator-pending":
             reason = outcome if outcome in tailscale.REASONS else None
             run_id, attempt = job.stamp()

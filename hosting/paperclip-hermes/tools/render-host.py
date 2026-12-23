@@ -14,6 +14,12 @@ def _utcnow():
     return datetime.now(timezone.utc)
 
 
+def _recent(value, now, name):
+    completed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    if completed.tzinfo is None or not timedelta(0) <= now - completed <= timedelta(hours=24):
+        raise ValueError(name + " must be at most 24 hours old")
+
+
 def authorize(receipt, target, run_id, now=None):
     """Validate the non-secret receipt from the trusted production workflow.
 
@@ -25,6 +31,14 @@ def authorize(receipt, target, run_id, now=None):
         raise ValueError("authorization must match the selected target and run")
     if receipt.get("environment") != "production" or receipt.get("approved") is not True or receipt.get("confirm_destroy") != f"DESTROY {target}":
         raise ValueError("approved production and exact typed target confirmation required")
+    if "uninitialized" in receipt:
+        # Issue 133: a first install that stopped before the host held data has no backup to verify.
+        proof = receipt["uninitialized"]
+        if ("backup" in receipt or not isinstance(proof, dict) or proof.get("target") != target or not proof.get("vm_id")
+                or not proof.get("vm_guid") or proof.get("verified") is not True or proof.get("writers_stopped") is not True):
+            raise ValueError("verified never-initialized host with stopped writers required")
+        _recent(proof.get("checked_at"), now, "uninitialized proof")
+        return
     backup = receipt.get("backup", {})
     if not all(backup.get(key) for key in ("vm_id", "blob", "version", "ciphertext_sha256", "recipient_fp", "size")):
         raise ValueError("complete off-site backup identity and verification required")
@@ -34,9 +48,7 @@ def authorize(receipt, target, run_id, now=None):
         raise ValueError("positive backup size and exact SHA-256 hash required")
     if "completed_at" not in backup:
         raise ValueError("backup completion time required")
-    completed = datetime.fromisoformat(backup["completed_at"].replace("Z", "+00:00"))
-    if completed.tzinfo is None or not timedelta(0) <= now - completed <= timedelta(hours=24):
-        raise ValueError("verified backup must be at most 24 hours old")
+    _recent(backup["completed_at"], now, "verified backup")
 
 
 def render(source, destination, allow_disk_destroy=False, receipt=None, target=None, run_id=None):

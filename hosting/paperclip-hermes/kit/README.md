@@ -590,7 +590,7 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/fstab`, `/var/lib/tailscale` | Host only | Operator-managed mount and tailnet state; handle node re-enrolment deliberately on restore |
 | `/etc/paperclip-hermes/config.json` (0600 root) | Host only | Timezone, shutdown time, backup target and VM resource identity |
 | `/etc/paperclip-hermes/delivery.key` (0600 root) | **Never mounted** | Host delivery identity for encrypted join and backup-credential envelopes; not the long-term backup decryption identity |
-| `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence and fixture-token expiry; excluded from application recovery payloads |
+| `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,join-started,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence, the time a tailnet join last started (written just before the join; teardown uses it) and fixture-token expiry; excluded from application recovery payloads |
 | `/data/rollback/<run>` (0700 root) | Host only | Local upgrade rollback point; sensitive plaintext, separate from encrypted off-site recovery |
 | `/run/paperclip-hermes/{op.lock,restore.key}` | Host only, volatile | Shared operation lock and one-use staged-restore identity |
 | `/opt/software-factory/current` | Host only | Active kit symlink; project name stays stable across checkouts |

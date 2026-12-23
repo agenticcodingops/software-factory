@@ -2169,8 +2169,13 @@ def test_join_tailnet_consumes_receipt_only_after_successful_join():
     stack = MagicMock()
     stack.services.return_value = ['hermes', 'sandbox', 'caddy']
 
+    marker = c.STATE / 'join-started.json'
+    assert not marker.exists()
+
     def failing(args, **kwargs):
         if args[:2] == ['tailscale', 'up']:
+            # Issue 133: durable before the join, so a join that fails or is cut off still counts as started.
+            assert json.loads(marker.read_text())['protocol'] == 1
             raise r.RecoveryError('tailscale up failed')
         return ''
 
@@ -2178,7 +2183,7 @@ def test_join_tailnet_consumes_receipt_only_after_successful_join():
          patch.object(r, 'run', side_effect=failing), patch.object(r, 'Compose', return_value=stack), \
          pytest.raises(r.RecoveryError, match='tailscale up failed'):
         c.join_tailnet(path)
-    assert path.exists()
+    assert path.exists() and marker.exists()
     with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
          patch.object(r, 'run', return_value='') as run, patch.object(r, 'Compose', return_value=stack):
         c.join_tailnet(path)
@@ -2306,6 +2311,6 @@ def test_status_reports_last_restore_key(tmp_path, capsys):
         r.atomic_json(state / 'last-restore.json', record)
         assert c.main() == 0
         second = json.loads(capsys.readouterr().out)
-    assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore'}
+    assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started'}
     assert first['last-restore'] is None
     assert second['last-restore'] == record

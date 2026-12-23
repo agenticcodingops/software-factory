@@ -87,6 +87,9 @@ def nmap_xml(ip, expected, open_ports=(), *, hosts=1, count=None):
             + host * hosts + "</nmaprun>")
 
 
+DISK_UNIQUE = "disk-unique-1"
+
+
 class _Clock(datetime):
     world = None
 
@@ -153,7 +156,7 @@ class DeployWorld:
                     "service-op": None}
         self.health = {"healthy": True, "checks": {"compose": True}}
         self.records = {"install-" + GUID + ".json": {"vm_id": GUID, "custom_data": CUSTOM_OLD,
-                                                       "agent_sha256": azure.agent_digest(CUSTOM_OLD), "source": "fresh-render",
+                                                       "agent_sha256": azure.agent_digest(CUSTOM_OLD), "source": "fresh-render", "new_data_disk": DISK_UNIQUE,
                                                        "run_id": "90", "attempt": "1"},
                         "install-complete-" + GUID + ".json": {"sha": OLD, "run_id": "90", "attempt": "1"}}
         self.entries = {caller: OLD for caller in callers.CALLERS}  # at the dispatch commit
@@ -423,6 +426,11 @@ class DeployWorld:
                     "body": {"properties": {"storageProfile": {"dataDisks": [{"lun": 0, "deleteOption": "Detach"}]}}},
                     "replace_triggers_external_values": ["2" * 64, "example"]}
             data = {"format_version": "1.2", "complete": True, "resource_changes": [self.vm_resource(["create"], None, body)]}
+            if not self.disks:
+                data["resource_changes"].append({
+                    "address": "module.host.azurerm_managed_disk.data", "type": "azurerm_managed_disk",
+                    "change": {"actions": ["create"], "before": None, "after": {"name": "example-data", "create_option": "Empty"},
+                               "after_unknown": {"id": True}}})
             accepted = self.fresh_render
         else:
             name = "plan-resume-existing-vm.json" if given == self.vm_custom_data else "plan-resume-other-sha.json"
@@ -474,6 +482,8 @@ class DeployWorld:
                 self.power = "running"
                 self.agent_current, self.data_disk = None, "formatted"
                 self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+                if not self.disks:
+                    self.disks.append({"name": "example-data", "id": "/subscriptions/x/disks/Example-Data", "uniqueId": DISK_UNIQUE})
             self.hook("applied-" + kind)
             return ""
         if verb == "output":

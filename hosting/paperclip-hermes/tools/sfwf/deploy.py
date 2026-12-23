@@ -376,6 +376,74 @@ def phases_done(target, vm_guid, sha, names):
     return done
 
 
+# Issue 133: the receipt kinds that can exist while a target never held application data. Receipts never expire (the
+# storage lifecycle rules cover backups/ and restore-staging/ only). Any other name, known or not, counts as data.
+# Matching names are necessary, not sufficient: a ph-restore rebuild joins without a receipt, so a destroy without a
+# backup also needs the host's own join-started record or the parked disk's ownership time (teardown.py).
+_GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+PRE_DATA_RECORD = re.compile(r"(?:(?:install|pin|tailnet-node)-" + _GUID + r"|install-phase-" + _GUID
+                             + r"-(?:pinned|fetched|delivered)|(?:render|sas|start|stop|stop-observed|park|destroy-auth|destroy)-"
+                             r"[0-9]+-[0-9]+)\.json")
+
+
+LISTING_CAP = 5000
+
+
+def never_held_data(target, names):
+    """True only when no receipt of the target shows application data; an unreadable stop receipt raises.
+
+    One az storage blob list call returns at most LISTING_CAP names, so a full listing may be cut short and proves nothing.
+    """
+    return (len(names) < LISTING_CAP and all(PRE_DATA_RECORD.fullmatch(name) for name in names)
+            and all(read_record(target, name).get("initialized") is False for name in names if name.startswith("stop-")))
+
+
+def removed_uninitialized(target, names):
+    """Issue 133: an approved destroy proved that every VM a first install recorded here held no data.
+
+    An authorization counts even when its run stopped and the operator finished by hand: the caller still requires that
+    the VM and the data disk are gone.
+    """
+    removed = {(read_record(target, name).get("uninitialized") or {}).get("vm_guid")
+               for name in names if re.fullmatch(r"destroy-(?:auth-)?[0-9]+-[0-9]+\.json", name)} - {None}
+    installed = {match[1] for match in (re.fullmatch(r"install-(" + _GUID + r")\.json", name) for name in names) if match}
+    return bool(removed) and installed <= removed and never_held_data(target, names)
+
+
+def data_disks(target):
+    """{uniqueId: (resource ID, ownership time)} of the disks in the host resource group.
+
+    Azure sets uniqueId once, when it creates a disk. LastOwnershipUpdateTime changes when the disk is attached or
+    detached, or when its VM is started or deallocated; it is empty on a new disk.
+    https://learn.microsoft.com/en-us/azure/virtual-machines/windows/find-unattached-disks
+    """
+    host = config.host(target)
+    values = azure.az("disk", "list", "--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"],
+                      target=target, identity="deploy")
+    if not isinstance(values, list) or any(not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in values):
+        raise context.WorkflowError("invalid-state", "disk list")
+    return {item["uniqueId"]: (item["id"], item.get("lastOwnershipUpdateTime") or item.get("LastOwnershipUpdateTime"))
+            for item in values if isinstance(item.get("uniqueId"), str) and item["uniqueId"]}
+
+
+def new_data_disk(job, result):
+    """Issue 133: the uniqueId of the empty data disk that this apply created together with the VM, else None.
+
+    Best effort: without it the install goes on, and only a destroy without a final backup is refused later.
+    """
+    if result.created_data_disk is None:
+        return None
+    try:
+        found = [unique for unique, (disk, _) in data_disks(job.target).items()
+                 if disk.rsplit("/", 1)[-1].lower() == result.created_data_disk.lower()]
+    except Exception:
+        found = []
+    if len(found) != 1:
+        job.line("new data disk not recorded; a destroy of this host will need a final backup")
+        return None
+    return found[0]
+
+
 def write_phase(job, vm_guid, phase):
     run, attempt = job.stamp()
     write_record(job.target, "install-phase", vm_guid + "-" + phase, dict(run_id=run, attempt=attempt, sha=job.sha), compare=("sha",))
@@ -1259,7 +1327,8 @@ def select_path(job, vm, directory):
     if not active or complete:
         raise refused("restore-required", guidance)
     if vm is None:
-        if backups or any(name.startswith(("stop-", "start-", "sas-", "install-")) for name in names):
+        if (backups or any(name.startswith(("stop-", "start-", "sas-", "install-")) for name in names)
+                and not removed_uninitialized(t, names)):
             raise refused("restore-required", guidance)
         addresses = terraform.tf(directory, "state", "list", target=t, identity="deploy", side="target").splitlines()
         if any("azurerm_managed_disk.data" in address for address in addresses):
@@ -1380,7 +1449,8 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
     digest = result.rendered_agent_sha256 if result.custom_data_source == "fresh-render" else result.derived_agent_sha256
     run, attempt = job.stamp()
     write_record(t, "install", guid, dict(vm_id=guid, custom_data=result.custom_data, agent_sha256=digest,
-                                         source=result.custom_data_source, run_id=run, attempt=attempt),
+                                         source=result.custom_data_source, run_id=run, attempt=attempt,
+                                         new_data_disk=new_data_disk(job, result)),
                  compare=("vm_id", "custom_data", "agent_sha256"))
     job.line("step-3 receipt recorded")
     outcome = pin(job, result, digest)
@@ -1413,6 +1483,8 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
         receipt_path = join_receipt(job)
         if receipt_path is None:
             raise refused("tailnet-join-receipt-unavailable", "the host receipt writer failed; the install is resumable")
+        # Issue 133: from here on the host can be reached and used even if this run dies before the joined checkpoint.
+        write_record(t, "install-joining", guid, dict(vm_guid=guid, sha=sha, run_id=run, attempt=attempt), compare=("vm_guid",))
         key = join_key(job, recipient)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:

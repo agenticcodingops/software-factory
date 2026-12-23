@@ -29,6 +29,7 @@ class HostApplyResult:
     derived_agent_sha256: str | None = None
     installation_complete: bool | None = None
     kit_commit: str | None = None
+    created_data_disk: str | None = None  # the name of the data disk the applied plan created, else None
 
 
 @dataclass
@@ -225,6 +226,17 @@ def _creates_vm(data):
     return any(_vm_resource(resource) and "create" in resource.get("change", {}).get("actions", []) for resource in data.get("resource_changes", []))
 
 
+def _created_data_disk(data):
+    """The name of the empty data disk this plan creates, else None (kept, replaced, copied or absent)."""
+    for resource in data.get("resource_changes", []):
+        change = resource.get("change", {})
+        after = change.get("after") or {}
+        if (resource.get("address") == "module.host.azurerm_managed_disk.data" and change.get("actions") == ["create"]
+                and after.get("create_option") == "Empty" and isinstance(after.get("name"), str)):
+            return after["name"]
+    return None
+
+
 def _state_has_vm(directory, vm, **auth):
     tf(directory, "init", "-input=false", **auth)
     addresses = tf(directory, "state", "list", **auth).splitlines()
@@ -303,7 +315,8 @@ def host_apply(target, *, receipt_custom_data, render_records, holds_mint, overr
             raise context.WorkflowError("invalid-request", "installation lookup must return bool")
         return HostApplyResult(pre["vmId"] if pre else None, creates, True, post["vmId"], rendered_digest,
                                source, accepted, stamp, derived_agent_sha256=derived,
-                               installation_complete=complete, kit_commit=kit_commit)
+                               installation_complete=complete, kit_commit=kit_commit,
+                               created_data_disk=_created_data_disk(plan.data) if creates else None)
     finally:
         if plan is not None:
             plan.close()
