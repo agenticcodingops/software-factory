@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.request
@@ -737,9 +738,28 @@ def fetch_staged(account, name, sha256):
     return result
 
 
+def prune_rollback_points(record):
+    # Issue 126: the journal is complete, so no operation refers to an older point.
+    # The completed upgrade's own point stays until the next upgrade completes.
+    # Never fails the completion; running complete-upgrade again retries.
+    try:
+        keep = Path(record['rollback_point'])
+        if keep.parent != ROLLBACK_ROOT or not stat.S_ISDIR(keep.lstat().st_mode):
+            r.fail('the completed upgrade has no rollback point')
+        r.private_directory(ROLLBACK_ROOT)
+        for path in sorted(ROLLBACK_ROOT.iterdir()):
+            info = path.lstat()
+            if (path.name != keep.name and re.fullmatch(r'[A-Za-z0-9_-]{1,255}', path.name)
+                    and stat.S_ISDIR(info.st_mode) and info.st_uid == 0):
+                shutil.rmtree(path)
+                print('Removed older rollback point ' + path.name, file=sys.stderr)
+        r.sync_directory(ROLLBACK_ROOT)
+    except (r.RecoveryError, OSError, KeyError, TypeError) as failure:
+        print('ops-alert: older rollback points were not pruned: ' + type(failure).__name__, file=sys.stderr)
+
+
 def complete_upgrade(sha, operation_id):
     # Issue 83 P-E: end the rollback window of a healthy, handed-off upgrade.
-    # Nothing is pruned; the rollback point stays until a later cleanup.
     r.require_no_service_operation()
     if not isinstance(sha, str) or not re.fullmatch(r'[a-f0-9]{40}', sha):
         r.fail('Require a full candidate kit commit SHA')
@@ -751,6 +771,7 @@ def complete_upgrade(sha, operation_id):
     record = json.loads(r.read_private(path))
     if (record.get('operation') == 'upgrade' and record.get('phase') == 'complete'
             and record.get('candidate_sha') == sha and record.get('operation_id') == operation_id):
+        prune_rollback_points(record)
         print(json.dumps({'journal': 'complete'}, separators=(',', ':')))
         return record
     if record.get('operation') != 'upgrade' or record.get('phase') != 'healthy-awaiting-handoff':
@@ -766,6 +787,7 @@ def complete_upgrade(sha, operation_id):
     if not healthy:
         r.fail('Completion requires a healthy stack')
     completed = journal('complete', **operation_fields(record), completed_at=r.utc())
+    prune_rollback_points(completed)
     print(json.dumps({'journal': 'complete'}, separators=(',', ':')))
     return completed
 

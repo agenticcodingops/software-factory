@@ -1354,10 +1354,13 @@ referring to the last off-site backup receipt. Healthy candidates retain a
 deployment finishes handoff or rolls back. An approved `ph-deploy
 finalize_handoff=true` first removes the target's recovery tags, then runs
 `sfctl complete-upgrade` (issue 83 P-E), which marks the journal `complete` and
-lets backups and the next upgrade proceed. Rollback points are not pruned yet
-(pruning after six successful checks or 24 running hours is a follow-up), so
-every upgrade still needs 2.2 times the volumes free on the data disk; watch its
-free space. Do not prune an unresolved handoff.
+lets backups and the next upgrade proceed. It then deletes every older rollback
+point and keeps the one of the upgrade it completed, until the next upgrade
+completes. A failed deletion prints an `ops-alert` line, never fails the
+completion, and is retried by the same command. So the data disk holds at most
+two rollback points, plus those of upgrades that rolled back since. Every upgrade
+still needs 2.2 times the volumes free. Do not delete the point of an unresolved
+handoff by hand.
 Backups refuse an unresolved upgrade so their kit provenance cannot describe
 the previous checkout while capturing candidate data. Local Hermes and Sandbox
 builds use a fingerprint of the kit commit and code as their image tag; candidate builds cannot

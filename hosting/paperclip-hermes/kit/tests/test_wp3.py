@@ -2001,6 +2001,64 @@ def test_complete_upgrade_keeps_operation_fields_and_reruns_as_no_op(capsys):
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [{'journal': 'complete'}]
 
 
+def rollback_points(root, *names):
+    root.mkdir(mode=0o700)
+    for name in names:
+        (root / name).mkdir(mode=0o700)
+        (root / name / 'database.sql').write_text('retained')
+
+
+def test_complete_upgrade_prunes_only_older_rollback_points(tmp_path, capsys):
+    root, outside = tmp_path / 'rollback', tmp_path / 'outside'
+    rollback_points(root, 'run-0', 'run-1', 'failed-run')
+    rollback_points(outside, 'target')
+    (root / 'link').symlink_to(outside / 'target')
+    (root / 'note.txt').write_text('operator note')
+    (root / 'other-owner').mkdir()
+    os.chown(root / 'other-owner', 10000, 10000)
+    fields = {**HANDOFF, 'rollback_point': str(root / 'run-1')}
+    with patch.object(c, 'ROLLBACK_ROOT', root):
+        c.journal('healthy-awaiting-handoff', **fields)
+        assert complete_command()[0] == 0
+        assert {path.name for path in root.iterdir()} == {'run-1', 'link', 'note.txt', 'other-owner'}
+        assert (outside / 'target/database.sql').read_text() == 'retained'
+        captured = capsys.readouterr()
+        assert captured.out.splitlines() == ['{"journal":"complete"}']
+        assert 'Removed older rollback point run-0' in captured.err
+        # A rerun of the completed command retries the pruning.
+        (root / 'left-over').mkdir()
+        assert complete_command()[0] == 0
+        assert not (root / 'left-over').exists() and (root / 'run-1/database.sql').exists()
+
+
+@pytest.mark.parametrize('case', ['point missing', 'point elsewhere', 'point is a link', 'deletion fails'])
+def test_complete_upgrade_survives_a_pruning_problem(tmp_path, capsys, case):
+    root = tmp_path / 'rollback'
+    rollback_points(root, 'run-0', *([] if case in ('point missing', 'point is a link') else ['run-1']))
+    if case == 'point is a link':
+        (root / 'run-1').symlink_to(root / 'run-0')
+    point = tmp_path / 'elsewhere/run-1' if case == 'point elsewhere' else root / 'run-1'
+    failure = patch.object(c.shutil, 'rmtree', side_effect=OSError('busy')) if case == 'deletion fails' else __import__('contextlib').nullcontext()
+    with patch.object(c, 'ROLLBACK_ROOT', root), failure:
+        c.journal('healthy-awaiting-handoff', **{**HANDOFF, 'rollback_point': str(point)})
+        assert complete_command()[0] == 0
+    assert (root / 'run-0/database.sql').exists()
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ['{"journal":"complete"}']
+    assert 'ops-alert: older rollback points were not pruned' in captured.err
+    assert json.loads((c.STATE / 'last-op.json').read_text())['phase'] == 'complete'
+
+
+def test_complete_upgrade_refusal_prunes_nothing(tmp_path):
+    root = tmp_path / 'rollback'
+    rollback_points(root, 'run-0', 'run-1')
+    with patch.object(c, 'ROLLBACK_ROOT', root):
+        c.journal('healthy-awaiting-handoff', **{**HANDOFF, 'rollback_point': str(root / 'run-1')})
+        with pytest.raises(r.RecoveryError):
+            complete_command(healthy=False)
+    assert (root / 'run-0/database.sql').exists()
+
+
 def test_complete_upgrade_keeps_health_output_off_stdout(capsys):
     c.journal('healthy-awaiting-handoff', **HANDOFF)
     with patch.object(sys, 'argv', ['sfctl', 'complete-upgrade', 'b' * 40, '--operation-id', 'c' * 64]), \

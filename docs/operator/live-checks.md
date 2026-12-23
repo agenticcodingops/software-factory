@@ -319,8 +319,9 @@ Do it during C3 (rollback) and C5 (finalize).
 
 ## Data-disk free space
 
-**Why.** Every upgrade leaves a local rollback point under `/data/rollback` and nothing prunes
-them yet. Before an upgrade the kit requires free bytes on the data disk of at least
+**Why.** Every upgrade leaves a local rollback point under `/data/rollback`. Finalizing the
+upgrade deletes the older ones and keeps its own, so an upgrade you have not finalized, or one
+that rolled back, still takes up space. Before an upgrade the kit requires free bytes on the data disk of at least
 `2.2 * (volume bytes + database bytes)`, or it refuses with
 `Insufficient free space: require twice volumes plus dump estimate, plus 10 percent`
 (`required_space` in `hosting/paperclip-hermes/kit/kit-control.py`). The volume bytes are the
@@ -355,7 +356,7 @@ Check after the first install and after every upgrade:
    - `Use%` is 70% or more (the kit's capacity limit for disks);
    - `Avail` is less than `required`: the next upgrade will refuse.
 
-Do not delete anything under `/data/rollback` while an upgrade is not finalized.
+Do not delete anything under `/data/rollback` by hand while an upgrade is not finalized.
 
 > **Report back (disk):** the `df` line, the two `du` lines, the database size and `required`,
 > after the first install and after each upgrade, and whether a threshold was crossed.
