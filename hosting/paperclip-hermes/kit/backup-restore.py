@@ -1381,6 +1381,14 @@ def remove_import_undo(home):
             path.unlink()
 
 
+def drop_restore_evidence():
+    # Issue 99: evidence of an earlier restore must not outlive the data it names.
+    path = STATE_DIR / 'last-restore.json'
+    if path.exists():
+        path.unlink()
+        sync_directory(STATE_DIR)
+
+
 def restore(args):
     # Defense in depth for direct callers as well as argparse's required flag.
     if not args.fenced:
@@ -1468,6 +1476,8 @@ def restore(args):
                 for item in override_config['services'].values():
                     item['labels'] = {'org.software-factory.recovery-run': intent['run_id']}
                 override.write_text(json.dumps(override_config))
+            # Before the first data change: a restore that fails from here on may have replaced data.
+            drop_restore_evidence()
             compose('create', '--build')
             # The policy is this kit's; defence in depth: check it against the
             # validator's own safety baseline with the pinned image's YAML
@@ -1584,10 +1594,6 @@ def main(argv=None):
                     finally:
                         if args.staged:
                             args.identity.unlink(missing_ok=True)
-                    if not args.verify_only:
-                        # Earlier evidence names data this restore replaced; the new record, if any, is written below.
-                        (STATE_DIR / 'last-restore.json').unlink(missing_ok=True)
-                        sync_directory(STATE_DIR)
                 status['phase'] = 'complete'
             except BaseException:
                 status['phase'] = 'failed'
@@ -1598,8 +1604,8 @@ def main(argv=None):
                 if not preserve:
                     atomic_json(old, {**status, 'completed_at': completed})
                 # The restore evidence lives in its own file, which no backup or upgrade overwrites; it is written
-                # even while an unresolved upgrade keeps last-op.json. A failed restore leaves the old one; a completed
-                # restore without the flags leaves none.
+                # even while an unresolved upgrade keeps last-op.json. restore() removes the old one before its first
+                # data change, so a restore that fails later, or has no flags, leaves none.
                 if evidence is not None and status['phase'] == 'complete':
                     atomic_json(STATE_DIR / 'last-restore.json', {'protocol': 1, **evidence, 'completed_at': completed})
         elif args.command == 'rollback-point':

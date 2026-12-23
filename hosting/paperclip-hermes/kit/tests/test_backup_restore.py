@@ -1015,6 +1015,8 @@ class RestoreFlowTests(unittest.TestCase):
         target, work, volume = root / 'target', root / 'work', root / 'volume'
         for path in (target, work, volume):
             path.mkdir()
+        (root / 'state').mkdir(mode=0o700)
+        (root / 'state/last-restore.json').write_text('{}')
         seen = {}
         def run(args, **kwargs):
             if args[0] == 'age':
@@ -1028,6 +1030,8 @@ class RestoreFlowTests(unittest.TestCase):
             (destination / '.secrets').mkdir()
             (destination / '.secrets/compose.env').write_text('TAILSCALE_HOSTNAME=source.example.ts.net\n')
         def compose_call(*args, **kwargs):
+            if args[0] == 'create':
+                seen['evidence_at_create'] = (root / 'state/last-restore.json').exists()
             if args[0] == fail_at:
                 raise recovery.RecoveryError(fail_at + ' failed')
             return ''
@@ -1081,8 +1085,18 @@ class RestoreFlowTests(unittest.TestCase):
                     volume=volume,
                     target=sorted(path.name for path in target.iterdir()), work=list(work.iterdir()))
         seen['settings'] = (target / '.secrets/compose.env').read_text() if seen['target'] else None
+        seen['evidence'] = (root / 'state/last-restore.json').exists()
         seen['journal'] = json.loads((root / 'state/service-op.json').read_text()) if completion_error else None
         return seen
+
+    def test_evidence_removed_before_the_first_data_change(self):
+        """Issue 99: authorize must not accept the record of an earlier restore for data a failed restore replaced."""
+        for fail_at, kept in (('config', True), ('create', False), ('exec', False), ('up', False), (None, False)):
+            with self.subTest(fail_at=fail_at):
+                seen = self.restore(fail_at=fail_at)
+                self.assertEqual(seen['error'] is None, fail_at is None)
+                self.assertEqual(seen['evidence'], kept)
+                self.assertFalse(seen.get('evidence_at_create', False))
 
     def test_success_turns_messaging_off_and_prints_the_checked_recovery_point(self):
         seen = self.restore()
@@ -1548,28 +1562,13 @@ class RestoreEvidenceTests(unittest.TestCase):
         self.assertEqual(self.read('last-op.json')['phase'], 'complete')
         self.assertIsNone(self.read('last-restore.json'))
 
-    def test_restore_without_flags_removes_previous_record(self):
+    def test_verify_only_keeps_previous_record(self):
         previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
         self.write('last-restore.json', previous)
         self.main(RESTORE_ARGV + ['--verify-only'])
         self.assertEqual(self.read('last-restore.json'), previous)
-        self.main(RESTORE_ARGV)
-        self.assertEqual(self.read('last-op.json')['phase'], 'complete')
-        self.assertIsNone(self.read('last-restore.json'))
 
-    def test_unwritten_evidence_never_leaves_the_previous_record(self):
-        self.write('last-restore.json', {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'})
-        real = recovery.atomic_json
-
-        def write(path, record):
-            if path.name == 'last-restore.json':
-                raise OSError('disk full')
-            real(path, record)
-        with patch.object(recovery, 'atomic_json', side_effect=write), self.assertRaisesRegex(OSError, 'disk full'):
-            self.main(RESTORE_ARGV + EVIDENCE_ARGV)
-        self.assertIsNone(self.read('last-restore.json'))
-
-    def test_failed_restore_keeps_previous_record(self):
+    def test_restore_refused_before_any_change_keeps_previous_record(self):
         previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
         self.write('last-restore.json', previous)
         other = dict(EVIDENCE, backup_id='2' * 32)

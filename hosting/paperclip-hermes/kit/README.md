@@ -903,8 +903,8 @@ target/VM identity, backup ID, completion time and reason. Archives use unique
 Receipts include the ciphertext SHA-256, size and returned blob version/ETag.
 `last-backup.json`, `last-canary.json`, `last-op.json` and `last-restore.json` are atomic,
 durable files under `/data/paperclip-hermes/`; an unresolved upgrade journal survives routine
-backups, and only a restore given the evidence flags writes `last-restore.json` (a successful full
-restore without them removes it).
+backups, and only a restore given the evidence flags writes `last-restore.json` (every full
+restore removes the previous one before its first data change).
 A receipt publication failure fails the operation even if its encrypted archive
 has already landed.
 
@@ -1164,9 +1164,10 @@ restore job's claim of which backup this is and which VM it runs on; the archive
 not carry the backup ID. After a successful restore the kit writes
 `/data/paperclip-hermes/last-restore.json` (`protocol`, `backup_id`, `blob`, `vm_id` and the
 same `completed_at` as `last-op.json`), also while an unresolved upgrade keeps `last-op.json`.
-Backups, upgrades, verifications and failed restores never touch it, so it survives the backups that
-overwrite `last-op.json`. A successful full restore without the flags removes it, because the
-record would name data that restore replaced. `sfctl status` always reports a
+Backups, upgrades and verifications never touch it, so it survives the backups that overwrite
+`last-op.json`. Every full restore removes it just before its first data change: a restore that then
+fails, or has no evidence flags, leaves no record, because the old one would name replaced data. A
+restore refused before that point keeps it. `sfctl status` always reports a
 `last-restore` key (`null` when the file is absent); ph-move uses that key to recognize a kit
 that records restore evidence, and authorize checks the record against the fence backup.
 
