@@ -998,7 +998,7 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
             self.assert_no_protection_change()
         with self.subTest("Azure reports no ownership time, then or now"):
-            park(empty_disk={"unique_id": self.disk_unique, "owned_at": None})
+            park(empty_disk={"unique_id": w.DISK_UNIQUE, "owned_at": None})
             self.disk_owned_at = None
             self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
             self.assert_no_protection_change()
