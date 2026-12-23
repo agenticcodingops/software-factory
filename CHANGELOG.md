@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.9.0](https://github.com/agenticcodingops/software-factory/compare/v0.8.0...v0.9.0) (2026-12-23)
+
+
+### Features
+
+* **move:** release evidence at cutover, superseded fence receipts and restore evidence at authorize (issues 97, 98, 99) ([#134](https://github.com/agenticcodingops/software-factory/issues/134)) ([629ecf0](https://github.com/agenticcodingops/software-factory/commit/629ecf0fffa95a9f57233c3ae1fa25bfe62d9239))
+
+
+### Bug Fixes
+
+* **tailnet:** read the Tailscale operator from tailnet_operator_login ([#138](https://github.com/agenticcodingops/software-factory/issues/138)) ([5c580de](https://github.com/agenticcodingops/software-factory/commit/5c580deaeae9fce7cd48a3b5208793bba1ac4fd8))
+* **teardown:** remove a host whose first install stopped before the join ([#140](https://github.com/agenticcodingops/software-factory/issues/140)) ([bc599e6](https://github.com/agenticcodingops/software-factory/commit/bc599e6fced7b8252f0d716ec8faa4dd45993506))
+
 ## [0.8.0](https://github.com/agenticcodingops/software-factory/compare/v0.7.1...v0.8.0) (2026-12-18)
 
 
