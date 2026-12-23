@@ -4,7 +4,7 @@ Each row is one plain-English claim. The source is a committed file that states 
 
 | id | claim | source file path | line or heading |
 | --- | --- | --- | --- |
-| status | version.txt is 0.7.1, the changelog's latest release is 0.7.1 on 2026-12-15, and the README status table describes this tree, including commits after that release. | `README.md` | `## Status` |
+| status | version.txt is 0.9.0, the changelog's latest release is 0.9.0 on 2026-12-23, and the README status table describes this tree, including commits after that release. | `README.md` | `## Status` |
 | install | On Linux amd64, after the documented tools are installed, a newcomer runs `bash ci/check.sh`. The commands that prepare that run are in the CI page. | `docs/ci.md` | `## Local checks` |
 | kit | The repository contains a hardened Docker Compose kit for one Ubuntu host: Paperclip, PostgreSQL, Hermes, Caddy and an isolated tool sandbox. Its status label is Implemented. | `README.md` | `## Status` |
 | ci | CI runs the kit's unit tests and the repository checks through `bash ci/check.sh` on every push and pull request. Its status label is Implemented. | `README.md` | `## Status` |
