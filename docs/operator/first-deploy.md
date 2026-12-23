@@ -13,7 +13,10 @@ This page continues the [bootstrap](first-install.md). Placeholders are the ones
    apps and `Standard_B2as_v2` (2 vCPUs) with one. In the `vCPU headroom:` line that `trust` printed
    ([A8](first-install.md#a8-create-the-vault-and-identities-trust)), both `cores` (the regional
    total) and the family of the VM size must have at least as many vCPUs available as the size
-   needs. Check that the size is offered to you in the region:
+   needs. Other deployments may have used some since, so read the numbers again now and subtract
+   `Used` from `Limit`:
+   `az vm list-usage --location <region> --subscription <target-subscription-id> -o table`.
+   Check that the size is offered to you in the region:
    `az vm list-skus --location <region> --size <vm-size> --subscription <target-subscription-id> -o table`
    must list it with `None` under **Restrictions**. Do not skip this: if Azure refuses the VM after
    the data disk was created, neither a new `ph-deploy` run nor `ph-teardown` can continue
@@ -77,8 +80,14 @@ dispatch the same command again; it continues at the recorded phase. A resumed r
 of the phases already recorded, so it prints fewer lines than the table in B3: for example, after
 the join it prints only the first `tailnet policy verified` line.
 
-Resuming needs the same release. If the fix is in a later release, remove the stopped host first:
-[Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped).
+Resuming needs the same release. If the fix is in a later release:
+
+- **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
+  `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
+  the later release and dispatch again.
+- **The VM exists**: remove the stopped host first:
+  [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped).
+- **Only a disk exists**: stop and report (issue #137).
 
 | Reason | What to do |
 | --- | --- |

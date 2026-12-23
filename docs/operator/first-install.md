@@ -46,7 +46,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose; with two or more, nobody can approve their own run |
 | `<machine-user>` | A separate GitHub account for agents (optional for the first install) | You create it |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
-| `<release-tag>` | The release you install, for example `v0.9.0` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release |
+| `<release-tag>` | The release you install, for example `v0.9.0` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **v0.9.0 or later**: earlier releases cannot pass step A13 |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
 | `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
@@ -333,7 +333,10 @@ What each value means:
 - `billing_period_start_day`: day of the month your billing period starts, 1-28.
 - `mode`, `hardening_applied`: stay `"baseline"` and `false` until the hardening PR (A13).
 - `tailnet_operator_login`: your **Tailscale** login as `name@domain`, the only user who may reach
-  the host. If you sign in to Tailscale with GitHub it is `<operator-login>@github`
+  the host. Copy the login shown for you on the
+  [Users page](https://login.tailscale.com/admin/users) of the Tailscale admin console. If you sign
+  in to Tailscale with GitHub it is `<github-login>@github`, for the GitHub account you use there,
+  which can differ from the one `gh` uses
   ([Tailscale: policy syntax](https://tailscale.com/kb/1337/policy-syntax)). It is not
   `operator_login` in `bootstrap.json`, which stays your bare GitHub login. Import, plan,
   policy-lint and deploy refuse `instance-setting-missing` while it is absent or has another form.

@@ -123,8 +123,10 @@ checking anything, so it may come before or after the VM and the data disk were 
 
    With one target this pauses nothing else; with more, it pauses their nightly stop and cost
    guard too. Cancel every queued or waiting run for this target with
-   `gh run cancel <run-id> --repo <org>/<instance-repo>`. If the interrupted destroy is still in
-   progress, wait until it has ended.
+   `gh run cancel <run-id> --repo <org>/<instance-repo>`. Wait until every run in progress has
+   ended, the interrupted destroy and any `ph-cost-guard` run included: a cost guard run that is
+   still active can dispatch a park. Then list the runs again, and cancel a park it dispatched.
+   Go on only when the list is empty.
 2. Find the data disk's resource ID: it is on the interrupted run's
    `destroy authorized: <target>; data disk <disk-id>; ...` line. Then list what exists:
 
@@ -142,13 +144,14 @@ checking anything, so it may come before or after the VM and the data disk were 
    then destroyed, dispatch the same destroy again without `backup_receipt`. Otherwise stop and
    report: `ph-teardown` refuses, because nothing proves that the disk was not used after that
    run's checks. The disk and any network resources left in `<target-rg>` stay and cost money until
-   you decide. Deleting them is done by hand, after checking that the final backup is in the vault,
-   or that the `destroy authorized` line says `the host never held data`. Do not delete anything
+   you decide. Deleting them is done by hand, after checking that the final backup is in the vault
+   and accepting that anything written after it is lost, or that the `destroy authorized` line says `the host never held data`. Do not delete anything
    before you have reported: the Terraform state still lists the disk, and until that entry is
    removed too, `ph-deploy` refuses a new install with `restore-required`.
 5. **The data disk is gone.** No workflow can finish this destroy. Follow the manual completion in
    the tools README (`hosting/paperclip-hermes/tools/README.md`, `ph-teardown`): remove the
-   remaining host resources in `<target-rg>` and the tailnet device by hand, and record the outcome
+   remaining host resources in `<target-rg>` by hand, and the tailnet device if the host had
+   joined, and record the outcome
    for review together with the run's authorization record
    `receipts/<target>/destroy-auth-<run-id>-<attempt>.json` in the `backups` container of
    `<prefix>backups`. No destroy receipt or manifest was written, so do not run

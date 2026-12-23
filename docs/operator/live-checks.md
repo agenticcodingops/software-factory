@@ -87,7 +87,10 @@ Steps:
      `join-tailnet policy receipt written`, `tailnet node:`, `health: healthy`,
      `installation complete`. Report it. To install a fixed release, the host must be removed
      first: [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped)
-     does that when the install stopped before the join, and refuses otherwise.
+     does that without a backup when the install stopped before the join. After the join it refuses
+     and deletes nothing until the kit is initialized. Once the kit is initialized, the destroy
+     takes a final backup and then deletes the VM **and its data disk**, and this release cannot
+     restore that backup yet, so report before you dispatch it.
 
 > **Report back (Q-D):** pass or fail; the run URL of every run; both `tailnet policy` lines or
 > the `refused:` line exactly as printed; each run's `first install:` line; whether the refusal
