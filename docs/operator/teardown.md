@@ -57,7 +57,7 @@ If the run stops:
 | `refused: ... invalid-input: confirm` or `confirm_destroy` | retype the confirmation exactly |
 | `refused: ... backup-receipt-required` | nothing was deleted: there is no final backup and the host is not proved empty. Read the guidance on the line; for a stopped first install see [Remove a first install that stopped](#remove-a-first-install-that-stopped) |
 | `refused: ... final-backup-failed` | nothing was deleted; dispatch again |
-| `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, a host with data cannot be retried) |
+| `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, step 4 says which hosts can be retried) |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
 | `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice) |
 
@@ -143,9 +143,11 @@ checking anything, so it may come before or after the VM and the data disk were 
    `destroy authorized` line, or you are unsure which disk is which, stop and report.
 3. **The VM exists.** Dispatch the same destroy again, without `backup_receipt`. It starts the VM,
    takes a new final backup (none for a first install that stopped before the join) and finishes.
-4. **The VM is gone and the data disk exists.** If the host was parked before its first join and
-   then destroyed, dispatch the same destroy again without `backup_receipt`. Otherwise stop and
-   report: `ph-teardown` refuses, because nothing proves that the disk was not used after that
+4. **The VM is gone and the data disk exists.** If the host was **parked** before
+   this destroy, dispatch the same destroy again. A host parked before its first join takes no
+   `backup_receipt`. Any other parked host needs `-f backup_receipt=<backup-id>` again, the final
+   backup of its newest park, and only while that backup is under 24 hours old: do this first, and
+   quickly. If the host was never parked, or the retry refuses, stop and report: `ph-teardown` refuses, because nothing proves that the disk was not used after that
    run's checks. The disk and any network resources left in `<target-rg>` stay and cost money until
    you decide. Deleting them is done by hand, after checking that the final backup is in the vault
    and accepting that anything written after it is lost, or that the `destroy authorized` line says
