@@ -63,7 +63,12 @@ az vm list --resource-group <target-rg> --subscription <target-subscription-id> 
 
 A stopped run prints `refused: <outcome>: <reason>: <guidance>` and, for most reasons, opens an
 issue titled `deploy-failed: <target>`. The install is resumable: after fixing the cause,
-dispatch the same command again; it continues at the recorded phase.
+dispatch the same command again; it continues at the recorded phase. A resumed run skips the steps
+of the phases already recorded, so it prints fewer lines than the table in B3: for example, after
+the join it prints only the first `tailnet policy verified` line.
+
+Resuming needs the same release. If the fix is in a later release, remove the stopped host first:
+[Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped).
 
 | Reason | What to do |
 | --- | --- |
@@ -72,7 +77,7 @@ dispatch the same command again; it continues at the recorded phase.
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
 | `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
 | `shutdown-window` | wait until more than 150 minutes before shutdown, or set `timezone` |
-| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config ([A12](first-install.md#a12-commit-the-instance-configuration)) |
+| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or `tailnet_operator_login` is not `name@domain` ([A12](first-install.md#a12-commit-the-instance-configuration)) |
 | `merge-gate-missing` | [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets) is not complete |
 | `restore-required` | the target has old data, records or a disk: a first install never runs over them; report it |
 | `tailnet-join-receipt-unavailable` | the host's receipt writer failed; dispatch again |
@@ -80,8 +85,8 @@ dispatch the same command again; it continues at the recorded phase.
 | `port-scan-open` | a public port answers: stop and report the ports |
 | `deploy-failed` | read the reason after it (for example `host apply: ...`); report it |
 
-> **Report back after B3:** the run URL, the result, every `refused:` line, the two
-> `tailnet policy verified` lines, the `tailnet node:` line and the `recipient pin:` line.
+> **Report back after B3:** the run URL, the result, every `refused:` line, every
+> `tailnet policy verified` line, the `tailnet node:` line and the `recipient pin:` line.
 
 ## B5. Live check Q-D
 
@@ -111,8 +116,11 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    It writes `.github/workflows/ph-ops.yml`, `ph-power.yml`, `ph-cost-guard.yml` and
    `ph-backup-verify.yml` with a `target-<target>` job pinned to `<release-sha>`.
 
-4. Commit the configuration and the four callers in one PR (as in [A12](first-install.md#a12-commit-the-instance-configuration) step 4), get CODEOWNER
-   approval and merge.
+4. Update `main` in `<instance-dir>`, then create a new branch, for example
+   `git switch -c chore/ops-callers` (`chore/instance-config` from A12 already exists). Commit the
+   configuration and the four callers in one PR, as in
+   [A12](first-install.md#a12-commit-the-instance-configuration) step 4, get CODEOWNER approval
+   and merge.
 5. Confirm the handoff tool agrees, from the public checkout:
 
    ```sh

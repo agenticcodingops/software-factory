@@ -31,7 +31,7 @@ Steps:
 
 1. Open the first-install run log and search for `tailnet policy`, and also note the
    `first install: <path>; VM <absent|present>` line printed before `tailnet applied`.
-2. Expected (pass): two lines, each exactly `tailnet policy verified (<mode>)`, where `<mode>`
+2. Expected (pass): two lines (a run that resumes after the join prints one, see below), each exactly `tailnet policy verified (<mode>)`, where `<mode>`
    is the release's `ACL_READBACK` value in `hosting/paperclip-hermes/tools/sfwf/deploy.py`:
    - `tailnet policy verified (bytes)` (this release and any release that keeps the default):
      the second plan made no change, and the SHA-256 of the policy text Tailscale returned
@@ -39,6 +39,10 @@ Steps:
    - `tailnet policy verified (noop-and-committed-hash)` (a release that sets that mode, the fix
      for a provider that rewrites the HuJSON): the second plan made no change, and the committed
      policy hashes to the linted value. It does not compare the bytes Tailscale returned.
+
+   A run that resumes an install whose `joined` phase is already recorded prints only the first
+   line, because it does not join again. That is a pass only if an earlier run of the same install
+   printed the second line, before its `join-tailnet policy receipt written`: report both runs.
 
    A line naming a mode other than your release's `ACL_READBACK` is unexpected: report it.
 3. Fail: a line
@@ -76,12 +80,14 @@ Steps:
      refusal there does not mean the target is clean. The VM exists, and its install records
      carry the original release SHA once any phase was recorded. A run at another SHA then
      refuses `install-sha-changed: re-run the approved deployment at the recorded SHA`
-     (`phases_done`), so **no other release resumes this install**. The host never joined,
-     holds no data and was never backed up. Removing it is not covered by this release:
-     `ph-teardown mode=destroy` refuses `backup-receipt-required` for an uninitialized host, and
-     even with the VM gone `ph-deploy` refuses `restore-required` for a target that has install
-     records. Stop and report; issue #133 tracks removing a host whose first install stopped
-     before the join. Do not start a recovery of your own.
+     (`phases_done`), so **no other release resumes this install**. **Stop** before installing
+     another release. Do not assume the host is empty: an earlier run may have joined it,
+     initialized it or backed it up before a later run was refused here. From all runs of this
+     install, find the last of these lines that was printed: `recipient pin:`,
+     `join-tailnet policy receipt written`, `tailnet node:`, `health: healthy`,
+     `installation complete`. Report it. To install a fixed release, the host must be removed
+     first: [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped)
+     does that when the host never held data, and refuses otherwise.
 
 > **Report back (Q-D):** pass or fail; the run URL of every run; both `tailnet policy` lines or
 > the `refused:` line exactly as printed; each run's `first install:` line; whether the refusal

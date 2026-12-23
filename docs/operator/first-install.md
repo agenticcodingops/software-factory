@@ -305,6 +305,7 @@ Edit `<instance-dir>/config/instance.tfvars.json`. Keep the keys already there a
   "billing_period_start_day": 1,
   "mode": "baseline",
   "hardening_applied": false,
+  "tailnet_operator_login": "<tailnet-login>",
   "non_operator_login": null,
   "isolation_destinations": ["tag:example:22"],
   "workflow_refs": {
@@ -331,6 +332,11 @@ What each value means:
 - `headroom`: ph-deploy refuses `headroom` when the forecast credit headroom is below this number.
 - `billing_period_start_day`: day of the month your billing period starts, 1-28.
 - `mode`, `hardening_applied`: stay `"baseline"` and `false` until the hardening PR (A13).
+- `tailnet_operator_login`: your **Tailscale** login as `name@domain`, the only user who may reach
+  the host. If you sign in to Tailscale with GitHub it is `<operator-login>@github`
+  ([Tailscale: policy syntax](https://tailscale.com/kb/1337/policy-syntax)). It is not
+  `operator_login` in `bootstrap.json`, which stays your bare GitHub login. Import, plan,
+  policy-lint and deploy refuse `instance-setting-missing` while it is absent or has another form.
 - `non_operator_login`: a second real tailnet login that must be denied access to the host, or
   `null` if there is none.
 - `isolation_destinations`: a provisional, non-empty list. You replace it in A13 with a sample
@@ -563,6 +569,9 @@ commands are:
 "$B" rulesets --check
 "$B" init --machine-user <machine-user> --apply
 ```
+
+Without a machine user, leave out `--machine-user <machine-user>`: run `"$B" init --apply`, here
+and everywhere below in this step. Bootstrap then uses the `operator-only` merge mode.
 
 Expected: `rulesets --check` reports five `match` lines. Without `--release-team` the
 `public-release-tags` ruleset is skipped: `--check` then prints `public-release-tags: skipped`
@@ -838,26 +847,13 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 4. Open the PR. `ph-plan` must pass policy-lint in **enforcing** mode. Fix every finding it
    lists, then merge.
 
-5. **Blocked: the operator login.** Policy-lint and the tailnet stack take the operator from one
-   key, `operator_login` in `bootstrap.json` (`plan.instance_setting("operator_login")`). The
-   lint requires that the only source of every grant and SSH rule reaching `tag:pcpilot`, and
-   the only owner of `tag:pc-deployer`, is exactly that value, and the tailnet module renders it
-   into the grant, SSH rule and tests. But bootstrap requires the same key to be your **GitHub**
-   login: it refuses every GitHub write unless `gh api user` returns `operator_login`, and
-   `init` writes it back. A GitHub login has no `@`, so it is not a Tailscale user: policy-lint
-   rejects it as `unknown or unsupported selector`, and a policy using `<tailnet-login>` fails
-   `tagOwners: tag:pc-deployer requires exactly ['<operator-login>']` and
-   `only the operator may reach tag:pcpilot`. Step 4 cannot pass. Do steps 1 to 3, open the PR,
-   and stop: report the enforcing lint lines from its `ph-plan` summary. The baseline PR in step
-   1 still merges, because its lint only reports.
-
-   Issue #130 tracks the change: a separate `tailnet_operator_login` key in
-   `config/instance.tfvars.json` for the Tailscale operator, while `operator_login` in
-   `bootstrap.json` stays your GitHub login. Once #130 merges and you install a release that
-   contains it, set `"tailnet_operator_login": "<operator-login>@github"` (a user who signs in to
-   Tailscale with GitHub is written `username@github` in the policy file:
-   [Tailscale: policy syntax](https://tailscale.com/kb/1337/policy-syntax)), or your other
-   Tailscale login if you do not sign in with GitHub, and use the same value as `<tailnet-login>`
-   in A10 and in steps 2-3. Until then this step stays blocked.
+5. If the enforcing lint reports `unknown or unsupported selector`,
+   `tagOwners: tag:pc-deployer requires exactly [...]` or
+   `only the operator may reach tag:pcpilot`, compare the logins. `tailnet_operator_login` in
+   `config/instance.tfvars.json` ([A5](#a5-fill-in-the-instance-configuration)) and
+   `<tailnet-login>` in `tagOwners`, the grant, the SSH rule and the tests must be exactly the same
+   `name@domain` value. `operator_login` in `bootstrap.json` is your GitHub login and plays no part
+   here. Release v0.8.0 and earlier have no `tailnet_operator_login` and cannot pass this step:
+   install a later one.
 
 Next: [the first deploy](first-deploy.md).
