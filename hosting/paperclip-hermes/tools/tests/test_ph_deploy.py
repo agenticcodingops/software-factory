@@ -1717,6 +1717,33 @@ class ReauthorizeTests(DeployTestCase):
                 self.absent("untag")
                 self.maintenance_cleared()
 
+    def test_records_the_rebuilt_node(self):
+        node = "tailnet-node-" + w.NEW_GUID + ".json"
+        self.restored_world()
+        self.node_stdout = json.dumps(TailnetNodeTests.NODE) + "\n"
+        self.ok(self.run_deploy())
+        self.assertEqual((self.records[node]["node_id"], self.records[node]["vm_id"]), ("nExample1CNTRL", w.NEW_GUID))
+        self.assertIn("tailnet node: recorded", self.stdout)
+
+        def fail():
+            raise RuntimeError("no answer")
+        for name, prepare in (("nothing reported", lambda: None), ("no answer", lambda: self.hooks.update({"tailnet-node": fail}))):
+            with self.subTest(name):
+                self.fresh()
+                self.restored_world()
+                prepare()
+                self.ok(self.run_deploy())
+                self.assertIn("tailnet node: unrecorded", self.stdout)
+                self.assertNotIn(node, self.records)
+                self.at("resolve", "restore-pending", "restore-" + w.NEW_GUID)
+        with self.subTest("already recorded"):
+            self.fresh()
+            self.restored_world()
+            self.records[node] = {"vm_id": w.NEW_GUID, "node_id": "nOther", "dns_name": "example.example.ts.net"}
+            self.ok(self.run_deploy())
+            self.absent("command", "sfctl", "tailnet-node")
+            self.assertEqual(self.records[node]["node_id"], "nOther")
+
     def test_refusals_write_no_approved_tag(self):
         first = sorted(self.entries)[0]
         cases = {

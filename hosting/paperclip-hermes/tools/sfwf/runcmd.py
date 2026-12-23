@@ -98,7 +98,8 @@ def validate(argv, mode="normal", *, canary=False):
             raise ValueError("a versioned kit runs only fetch-staged")
         if mode == "recovery" and command not in ("status", "health", "set-backup-credential", "rollback", "recover"):
             raise ValueError("command refused in recovery")
-        if command in ("status", "health", "configure-host", "start-services", "set-backup-credential", "restore-key-ephemeral"):
+        if command in ("status", "health", "tailnet-node", "configure-host", "start-services", "set-backup-credential",
+                       "restore-key-ephemeral"):
             if len(args) != 1 or mode == "recovery" and command == "set-backup-credential" and not canary:
                 raise ValueError("exact argv or recovery canary required")
         elif command == "upgrade":

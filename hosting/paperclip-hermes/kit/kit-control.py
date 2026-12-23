@@ -941,6 +941,7 @@ def main():
     sub.add_parser('claim-url')
     sub.add_parser('set-backup-credential')
     sub.add_parser('delivery-recipient')
+    sub.add_parser('tailnet-node')
     sub.add_parser('restore-key-ephemeral')
     cmd = sub.add_parser('set-hostname')
     cmd.add_argument('hostname')
@@ -1028,6 +1029,8 @@ def main():
                 with tempfile.TemporaryFile() as encrypted:
                     r.run(['age', '--encrypt', '--recipient', public_key], output=encrypted)
                 atomic_secret(HOST / 'backup.env', text.encode())
+        elif args.command == 'tailnet-node':
+            print_tailnet_node()
         elif args.command == 'delivery-recipient':
             r.private_file(HOST / 'delivery.key')
             print(r.run(['age-keygen', '-y', HOST / 'delivery.key']).strip())

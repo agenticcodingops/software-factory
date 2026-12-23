@@ -261,6 +261,12 @@ else:
         with self.assertRaises(ValueError):
             runcmd.validate(RESTORE + EVIDENCE, "recovery")
 
+    def test_issue128_tailnet_node_allowlist(self):
+        self.assertEqual(runcmd.validate(["sfctl", "tailnet-node"])[0], [runcmd.KIT + "/sfctl", "tailnet-node"])
+        for args, mode in ((["tailnet-node", "--extra"], None), (["tailnet-node"], "recovery")):
+            with self.subTest(args=args, mode=mode), self.assertRaises(ValueError):
+                runcmd.validate(["sfctl", *args], *([mode] if mode else []))
+
     def test_issue83_complete_upgrade_and_join_receipt_allowlist(self):
         sha, op, digest, other = "a" * 40, "c" * 64, "d" * 64, "e" * 64
         complete = ["complete-upgrade", sha, "--operation-id", op]

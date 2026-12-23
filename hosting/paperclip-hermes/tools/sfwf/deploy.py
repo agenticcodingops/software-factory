@@ -1476,6 +1476,18 @@ def record_tailnet_node(job, vm, result):
     return True
 
 
+def record_rebuilt_node(job, guid):
+    """Issue 128: the rebuild job holds no mint, so the re-authorization of the restored VM records its node, best effort."""
+    try:
+        if "tailnet-node-" + guid + ".json" in record_names(job.target):
+            return
+        result = _run(job.target, "sf-tailnet-node", ["sfctl", "tailnet-node"])
+    except Exception:
+        job.line("tailnet node: unrecorded (the host did not answer)")
+        return
+    record_tailnet_node(job, {"vmId": guid}, result)
+
+
 def first_install(job, opts, vm, names, directory, variables, source, tag, path):
     t, sha = job.target, job.sha
     if opts["stacks"] != STACKS:
@@ -1652,6 +1664,7 @@ def reauthorized(job, guid, *, record=True):
     if record:
         run, attempt = job.stamp()
         write_record(t, "install-complete", guid, dict(sha=job.sha, run_id=run, attempt=attempt), compare=("sha",))
+    record_rebuilt_node(job, guid)
     alerts.resolve("restore-pending", t, "restore-" + guid)
     job.line("re-authorization complete")
 

@@ -342,6 +342,8 @@ Other commands:
   restore or a move fence) it refuses; `messaging on` starts the services.
 - `claim-url`: the Paperclip claim URL, for the operator's private terminal.
 - `delivery-recipient`: the public recipient of the host's 0600 delivery key.
+- `tailnet-node`: one JSON line with this host's tailnet node ID and MagicDNS name,
+  or nothing when Tailscale does not report them. It changes nothing.
 - `set-backup-credential`: envelope ciphertext on stdin; validates a replacement
   before atomically installing host-only `backup.env`. Never supply plaintext.
 - `restore-key-ephemeral`: a one-use identity in `/run/paperclip-hermes/restore.key`;
@@ -387,7 +389,9 @@ it, and a failed `tailscale up` leaves it for the rerun. After a successful join
 MagicDNS name from `tailscale status --json` (issue 83 P-U); the first-install
 workflow records it so a destroy can delete exactly that device once
 `teardown.DEVICE_DELETE` is enabled. A missing or malformed value prints nothing
-and never fails the join. Trust model: the host
+and never fails the join. A rebuild has no identity that may write the record,
+so `ph-deploy` reads the node with `sfctl tailnet-node` when it re-authorizes the
+restored host, and records it then (issue 128). Trust model: the host
 cannot verify the tailnet policy before it joins, so the receipt is the approved
 workflow's attestation. Anyone who can create run commands is already root on
 the host, so the receipt is a procedural interlock, not a boundary against root. Join uses Tailscale SSH,

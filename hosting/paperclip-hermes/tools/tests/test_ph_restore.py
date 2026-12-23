@@ -176,7 +176,7 @@ class RebuildTests(RestoreTestCase):
         self.join_stdout = json.dumps({"tailnet_node_id": "nExample1CNTRL", "dns_name": "example.example.ts.net"}) + "\n"
         error = self.run_deploy(restore.rebuild)
         self.assertIsNone(error, self.stdout)
-        self.assertIn("tailnet node: unrecorded (rebuild job has no mint)", self.stdout)
+        self.assertIn("tailnet node: not recorded yet (ph-deploy records it", self.stdout)
         self.assertFalse([name for name in self.records if name.startswith("tailnet-node-")])
 
     def test_rebuild_writes_receipt_before_key(self):

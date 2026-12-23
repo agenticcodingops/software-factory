@@ -370,8 +370,8 @@ def _rebuild(job):
     if joined.exit_code:
         raise deploy.refused("deploy-failed", "join-tailnet failed")
     job.line("tailnet joined")
-    # Issue 83 P-U: this job has no mint identity (ph-restore.yml rebuild), so it cannot write the node record.
-    job.line("tailnet node: unrecorded (rebuild job has no mint)")
+    # Issue 128: this job has no mint identity (ph-restore.yml rebuild); ph-deploy records the node (record_rebuilt_node).
+    job.line("tailnet node: not recorded yet (ph-deploy records it when it re-authorizes the restored host)")
     # Step 12.
     job.line("rebuild complete: " + t + " vmId " + vm["vmId"] + "; next: dispatch ph-restore phase=restore target=" + t
              + " blob=" + (opts["blob"] or "<blob>") + " and approve it in the restore environment")

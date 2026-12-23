@@ -2429,6 +2429,15 @@ def test_join_tailnet_prints_the_node_line(capsys):
         {'tailnet_node_id': 'nExample1CNTRL', 'dns_name': 'example.example.ts.net'}]
 
 
+def test_tailnet_node_command_only_reads_the_status(capsys):
+    status = json.dumps({'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'example.example.ts.net.'}})
+    with patch.object(sys, 'argv', ['sfctl', 'tailnet-node']), patch.object(r.signal, 'signal'), \
+         patch.object(r, 'locked', __import__('contextlib').nullcontext), patch.object(r, 'run', return_value=status) as run:
+        assert c.main() == 0
+    assert [call.args[0] for call in run.call_args_list] == [['tailscale', 'status', '--json']]
+    assert json.loads(capsys.readouterr().out) == {'tailnet_node_id': 'nExample1CNTRL', 'dns_name': 'example.example.ts.net'}
+
+
 @pytest.mark.parametrize('status', [
     r.RecoveryError('Command failed: tailscale (exit 1)'), '', 'not json', '[]', json.dumps({}),
     json.dumps({'Self': None}), json.dumps({'Self': {'DNSName': 'example.example.ts.net.'}}),

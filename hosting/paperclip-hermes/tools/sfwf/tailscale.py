@@ -1,7 +1,7 @@
 """Issue 83 P-U: delete the recorded tailnet devices of a destroyed target (dormant behind teardown.DEVICE_DELETE).
 
 The first install records the node that sfctl join-tailnet reports (deploy.record_tailnet_node, receipts
-tailnet-node-<vmGuid>.json, mint). A destroy deletes exactly those nodes, never a device found by hostname, and only
+tailnet-node-<vmGuid>.json, mint); for a rebuilt VM, ph-deploy's re-authorization records it. A destroy deletes exactly those nodes, never a device found by hostname, and only
 after it has verified each one: the node ID, tag:pcpilot and the recorded DNS name. "deleted" means every recorded
 node was read back absent.
 
