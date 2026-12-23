@@ -91,13 +91,13 @@ report.
 
    `backup-receipt-required` here means that the records do not prove the host empty: for example, an
    install interrupted before its `step-3 receipt recorded` line and then resumed, a run that printed
-   `new data disk not recorded`, or a host installed by v0.8.0 or earlier. Nothing was deleted, but a
-   stopped VM may now be running: deallocate it, then report.
-3. The run also reports `tailnet device: operator-pending`. A host that never joined has no device
-   to delete; check that no machine for this target is listed, then close the
-   `teardown-failed: <target>` issue.
+   `new data disk not recorded`, a host that a `ph-restore` rebuild joined, or a host installed by
+   v0.8.0 or earlier. Nothing was deleted, but a stopped VM may now be running: deallocate it, then
+   report.
+3. The run also prints `tailnet device: never-joined`: there is no device to delete.
 4. To install again on the same target, do **not** commit the destroy JSON line and do **not** run
-   `trust ... --remove-target`. Move the instance to the fixed release, then dispatch `ph-deploy`
+   `trust ... --remove-target`: that would remove the target's access to Azure. If you already
+   committed the line, remove it first. Move the instance to the fixed release, then dispatch `ph-deploy`
    as in [the first deploy](first-deploy.md). Expected: `first install: fresh; VM absent`.
 
 > **Report back:** the run URL, the `destroy authorized:` line and every `NOTICE` or `refused:`
@@ -138,11 +138,14 @@ checking anything, so it may come before or after the VM and the data disk were 
    `destroy authorized` line, or you are unsure which disk is which, stop and report.
 3. **The VM exists.** Dispatch the same destroy again, without `backup_receipt`. It starts the VM,
    takes a new final backup and finishes.
-4. **The VM is gone and the data disk exists.** If the interrupted run printed
-   `no final backup: ...`, dispatch the same destroy again without `backup_receipt`. Otherwise stop
-   and report: `ph-teardown` refuses, because nothing proves that the disk was not written after
-   that run's final backup. The disk stays and costs money until you decide. Deleting it is done by
-   hand, after checking that the final backup is in the vault.
+4. **The VM is gone and the data disk exists.** If the host was parked before its first join and
+   then destroyed, dispatch the same destroy again without `backup_receipt`. Otherwise stop and
+   report: `ph-teardown` refuses, because nothing proves that the disk was not used after that
+   run's checks. The disk and any network resources left in `<target-rg>` stay and cost money until
+   you decide. Deleting them is done by hand, after checking that the final backup is in the vault,
+   or that the `destroy authorized` line says `the host never held data`. Do not delete anything
+   before you have reported: the Terraform state still lists the disk, and until that entry is
+   removed too, `ph-deploy` refuses a new install with `restore-required`.
 5. **The data disk is gone.** No workflow can finish this destroy. Follow the manual completion in
    the tools README (`hosting/paperclip-hermes/tools/README.md`, `ph-teardown`): remove the
    remaining host resources in `<target-rg>` and the tailnet device by hand, and record the outcome
@@ -201,7 +204,7 @@ A parked target can still be destroyed, but only for 24 hours after the park's f
 24 hours (`evidence` and `fresh` in `teardown.py`). After that, destroying it needs a restore to a
 fenced host, which is not available in this release, so the disk keeps costing money until #123
 ships. A host parked before its first join takes no final backup; destroy it with no
-`backup_receipt`, at any time
+`backup_receipt`, at any time, unless a rebuild used its disk since
 ([Remove a first install that stopped](#remove-a-first-install-that-stopped)).
 
 **Which to choose.** If you do not need this host back, **destroy** it (above): every backup and

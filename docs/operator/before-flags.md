@@ -1,6 +1,6 @@
 # Later: before a flag is turned on
 
-**None of this is needed for the first install.** Release v0.8.0 ships three features switched
+**None of this is needed for the first install.** Release v0.9.0 ships three features switched
 off by a module constant. Each is turned on only by a reviewed PR to the public repository and a
 new release, after the operator steps below. Until then the related workflows stop with a named
 refusal, and you do the manual alternative.

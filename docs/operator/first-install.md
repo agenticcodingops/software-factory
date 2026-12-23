@@ -46,7 +46,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose; with two or more, nobody can approve their own run |
 | `<machine-user>` | A separate GitHub account for agents (optional for the first install) | You create it |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
-| `<release-tag>` | The release you install, for example `v0.8.0` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release |
+| `<release-tag>` | The release you install, for example `v0.9.0` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
 | `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
