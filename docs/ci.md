@@ -122,10 +122,19 @@ release-please 17.2.0 or later, so the action is pinned at v4.4.1, which bundles
 bundled 17.1.3).
 
 The release workflow then finds the draft through the releases list (drafts are listed only to a
-token with push access, here `GITHUB_TOKEN` with `contents: write`), checks out the tag, builds the
-kit tarball with `git archive ... | gzip -n` and its SHA-256 checksum file, and uploads both to the
-draft. It reads the release back by id and requires both assets with the GitHub `sha256:` digests of
-the files it built. Only then does it publish the draft with `gh release edit <tag> --draft=false`, and
+token with push access, here `GITHUB_TOKEN` with `contents: write`) and runs the
+[release gate](../ci/release_assets.py). The newest CI run **on `main`** for the tagged commit must
+succeed, and so must its `checks` job. The gate waits up to 60 minutes for a run that has not finished. The CI run for the
+tag itself never counts, because it does not require the vulnerability scan or `kit-e2e`; v0.9.0 was
+published while its `main` run was red. If the gate refuses, re-run CI for that commit until it is
+green, then run `gh workflow run release.yml -f tag=<tag>`.
+
+The workflow then checks out the tag, builds the kit tarball and its SHA-256 checksum file, and
+uploads both to the draft. The tarball carries the commit's own time, so anyone can rebuild its
+contents byte for byte. It reads the release back by id and requires both assets with the GitHub
+`sha256:` digests of the files it built. It downloads both again, compares the archive with the
+tagged commit, unpacks it and runs the kit's tests from it. Two tests that read the repository
+around the kit are left out; the job summary names them. Only then does it publish the draft with `gh release edit <tag> --draft=false`, and
 it reads the release back again to confirm it is published, not a prerelease, and still carries both
 assets. A failure at any point leaves an unpublished draft, which consumers cannot see: bootstrap,
 `trust` and `ref-bump-check` accept only a published, non-draft, non-prerelease `vX.Y.Z` release.

@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -17,6 +18,7 @@ WORKFLOW = yaml.load((ROOT / ".github/workflows/release.yml").read_text(), Loade
 CONFIG = json.loads((ROOT / "release-please-config.json").read_text())
 STEPS = WORKFLOW["jobs"]["release"]["steps"]
 SELECT = next(step for step in STEPS if step.get("id") == "assets")
+GATE = next(step for step in STEPS if step.get("id") == "gate")
 UPLOAD = next(step for step in STEPS if step.get("name", "").startswith("Attach the kit archive and checksum"))
 RELEASE_ID = 42
 IMMUTABLE = "Cannot upload assets to an immutable release"
@@ -69,8 +71,19 @@ elif args[:2] == ["release", "upload"]:
         if os.environ.get("CORRUPT_UPLOAD"):
             data += b"corrupt"
         release["assets"] = [asset for asset in release["assets"] if asset["name"] != name]
+        Path(os.environ["FAKE_STATE"] + "." + name).write_bytes(data)
         release["assets"].append({"name": name, "state": "uploaded", "size": len(data),
                                   "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+elif args[:2] == ["release", "download"]:
+    release = by_tag(args[2])
+    if not release["draft"]:
+        sys.exit("verified after publishing")
+    names = [args[i + 1] for i, arg in enumerate(args) if arg == "--pattern"]
+    for name in names:
+        data = Path(os.environ["FAKE_STATE"] + "." + name).read_bytes()
+        if os.environ.get("CORRUPT_DOWNLOAD") and name.endswith(".tar.gz"):
+            data += b"corrupt"
+        (Path(args[args.index("--dir") + 1]) / name).write_bytes(data)
 elif args[:2] == ["release", "edit"]:
     release = by_tag(args[2])
     if args[3:] != ["--draft=false"]:
@@ -94,6 +107,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         kit = self.root / "hosting/paperclip-hermes/kit"
         kit.mkdir(parents=True)
         (kit / "fixture.txt").write_text("tagged kit\n")
+        (kit / "tests").mkdir()
+        (kit / "tests/test_fixture.py").write_text(
+            "from pathlib import Path\n\n\ndef test_kit():\n"
+            "    assert (Path(__file__).parents[1] / 'fixture.txt').read_text() == 'tagged kit\\n'\n")
         (self.root / ".release-please-manifest.json").write_text('{".": "1.2.3"}\n')
         self.git("add", ".")
         self.git("-c", "user.name=Test", "-c", "user.email=" + "operator@example.com", "commit", "-qm", "fixture")
@@ -105,11 +122,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         gh = self.bin / "gh"
         gh.write_text("#!" + sys.executable + "\n" + FAKE_GH)
         gh.chmod(0o755)
+        sudo = self.bin / "sudo"
+        sudo.write_text('#!/bin/sh\nexec "$@"\n')
+        sudo.chmod(0o755)
+        (self.bin / "python3").symlink_to(sys.executable)
+        runner_temp = self.root / "runner-temp"
+        runner_temp.mkdir()
+        shutil.copy(ROOT / "ci/release_assets.py", runner_temp)
         self.state = self.root / "state.json"
         self.calls = self.root / "calls.jsonl"
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
                         GITHUB_OUTPUT=str(self.root / "outputs"), GH_REPO="example/repo",
-                        FAKE_STATE=str(self.state), FAKE_CALLS=str(self.calls),
+                        RUNNER_TEMP=str(runner_temp), FAKE_STATE=str(self.state), FAKE_CALLS=str(self.calls),
                         EVENT_NAME="push", REQUESTED_TAG="", NEW_RELEASE_TAG="", RELEASE_CREATED="false")
 
     def git(self, *args):
@@ -150,9 +174,11 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(UPLOAD["if"], checkout["if"])
         self.assertEqual(UPLOAD["env"]["RELEASE_TAG"], "${{ steps.assets.outputs.tag }}")
         self.assertEqual(UPLOAD["env"]["RELEASE_ID"], "${{ steps.assets.outputs.id }}")
+        self.assertEqual(UPLOAD["env"]["RELEASE_SHA"], "${{ steps.gate.outputs.sha }}")
         self.git("checkout", "--force", "--detach", "refs/tags/" + tag)
+        sha = self.git("rev-parse", "HEAD").stdout.strip()
         result = subprocess.run(["bash", "-c", UPLOAD["run"]], cwd=self.root,
-                                env=dict(self.env, RELEASE_TAG=tag, RELEASE_ID=str(RELEASE_ID), **env),
+                                env=dict(self.env, RELEASE_TAG=tag, RELEASE_ID=str(RELEASE_ID), RELEASE_SHA=sha, **env),
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, expected, result.stdout + result.stderr)
         self.result = result
@@ -242,6 +268,35 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn("not publishing", self.result.stderr)
         self.assertIs(release["draft"], True)
         self.assertEqual(self.gh_calls("edit"), [])
+
+    def test_gate_runs_before_the_tag_checkout_and_the_upload(self):
+        checkout = next(step for step in STEPS if step.get("with", {}).get("ref", "").startswith("refs/tags/"))
+        self.assertLess(STEPS.index(SELECT), STEPS.index(GATE))
+        self.assertLess(STEPS.index(GATE), STEPS.index(checkout))
+        self.assertLess(STEPS.index(checkout), STEPS.index(UPLOAD))
+        self.assertEqual(GATE["if"], UPLOAD["if"])
+        for step in (GATE, UPLOAD):
+            self.assertNotIn("continue-on-error", step)
+        self.assertEqual(WORKFLOW["jobs"]["release"]["permissions"], {"contents": "write", "actions": "read"})
+        uploads = [step for step in STEPS if "release upload" in step.get("run", "")
+                   or "--draft=false" in step.get("run", "")]
+        self.assertEqual(uploads, [UPLOAD])
+        self.assertLess(UPLOAD["run"].index('release_assets.py" verify'), UPLOAD["run"].index("--draft=false"))
+
+    def test_corrupt_download_is_not_published(self):
+        tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+        release = self.upload(tag, expected=1, CORRUPT_DOWNLOAD="true")
+        self.assertIs(release["draft"], True)
+        self.assertEqual(self.gh_calls("edit"), [])
+
+    def test_checkout_of_another_commit_uploads_nothing(self):
+        tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+        self.git("checkout", "--force", "--detach", "refs/tags/" + tag)
+        result = subprocess.run(["bash", "-c", UPLOAD["run"]], cwd=self.root, capture_output=True, text=True,
+                                env=dict(self.env, RELEASE_TAG=tag, RELEASE_ID=str(RELEASE_ID), RELEASE_SHA="0" * 40))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("not the commit CI passed on", result.stderr)
+        self.assertEqual(self.gh_calls("upload"), [])
 
     def test_publication_is_verified(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
