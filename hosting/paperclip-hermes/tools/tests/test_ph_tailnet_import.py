@@ -121,6 +121,35 @@ class TailnetImportTests(ReadonlyTestCase):
         self.assertEqual(self.records(), [])
         self.assertNotIn("Create branch", self.output)
 
+    def test_tailnet_operator_login_from_instance(self):
+        """Issue 130: the import lints with instance tailnet_operator_login, never the GitHub login in bootstrap.json."""
+        real, operators = tailnet.terraform.policy_lint, []
+
+        def lint(mode, **kwargs):
+            operators.append(kwargs["operator"])
+            return real(mode, **kwargs)
+        with mock.patch.object(tailnet.terraform, "policy_lint", lint):
+            self.assertEqual(self.run_cli("tailnet-import"), 0, self.error)
+        self.assertEqual(operators, ["operator@example.com"])
+        plans = [r for r in self.records("terraform") if r["argv"][0] == "plan"]
+        self.assertEqual({r["variables"]["operator_login"] for r in plans}, {"operator@example.com"})
+        original = copy.deepcopy(self.files)
+        for bad in (None, "octocat", "*@example.com"):
+            with self.subTest(value=bad):
+                self.files = copy.deepcopy(original)
+                self.reset()
+                value = self.value("config/instance.tfvars.json")
+                if bad is None:
+                    value.pop("tailnet_operator_login")
+                else:
+                    value["tailnet_operator_login"] = bad
+                self.put(BASE, "config/instance.tfvars.json", value)
+                self.assertEqual(self.run_cli("tailnet-import"), 1)
+                self.assertIn("tailnet_operator_login", self.output)
+                self.assertEqual([r for r in self.records("terraform") if r["argv"][0] == "plan"], [])
+                self.assertNotIn("Create branch", self.output)
+        self.files = original
+
     def test_push_files(self):
         files = {"config/tailnet/policy.hujson": LIVE["policy"], "config/tailnet/import.json": "{}\n"}
         root = "/repos/example-org/example-instance"

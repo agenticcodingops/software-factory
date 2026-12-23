@@ -56,11 +56,28 @@ def instance_setting(name):
     """P-C publication seam; bootstrap.json is always read at the trusted SHA."""
     try:
         value = config.load("bootstrap.json")[name]
-        if name == "backends" and isinstance(value, dict) or name == "operator_login" and isinstance(value, str) and value:
+        if name == "backends" and isinstance(value, dict):
             return value
     except (config.ConfigError, KeyError, TypeError):
         pass
     raise context.WorkflowError("instance-setting-missing", name)
+
+
+# Issue 130: the Tailscale operator user (name@domain, the form policy-lint
+# accepts) is its own instance setting. bootstrap.json operator_login is the
+# bare GitHub login that bootstrap checks against `gh api user`; never the tailnet's.
+TAILNET_OPERATOR = re.compile(r"[^@\s:*]+@[^@\s:*]+")
+
+
+def tailnet_operator():
+    """config/instance.tfvars.json tailnet_operator_login, read at the trusted SHA; missing or malformed fails closed."""
+    try:
+        value = config.instance()["tailnet_operator_login"]
+    except (config.ConfigError, KeyError, TypeError):
+        value = None
+    if not isinstance(value, str) or not TAILNET_OPERATOR.fullmatch(value):
+        raise context.WorkflowError("instance-setting-missing", "tailnet_operator_login")
+    return value
 
 
 def setting(target, key, default=None):
@@ -152,7 +169,8 @@ def tailnet_environment():
 
 def tailnet_variables(*, baseline=False):
     values = config.instance()
-    result = {"operator_login": instance_setting("operator_login"), "issue_join_key": False}
+    # The stack variable keeps its name; it is fed the Tailscale login, not the GitHub one.
+    result = {"operator_login": tailnet_operator(), "issue_join_key": False}
     for key in ("non_operator_login", "isolation_destinations", "mode", "hardening_applied"):
         if key not in values:
             raise context.WorkflowError("instance-setting-missing", "tailnet." + key)
@@ -568,7 +586,7 @@ def main():
             policy_path.write_text(policy, encoding="ascii")
             if not baseline:
                 try:
-                    operator = instance_setting("operator_login")
+                    operator = tailnet_operator()
                 except context.WorkflowError as exc:
                     # P-C outranks stack ordering: without this input, tailnet
                     # cannot lint or plan, but independent stacks still run.
@@ -602,7 +620,7 @@ def main():
                             if not no_diff(result.data):
                                 raise context.WorkflowError("plan-refused", "baseline has a diff")
                             live = tailnet.live_read(target=home)
-                            lines.append(tailnet.lint(policy, result.data, live.policy, instance_setting("operator_login")))
+                            lines.append(tailnet.lint(policy, result.data, live.policy, tailnet_operator()))
                     finally:
                         result.close()
             except Exception as exc:

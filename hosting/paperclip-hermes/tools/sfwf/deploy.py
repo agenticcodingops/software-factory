@@ -673,9 +673,10 @@ def costs(target):
 def policy_lint(job):
     """Lint the committed policy; issue 83 P-F: a pass records the SHA-256 of the linted bytes on the job."""
     job.policy_sha256 = None
+    # Issue 130: a missing or malformed tailnet_operator_login is a configuration gap, not a policy defect.
+    operator = plan.tailnet_operator()
     try:
         policy = plan.read_file(context.trusted_config_sha(), "config/tailnet/policy.hujson").decode("ascii")
-        operator = plan.instance_setting("operator_login")
         with tempfile.TemporaryDirectory(prefix="sf-policy-") as directory:
             path = Path(directory) / "policy.hujson"
             path.write_text(policy, encoding="ascii")

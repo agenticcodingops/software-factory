@@ -40,6 +40,22 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
                 self.assertIn("finding(s)", run.stdout)
 
+    def test_operator_must_be_a_tailscale_login(self):
+        """Issue 130: a bare GitHub login (or any non name@domain value) refuses in every mode, before any finding."""
+        live = FIXTURES / "policy-good.json"
+        run = subprocess.run([sys.executable, TOOLS / "policy-lint.py", live, "--operator", "operator@example.com"], capture_output=True, text=True)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            plan = Path(directory) / "plan.json"
+            plan.write_text(json.dumps({"resource_changes": [], "complete": True}))
+            for operator in ("octocat", "", "*@example.com", "a@b@c", "user:user@example.com", "operator @example.com", "user@example.com:22"):
+                for extra in ([], ["--mode", "report-only", "--baseline-plan", str(plan), "--live-policy", str(live)]):
+                    with self.subTest(operator=operator, mode=extra[1:2]):
+                        run = subprocess.run([sys.executable, TOOLS / "policy-lint.py", live, "--operator", operator, *extra], capture_output=True, text=True)
+                        self.assertEqual(run.returncode, 2, run.stdout + run.stderr)
+                        self.assertIn("name@domain", run.stderr)
+                        self.assertNotIn("finding(s)", run.stdout)
+
     def test_expand_aliases_and_groups_and_acl_ports(self):
         for section in ("grants", "acls"):
             for source in ("tag:pcpilot", "*", "autogroup:tagged", "0.0.0.0/0", "::/0"):

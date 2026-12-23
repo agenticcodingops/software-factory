@@ -145,7 +145,7 @@ def main():
         plan.login(home, "vault")
         baseline = live_read(target=home)
         lines.extend(plan.plan_lines(baseline.data))
-        lines.append(lint(baseline.policy, baseline.data, baseline.policy, plan.instance_setting("operator_login")))
+        lines.append(lint(baseline.policy, baseline.data, baseline.policy, plan.tailnet_operator()))
         files = {"config/tailnet/policy.hujson": baseline.policy,
                  "config/tailnet/import.json": json.dumps(baseline.manifest, indent=2, sort_keys=True) + "\n"}
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="ascii") as stream:

@@ -188,7 +188,9 @@ Set `non_operator_login` to a real second tailnet login distinct from the operat
 second user, leave it null and the module omits that deny test. An autogroup cannot be a test source.
 `isolation_destinations` must sample every other tag/user/host:port in the actual imported policy.
 
-Run `tools/policy-lint.py POLICY --operator LOGIN` before any hardening or later plan/apply.
+`operator_login` is the Tailscale operator user as `name@domain`; workflows feed it from
+`tailnet_operator_login` in `config/instance.tfvars.json`, never from the GitHub login in `bootstrap.json`.
+Run `tools/policy-lint.py POLICY --operator LOGIN` (the same `name@domain`) before any hardening or later plan/apply.
 It parses HuJSON, expands groups and host aliases, checks every ACL/grant and protects SSH check mode.
 It normalizes tag case, covers IPv4/IPv6 tailnet ranges and `autogroup:danger-all`, and rejects IP-set
 references and unknown selector types until they can be resolved safely. Reserved selectors cannot

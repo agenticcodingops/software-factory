@@ -60,6 +60,20 @@ the run's job summary. The operator or an agent (the machine user) then opens th
 that summary. Do this once the bootstrap is complete (including `tailscale --apply` and
 `rulesets --apply`), and again after a break-glass console edit.
 
+The tailnet operator is `tailnet_operator_login` in `config/instance.tfvars.json`: the operator's
+Tailscale login as `name@domain` (for example `octocat@github`), not the bare GitHub login that
+`bootstrap.json` `operator_login` holds. Import, plan, policy-lint and deploy refuse with
+`instance-setting-missing` while it is absent or not of that form.
+
+Merge `tailnet_operator_login` into `config/instance.tfvars.json` **before** you move the callers to
+the first release that reads it (the one after v0.8.0): those workflows read it from the default
+branch and refuse until it is there.
+
+To change the operator later, use two pull requests: first the setting, then the policy that names
+the new operator. `ph-plan` checks a policy against the setting on the default branch, so the policy
+pull request passes only after the setting is merged. Between the two, `ph-deploy` refuses the old
+policy and the live policy stays as it is.
+
 1. Dispatch `ph-tailnet-import` on the default branch, from the Actions tab or with
    `gh workflow run ph-tailnet-import.yml --ref main`. A failed run publishes no files: fix the
    reason in its summary and run it again.
@@ -135,6 +149,9 @@ that summary. Do this once the bootstrap is complete (including `tailscale --app
   that readback fails, so this run always waits for a reviewer.
 
 ## Upgrades
+
+Before upgrading from v0.8.0 or earlier, merge `tailnet_operator_login` first
+([Importing the tailnet baseline](#importing-the-tailnet-baseline)).
 
 `renovate.json` extends the instance preset at the release tag. Renovate proposes one grouped PR of
 the nine production callers per release (major and non-major updates stay separate). It never moves

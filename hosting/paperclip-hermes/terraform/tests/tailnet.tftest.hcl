@@ -79,3 +79,13 @@ run "reject_wildcard_as_deny_source" {
   variables { non_operator_login = join("@", ["*", "example.com"]) }
   expect_failures = [var.non_operator_login]
 }
+run "reject_bare_github_login_as_operator" {
+  command = plan
+  variables { operator_login = "octocat" }
+  expect_failures = [var.operator_login]
+}
+run "reject_wildcard_operator" {
+  command = plan
+  variables { operator_login = join("@", ["*", "example.com"]) }
+  expect_failures = [var.operator_login]
+}

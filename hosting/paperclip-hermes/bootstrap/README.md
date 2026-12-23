@@ -29,7 +29,8 @@ Ciphertext is held in memory during copying; provision memory for the largest bl
 ## Configuration and modes
 
 `bootstrap.json` supplies reusable CLI defaults: `org`, `instance_repo`,
-`operator_login` (or `--operator-login LOGIN`), `source_repo`, `release_sha`, and, for custody operations, `subscription`,
+`operator_login` (or `--operator-login LOGIN`; the bare GitHub login checked against `gh api user`, never the
+tailnet operator, which is `tailnet_operator_login` in `config/instance.tfvars.json`), `source_repo`, `release_sha`, and, for custody operations, `subscription`,
 `key_vault_id`, `key_vault_name`. These names and resource IDs belong only in the
 private instance directory. `config/instance.tfvars.json` extends the instance
 skeleton with WP4's `prefix`, `location`, `state_account_name`, `pilot_end_date`,

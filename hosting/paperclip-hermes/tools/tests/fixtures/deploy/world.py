@@ -126,10 +126,12 @@ class DeployWorld:
         self.event_name = "workflow_dispatch"
         self.values = dict(prefix="example", age_recipient=RECIPIENT, age_fingerprint=envelope.fingerprint(RECIPIENT), timezone="UTC",
                            shutdown_time="2300", billing_period_start_day=1, monthly_credit=1000, headroom=100,
-                           default_target=TARGET, mode="hardening", hardening_applied=True)
+                           default_target=TARGET, mode="hardening", hardening_applied=True,
+                           tailnet_operator_login="operator@example.com")
         self.target_status = "active"
         self.spent, self.forecast, self.cost_error = 100.0, 200.0, None
         self.failing = set()
+        self.lint_operators = []
         self.hooks = {}
         self.prereq_rc = 0
         self.plan_override = None
@@ -257,6 +259,7 @@ class DeployWorld:
 
     def policy_lint(self, mode, **kwargs):
         self.log.append(("policy-lint", mode))
+        self.lint_operators.append(kwargs.get("operator"))
         if "policy-lint" in self.failing:
             raise context.WorkflowError("policy-lint-failed")
 

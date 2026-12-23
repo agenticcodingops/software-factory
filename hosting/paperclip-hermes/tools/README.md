@@ -46,6 +46,9 @@ Targets use the bootstrap schema: `subscription_resource_id`,
 `resource_group_name`, `location`, `status`, `tenant`, `client_ids.vault`,
 `client_ids.target`, `role_home_target`, `plan_inputs`, `authorization` and
 `ops_workflow_refs`. Only `status == active` is active. Mint has no target twin.
+Every tailnet lint and plan takes the operator from `tailnet_operator_login` in
+`config/instance.tfvars.json` (`name@domain`; missing or malformed refuses with
+`instance-setting-missing`), never from `bootstrap.json` `operator_login`, the GitHub login.
 
 ## Static caller grammar
 

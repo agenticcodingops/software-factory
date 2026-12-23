@@ -174,10 +174,12 @@ class ReadonlyTestCase(FakeAPITestCase):
             targets={"a": {k: target[k] for k in ("subscription_resource_id", "resource_group_name", "location")}}, role_home_target="a",
             operator_object_id=guid(8), state_account_name="sfstate", sub_claim_prefix="fixture", workflow_refs={}, pilot_end_date="2027-01-01T00:00:00Z",
             mode="hardening", hardening_applied=False, non_operator_login=None, isolation_destinations=["example-instance:443"], daily_run_hours=2,
+            tailnet_operator_login="operator@example.com",
             monthly_credit=100, pilot_monthly_cap=30, headroom=50, billing_period_start_day=1)
         host = dict(name="a", vm_size="Standard_B2s", location="westeurope", apps={"fixture": "v1"}, resource_group_name="rg-a", subscription_resource_id="/subscriptions/" + guid(1), tenant_id=guid(2))
         backend = dict(storage_account_name="sfstate", resource_group_name="rg-vault", subscription_id=guid(1), tenant_id=guid(2))
-        bootstrap = dict(operator_login="operator@example.com", backends={key: dict(backend, key=key + ".tfstate") for key in ("tailnet", "host-a", "trust")})
+        # Issue 130: bootstrap.json operator_login is the bare GitHub login; the tailnet operator is instance tailnet_operator_login.
+        bootstrap = dict(operator_login="octocat", backends={key: dict(backend, key=key + ".tfstate") for key in ("tailnet", "host-a", "trust")})
         initial = {"config/instance.tfvars.json": self.instance, "config/targets/a.json": target, "config/host-a.tfvars.json": host, "bootstrap.json": bootstrap,
                    "config/tailnet/import.json": dict(version=1, imports={"module.tailnet." + t + ".this": identity for t, identity in (("tailscale_acl", "acl"), ("tailscale_tailnet_settings", "tailnet_settings"), ("tailscale_dns_preferences", "dns_preferences"))}, settings=self.live["settings"], magic_dns=True),
                    "config/receipts/rulesets.json": {"gate_sha": PIN, "source_repository_id": 1}}
@@ -568,17 +570,17 @@ class PlanTests(ReadonlyTestCase):
             self.assertNotIn("push_branch", module.__dict__)
 
     def test_missing_inputs_and_state_refuse_closed(self):
-        for missing in ("backends", "operator_login", "trust", "state", "receipt"):
+        for missing in ("backends", "tailnet_operator_login", "trust", "state", "receipt"):
             with self.subTest(missing=missing):
                 saved_files = copy.deepcopy(self.files)
                 self.reset()
-                if missing in ("backends", "operator_login"):
+                if missing == "backends":
                     bootstrap = self.value("bootstrap.json")
                     bootstrap.pop(missing)
                     self.put(BASE, "bootstrap.json", bootstrap)
-                if missing == "trust":
+                if missing in ("trust", "tailnet_operator_login"):
                     value = self.value("config/instance.tfvars.json")
-                    value.pop("operator_object_id")
+                    value.pop("operator_object_id" if missing == "trust" else missing)
                     self.put(BASE, "config/instance.tfvars.json", value)
                 if missing == "receipt":self.files[BASE].pop("config/receipts/rulesets.json")
                 patches = {"VMS": json.dumps([dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a", vmId=guid(9), timeCreated="2026-12-01T00:00:00Z", tags={})]), "STATE": '{"values":{"root_module":{"resources":[]}}}'} if missing == "state" else {}
@@ -606,17 +608,13 @@ class PlanTests(ReadonlyTestCase):
     def test_missing_stack_input_does_not_skip_other_stacks(self):
         original = copy.deepcopy(self.files)
         for missing, remaining in (("host", {"tailnet", "trust"}),
-                                   ("operator_login", {"host", "trust"}),
+                                   ("tailnet_operator_login", {"host", "trust"}),
                                    ("mode", {"host", "trust"})):
             with self.subTest(missing=missing):
                 self.files = copy.deepcopy(original)
                 self.reset()
                 if missing == "host":
                     self.files[BASE].pop("config/host-a.tfvars.json")
-                elif missing == "operator_login":
-                    value = self.value("bootstrap.json")
-                    value.pop(missing)
-                    self.put(BASE, "bootstrap.json", value)
                 else:
                     value = self.value("config/instance.tfvars.json")
                     value.pop(missing)
@@ -624,6 +622,56 @@ class PlanTests(ReadonlyTestCase):
                 self.assertEqual(self.run_cli(), 1)
                 self.assertIn("instance-setting-missing", self.output)
                 self.assertEqual({Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"}, remaining)
+
+    def test_tailnet_operator_login_is_separate_from_the_github_login(self):
+        """Issue 130: the tailnet gets instance tailnet_operator_login (name@domain), never bootstrap.json operator_login."""
+        self.assertEqual(self.value("bootstrap.json")["operator_login"], "octocat")
+        self.assertEqual(self.run_cli(), 0, self.error)
+        tailnet_plans = [r for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "tailnet"]
+        self.assertEqual(len(tailnet_plans), 1)
+        self.assertEqual(tailnet_plans[0]["variables"]["operator_login"], "operator@example.com")
+        self.assertNotIn("tailnet_operator_login", tailnet_plans[0]["variables"])
+        original = copy.deepcopy(self.files)
+        for bad in (None, "octocat", "", " ", "operator@example.com@x", "*@example.com", "user:*@example.com",
+                    "operator @example.com", "user:user@example.com", "operator@example.com\n", 7, ["operator@example.com"]):
+            with self.subTest(value=bad):
+                self.files = copy.deepcopy(original)
+                self.reset()
+                value = self.value("config/instance.tfvars.json")
+                if bad is None:
+                    value.pop("tailnet_operator_login")
+                else:
+                    value["tailnet_operator_login"] = bad
+                self.put(BASE, "config/instance.tfvars.json", value)
+                self.assertEqual(self.run_cli(), 1)
+                self.assertIn("instance-setting-missing", self.output)
+                self.assertIn("tailnet_operator_login", self.output)
+                self.assertEqual({Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"}, {"host", "trust"})
+        self.files = original
+
+    def test_tailnet_operator_setting_fails_closed(self):
+        """Issue 130: plan.tailnet_operator and tailnet_variables read only instance tailnet_operator_login."""
+        values = self.value("config/instance.tfvars.json")
+        with mock.patch.object(plan.config, "instance", return_value=dict(values)):
+            self.assertEqual(plan.tailnet_operator(), "operator@example.com")
+            self.assertEqual(plan.tailnet_variables()["operator_login"], "operator@example.com")
+            self.assertEqual(plan.tailnet_variables(baseline=True)["operator_login"], "operator@example.com")
+        for bad in (None, "octocat", "", "a@b@c", "*@example.com", "user@example.com:22", "operator @example.com", "operator@example.com\n", 7):
+            changed = dict(values)
+            if bad is None:
+                changed.pop("tailnet_operator_login")
+            else:
+                changed["tailnet_operator_login"] = bad
+            with self.subTest(value=bad), mock.patch.object(plan.config, "instance", return_value=changed):
+                for call in (plan.tailnet_operator, plan.tailnet_variables, lambda: plan.tailnet_variables(baseline=True)):
+                    with self.assertRaises(context.WorkflowError) as caught:
+                        call()
+                    self.assertEqual(caught.exception.outcome, "instance-setting-missing")
+                    self.assertIn("tailnet_operator_login", str(caught.exception))
+        with mock.patch.object(plan.config, "instance", side_effect=plan.config.ConfigError("unreadable")):
+            with self.assertRaises(context.WorkflowError) as caught:
+                plan.tailnet_operator()
+            self.assertEqual(caught.exception.outcome, "instance-setting-missing")
 
     def test_target_file_set_is_protected(self):
         self.event_name("pull_request")
