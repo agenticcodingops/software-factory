@@ -13,7 +13,7 @@ cloud CLIs, and this repository contains no evidence of a live Azure deployment.
 
 ## Status
 
-Status of this tree. [version.txt](version.txt) is `0.7.1`, and the changelog's latest release is 0.7.1 on 2026-12-15. Commits after that release are already on `main` and are included below. The four labels mean:
+Status of this tree. [version.txt](version.txt) is `0.9.0`, and the changelog's latest release is 0.9.0 on 2026-12-23. Commits after that release are already on `main` and are included below. The four labels mean:
 
 - **Implemented**: the code is in this repository, and CI exercises it.
 - **Pilot**: the code is in this repository and is tested only offline. The live acceptance it needs is outstanding.

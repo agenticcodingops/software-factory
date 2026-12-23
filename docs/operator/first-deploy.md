@@ -84,7 +84,9 @@ Resuming needs the same release. If the fix is in a later release:
 
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
-  the later release and dispatch again.
+  the later release: in one reviewed PR, move every production caller to its commit SHA. Renovate
+  proposes that PR if you enabled it
+  ([Upgrades](../../templates/instance/README.md#upgrades)). Then dispatch again.
 - **The VM exists**: remove the stopped host first:
   [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped).
 - **Only a disk exists**: stop and report (issue #137).

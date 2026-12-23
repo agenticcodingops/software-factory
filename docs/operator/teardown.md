@@ -97,8 +97,9 @@ report.
 3. The run also prints `tailnet device: never-joined`: there is no device to delete.
 4. To install again on the same target, do **not** commit the destroy JSON line and do **not** run
    `trust ... --remove-target`: that would remove the target's access to Azure. If you already
-   committed the line, remove it first. Move the instance to the fixed release, then dispatch `ph-deploy`
-   as in [the first deploy](first-deploy.md). Expected: `first install: fresh; VM absent`.
+   committed the line, remove it first. Move the instance to the fixed release
+   ([how](first-deploy.md#b4-when-the-run-stops)), then dispatch `ph-deploy` as in
+   [the first deploy](first-deploy.md). Expected: `first install: fresh; VM absent`.
 
 > **Report back:** the run URL, the `destroy authorized:` line and every `NOTICE` or `refused:`
 > line.
@@ -139,15 +140,16 @@ checking anything, so it may come before or after the VM and the data disk were 
    disk in the list does not prove that the **data** disk exists. If the run has no
    `destroy authorized` line, or you are unsure which disk is which, stop and report.
 3. **The VM exists.** Dispatch the same destroy again, without `backup_receipt`. It starts the VM,
-   takes a new final backup and finishes.
+   takes a new final backup (none for a first install that stopped before the join) and finishes.
 4. **The VM is gone and the data disk exists.** If the host was parked before its first join and
    then destroyed, dispatch the same destroy again without `backup_receipt`. Otherwise stop and
    report: `ph-teardown` refuses, because nothing proves that the disk was not used after that
    run's checks. The disk and any network resources left in `<target-rg>` stay and cost money until
    you decide. Deleting them is done by hand, after checking that the final backup is in the vault
-   and accepting that anything written after it is lost, or that the `destroy authorized` line says `the host never held data`. Do not delete anything
-   before you have reported: the Terraform state still lists the disk, and until that entry is
-   removed too, `ph-deploy` refuses a new install with `restore-required`.
+   and accepting that anything written after it is lost, or that the `destroy authorized` line says
+   `the host never held data`. Do not delete anything before you have reported: the Terraform state
+   still lists the disk, and until that entry is removed too, `ph-deploy` refuses a new install with
+   `restore-required`.
 5. **The data disk is gone.** No workflow can finish this destroy. Follow the manual completion in
    the tools README (`hosting/paperclip-hermes/tools/README.md`, `ph-teardown`): remove the
    remaining host resources in `<target-rg>` by hand, and the tailnet device if the host had
