@@ -1091,6 +1091,8 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     if proof == "restore" and opts["allow_stale_backup"]:
         raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
     last = status_value.get("last-op") or {}
+    if not opts["finalize_handoff"] and interrupted_install(job, vm, names, status_value, proof):
+        return finish_install(job, vm, source, tag)
     mode = decide(job, opts, tags, entries, last)
     job.line("mode: " + mode)
     if mode == "finalize":
@@ -1706,9 +1708,46 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         raise refused("tags-changed", "protocol tags appeared during the first install")
     azure.set_protocol_tags(t, {"sf-approved-sha": sha})
     tag_readback(t, {"sf-approved-sha": sha})
-    write_record(t, "install-complete", guid, dict(sha=sha, run_id=run, attempt=attempt), compare=("sha",))
+    complete_install(job, vm, source, tag)
+
+
+def complete_install(job, vm, source, tag):
+    """The last steps of a first install. The record comes last: without it, the next run repeats them (finish_install)."""
+    run, attempt = job.stamp()
+    emit_manifest(job, job.sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
+    write_record(job.target, "install-complete", vm["vmId"], dict(sha=job.sha, run_id=run, attempt=attempt), compare=("sha",))
     job.line("installation complete")
-    emit_manifest(job, sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
+
+
+def interrupted_install(job, vm, names, status_value, proof):
+    """True only for a first install that stopped between its approval tag and its install-complete record.
+
+    Every phase record names this VM and this SHA, which no restored or moved VM has. A host that was ever upgraded,
+    restored in place or fenced is not one either; each pre-upgrade backup leaves a receipt, also after a rollback.
+    """
+    t, guid, tags = job.target, vm["vmId"], vm["tags"]
+    phases = ["install-phase-" + guid + "-" + phase + ".json" for phase in PHASES]
+    if (tags.get("sf-approved-sha") != job.sha or any(key in tags for key in azure.RECOVERY_TAGS) or proof != "backup"
+            or "install-complete-" + guid + ".json" in names or not {"install-" + guid + ".json", *phases} <= set(names)
+            or any(name.startswith(("move-fence-", "reauthorize-")) for name in names)
+            or (status_value.get("last-op") or {}).get("operation") in ("upgrade", "restore") or status_value.get("last-restore")):
+        return False
+    return (all(read_record(t, name).get("sha") == job.sha for name in phases)
+            and all(read_record(t, name).get("reason") != "pre-upgrade" for name in names if re.fullmatch(r"[0-9a-f]{32}\.json", name)))
+
+
+def finish_install(job, vm, source, tag):
+    """Repeat the last checks and steps of an interrupted first install; every step is safe to repeat."""
+    t, sha = job.target, job.sha
+    job.line("first install: finishing after its approval tag")
+    job.power = "running"  # as first_install: ph-power cannot start this host before the handoff
+    start_services(job, vm)
+    check_health(job)
+    job.line(port_scan(public_ip(t, vm)))
+    tags = azure.vm_tags(t)
+    if tags.get("sf-approved-sha") != sha or any(key in tags for key in azure.RECOVERY_TAGS):
+        raise refused("tags-changed", "protocol tags changed before the first install was finished")
+    complete_install(job, vm, source, tag)
 
 
 # ---------------------------------------------------------------- restored-VM re-authorization (issue 83 P-T)

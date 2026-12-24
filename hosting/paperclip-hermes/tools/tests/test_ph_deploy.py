@@ -1853,6 +1853,91 @@ class InstallStateTests(DeployTestCase):
                         self.assertLess(renewed, self.at("command", "backup.sh", start=start))
                         self.assertIn("sas-201-1.json", self.records)
 
+    def test_the_sas_receipt_records_the_signed_end(self):
+        self.ok(self.run_deploy())
+        signed = w.azure.sas_expiry(self.plaintexts[0].decode().splitlines()[1].split("?", 1)[1])
+        receipt = self.records["sas-200-1.json"]
+        self.assertEqual(receipt["expires_at"], signed.isoformat())
+        self.assertLess(signed, datetime.fromisoformat(receipt["minted_at"]) + timedelta(days=7))
+
+    def after_the_tag(self):
+        return {
+            "the readback": lambda: self.dies_in("tag_readback"),
+            "the manifest": lambda: self.dies_in("emit_manifest"),
+            "the last record": lambda: self.dies_in("write_record", lambda target, kind, *args: kind == "install-complete")}
+
+    def test_a_stop_after_the_tag_finishes_on_the_next_run(self):
+        for name in self.after_the_tag():
+            for callers in (w.OLD, w.NEW):  # NEW: the operator merged them already
+                with self.subTest(name, callers=callers):
+                    self.fresh()
+                    self.first_install_world()
+                    self.after_the_tag()[name]()
+                    self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+                    self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+                    before, tags = self.totals(), len(self.protocol_writes())
+                    self.next_run()
+                    self.entries = {caller: callers for caller in self.entries}
+                    self.power, self.services_stopped = "deallocated", True  # the daily shutdown
+                    self.stdout = ""
+                    start = len(self.log)
+                    self.ok(self.run_deploy())
+                    self.assert_installed()
+                    self.assertEqual((self.totals(), len(self.protocol_writes())), (before, tags))
+                    order = [self.at("command", "sfctl", "start-services", start=start), self.at("nmap", start=start),
+                             self.at("write", "install-complete-" + w.NEW_GUID + ".json", start=start)]
+                    self.assertEqual(order, sorted(order), self.log)
+                    self.assertEqual((len(self.manifests()), self.power), (1, "running"))
+                    self.assertIn("installation complete", self.stdout)
+
+    def test_only_an_interrupted_first_install_is_finished(self):
+        def record(kind, **value):
+            self.records[kind + ".json"] = value
+
+        def other_release():
+            for phase in deploy.PHASES:
+                self.records[self.phase(phase)]["sha"] = w.OLD
+        cases = {
+            "upgraded before": lambda: record("a" * 32, reason="pre-upgrade"),
+            "an upgrade journal": lambda: self.kit.update({"last-op": w.journal("rolled-back", candidate=w.OTHER, previous=w.NEW)}),
+            "a restore journal": lambda: self.kit.update({"last-op": {"operation": "restore", "phase": "complete"}}),
+            "restore evidence": lambda: self.kit.update({"last-restore": {"backup_id": "1" * 32}}),
+            "fenced for a move": lambda: record("move-fence-150-1"),
+            "re-authorized": lambda: record("reauthorize-" + w.NEW_GUID),
+            "another release": other_release,
+            "a phase of another VM only": lambda: record("install-phase-" + w.GUID + "-joined", **self.records.pop(self.phase("joined"))),
+            "no install receipt": lambda: self.records.pop("install-" + w.NEW_GUID + ".json"),
+            "recovery tags": lambda: self.tags.update({"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)}),
+            "finished": lambda: record("install-complete-" + w.NEW_GUID, sha=w.NEW),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.dies_in("emit_manifest")
+                self.next_run()
+                change()
+                before = "install-complete-" + w.NEW_GUID + ".json" in self.records
+                self.stdout = ""
+                self.run_deploy()
+                self.assertNotIn("first install: finishing", self.stdout)
+                self.assertNotIn("installation complete", self.stdout)
+                self.assertEqual("install-complete-" + w.NEW_GUID + ".json" in self.records, before)
+
+    def test_finishing_refuses_an_unhealthy_or_changed_host(self):
+        for name, change, reason in (("unhealthy", lambda: self.health.update(healthy=False), "deploy-failed"),
+                                     ("tags changed", lambda: self.hooks.update(nmap=lambda: self.tags.update({"sf-approved-sha": w.OTHER})),
+                                      "tags-changed")):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.dies_in("emit_manifest")
+                self.next_run()
+                change()
+                self.refused(self.run_deploy(), reason)
+                self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+                self.assertEqual(self.manifests(), [])
+
     def test_a_joined_host_stays_on(self):
         self.host_secrets = set()
         self.refused(self.run_deploy(), "operator-secrets-required")

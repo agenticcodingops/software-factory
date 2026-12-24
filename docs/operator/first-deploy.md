@@ -131,8 +131,8 @@ Run 2 prints the first lines of the table above again, with `first install: resu
 | --- | --- |
 | `health: healthy` | the kit started and passed its health check |
 | `port scan: no open port` | no public port answers |
-| `installation complete` | `sf-approved-sha` is on the VM |
-| `SF_HANDOFF_MANIFEST={...}` then `handoff manifest emitted; owner-trust-step raised` | the four ops caller refs to hand off |
+| `SF_HANDOFF_MANIFEST={...}` then `handoff manifest emitted; owner-trust-step raised` | `sf-approved-sha` is on the VM, and these are the four ops caller refs to hand off |
+| `installation complete` | the install is recorded as complete |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
 
 Expected end: the job succeeds, an issue titled `owner-trust-step: <target>` (label `ops-alert`) is
@@ -150,6 +150,10 @@ issue titled `deploy-failed: <target>`. Some reasons are the outcome themselves,
 dispatch the same command again; it continues at the recorded phase. A resumed run skips the steps
 of the phases already recorded, so it prints fewer lines than the tables in B3 and B3a: for example,
 after the join it prints only the first `tailnet policy verified` line.
+
+This also holds when run 2 stops after it wrote `sf-approved-sha` but before `installation complete`:
+dispatch again before you start B6. The new run prints `first install: finishing after its approval tag`,
+checks the health and the ports again and prints the last lines of B3a.
 
 Resuming needs the same release. If the fix is in a later release:
 
