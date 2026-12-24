@@ -326,7 +326,8 @@ Keep `-t` after the host name: `tailscale ssh` passes it on to OpenSSH there, an
 the host name. Without `--stdin`, a non-TTY is refused and the interactive prompt never echoes.
 `secret set github-token` obtains and validates the expiry from GitHub's response header. The header
 may end in `UTC` or in a numeric offset such as `+0200`; `github-token.json` always records UTC. A
-token without an expiry, or an expired one, is refused and nothing is stored.
+token without an expiry, or an expired one, is refused and nothing is stored. The error says whether GitHub
+rejected the token or the host could not reach GitHub.
 Status reports an unknown expiry if the receipt does not match the installed token.
 Secret names and the backup allowlist are defined by `SECRET_NAMES` and
 `SECRET_FILES` in `backup-restore.py`. Secrets never become Compose interpolation

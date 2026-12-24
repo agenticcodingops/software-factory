@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from contextlib import redirect_stdout, suppress
 
@@ -634,8 +635,15 @@ def secret_set(name, stdin=False):
     if name == 'github-token':
         request = urllib.request.Request('https://api.github.com/', headers={
             'Authorization': 'Bearer ' + value.decode(), 'User-Agent': 'software-factory'})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            expiry = response.headers.get('github-authentication-token-expiration')
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                expiry = response.headers.get('github-authentication-token-expiration')
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise r.RecoveryError('GitHub rejected this token; nothing was stored') from None
+            raise r.RecoveryError(f'GitHub answered with HTTP status {error.code}; nothing was stored, try again') from None
+        except OSError:
+            raise r.RecoveryError('The host cannot reach api.github.com; nothing was stored') from None
         if not expiry:
             r.fail('GitHub token has no real expiration header; use a fine-grained expiring token')
         try:

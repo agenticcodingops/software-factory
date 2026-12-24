@@ -1291,6 +1291,20 @@ def test_invalid_github_expiry_preserves_token_and_receipt(tmp_path, expiry):
     assert not (tmp_path / 'state/github-token.json').exists()
 
 
+@pytest.mark.parametrize('code,message', [(401, 'GitHub rejected this token'), (503, 'GitHub answered with HTTP status 503'),
+                                          (None, 'The host cannot reach api.github.com')])
+def test_a_failed_github_check_names_its_cause(tmp_path, code, message):
+    value = secrets.token_hex(32)
+    cause = c.urllib.error.HTTPError('https://api.github.com/', code, value, {}, None) if code else c.urllib.error.URLError(value)
+    with patch.object(c, 'KIT', tmp_path), patch.object(c.urllib.request, 'urlopen', side_effect=cause), \
+         patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(value.encode()))), pytest.raises(r.RecoveryError) as failure:
+        c.secret_set('github-token', True)
+    report = '\n'.join(r.report_failure(failure.value))
+    assert message in report and 'nothing was stored' in report
+    assert value not in report and 'Earlier error' not in report
+    assert not (tmp_path / '.secrets').exists() and not (c.STATE / 'github-token.json').exists()
+
+
 @pytest.mark.parametrize('phase', ['restored-services-started', 'preparation-restarting'])
 def test_no_replay_phases_block_another_upgrade(tmp_path, phase):
     with patch.object(c, 'STATE', tmp_path / 'state'), patch.object(c, 'ROLLBACK_ROOT', tmp_path / 'points'), \
@@ -3202,6 +3216,16 @@ def test_configure_install_writes_the_settings_and_is_repeatable(fresh_host):
     assert install_files() == files
 
 
+def test_configure_install_keeps_the_backup_timer_off(fresh_host):
+    # After the join the storage token is on the host already, but the applications do not run before bootstrap.sh.
+    fresh_host()
+    c.atomic_secret(c.HOST / 'backup.env', b'BACKUP_ENV=fixture\n')
+    with patch.object(r, 'backup_settings'):
+        _, commands = fresh_host(JOINED)
+    assert ['systemctl', 'disable', '--now', 'paperclip-hermes-backup.timer'] in commands
+    assert not any('enable' in command for command in commands)
+
+
 def test_configure_install_reports_missing_secrets_by_name_only(fresh_host):
     values = {name: secrets.token_hex(32) for name in ('github-token', 'openai-api-key')}
     for name, value in values.items():
@@ -3284,11 +3308,10 @@ def run_apt_get(tmp_path, stub):
     function = re.search(r'(?ms)^apt_get\(\) \{\n.*?^\}\n', text).group()
     assert 'apt-get' not in re.sub('(?m)^#.*', '', text.replace(function, ''))
     (tmp_path / 'apt-get').write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> calls\n' + stub)
-    (tmp_path / 'sleep').write_text('#!/bin/sh\n')
-    for name in ('apt-get', 'sleep'):
-        (tmp_path / name).chmod(0o755)
-    result = subprocess.run(['bash', '-euc', function + 'apt_get update\necho after'], cwd=tmp_path, capture_output=True, text=True,
-                            env={**os.environ, 'PATH': str(tmp_path) + ':' + os.environ['PATH']})
+    (tmp_path / 'apt-get').chmod(0o755)
+    clock = 'sleep() { SECONDS=$((SECONDS + $1)); }\n'  # the wait passes at once
+    result = subprocess.run(['bash', '-euc', clock + function + 'apt_get update\necho after'], cwd=tmp_path, capture_output=True, text=True,
+                            env={**os.environ, 'PATH': str(tmp_path) + ':' + os.environ['PATH']}, timeout=60)
     return result, (tmp_path / 'calls').read_text().splitlines()
 
 
@@ -3297,6 +3320,13 @@ def test_bootstrap_waits_for_the_apt_locks(tmp_path):
                                 'echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 1 (apt-get)" >&2\nexit 100\n')
     assert (result.returncode, result.stdout, result.stderr) == (0, 'after\n', '')
     assert calls == ['-o DPkg::Lock::Timeout=600 update'] * 3
+
+
+def test_bootstrap_stops_waiting_for_the_apt_locks_after_ten_minutes(tmp_path):
+    error = 'E: Could not get lock /var/lib/apt/lists/lock. It is held by process 1 (apt-get)\n'
+    result, calls = run_apt_get(tmp_path, "echo '" + error.strip() + "' >&2\nexit 100\n")
+    assert (result.returncode, result.stdout, result.stderr) == (100, '', error)
+    assert 50 < len(calls) <= 61  # one try every 10 seconds
 
 
 def test_bootstrap_does_not_repeat_another_apt_failure(tmp_path):
