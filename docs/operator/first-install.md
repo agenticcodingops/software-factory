@@ -195,7 +195,7 @@ Use a Linux machine for the bootstrap (the bootstrap uses Linux file locking). I
 | Azure CLI (`az`) | current | your Owner login |
 | GitHub CLI (`gh`) | current | your own login |
 | Terraform | 1.17.2 exactly | trust stack |
-| age (`age`, `age-keygen`) | current | backup key |
+| age (`age`, `age-keygen`) | current | backup key. `age-key` always makes a classic X25519 key, because the host's age cannot use the post-quantum keys that age 1.4 makes by default |
 | curl, git, sha256sum, perl, jq | any current | checks in this guide |
 | Tailscale client (on a Mac, not the App Store build) | current | SSH to the host after the join, on your computer in the tailnet |
 | OpenSSH client (`ssh`, `ssh-keygen`) | any current | `tailscale ssh` starts `ssh`, on the same computer; `ssh-keygen` makes the key in A12 |

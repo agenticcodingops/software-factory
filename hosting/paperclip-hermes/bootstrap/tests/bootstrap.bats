@@ -1562,6 +1562,32 @@ PYCLOSE
   assert_clean
 }
 
+@test 'age-key makes a classic key with age 1.4, which makes post-quantum keys by default' {
+  export AGE=1.4
+  run boot age-key --custody vault --escrow-cmd escrow --apply
+  [ "$status" -eq 0 ]
+  grep -E '^age-keygen -pq=false$' "$CALLS"
+  jq -e '.age_recipient|test("^age1[02-9ac-hj-np-z]{58}$")' "$SF_INSTANCE_DIR/config/instance.tfvars.json"
+  refute_match 'age1pq1' "$SF_INSTANCE_DIR/config/instance.tfvars.json"
+  assert_no_secrets
+}
+
+@test 'age-key does not pass -pq to an older age, and refuses a post-quantum key from escrow' {
+  export FAIL='secret set'
+  run boot age-key --custody vault --escrow-cmd escrow --apply
+  [ "$status" -eq 1 ]
+  refute_match '^age-keygen -pq' "$CALLS"
+  unset FAIL
+  export PQ_KEY=1
+  : > "$CALLS"
+  run boot age-key --custody vault --escrow-cmd escrow --key-cmd key-reader --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'not a classic X25519 age key'* ]]
+  refute_match '^escrow |secret set' "$CALLS"
+  assert_clean
+  assert_no_secrets
+}
+
 @test 'pending migration refuses changed source before retrying the copy' {
   export FAIL='init -migrate-state'
   run boot vault-move --phase state --apply

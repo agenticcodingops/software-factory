@@ -21,7 +21,7 @@ HOME = Path(os.environ['SF_INSTANCE_DIR'])
 DB = Path(os.environ['FAKE_DB'])
 LOG = Path(os.environ['CALLS'])
 SECRET = 'fixture-' + 'private-material'
-RECIPIENT = 'age1fixturepublicrecipient'
+RECIPIENT = 'age1' + 'q' * 58
 FP = hashlib.sha256(RECIPIENT.encode()).hexdigest()
 SHA = 'a' * 40
 REF = 'sample/source/.github/workflows/sf-oidc-probe.yml@' + SHA
@@ -190,10 +190,19 @@ def failure(label):
 
 failure(command)
 if exe in ('escrow', 'key-reader', 'age-keygen'):
-    if exe == 'key-reader' or (exe == 'age-keygen' and '-y' not in args):
+    age14 = os.environ.get('AGE') == '1.4'  # Makes post-quantum keys unless it is told not to; older releases do not know -pq.
+    if exe == 'age-keygen' and '-pq=false' in args and not age14:
+        sys.exit(2)
+    if exe == 'age-keygen' and not args and age14:
+        out(SECRET + '-pq\n', raw=True)
+    elif exe == 'key-reader' and os.environ.get('PQ_KEY'):
+        out(SECRET + '-pq\n', raw=True)
+    elif exe == 'key-reader' or (exe == 'age-keygen' and '-y' not in args):
         out(SECRET + '\n', raw=True)
     else:
         require_key = sys.stdin.read()
+        if exe == 'age-keygen' and require_key.strip() == SECRET + '-pq':
+            out('age1pq1' + 'q' * 1950 + '\n', raw=True)
         if require_key.strip() != SECRET:
             sys.exit(43)
         out(RECIPIENT + '\n', raw=True)

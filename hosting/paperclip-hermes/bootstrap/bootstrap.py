@@ -2325,8 +2325,18 @@ class Bootstrap:
 
     def age_recipient(self, key):
         value = self.run("age-keygen", "-y", data=key, raw=True).decode().strip()
-        require(re.fullmatch(r"age1[0-9a-z]+", value), "Invalid derived age recipient")
+        # The same form as sfwf/envelope.py, the kit and the instance schema: a post-quantum recipient (age1pq1...) has
+        # about 2,000 characters, and the host's age 1.1.1 cannot encrypt to it.
+        require(re.fullmatch(r"age1[02-9ac-hj-np-z]{58}", value),
+                "The backup key is not a classic X25519 age key; make one with `age-keygen -pq=false` (age before 1.4: `age-keygen`)")
         return value
+
+    def age_generate(self):
+        key = self.run("age-keygen", raw=True)
+        # age 1.4 makes a post-quantum key by default. Releases before 1.3 do not know -pq, so ask only when it is needed.
+        if self.run("age-keygen", "-y", data=key, raw=True).startswith(b"age1pq1"):
+            key = self.run("age-keygen", "-pq=false", raw=True)
+        return key
 
     def key_write(self, vault, key, fp, expected):
         result = self.az("keyvault", "secret", "set", "--vault-name", vault["key_vault_name"], "--name", "age-" + fp,
@@ -2385,7 +2395,7 @@ class Bootstrap:
                 self.az("keyvault", "secret", "set", "--vault-name", vault["key_vault_name"], "--file", "/dev/stdin", change=True)
             return
         key = (self.run(*shlex.split(self.a.key_cmd), raw=True, env=child_environment(adapter=True)) if resuming else
-               self.run("age-keygen", raw=True))
+               self.age_generate())
         recipient = self.age_recipient(key)
         fingerprint = digest(recipient.encode())
         require(not resuming or (pending["recipient"] == recipient and pending["fingerprint"] == fingerprint), "Recovered escrow key differs from pending fingerprint")
