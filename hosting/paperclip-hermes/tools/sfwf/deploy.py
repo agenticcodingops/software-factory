@@ -1097,8 +1097,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     if proof == "restore" and opts["allow_stale_backup"]:
         raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
     last = status_value.get("last-op") or {}
-    if not opts["finalize_handoff"] and interrupted_install(job, vm, names, status_value, proof):
-        return finish_install(job, vm, source, tag)
+    if interrupted_install(job, vm, names, status_value, proof):
+        if all(value == sha for value in entries.values()):
+            record_complete(job, vm)  # the handoff is merged: only the record is missing, so this run goes on
+        elif not opts["finalize_handoff"]:
+            return finish_install(job, vm, names, source, tag)
     mode = decide(job, opts, tags, entries, last)
     job.line("mode: " + mode)
     if mode == "finalize":
@@ -1724,8 +1727,12 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
 
 def complete_install(job, vm, source, tag):
     """The last steps of a first install. The record comes last: without it, the next run repeats them (finish_install)."""
-    run, attempt = job.stamp()
     emit_manifest(job, job.sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
+    record_complete(job, vm)
+
+
+def record_complete(job, vm):
+    run, attempt = job.stamp()
     write_record(job.target, "install-complete", vm["vmId"], dict(sha=job.sha, run_id=run, attempt=attempt), compare=("sha",))
     job.line("installation complete")
 
@@ -1747,12 +1754,16 @@ def interrupted_install(job, vm, names, status_value, proof):
             and all(read_record(t, name).get("reason") != "pre-upgrade" for name in names if re.fullmatch(r"[0-9a-f]{32}\.json", name)))
 
 
-def finish_install(job, vm, source, tag):
+def finish_install(job, vm, names, source, tag):
     """Repeat the last checks and steps of an interrupted first install; every step is safe to repeat."""
     t, sha = job.target, job.sha
-    job.line("first install: finishing after its approval tag")
+    job.line("first install: finishing after its approval tag; a merged configuration change needs another "
+             "dispatch after the handoff")
     job.power = "running"  # as first_install: ph-power cannot start this host before the handoff
     start_services(job, vm)
+    if sas_due(t, vm, names):
+        sas_receipt(job, vm, deliver(job, vm, canary=True))  # no backup follows that would prove the new SAS
+        job.line("backup credential delivered")
     check_health(job)
     job.line(port_scan(public_ip(t, vm)))
     tags = azure.vm_tags(t)

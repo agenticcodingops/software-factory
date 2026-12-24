@@ -1868,27 +1868,67 @@ class InstallStateTests(DeployTestCase):
 
     def test_a_stop_after_the_tag_finishes_on_the_next_run(self):
         for name in self.after_the_tag():
-            for callers in (w.OLD, w.NEW):  # NEW: the operator merged them already
-                with self.subTest(name, callers=callers):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.after_the_tag()[name]()
+                self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+                self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+                before, tags = self.totals(), len(self.protocol_writes())
+                self.next_run()
+                self.power, self.services_stopped = "deallocated", True  # the daily shutdown
+                self.stdout = ""
+                start = len(self.log)
+                self.ok(self.run_deploy())
+                self.assert_installed()
+                self.assertEqual((self.totals(), len(self.protocol_writes())), (before, tags))
+                order = [self.at("command", "sfctl", "start-services", start=start), self.at("nmap", start=start),
+                         self.at("write", "install-complete-" + w.NEW_GUID + ".json", start=start)]
+                self.assertEqual(order, sorted(order), self.log)
+                self.assertEqual((len(self.manifests()), self.power), (1, "running"))
+                self.assertIn("installation complete", self.stdout)
+                self.assertIn("a merged configuration change needs another dispatch after the handoff", self.stdout)
+
+    def test_a_merged_handoff_needs_only_the_record(self):
+        for finalize in (False, True):
+            for name in self.after_the_tag():
+                with self.subTest(name, finalize=finalize):
                     self.fresh()
                     self.first_install_world()
                     self.after_the_tag()[name]()
-                    self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
-                    self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
-                    before, tags = self.totals(), len(self.protocol_writes())
                     self.next_run()
-                    self.entries = {caller: callers for caller in self.entries}
-                    self.power, self.services_stopped = "deallocated", True  # the daily shutdown
-                    self.stdout = ""
+                    self.entries = {caller: w.NEW for caller in self.entries}
+                    self.inputs["finalize_handoff"] = finalize
+                    self.power, self.stdout = "deallocated", ""
                     start = len(self.log)
                     self.ok(self.run_deploy())
                     self.assert_installed()
-                    self.assertEqual((self.totals(), len(self.protocol_writes())), (before, tags))
-                    order = [self.at("command", "sfctl", "start-services", start=start), self.at("nmap", start=start),
-                             self.at("write", "install-complete-" + w.NEW_GUID + ".json", start=start)]
-                    self.assertEqual(order, sorted(order), self.log)
-                    self.assertEqual((len(self.manifests()), self.power), (1, "running"))
-                    self.assertIn("installation complete", self.stdout)
+                    self.assertEqual((self.manifests(), self.power), ([], "deallocated"))
+                    self.assertIn("mode: " + ("finalize" if finalize else "reapply"), self.stdout)
+                    applied = self.index(lambda e: e[:2] == ("apply", "host"), start)
+                    self.assertEqual(applied == -1, finalize, self.log)  # a merged host change is applied
+
+    def test_finalize_never_hides_a_missing_handoff(self):
+        self.after_the_tag()["the manifest"]()
+        self.next_run()
+        self.inputs["finalize_handoff"] = True
+        self.refused(self.run_deploy(), "handoff-unresolved")
+        self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+
+    def test_finishing_renews_a_sas_that_ends_soon(self):
+        for hours, deliveries in ((73, 1), (-1, 2)):
+            with self.subTest(hours=hours):
+                self.fresh()
+                self.first_install_world()
+                self.dies_in("emit_manifest")
+                self.next_run()
+                self.now = w.NOW + timedelta(days=7) - timedelta(hours=hours)
+                self.ok(self.run_deploy())
+                self.assert_installed()
+                self.assertEqual((self.totals()[0], "sas-201-1.json" in self.records), (deliveries, deliveries == 2))
+                if deliveries == 2:
+                    delivery = [e for e in self.log if e[0] == "command" and e[1][:2] == ("sfctl", "set-backup-credential")][-1]
+                    self.assertTrue(delivery[2]["canary"])
 
     def test_only_an_interrupted_first_install_is_finished(self):
         def record(kind, **value):
