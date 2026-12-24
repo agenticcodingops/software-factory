@@ -28,7 +28,7 @@ An agent that merges or releases its own work needs a written bar. Before this A
 
 - **The agent judges its own risk.** Which changes need the operator is prose, so two agents can read it differently. No file maps a path to a risk, and no tool computes one.
 - **Suites can be advisory.** A suite outside the required status can be red while the change merges. Here, one status named `checks` collects the suites, but no active ruleset requires it.
-- **A pass can be empty.** On Python 3.11, `unittest discover` exits 0 when it finds no tests ([review, M1](../research/factory-adoption-review.md)). A skipped test does not fail a run either, and a test that never fails looks the same as a good one. This repository now guards most of its suites against the first two (item b).
+- **A pass can be empty.** On Python 3.11, `unittest discover` exits 0 when it finds no tests ([review, M1](../research/factory-adoption-review.md)). A skipped test does not fail a run either, and a test that never fails looks the same as a good one. This repository now fails most of its suites when they run no tests or skip a test marked as must-run (item b).
 - **The released file is not what was tested.** v0.9.0 was published while CI on `main` was red ([CI and releases](../ci.md#releases-and-protection)), and nothing downloaded or tested its archive. [release.yml](../../.github/workflows/release.yml) now checks both before it publishes (item h).
 
 The answer combines ideas that others already use. [DeadInternetStudios/100x-engineer-skill](https://github.com/DeadInternetStudios/100x-engineer-skill/tree/cba11d163f6c686bb22614e674d85e1d02f9e23b) (MIT licence) was the inspiration for these; no code or text is copied:
@@ -66,7 +66,9 @@ Rules:
 4. **Deleted files count, and so do both sides of a rename.** An empty list of changed paths is an error, not T0.
 5. **Policy and gates never come from the change.** CI reads the map, floors and exemptions from the base commit. The gate workflow and its checker code come from a reviewed commit pinned by its full SHA: either a workflow that a ruleset requires, or a reusable workflow. On a pull request, GitHub runs the workflow files as the change has them, so without the pin a change could write its own result.
 6. **Generated files take the tier of their generator.**
-7. **Doubt goes up.** A comment in a code file has the tier of that file. A dependency update is T2 unless CI itself proves from the lock file that every version change is a patch.
+7. **Doubt goes up.** A comment in a code file has the tier of that file. A dependency update is T2 unless CI itself proves from the lock file that every version change is a patch. Rule 2 still applies: an update in a T3 file, such as an action pin in a gate workflow, stays T3.
+
+In this repository, every workflow, Terraform stack or module, bootstrap script and ADR is T3, because the operator's [delegation](#delegation-for-this-repository) lists them as T3 kinds. The risk map (issue #69) has to say the same.
 
 ## Decision 2: who may merge, release and promote
 
@@ -93,7 +95,7 @@ The operator [recorded this standing delegation](https://github.com/agenticcodin
 - **When it ends.** When the first release that an operator can install is published, or earlier when the operator says so.
 - **What it does not cover.** Publishing a release, production deploys, or changes to Azure, Cloudflare or GitHub settings.
 
-**Changes to gates.** This ADR reserves a gate change for the operator when no required gate from a reviewed commit has checked it. No such gate exists here yet. Until the checks of this ADR exist and block (question 7), the current merge rules apply, so the delegation also covers changes to gates. After that the reserved rule applies, even under the delegation. Gate settings here means files in this repository, such as a floor. A live GitHub setting stays with the operator.
+**Changes to gates.** The operator's comment names gates but does not mention the reserved rule above. This is how this ADR reads the two together. The rule reserves a gate change for the operator when no required gate from a reviewed commit has checked it. No such gate exists here yet. Until the checks of this ADR exist and block (question 7), the current merge rules apply, so the delegation also covers changes to gates. After that the reserved rule applies, even under the delegation. Gate settings here means files in this repository, such as a floor. A live GitHub setting stays with the operator.
 
 ## Decision 3: evidence items
 
@@ -226,7 +228,7 @@ CI writes one gate result for each head commit. It holds the tier, each suite wi
 
 A reader trusts the file only after checking three things through the GitHub API: the expected workflow path, the pinned commit of the gate workflow (Decision 1, rule 5), and the exact head commit. A copy in the change, a comment or a report is not evidence.
 
-A change that touches a gate, or the workflow that calls it, cannot rely on a result from its own version of them. Only a gate that a ruleset requires from a reviewed commit counts for it. If there is none, the operator decides, even under a delegation. This starts when the checks block (question 7); for this repository today, see [Delegation for this repository](#delegation-for-this-repository).
+A change that touches a gate, or the workflow that calls it, cannot rely on a result from its own version of them. Only a gate that a ruleset requires from a reviewed commit counts for it. If there is none, the operator decides, even under a delegation. The one exception is this repository until its checks block: see [Delegation for this repository](#delegation-for-this-repository).
 
 What this does to the three reviewed items:
 
@@ -247,14 +249,14 @@ State of `main` at commit `485f7c9`, 2026-12-24. This ADR fixes none of it.
 | e `property-tests` | **Partial**, since #162. Generated tests cover the [plan guard and the deny-list](../../hosting/paperclip-hermes/tools/tests/test_guard_properties.py) and the [restore input](../../hosting/paperclip-hermes/kit/tests/test_restore_fuzz.py). They run in `checks` with a fixed seed and a bounded number of examples, and a manual CI run can ask for more. The seed is not printed, and no rule says which other paths need such tests. | Issues #36 and #37 are still open. Issue #69 is for the rule. |
 | f `contract-tests` | **Partial.** The `journal-compat` job makes the previous release's kit read and recover from new upgrade journals. Offline tests check the instance template's callers, and since #166 they check the template's [JSON Schemas](../../templates/instance/schemas) against the code that reads the same files. There is no general rule. | Issue #69 for the rule |
 | g `iac-plan` | **Partial.** CI runs mock-provider tests, TFLint, Checkov and tests of [plan-guard.py](../../hosting/paperclip-hermes/tools/plan-guard.py), which rejects unsafe plans. No live plan has been run from this repository. | First install |
-| h `artifact-verify` | **Partial**, since #147 and #161. Before it publishes, [release.yml](../../.github/workflows/release.yml) requires a green CI run on `main` for the release commit, downloads the uploaded archive and compares it with that commit, runs the kit's tests from an archive with the same digest, and attests that digest. After publishing it compares only the digests that GitHub reports. It does not download the published archive, check its attestation or run a test from it. No release has used this workflow yet. | The next release is the first run (issues #11, #78). The steps after publishing have no issue yet. |
+| h `artifact-verify` | **Partial**, since #147 and #161. Before it publishes, [release.yml](../../.github/workflows/release.yml) requires a green CI run on `main` for the release commit, downloads the uploaded archive and compares it with that commit, runs the kit's tests from an archive with the same digest, and attests that digest. After publishing it compares only the digests that GitHub reports. It does not download the published archive, check its attestation or run a test from it. No release has used this workflow yet. | The next release is the first run (issues #11, #78). For the steps after publishing: #78 asks for the download and the test of the published archive, #11 for the check of its attestation. |
 | i `post-deploy-smoke` | **Offline only.** The kit's upgrade rollback runs against containers in `kit-e2e`, and `ph-selftest` is tested against a fake Azure. No host exists. | Issue #76 is the reusable version |
-| j `review-coverage` | **Missing as a check.** Bot reviews run, but no tool checks who reviewed the head commit. The active ruleset requires no approval, and a count in a ruleset cannot tell two bots apart. | None yet |
+| j `review-coverage` | **Missing as a check.** Bot reviews run, but no tool checks who reviewed the head commit. The active ruleset sets the number of required approvals to 0, and a count in a ruleset cannot tell two bots apart. | None yet |
 | k `gate-self-test` | **Partial.** Several gates have planted-failure tests, such as the [deny-list](../../deny-list/README.md), the [release-notes gate](../../ci/renovate/test_release_notes_gate.py) and the [test-count guard](../../ci/tests/count-tests.bats). Nothing checks that every gate has one. | Issue #70 |
 
 Other gaps: there is no risk map (issue #69), gate result (issue #74) or consumer template (issue #75). Coverage is measured but has no floor (issue #50); open pull request #174 adds floors for five guard scripts.
 
-No other pull request that was open on 2026-12-24 changes a row. Update row d and the coverage gap when #174 lands.
+Update row d and the coverage gap when #174 lands. Merging the release pull request #145 starts the first run of row h's release steps, so update that row then. No other pull request that was open on 2026-12-24 changes a row.
 
 ## Consequences
 
