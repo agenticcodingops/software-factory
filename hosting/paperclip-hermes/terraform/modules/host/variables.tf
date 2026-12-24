@@ -47,6 +47,16 @@ variable "bootstrap_render_for_new_vm" {
   default     = false
 }
 
+variable "source_repository" {
+  type        = string
+  description = "Repository, as owner/name, that a new host fetches its kit from. The workflows always set it to the repository they run from."
+  default     = "agenticcodingops/software-factory"
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_.-]{1,39}/[A-Za-z0-9_.-]{1,100}$", var.source_repository)) && alltrue([for part in split("/", var.source_repository) : trim(part, ".") != ""])
+    error_message = "source_repository must be a GitHub repository as owner/name."
+  }
+}
+
 variable "protocol_tags" {
   type        = map(string)
   description = "Current protocol tags and sf-maintenance-until read from ARM; absent on a new VM."

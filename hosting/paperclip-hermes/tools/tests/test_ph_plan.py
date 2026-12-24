@@ -769,6 +769,7 @@ class PlanTests(ReadonlyTestCase):
         self.assertEqual(host["variables"]["bootstrap_custom_data"], "private-existing-custom-data")
         self.assertFalse(host["variables"]["bootstrap_render_for_new_vm"])
         self.assertEqual(host["variables"]["protocol_tags"], tags)
+        self.assertEqual(host["variables"]["source_repository"], callers.SOURCE)
         for bad in ([vm, vm], [dict(vm, tags={"bad": 1})], [dict(vm, id="wrong-resource")]):
             with self.subTest(vms=bad), mock.patch.dict(os.environ, VMS=json.dumps(bad)):
                 self.reset()

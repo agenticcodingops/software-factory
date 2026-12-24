@@ -290,6 +290,10 @@ write_files:
           try:
               state_directory()
               cleanup_private_nodes()
+              # With two labelled disks, blkid -L and the mount could each take a different one.
+              labelled = run('blkid', '-c', '/dev/null', '-t', 'LABEL=sf-data', '-o', 'device', codes=(0, 2))
+              if len(labelled.splitlines()) > 1:
+                  raise Refused('duplicate-label')
               # Labels are intentionally global: retained sf-data may be outside LUN 0.
               if run('blkid', '-L', 'sf-data', codes=(0, 2)):
                   run('mount', '-a')
@@ -398,6 +402,12 @@ write_files:
 
 
       initialize()
+  # The one repository that sf-host-agent and kit-control.py fetch the kit from.
+  - path: /etc/software-factory-source
+    owner: root:root
+    permissions: '0644'
+    content: |
+      ${source_repository}
 mounts:
   - [LABEL=sf-data, /data, ext4, 'defaults,nofail', '0', '2']
 runcmd:

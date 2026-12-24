@@ -32,7 +32,9 @@ INSTALL = Path('/opt/software-factory')
 DATA = Path('/data')
 STATE = Path('/var/lib/sf-host-agent')
 LOCK = Path('/run/sf-host-agent.lock')
-SOURCE_REMOTE = 'https://github.com/agenticcodingops/software-factory.git'
+# One line from cloud-init: owner/name of the repository that holds the kit.
+SOURCE_FILE = Path('/etc/software-factory-source')
+SOURCE_PATTERN = r'(?!\.+/)[A-Za-z0-9_.-]{1,39}/(?!\.+\n)[A-Za-z0-9_.-]{1,100}\n'
 SHA_PATTERN = r'^[0-9a-f]{40}$'
 KIT = Path('hosting/paperclip-hermes/kit')
 EXIT = {'ok': 0, 'internal': 1, 'usage': 2, 'recipient': 3, 'verification': 4,
@@ -90,6 +92,17 @@ def require_runtime(agent, sbin, interpreter, tools, expected_uid, effective_uid
             require(bool(info.st_mode & 0o111), 'unsafe')
     except (OSError, RuntimeError):
         raise Failure(EXIT['unsafe']) from None
+
+
+def source_repository(path, expected_uid):
+    # No default: a missing or unsafe file refuses.
+    try:
+        safe_path(path, expected_uid)
+        value = Path(path).read_bytes().decode('ascii')
+    except (OSError, UnicodeError):
+        raise Failure(EXIT['unsafe']) from None
+    require(re.fullmatch(SOURCE_PATTERN, value), 'unsafe')
+    return value[:-1]
 
 
 def private_descriptor(path, parent, expected_uid):
@@ -319,12 +332,14 @@ def data_mount_matches_label(data, env):
     if not os.path.ismount(data):
         return False
     try:
-        result = subprocess.run([BLKID, '-L', 'sf-data'], env=env,
+        # With two labelled disks, the mounted one could be the wrong one.
+        result = subprocess.run([BLKID, '-c', '/dev/null', '-t', 'LABEL=sf-data', '-o', 'device'], env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, text=True, timeout=10)
-        if result.returncode != 0 or not result.stdout.strip():
+        devices = result.stdout.splitlines()
+        if result.returncode != 0 or len(devices) != 1:
             return False
-        device = os.stat(result.stdout.strip())
+        device = os.stat(devices[0])
         return stat.S_ISBLK(device.st_mode) and os.stat(data).st_dev == device.st_rdev
     except (OSError, ValueError, UnicodeError, subprocess.TimeoutExpired):
         return False
@@ -474,7 +489,8 @@ def data_disk_status(state, expected_uid):
         require(value['outcome'] in ('formatted', 'mounted-existing', 'refused')
                 and value['reason'] in ('blank', 'label', 'signature', 'partition', 'nonzero',
                     'not-whole-disk', 'missing-device', 'scan-timeout', 'partial-init',
-                    'device-changed', 'probe-error', 'too-small', 'mount-failed'), 'verification')
+                    'device-changed', 'probe-error', 'too-small', 'mount-failed',
+                    'duplicate-label'), 'verification')
         return {key: value[key] for key in ('outcome', 'reason')}
     except (OSError, ValueError, KeyError, TypeError, Failure):
         return None
@@ -489,6 +505,10 @@ def status(agent, install, state, key, key_parent, data, expected_uid, cloud_too
     except Failure:
         if not os.path.lexists(key):
             key_state = 'missing'
+    try:
+        source = source_repository(SOURCE_FILE, expected_uid)
+    except Failure:
+        source = None
     shas = []
     current = None
     try:
@@ -504,7 +524,7 @@ def status(agent, install, state, key, key_parent, data, expected_uid, cloud_too
     value = {'agent': 1, 'agent_sha256': file_digest(agent, expected_uid),
              'cloud_init': cloud_status(cloud_tool), 'delivery_key': key_state,
              'data_mount': os.path.ismount(data), 'data_disk': data_disk_status(state, expected_uid),
-             'current': current,
+             'source': source, 'current': current,
              'checkouts': shas[:8], 'last': last_status(state, expected_uid),
              'truncated': len(shas) > 8, 'tools': tools or {}}
     output = json.dumps(value, sort_keys=True, separators=(',', ':'))
@@ -535,8 +555,9 @@ def main(argv=None):
                 return EXIT['usage']
             require_runtime(AGENT, SBIN, PYTHON, (GIT, BASH, BLKID) if len(args) == 3 else (GIT,), 0, os.geteuid())
             with exclusive_lock(LOCK, 0):
+                remote = 'https://github.com/' + source_repository(SOURCE_FILE, 0) + '.git'
                 return fetch(args[1], len(args) == 3, INSTALL, STATE, KEY, KEY_DIR, DATA,
-                             0, GIT, BASH, SOURCE_REMOTE, 'https')
+                             0, GIT, BASH, remote, 'https')
         return EXIT['usage']
     except Failure as exc:
         return exc.code

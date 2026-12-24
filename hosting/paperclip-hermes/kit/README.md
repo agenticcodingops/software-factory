@@ -1468,8 +1468,10 @@ skips database operations. A failed dump restarts the previously running stack
 with a health wait, aborts before archives or candidate installation and alerts
 if restart also fails.
 
-The candidate is fetched by full commit SHA, pulled by digest and started with
-Compose's health wait. A failed candidate health check activates the previous
+The candidate is fetched by full commit SHA from the repository that
+`/etc/software-factory-source` names, or from `agenticcodingops/software-factory` when
+that file does not exist. It is pulled by digest and started with Compose's health
+wait. A failed candidate health check activates the previous
 checkout first and invokes its rollback implementation, restoring its data and
 checking health again. Failed rollback stops the stack and emits an `ops-alert`
 referring to the last off-site backup receipt. Healthy candidates retain a

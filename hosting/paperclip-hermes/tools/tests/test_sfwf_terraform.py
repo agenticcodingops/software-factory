@@ -13,7 +13,9 @@ from unittest import mock
 from test_sfwf_stdlib import TOOLS, ROOT
 from test_sfwf_azure import CUSTOM, DIGEST, RESOURCE
 from test_sfwf_config import guid, target_config
-from sfwf import azure, claims, config, context, envelope, receipts, terraform
+from sfwf import azure, claims, config, context, envelope, receipts, selfref, terraform
+
+FORK = "example-fork/software-factory"
 
 STUB = r'''
 import hashlib, json, os, pathlib, sys
@@ -81,7 +83,8 @@ class TerraformTests(unittest.TestCase):
         self.patchers = [mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], STUB_LOG=str(self.log),
             TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), VM_ADDRESS=terraform.VM_ADDRESS, VM_RESOURCE=RESOURCE, RENDER_DATA=CUSTOM, STATE_DATA=CUSTOM, DIGEST=DIGEST,
             SF_JOB_KIND="host", SF_TARGET="demo", SF_WORKFLOW="ph-deploy.yml", GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="deploy"),
-            mock.patch.object(config, "target", return_value=target_config()), mock.patch.object(azure, "_login_entry", return_value={"directory": str(self.root), "client_id": guid(5)})]
+            mock.patch.object(config, "target", return_value=target_config()), mock.patch.object(selfref, "verify", return_value={"workflow_repository": FORK}),
+            mock.patch.object(azure, "_login_entry", return_value={"directory": str(self.root), "client_id": guid(5)})]
         for patch in self.patchers:
             patch.start()
             self.addCleanup(patch.stop)
@@ -163,6 +166,17 @@ class TerraformTests(unittest.TestCase):
             self.reads = 0
             with self.subTest(marker=marker), mock.patch.dict(os.environ, **{marker: "1"}), self.assertRaisesRegex(context.WorkflowError, "invalid-state"):
                 self.apply(receipt=None)
+
+    def test_source_repository_is_always_the_verified_workflow_repository(self):
+        settings = {"source_repository": "example-other/software-factory"}
+        # A resumed VM: the speculative render, then the plan with its candidate.
+        self.assertEqual(self.apply(receipt=None, variables=settings).custom_data_source, "resume-render")
+        self.pre, self.reads = None, 0
+        with mock.patch.dict(os.environ, NEW_VM="1", ACTIONS='["create"]'):
+            self.assertEqual(self.apply(receipt=None, variables=settings).custom_data_source, "fresh-render")
+        plans = [call[1] for call in self.calls() if call[0] == "variables"]
+        self.assertEqual([plan["bootstrap_render_for_new_vm"] for plan in plans], [True, False, True])
+        self.assertEqual([plan["source_repository"] for plan in plans], [FORK] * 3)
 
     def test_orphan_vm_refused(self):
         with mock.patch.dict(os.environ, ORPHAN="1"), self.assertRaisesRegex(context.WorkflowError, "orphan-vm.*delete the orphan VM"):

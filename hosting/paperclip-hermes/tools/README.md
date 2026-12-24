@@ -282,7 +282,9 @@ The agent has exactly recipient, fetch SHA with optional --prepare-only, and
 status. It works without a kit checkout. Agent timeoutInSeconds exceeds each
 contract maximum; exit outcomes come from the contract. Readiness maps running
 or unknown cloud-init to retry-later; error, missing key or unavailable agent
-to agent-unavailable; a digest mismatch refuses. Recipient reads always use the
+to agent-unavailable; a digest mismatch refuses. `runcmd.require_source` refuses `source-mismatch`
+before each agent fetch and each `sfctl upgrade` when the host's `source` is not the verified
+`workflow_repository` (an agent from before this setting reports none and counts as upstream); Terraform always gets that repository as `source_repository`. Recipient reads always use the
 agent. No delivery-recipient kit entry exists in this runtime.
 
 All kit commands use `/opt/software-factory/current` (`$KIT` below), the link to the

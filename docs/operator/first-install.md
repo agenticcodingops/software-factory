@@ -106,8 +106,8 @@ Write these down before you start. Every command uses these placeholders.
 | `<operator-login>` | Your own GitHub login | `gh api user --jq .login` |
 | `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose. Include at least one login that is not `<operator-login>`, or use only `<operator-login>` if you work alone; see [Who approves a review](#who-approves-a-review). With two or more, nobody can approve their own run |
 | `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts). For step A11, give it exactly the **Write** role on the instance repository |
-| `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
-| `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
+| `<source-repo>` | The public source repository | `agenticcodingops/software-factory`, or a public fork: read [Forks](../../templates/instance/README.md#forks) first |
+| `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases), or that of your fork; must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install. A release of a fork must also contain the `source_repository` setting (in `hosting/paperclip-hermes/terraform/stacks/host/variables.tf`); without it the host fetches its kit from upstream |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
 | `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
@@ -261,7 +261,7 @@ which.
 1. Clone the public repository and check out the release you install:
 
    ```sh
-   git clone https://github.com/agenticcodingops/software-factory.git
+   git clone https://github.com/<source-repo>.git software-factory
    cd software-factory
    git checkout <release-tag>
    git rev-parse '<release-tag>^{commit}'
@@ -737,7 +737,9 @@ that starts with `APPLY gh api --method`: stop and report it, and do not add a b
 install has used this option yet.
 
 **If you do not own `<source-repo>`** (you install from the public repository of another
-organization, which is the normal case) and a second person reviews, use `--external-source`:
+organization, which is the normal case), or it is a fork, and a second person reviews, use
+`--external-source`. The merge gate accepts only `agenticcodingops/software-factory`: with a fork as its
+source it would refuse every pull request of the instance, and nobody can bypass it.
 
 ```sh
 "$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source
@@ -747,6 +749,8 @@ organization, which is the normal case) and a second person reviews, use `--exte
 ```
 
 It writes only the `instance-repo` ruleset, so you need no rights on `<source-repo>` and no fork.
+If you own the fork, protect it by hand: see the
+[rulesets README](../../hosting/paperclip-hermes/rulesets/README.md#applying-the-public-repository-payloads-by-hand).
 Expected: `EXTERNAL SOURCE: only instance-repo is managed; ...`, then one `instance-repo: match`
 line from `--check`. Bootstrap records the choice, so later runs need no flag. Two things differ
 from owning the source:
@@ -761,7 +765,7 @@ from owning the source:
 Then go on at "The last `init` does more" below and leave out `--machine-user <machine-user>`.
 Step 7 applies to you only in the case its last paragraph names.
 
-**If you own `<source-repo>`** and a second person reviews, follow the
+**If you own `<source-repo>`**, it is not a fork, and a second person reviews, follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
 commands are:
 

@@ -444,6 +444,13 @@ class PushResolutionTestCase(unittest.TestCase):
 
 
 class UpgradeTests(DeployTestCase):
+    def test_host_of_another_source_repository_refuses_before_the_upgrade(self):
+        self.agent_source = "example-fork/software-factory"
+        self.refused(self.run_deploy(), "source-mismatch")
+        self.absent("command", "sfctl", "upgrade")
+        self.assertEqual(self.protocol_writes(), [])
+        self.at("alert", "deploy-failed", w.NEW)
+
     def test_upgrade_sequence_order(self):
         self.power = "deallocated"
         self.ok(self.run_deploy())
@@ -922,6 +929,13 @@ class FirstInstallTests(DeployTestCase):
         self.maintenance_cleared()
         self.absent("deallocate")
         self.assertEqual(self.power, "running")
+
+    def test_host_of_another_source_repository_refuses_before_the_fetch(self):
+        self.agent_source = "example-fork/software-factory"
+        self.refused(self.run_deploy(), "source-mismatch")
+        self.absent("command", "sf-host-agent", "fetch")
+        self.absent("sas")
+        self.at("alert", "deploy-failed", w.NEW)
 
     def test_first_install_without_agent_refuses(self):
         self.agent_present = False
@@ -3051,7 +3065,7 @@ class HandoffStateTests(DeployTestCase):
     def test_new_reasons_open_deploy_failed_alerts(self):
         # Issue 83 (critic correction 1): Job.fail alerts only mapped reasons; the key is job.sha for ph-deploy.
         for reason in ("rollback-handoff-pending", "handoff-finalized", "tailnet-policy-unverified", "tailnet-join-receipt-unavailable",
-                       "reauthorize-release-mismatch", "install-settings-refused", "tailnet-hostname-unknown"):
+                       "reauthorize-release-mismatch", "install-settings-refused", "tailnet-hostname-unknown", "source-mismatch"):
             with self.subTest(reason=reason):
                 self.fresh()
                 self.assertEqual(deploy.ALERTS[reason], "deploy-failed")

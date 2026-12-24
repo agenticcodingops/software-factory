@@ -18,7 +18,7 @@ class BootstrapContractTests(unittest.TestCase):
     def test_allowlist_equals_actual_trust_root_variables(self):
         import re
         # Inputs only a deployment workflow may set; bootstrap must never pass them through.
-        workflow_only = {'trust': set(), 'host': {'bootstrap_render_for_new_vm'}}
+        workflow_only = {'trust': set(), 'host': {'bootstrap_render_for_new_vm', 'source_repository'}}
         for stack, allowed in (('trust', bootstrap.TRUST_VARIABLES), ('host', bootstrap.HOST_VARIABLES)):
             variables = {name for path in (BASE / 'stacks' / stack).glob('*.tf')
                          for name in re.findall(r'^variable "([^"]+)"', path.read_text(), re.M)}

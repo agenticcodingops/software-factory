@@ -922,6 +922,17 @@ class RestorePhaseTests(RestoreTestCase):
                     self.assertNotIn(w.SAS_SECRET, text)
                 self.assertIn(("restore-pending", w.TARGET, "restore-" + self.vm["vmId"]), self.alerts)
 
+    def test_source_mismatch_keeps_its_name(self):
+        for kit in (w.OLD, w.NEW):  # NEW is already active, so the staged fetch is the first one that checks
+            with self.subTest(kit=kit):
+                self.fresh()
+                self.staged_ready()
+                self.blob_props["metadata"]["kit_commit"] = kit
+                self.agent_source = "example-fork/software-factory"
+                self.assertEqual(self.reason(self.run_deploy(restore.restore)), "source-mismatch")
+                self.assertFalse(self.has_command("sf-host-agent", "fetch"))
+                self.assertFalse(self.has_command("restore.sh"))
+
     def test_staged_fetch_failures(self):
         def edit(**values):
             return lambda line: json.dumps(dict(line, **values)) + "\n"

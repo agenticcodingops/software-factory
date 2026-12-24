@@ -45,7 +45,8 @@ NOW = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 SHA = "a" * 40
 RECIPIENT = "age1" + "q" * 58
 # host_plan sets these on every plan, whatever the host file says.
-WORKFLOW_INPUTS = {"bootstrap_custom_data": None, "bootstrap_render_for_new_vm": True, "protocol_tags": {}, "allow_disk_destroy": False}
+WORKFLOW_INPUTS = {"bootstrap_custom_data": None, "bootstrap_render_for_new_vm": True, "protocol_tags": {}, "allow_disk_destroy": False,
+                   "source_repository": "agenticcodingops/software-factory"}
 ABSENT = object()
 HOST_EXAMPLE = "Create `<instance-dir>/config/host-<target>.tfvars.json`"
 

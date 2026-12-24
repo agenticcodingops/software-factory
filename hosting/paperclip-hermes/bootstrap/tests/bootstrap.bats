@@ -2660,6 +2660,7 @@ PY
   run ruleset_boot --external-source
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | grep -c 'APPLY gh api --method POST')" -eq 1 ]
+  [[ "$output" != *'NOTICE the merge gate accepts only'* ]]
   no_ruleset_write
   run ruleset_boot --external-source --apply
   [ "$status" -eq 0 ]
@@ -2900,6 +2901,8 @@ PY
   run ruleset_boot --release-team example-release-team
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | grep -c 'APPLY gh api --method POST')" -eq 5 ]
+  # The fixture's source is not upstream, so its merge gate would refuse every pull request.
+  [[ "$output" == *'NOTICE the merge gate accepts only agenticcodingops/software-factory'*'use --external-source'* ]]
   no_ruleset_write
   cmp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
 }

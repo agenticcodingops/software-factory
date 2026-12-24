@@ -18,7 +18,7 @@ from unittest import mock
 from test_sfwf_stdlib import TOOLS
 from test_sfwf_config import guid, target_config
 from test_sfwf_azure import RESOURCE, RECIPIENT, DIGEST, pristine
-from sfwf import azure, config, context, envelope, runcmd
+from sfwf import azure, config, context, envelope, runcmd, selfref
 
 # PR15 (issue 99): the move restore's argv with the restore evidence flags.
 BLOB = "backups/paperclip-hermes-20261130T100000Z-" + "1" * 32 + ".tar.age"
@@ -210,7 +210,8 @@ else:
                     if args[2] == "delete":
                         raise RuntimeError("ARM unavailable")
                     return {"instanceView": {"exitCode": code, "output": output}}
-                with self.subTest(name=name, code=code), mock.patch.object(azure, "az", side_effect=transport) as run:
+                with self.subTest(name=name, code=code), mock.patch.object(azure, "az", side_effect=transport) as run, \
+                        mock.patch.object(runcmd, "require_source"):
                     with self.assertLogs("sfwf.runcmd", level="ERROR") as logged:
                         if code and name.startswith("sf-agent-"):
                             with self.assertRaises(context.WorkflowError):
@@ -230,7 +231,8 @@ else:
 
     def test_agent_commands_without_kit(self):
         for command, args, output in (("recipient", [], RECIPIENT), ("fetch", ["a" * 40], json.dumps({"fetched": "a" * 40, "path": "/opt/software-factory/kit-fixture"})), ("fetch", ["a" * 40, "--prepare-only"], json.dumps({"fetched": "a" * 40, "prepared": True})), ("status", [], json.dumps(pristine()))):
-            with self.subTest(command=command, args=args), mock.patch.dict(os.environ, COMMAND_OUTPUT=output):
+            with self.subTest(command=command, args=args), mock.patch.dict(os.environ, COMMAND_OUTPUT=output), \
+                    mock.patch.object(runcmd, "require_source"):
                 self.log.write_text("")
                 value = runcmd.agent("demo", command, *args)
                 self.assertIsNotNone(value)
@@ -238,6 +240,30 @@ else:
                 self.assertNotIn("sfctl", script)
                 self.assertNotIn(runcmd.KIT, script)
                 self.assertIn("/usr/local/sbin/sf-host-agent", script)
+
+    def test_fetch_requires_the_workflow_repository_as_source(self):
+        upstream, fork = "agenticcodingops/software-factory", "example-fork/software-factory"
+        cases = [(name, dict(pristine(), source=name), True) for name in (upstream, fork)]
+        cases += [(fork, dict(pristine(), source=upstream), False), (upstream, dict(pristine(), source=fork), False),
+                  (upstream, dict(pristine(), source=None), False), (upstream, pristine(), True), (fork, pristine(), False)]
+        for workflow, status, accepted in cases:
+            commands = []
+            def transport(*args, **kwargs):
+                if args[2] == "create":
+                    commands.append(args[args.index("--name") + 1])
+                output = status if commands[-1] == "sf-agent-status" else {"fetched": "a" * 40}
+                return {"instanceView": {"exitCode": 0, "output": json.dumps(output)}}
+            with self.subTest(workflow=workflow, source=status.get("source", "absent")), \
+                    mock.patch.object(azure, "az", side_effect=transport), \
+                    mock.patch.object(selfref, "verify", return_value={"workflow_repository": workflow}):
+                if accepted:
+                    self.assertEqual(runcmd.agent("demo", "fetch", "a" * 40), {"fetched": "a" * 40})
+                    self.assertEqual(commands, ["sf-agent-status", "sf-agent-fetch"])
+                else:
+                    with self.assertRaises(context.WorkflowError) as failure:
+                        runcmd.agent("demo", "fetch", "a" * 40)
+                    self.assertEqual((failure.exception.outcome, failure.exception.reason), ("refused", "source-mismatch"))
+                    self.assertEqual(commands, ["sf-agent-status"])
 
     def test_pin_activity_markers_use_deploy_and_unique_names(self):
         for command, output in (("recipient", RECIPIENT), ("status", json.dumps(pristine()))):

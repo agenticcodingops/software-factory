@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import azure, context
+from . import azure, context, selfref
 
 TOOLS = Path(__file__).resolve().parents[1]
 ROOT = TOOLS.parents[2]
@@ -175,7 +175,7 @@ def host_plan(target, *, env, apply, override_replace, destroy_path=False, resto
             raise context.WorkflowError("invalid-request", "restore environment")
     values.update(bootstrap_custom_data=custom_data, bootstrap_render_for_new_vm=render_for_new_vm,
                   protocol_tags={key: value for key, value in tags.items() if key in azure.PROTOCOL},
-                  allow_disk_destroy=bool(destroy_path))
+                  allow_disk_destroy=bool(destroy_path), source_repository=selfref.verify()["workflow_repository"])
     plan = _saved_plan(directory, values, env=env, **auth)
     try:
         _guard(plan, override_replace)
@@ -195,7 +195,8 @@ def _invariants(plan):
 
 
 def _speculative_render(working_dir, variables, **auth):
-    values = dict(variables or {}, bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={}, allow_disk_destroy=False)
+    values = dict(variables or {}, bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={}, allow_disk_destroy=False,
+                  source_repository=selfref.verify()["workflow_repository"])
     plan = _saved_plan(working_dir, values, speculative=True, **auth)
     try:
         matches = [entry for entry in plan.data.get("resource_changes", []) if entry.get("address") == "module.host.terraform_data.invariants"]
