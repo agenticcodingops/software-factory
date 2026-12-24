@@ -1589,6 +1589,12 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertIn("journal completion for a move destination is owned by the cutover wiring of the flag-flip follow-up", self.stdout)
         self.assertIn("next: dispatch ph-move phase=release-source from_target=primary to_target=demo", self.stdout)
 
+    def test_authorize_starts_a_stopped_destination_for_its_backup(self):
+        self.ready_authorize()
+        self.power, self.services_stopped = "deallocated", True
+        self.assertIsNone(self.run_phase("authorize"), self.stdout)
+        self.assert_order(self.command_index("sfctl", "start-services"), self.command_index("backup.sh", "--reason", "pre-upgrade"))
+
     def test_authorize_refuses_when_pre_upgrade_backup_fails(self):
         self.ready_authorize()
         self.failing.add("backup")

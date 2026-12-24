@@ -2286,6 +2286,12 @@ class ReauthorizeTests(DeployTestCase):
             self.assertEqual(deploy.select_path(deploy.Job(w.TARGET, "ph-deploy.yml"), self.current_vm(), self.directory)[0],
                              "reauthorize")
 
+    def test_stopped_services_run_before_the_backup(self):
+        self.restored_world()
+        self.power, self.services_stopped = "deallocated", True
+        self.ok(self.run_deploy())
+        self.assertLess(self.at("command", "sfctl", "start-services"), self.at("command", "backup.sh"))
+
     def test_happy_paths(self):
         for kit in (w.NEW, w.OLD):
             with self.subTest(kit=kit):
