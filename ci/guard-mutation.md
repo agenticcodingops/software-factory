@@ -23,7 +23,7 @@ mutants. The workflow installs neither Terraform nor Hypothesis, so do not selec
 ## Not covered
 
 `check-mock-plans.py` is not part of this run. It has 2970 mutants, more than the other three guards together
-(1887). A trial with the tests of December 2026 stopped after 440 seconds with 775 mutants done: 391 were killed,
+(1924). A trial with the tests of December 2026 stopped after 440 seconds with 775 mutants done: 391 were killed,
 139 survived, and 245 had no test that calls the function in process. Nobody has judged those survivors, so the
 script has no list of accepted ones and no score. Its coverage floor in `ci/coverage-floors.json` still applies.
 `backup-restore.py` in the kit is not part of this run either.

@@ -3,7 +3,9 @@
 import copy
 import importlib.util
 import json
+import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -121,6 +123,39 @@ class PolicyTests(unittest.TestCase):
         p = fixture("policy-good.json")
         p["ssh"][0]["action"] = "accept"
         self.assertTrue(policy.findings(p, "operator@example.com"))
+
+    def test_every_copy_of_the_ssh_rule_passes_as_written(self):
+        """Issue 154: the operator copies the rule by hand. Without a checkPeriod it works on every Tailscale plan."""
+        root, found = TOOLS.parents[2], []
+        for path in sorted(path for folder in ("docs", "hosting", "templates") for path in (root / folder).rglob("*")
+                           if path.suffix in {".md", ".tf", ".json", ".hujson"} and path.is_file()):
+            for text in re.findall(r'\{\s*"?action"?\s*[:=]\s*"check".*?\}', path.read_text(encoding="utf-8"), re.S):
+                # The ADR and Terraform write unquoted keys, and each file has its own placeholder for the operator.
+                rule = re.sub(r'"?(\w+)"?\s*[:=]\s*(?=["\[])', r'"\1": ', text)
+                rule = re.sub(r'"?(<tailnet-login>|OPERATOR_LOGIN|var\.operator_login|\boperator)"?(?=\s*\])', '"operator@example.com"', rule)
+                with self.subTest(path=path.name, rule=text):
+                    found.append(path.name)
+                    rule = json.loads(rule)
+                    self.assertEqual(policy.findings({"grants": [], "ssh": [rule]}, "operator@example.com"), [])
+                    self.assertNotIn("checkPeriod", rule)
+        self.assertEqual(sorted(found), ["0001-azure-deployment.md", "first-install.md", "main.tf", "policy-good.json", "tailscale-policy.hujson"])
+
+    def test_the_lint_command_in_the_install_guide_shows_the_findings(self):
+        """ph-plan names only the failed check, so the operator needs this command."""
+        guide = (TOOLS.parents[2] / "docs/operator/first-install.md").read_text(encoding="utf-8")
+        command = re.search(r"^ *(python3 .*policy-lint\.py.*)$", guide, re.M)
+        self.assertIsNotNone(command)
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "config/tailnet/policy.hujson"
+            path.parent.mkdir(parents=True)
+            value = fixture("policy-good.json")
+            for period, code in (("12h", 0), ("13h", 1)):
+                value["ssh"][0]["checkPeriod"] = period
+                path.write_text(json.dumps(value))
+                run = subprocess.run(["bash", "-c", command[1].replace("<tailnet-login>", "operator@example.com")], cwd=directory, capture_output=True,
+                                     text=True, env={**os.environ, "B": str(TOOLS.parent / "bootstrap/sf-bootstrap.sh")})
+                self.assertEqual(run.returncode, code, run.stdout + run.stderr)
+                self.assertIn(f"policy-lint (enforcing): {code} finding(s)", run.stdout)
 
     def test_ssh_test_schema_matches_tailscale(self):
         p = fixture("policy-good.json")

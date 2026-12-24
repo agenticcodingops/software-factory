@@ -192,6 +192,7 @@ second user, leave it null and the module omits that deny test. An autogroup can
 `tailnet_operator_login` in `config/instance.tfvars.json`, never from the GitHub login in `bootstrap.json`.
 Run `tools/policy-lint.py POLICY --operator LOGIN` (the same `name@domain`) before any hardening or later plan/apply.
 It parses HuJSON, expands groups and host aliases, checks every ACL/grant and protects SSH check mode.
+The SSH rule needs no `checkPeriod`: the default is 12 hours, and the linter refuses a longer one.
 It normalizes tag case, covers IPv4/IPv6 tailnet ranges and `autogroup:danger-all`, and rejects IP-set
 references and unknown selector types until they can be resolved safely. Reserved selectors cannot
 be shadowed by host aliases. Omitting both grants and ACLs fails because it inherits allow-all.
