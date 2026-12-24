@@ -295,7 +295,11 @@ class ReadonlyTestCase(FakeAPITestCase):
             return 200, dict(workflow_runs=page(runs))
         if route.endswith("/jobs"):
             run_id = int(route.split("/")[-2])
-            return 200, dict(jobs=page(self.run_jobs.get(run_id, [])))
+            jobs = self.run_jobs.get(run_id, [])
+            if query.get("filter") == ["latest"]:
+                newest = max((j.get("run_attempt", 1) for j in jobs), default=1)
+                jobs = [j for j in jobs if j.get("run_attempt", 1) == newest]
+            return 200, dict(jobs=page(jobs))
         if route.endswith("/dispatches") and method == "POST":return 204, b""
         if route.endswith("/cancel") and method == "POST":return 202, {}
         if route == "/graphql":return 200, {"data": {"pinIssue": {"issue": {"id": "fixture"}}}}

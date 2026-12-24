@@ -965,7 +965,8 @@ SESSION_GRACE = timedelta(minutes=15)
 def session_state(run, session):
     """Classify an automatic stop's session inside the host concurrency group.
 
-    Returns (state, deadline), deadline the session receipt's stop_due_at.
+    Returns (state, deadline, attempt), deadline the stop_due_at of the session's
+    newest receipt and attempt the run attempt of the start that wrote it.
     "superseded": the session's start receipt exists but a stop receipt or
     another session's start receipt follows it, or it belongs to an earlier VM
     (of_this_vm), so the session is over and the stop must not touch the host. "live": the receipt belongs to the
@@ -985,24 +986,24 @@ def session_state(run, session):
         mine = [(int(match[1]), record) for name, record in starts if (match := pattern.fullmatch(name))]
         if not mine:
             named = any(pattern.fullmatch(name) for name, _ in run.records())
-            return "unverified" if named or unreadable(run) else "unopened", None
-        record = max(mine, key=lambda item: item[0])[1]
+            return "unverified" if named or unreadable(run) else "unopened", None, 0
+        attempt, record = max(mine, key=lambda item: item[0])
         begin = timeguard.instant(record["started_at"])
         deadline = timeguard.instant(record["stop_due_at"])
         stopped = latest_stop(run)
         newer = any(timeguard.instant(value["started_at"]) > begin for name, value in starts if not pattern.fullmatch(name))
         rebuilt = not of_this_vm(run, record)
     except Exception:
-        return "unverified", None
+        return "unverified", None, 0
     if rebuilt or newer or stopped is not None and stopped >= begin:
-        return "superseded", deadline
+        return "superseded", deadline, attempt
     try:
         started = azure.start_time(run.target)
     except Exception:
         started = None
     if started is not None and timeguard.instant(started) - begin > timedelta(minutes=10):
-        return "restarted", deadline
-    return "live", deadline
+        return "restarted", deadline, attempt
+    return "live", deadline, attempt
 
 
 def due_within(run, delta, deadline=None):
@@ -1020,12 +1021,13 @@ def session_stop(run, session):
 
     ph-power holds sf-host-<target> here, so no start or deploy interleaves.
     Success means ARM confirmed deallocation, or the session is provably over
-    or was never opened and the host is not due.
+    or was never opened and the host is not due, or a repeated attempt of its
+    start opened it later and has its own stop request.
     """
     if run.power == "deallocated":
         run.lines.append("stop: already deallocated")
         return
-    state, deadline = session_state(run, session)
+    state, deadline, attempt = session_state(run, session)
     if state == "superseded":
         run.lines.append(f"stop: skipped: session-superseded ({session})")
         return
@@ -1047,6 +1049,12 @@ def session_stop(run, session):
                 return
     if state == "unopened":
         run.lines.append(f"stop: skipped: session-unopened ({session}): its start wrote no receipt and owns no session; the host is not due")
+        return
+    # All attempts of a start share its run id. This stop can be the one of an earlier attempt that
+    # opened no session; the monitor asks again at the deadline of the newest. A deadline this close
+    # can be the newest one's own: then fail, because the monitor's three attempts still reach it.
+    if state in ("live", "restarted") and attempt > 1 and not due_within(run, 3 * SESSION_GRACE, deadline):
+        run.lines.append(f"stop: skipped: session-repeated ({session}): attempt {attempt} of its start owns the session; the host is not due")
         return
     run.failed = True
     run.lines.append("stop: skipped: " + ("session-unverified" if state == "unverified" else "session-not-due") + f" ({session})")

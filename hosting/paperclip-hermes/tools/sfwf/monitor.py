@@ -56,6 +56,13 @@ def instant(value):
     return result.astimezone(timezone.utc)
 
 
+def moment(job, key, default):
+    try:
+        return instant(job[key])
+    except (KeyError, AttributeError, TypeError, ValueError):
+        return default
+
+
 def setting(target, key, default=None):
     # Local mirror of ops.setting/configured (:65-83); no ops module dependency.
     values = config.instance()
@@ -121,6 +128,7 @@ class Monitor:
         self.targets = config.active_targets()
         self.lines, self.failures = [], []
         self.runs, self.jobs, self.accepted, self.entries = [], {}, {}, []
+        self.attempts = {}
         self.write_enabled = False
         self.default, self.head, self.tree = None, None, None
         self.current = now()
@@ -199,9 +207,9 @@ class Monitor:
                 values[run["id"]] = run
         return list(values.values())
 
-    def read_jobs(self, run_id):
+    def read_jobs(self, run_id, attempts="latest"):
         # https://docs.github.com/en/rest/actions/workflow-jobs
-        path = f"/repos/{self.instance}/actions/runs/{run_id}/jobs?filter=latest"
+        path = f"/repos/{self.instance}/actions/runs/{run_id}/jobs?filter={attempts}"
         return gate.pages(path, gate.rest_get, key="jobs")
 
     def jobs_of(self, run):
@@ -237,7 +245,11 @@ class Monitor:
         return sum(r.get("status") in PENDING and not dynamic(r) and filename(r) in HOSTED and target in self.targets_of(r, self.jobs.get(r["id"], [])) for r in runs)
 
     def equivalent(self, runs, basename, target, after, action=None):
-        """True when a later run covers the operation; a completed stop only if it succeeded for target."""
+        """True when a later run covers the operation; a completed stop only if it succeeded for target.
+
+        A stop that names a session never covers one that names none: it can
+        succeed without a stop, because its session is over or was never opened.
+        """
         for run in runs:
             if dynamic(run) or filename(run) != basename or run.get("head_branch") != self.default or run.get("event") not in EVENTS:
                 continue
@@ -253,7 +265,7 @@ class Monitor:
                 continue
             if action is None:
                 return True
-            if not name or name[2] != action:
+            if not name or name[2] != action or name[3] is not None:
                 continue
             mine = [j for j in expected if target in mapped(run, j, self.targets)]
             if run.get("status") != "completed" or mine and all(j.get("conclusion") == "success" for j in mine):
@@ -332,11 +344,12 @@ class Monitor:
         for target in sorted(self.covered - self.overflowed):
             self.notify("queue-overflow", target, "queue", "", resolve=True)
 
-    def stop_runs(self, runs, target, session, after):
+    def stop_runs(self, runs, target, session, after, deadline=None):
         """Accepted ph-power stop runs bound to one session (None: to no session), with their outcome.
 
-        A run is bound when its title names the session, or when it names no
-        session and was created after the start (an operator or legacy stop).
+        A run is bound when its title names the session and it was requested at
+        the deadline or later, or when it names no session and was created
+        after the start (an operator or legacy stop).
         A stop bound to another session never counts. Returns (run, outcome,
         counted) with outcome "active", "verified" or "failed"; counted marks
         a failure that uses one of the session's attempts.
@@ -349,7 +362,8 @@ class Monitor:
             name = run_name(run)
             if not name or name[2] != "stop" or name[3] not in (None, session):
                 continue
-            if name[3] is None and instant(run["created_at"]) <= after:
+            created = instant(run["created_at"])
+            if created <= after if name[3] is None else created < deadline:
                 continue
             expected = expected_jobs(run, self.jobs_of(run))
             if name[1] not in ("all", "push") and expected and target not in self.targets_of(run, expected):
@@ -371,13 +385,17 @@ class Monitor:
             result.append((run, outcome, (name[3] == session or not self.power_session) and not cancelled))
         return result
 
-    def stop_session(self, target, start, since):
-        """Stop one start's session; only failures after since, the newest start, use its attempts."""
+    def stop_session(self, target, start, since, begin, deadline):
+        """Stop one start's session; only failures after since, the newest start, use its attempts.
+
+        begin and deadline belong to the newest attempt of the start that is due.
+        A stop for an earlier attempt can have ended before this one began.
+        """
         session = str(start["id"])
         key = "session-" + session
         for fresh in (False, True):  # as in dispatch
             runs = self.fresh_runs() if fresh else self.runs
-            bound = self.stop_runs(runs, target, session, instant(start["created_at"]))
+            bound = self.stop_runs(runs, target, session, begin, deadline)
             active = [run for run, outcome, _ in bound if outcome == "active"]
             verified = [run for run, outcome, _ in bound if outcome == "verified"]
             attempts = sum(outcome == "failed" and counted and instant(run["created_at"]) > since for run, outcome, counted in bound)
@@ -469,13 +487,28 @@ class Monitor:
             return False
         return any(j.get("conclusion") == "success" and resolved(run, j, self.targets) == target for j in jobs)
 
-    def ran(self, run, target, jobs):
-        """True for a ph-power start whose host job ran for this very target and ended, with any conclusion."""
+    def ran(self, run, target):
+        """The host jobs of a ph-power start that ran for this very target and ended, with any conclusion, from all its attempts."""
         name = run_name(run)
         if filename(run) != "ph-power.yml" or not name or name[2] != "start" or name[1] not in (target, "all"):
-            return False
+            return []
         # A job cancelled in the queue or refused before it ran never got a runner; without that field, assume that it ran.
-        return any(j.get("conclusion") and (j.get("runner_id", True) or j.get("steps")) and resolved(run, j, self.targets) == target for j in jobs)
+        return [j for j in self.all_attempts(run) if j.get("conclusion") and (j.get("runner_id", True) or j.get("steps"))
+                and resolved(run, j, self.targets) == target]
+
+    def all_attempts(self, run):
+        """The accepted host jobs of a run and of its earlier attempts, which share its run id."""
+        jobs = self.accepted.get(run["id"], [])
+        if not jobs or (run.get("run_attempt") or 1) == 1:
+            return jobs
+        if run["id"] not in self.attempts:
+            try:
+                self.attempts[run["id"]] = expected_jobs(run, self.read_jobs(run["id"], "all"))
+            except Exception:
+                # The newest attempt still gets its stop.
+                self.failed("earlier attempts run-" + str(run["id"]))
+                self.attempts[run["id"]] = jobs
+        return self.attempts[run["id"]]
 
     def scheduled_target(self, target):
         starts = [r for r in self.runs if self.started(r, target, self.accepted.get(r["id"], []))]
@@ -483,7 +516,7 @@ class Monitor:
         # A start that failed after the boot leaves a running host. Only its receipts
         # tell whether it opened a session, and ph-power reads them (ops.session_state).
         if self.power_session:
-            starts = [r for r in self.runs if r in starts or self.ran(r, target, self.accepted.get(r["id"], []))]
+            starts = [r for r in self.runs if r in starts or self.ran(r, target)]
         if not starts:
             return
         starts.sort(key=lambda r: instant(r["run_started_at"]))
@@ -506,15 +539,11 @@ class Monitor:
             self.duty(f"scheduled stop {target} session-{start['id']}", lambda: self.scheduled_session(target, start, since))
 
     def scheduled_session(self, target, start, since):
-        # The host job start is nearer the receipt's stop_due_at than the run
-        # start, which can precede a long wait in the concurrency queue.
-        basis = instant(start["run_started_at"])
-        for job in self.accepted[start["id"]]:
-            if target in mapped(start, job, self.targets) and job.get("started_at"):
-                try:
-                    basis = max(basis, instant(job["started_at"]))
-                except (ValueError, TypeError):
-                    pass
+        # All attempts of a start share its run id, so its session, but each can
+        # have booted the VM: each has its own deadline. The unbound stop of a
+        # caller that predates session binding follows the newest attempt only.
+        jobs = self.ran(start, target) if self.power_session else []
+        jobs = jobs or [j for j in self.accepted[start["id"]] if target in mapped(start, j, self.targets)]
         try:
             value = setting(target, "daily_run_hours")
             if value is None:
@@ -524,8 +553,18 @@ class Monitor:
         except ValueError:
             hours = 14
             self.lines.append(target + ": invalid daily_run_hours; using hard cap 14")
-        if self.current >= basis + timedelta(hours=hours):
-            self.stop_session(target, start, since)
+        due = []
+        for job in jobs:
+            # The host job start is nearer the receipt's stop_due_at than the run
+            # start, which can precede a long wait in the concurrency queue. GitHub
+            # copies a job that an attempt does not repeat: same started_at, new created_at.
+            created = moment(job, "created_at", instant(start["run_started_at"]))
+            began = moment(job, "started_at", created)
+            if self.current >= began + timedelta(hours=hours):
+                due.append((began + timedelta(hours=hours), min(created, began)))
+        if due:
+            deadline, begin = max(due)
+            self.stop_session(target, start, since, begin, deadline)
 
     def reaper(self):
         for target in self.targets:

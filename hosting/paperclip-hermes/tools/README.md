@@ -133,7 +133,8 @@ Its queue count holds only runs of the ops and production files that take a host
 jobs only for those. A pending run of such a file whose target is unknown counts for every target.
 It uses one run listing per pass to find what is already covered, and always lists the runs again
 just before a dispatch. A cancelled `ph-power` stop without a session is requested again until a
-later stop succeeds, at most 3 failed attempts since the newest cancelled one. A start of the target
+later stop without a session succeeds, at most 3 failed attempts since the newest cancelled one. A
+session stop does not count, because it can succeed and leave the host running. A start of the target
 requested after it prevents the retry: a successful start closes the alert, a start still in flight
 only holds the retry back, and one that did not succeed leaves a `stop-outstanding` alert, because the
 host may be running. `ph-ops` and `ph-cost-guard` runs that failed are not retried.
@@ -144,6 +145,13 @@ on time, and a repeated start does not postpone the stop. A start cancelled in t
 before its host job ran gets no stop. `ph-power` then reads the receipts: a start that wrote none owns
 no session, so its stop run ends green with `session-unopened`, unless the host is due by its own
 limits. It still fails with `session-unverified` when a start or stop receipt is unreadable or invalid.
+
+A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
+monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for
+deadlines before it was requested, and an operator stop only for attempts that began before it. When the
+stop for an earlier attempt finds that a later one opened the session, and more than 45 minutes are left,
+it ends green with `session-repeated`, and the monitor asks again at the later deadline. With 15 to 45
+minutes left the run fails with `session-not-due`, and the monitor's next attempts stop the host.
 
 Squat detection covers every workflow, not only the `ph-*` callers, because a concurrency group is
 repository-wide and any workflow can name an `sf-host-*` group. So a PR that adds or edits another

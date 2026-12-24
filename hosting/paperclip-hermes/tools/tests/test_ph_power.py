@@ -383,6 +383,23 @@ class SessionStopTests(Fixture, unittest.TestCase):
             self.action("stop")
             with self.assertRaises(context.WorkflowError):ops.power("primary")
 
+    def test_stop_of_an_earlier_attempt_leaves_a_later_session(self):
+        # Attempt 1 of start 100 failed before the boot, attempt 2 opened the session. The monitor asks again at its deadline.
+        for attempt, left, state in ((2, timedelta(hours=1), "session-repeated"), (2, timedelta(minutes=40), "session-not-due"),
+                                     (2, timedelta(minutes=10), None), (1, timedelta(hours=1), "session-not-due")):
+            for restarted in (False, True):
+                with self.subTest(attempt=attempt, left=left, restarted=restarted):
+                    self.log.clear();self.writes.clear();self.power_state="running";self.now=ops.timeguard.instant(self.now)
+                    begin=self.now-timedelta(hours=6)
+                    self.started=self.now-timedelta(hours=5) if restarted else begin
+                    self.records=[self.start_receipt(f"100-{attempt}", begin, self.now+left)]
+                    self.action("stop", "100")
+                    result=self.power()
+                    self.assertEqual(result is None, state=="session-not-due")
+                    self.assertEqual(("deallocate",) in self.log, state is None)
+                    if state:
+                        self.assertIn(f"stop: skipped: {state} (100)",self.status_text())
+
     def test_failed_start_is_stopped_at_the_first_deadline(self):
         # Start 100 boots the VM, writes its receipt and fails; start 200 repeats it 50 minutes later on the running VM.
         self.power_state,self.started,self.fail_command="deallocated",self.now,"start-services"
