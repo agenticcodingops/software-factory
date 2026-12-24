@@ -427,7 +427,7 @@ def phases_done(target, vm_guid, sha, names):
 # backup also needs the host's own evidence or the parked disk's ownership time (teardown.py).
 _GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 PRE_DATA_RECORD = re.compile(r"(?:(?:install|pin|tailnet-node)-" + _GUID + r"|install-phase-" + _GUID
-                             + r"-(?:pinned|fetched|delivered)|(?:render|sas|start|stop|stop-observed|park|destroy-auth|destroy)-"
+                             + r"-(?:pinned|fetched|delivered)|(?:render|sas|start|stop|stop-observed|park|park-pending|destroy-auth|destroy)-"
                              r"[0-9]+-[0-9]+)\.json")
 
 

@@ -242,7 +242,7 @@ class RestoreWorld(w.DeployWorld):
             # Azure publishes late: the stop, and whatever came before it, shows only after stop_lag more reads.
             if self.log[self.log.index(("deallocate",)):].count(("activity",)) > self.stop_lag:
                 events += [self.event("deallocate/action", timestamp=self.now), *self.late_events]
-        return events + self.extra_events
+        return [event for event in events + self.extra_events if datetime.fromisoformat(event["eventTimestamp"]) >= start]
 
     def agent_status(self):
         value = super().agent_status()

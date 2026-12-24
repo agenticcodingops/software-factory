@@ -540,9 +540,15 @@ identity from Key Vault into a kernel pipe and checking it through `age` (no
 `ph-teardown` holds `sf-host-<target>` and runs one host job (`host`,
 `production`, identities deploy and mint). `mode=park`: final backup through
 the kit credential when the host is initialized (skipped with a line when it is
-not), deallocate on failure after a backup, apply a plan that only deletes the
+not), stop the VM, write a `park-pending-<run>-<attempt>` record (a failed write
+refuses `park-record-failed` and deletes nothing), apply a plan that only deletes the
 VM, OS disk, NIC, NSG, network and public IP, verify that the protected data
-disk is the only disk left, and write a park receipt. `mode=destroy`: typed
+disk is the only disk left, and write a park receipt. When the run stops after the apply
+(`park-receipt-failed`, or a cancelled run), the next `mode=park` finds no VM, repeats the same
+checks and writes the receipt from the pending record. It does so only when Azure's Activity
+Log is readable and shows no VM created, started or changed since the record, and the disk was last in
+use more than 30 minutes ago; otherwise it refuses `park-receipt-incomplete` and writes nothing
+(`teardown.unproven_park`). `mode=destroy`: typed
 `confirm_destroy=DESTROY <t>`, a fresh (under 24 h) final backup or the park's
 `backup_receipt` whose blob hash is re-verified, an authorization record, an
 open `disk-unprotected` marker, a zero-delete preparatory apply of the merged
@@ -555,11 +561,18 @@ resumes the destroy (the block is alert-only; no workflow reads the alert).
 A destroy interrupted after the data disk was deleted (the destroy apply
 failing part-way, or the tailnet cleanup or removal checks failing after it)
 has no protection left to restore: it resolves the marker and raises
-`teardown-failed` naming the operator's steps, because no workflow resumes it
+`teardown-failed` naming the operator's steps (a run cancelled after the destroy apply only prints
+them, and leaves the marker open), because no workflow resumes it
 (a re-run refuses with no VM and no park receipt) and no destroy receipt or
 manifest is written. The operator removes the remaining host resources and the
 tailnet device by hand and records the outcome for review with the run's
-`receipts/<t>/destroy-auth-<run>-<attempt>.json`.
+`receipts/<t>/destroy-auth-<run>-<attempt>.json`. When only the last step fails, the target is
+destroyed but has no destroy receipt: the run refuses `destroy-record-failed` and prints a manifest that names the
+authorization instead.
+
+After a vault switch, a destroy of a parked target verifies the copy of its final backup: the committed migration map
+gives the new name, and `config/receipts/vault-move.json` the version and the hash of the copy, which must
+equal the kit receipt's (`teardown.stored_backup`). The authorization names what was verified.
 
 First install in two runs. `deploy.install_settings` checks the settings before anything changes in
 Azure: `instance-setting-missing: <key>` for an absent or malformed value, `schedule-mismatch` when

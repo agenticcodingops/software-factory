@@ -98,6 +98,20 @@ class TeardownTestCase(World, unittest.TestCase):
     def written(self, short):
         return self.index(lambda e: e[0] == "write" and e[1] == short)
 
+    def next_run(self):
+        self.patch(mock.patch.dict(os.environ, GITHUB_RUN_ID="201"))
+        self.now += timedelta(hours=1)
+
+    @contextlib.contextmanager
+    def losing(self, prefix, error=context.WorkflowError("azure-failed", "blob write")):
+        """The vault refuses the receipts with this name prefix."""
+        def write(target, account, container, name, data, *, identity=None):
+            if name.split("/", 2)[2].startswith(prefix):
+                raise error
+            self.blob_write(target, account, container, name, data, identity=identity)
+        with mock.patch.object(deploy.azure, "blob_write", write):
+            yield
+
     def parked(self, age=timedelta(hours=2)):
         """A target parked by an earlier run: its final backup and park receipt with mint; no VM."""
         completed = w.NOW - age
@@ -158,13 +172,15 @@ class ParkTests(TeardownTestCase):
                 backup = self.command_index(*self.final_argv())
                 record = self.records[[n for n in self.records if n.startswith("park-")][0]]
                 receipt = self.index(lambda e: e == ("read", record["backup_id"] + ".json"))
+                stop = self.index(lambda e: e == ("deallocate",))
                 plan = self.index(lambda e: e[0] == "tf-plan" and e[2] == "park")
+                pending = self.written("park-pending-" + KEY + ".json")
                 apply = self.index(lambda e: e[0] == "apply" and e[-1] == "park")
                 absent = self.index(lambda e: e == ("vm_show",), apply)
                 state = self.index(lambda e: e == ("state-list", "stack"), apply)
                 disks = self.index(lambda e: e == ("disk-list",), apply)
                 written = self.written("park-" + KEY + ".json")
-                positions = [maintenance, status, backup, receipt, plan, apply, absent, state, disks, written]
+                positions = [maintenance, status, backup, receipt, stop, plan, pending, apply, absent, state, disks, written]
                 if initial == "deallocated":
                     positions.insert(1, self.index(lambda e: e == ("start",)))
                 self.assert_order(*positions)
@@ -178,7 +194,7 @@ class ParkTests(TeardownTestCase):
                 self.assertIn("parked: demo; the data disk is retained and protected; restore with ph-restore phase=rebuild target=demo, "
                               "then phase=restore target=demo blob=" + blob, self.stdout)
                 self.assertNotIn("stop-outstanding", self.alert_kinds())
-                self.assertNotIn(("deallocate",), self.log)
+                self.assertEqual(self.log.count(("deallocate",)), 1)
 
     def test_a_second_park_starts_the_services_on_a_running_vm(self):
         self.power, self.services_stopped = "deallocated", True
@@ -309,6 +325,8 @@ class ParkTests(TeardownTestCase):
             self.hooks["backup"] = lambda: self.vm.update(vmId=w.NEW_GUID)
             error = self.run_teardown()
             self.assertEqual(self.reason(error), "VM identity changed")
+            self.assertNotIn(("deallocate",), self.log)  # issue 90: the final backup is not this VM's
+            self.assertIn("power left as is: this VM is not the one of the final backup", self.stdout)
             self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply")], self.log)
             self.assertNotIn("park-" + KEY + ".json", self.records)
         with self.subTest("a public IP left in state after the apply"):
@@ -318,6 +336,89 @@ class ParkTests(TeardownTestCase):
             self.assertEqual(self.reason(error), "park state unexpected")
             self.assertNotIn("park-" + KEY + ".json", self.records)
             self.assertNotIn("parked: demo", self.stdout)
+
+    def lose_the_park_receipt(self):
+        """The park apply deletes the VM, Azure frees the disk, and the vault then refuses the receipt."""
+        self.hooks["apply-park"] = lambda: setattr(self, "disk_owned_at", self.now.isoformat())
+        with self.losing("park-2"):
+            self.assertEqual(self.reason(self.run_teardown()), "park-receipt-failed")
+        self.hooks.clear()
+        self.assertFalse(self.vm_present)
+        self.assertIn("dispatch mode=park again after 30 minutes", self.stdout)
+        self.assertNotIn("park-" + KEY + ".json", self.records)
+        self.next_run()
+        self.log.clear()
+
+    def test_a_retry_completes_a_lost_park_receipt(self):
+        """Issue 90: a destroy accepts the receipt that the retry makes from the pending record."""
+        self.lose_the_park_receipt()
+        pending = self.records["park-pending-" + KEY + ".json"]
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        record = self.records["park-201-1.json"]
+        self.assertEqual({key: record[key] for key in ("vm_id", "vm_guid", "backup_id", "pending")},
+                         {"vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": self.kit["last-backup"]["backup_id"], "pending": KEY})
+        self.assertEqual(pending["backup_id"], record["backup_id"])
+        self.assertIn("park receipt completed from the record of the interrupted park: final backup " + record["backup_id"], self.stdout)
+        self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply", "start", "deallocate", "command")], self.log)
+        with self.subTest("a third park writes nothing"):
+            self.log.clear()
+            with mock.patch.dict(os.environ, GITHUB_RUN_ID="202"):
+                self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertFalse([e for e in self.log if e[0] == "write"], self.log)
+        self.destroy_inputs(record["backup_id"])
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertFalse(self.data_disk_present)
+
+    def test_a_retry_never_invents_a_park_receipt(self):
+        """Issue 90: the pending record proves nothing once the disk may have been used after it."""
+        incomplete, pending = "park-receipt-incomplete", "park-pending-" + KEY + ".json"
+
+        def event(operation, **changes):
+            return lambda: self.extra_events.append(dict(self.event(operation, timestamp=self.now - timedelta(minutes=50)), **changes))
+        cases = {
+            "an address that the park should have deleted": (lambda: self.extra_addresses.append(rw.PIP), "park state unexpected"),
+            "a second disk": (lambda: self.patch(mock.patch.object(deploy.azure, "az", lambda *a, **k: (
+                self.az(*a, **k) + ([{"id": "other"}] if a[:2] == ("disk", "list") else [])))),
+                              "the resource group must hold only the data disk"),
+            "a VM created since": (event("write"), incomplete),
+            "another VM created since": (event("write", resourceId=w.vm_id("other")), incomplete),
+            "a VM whose creation failed": (event("write", status={"value": "Failed"}), incomplete),
+            "a VM started since": (event("start/action"), incomplete),
+            "a VM restarted since": (event("restart/action"), incomplete),
+            "an unreadable log": (lambda: self.patch(mock.patch.object(
+                deploy.azure, "activity_log", side_effect=context.WorkflowError("recipient-unproven", "activity-log-unavailable"))), incomplete),
+            "a disk used while the log may be late": (lambda: setattr(self, "disk_owned_at", (self.now - timedelta(minutes=29)).isoformat()),
+                                                     incomplete),
+            "no ownership time": (lambda: setattr(self, "disk_owned_at", None), incomplete),
+            "a record older than the log": (lambda: setattr(self, "now", self.now + timedelta(days=89)), incomplete),
+            "a record of another target": (lambda: self.records[pending].update(target="other"), incomplete),
+            "a record of another disk": (lambda: self.records[pending].update(disk="other"), incomplete),
+            "a record without its VM": (lambda: self.records[pending].pop("vm_guid"), incomplete),
+            "a record without never_used": (lambda: self.records[pending].pop("never_used"), incomplete),
+            "a malformed backup ID": (lambda: self.records[pending].update(backup_id="x"), incomplete),
+        }
+        for name, (change, expected) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.lose_the_park_receipt()
+                change()
+                self.assertEqual(self.reason(self.run_teardown()), expected, self.stdout)
+                self.assertFalse([e for e in self.log if e[0] in ("write", "tf-plan", "apply")], self.log)
+                self.assertIn("teardown-failed", self.alert_kinds())
+                self.destroy_inputs(self.kit["last-backup"]["backup_id"])
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-invalid", self.stdout)
+                self.assert_no_protection_change()
+
+    def test_park_records_its_intent_before_the_apply(self):
+        with self.losing("park-pending-"):
+            self.assertEqual(self.reason(self.run_teardown()), "park-record-failed")
+        self.assertFalse([e for e in self.log if e[0] == "apply"], self.log)
+        self.assertTrue(self.vm_present)
+        self.assertFalse([name for name in self.records if name.startswith("park-")])
+
+    def test_disk_ids_are_compared_without_letter_case(self):
+        with mock.patch.object(deploy.azure, "az", return_value=[{"id": rw.DISK_ID.upper()}]):
+            self.assertEqual(teardown.disks(w.TARGET), [rw.DISK_ID.lower()])
 
     def test_final_backup_identity(self):
         """6.6 step 3: the last-backup record names this VM and equals the mint-read kit receipt."""
@@ -571,6 +672,61 @@ class DestroyTests(TeardownTestCase):
                 self.assertNotIn(MANIFEST, self.stdout)
                 self.assertIn("host-run-cancelled", self.alert_kinds())
 
+    def test_cancel_after_the_destroy_apply_names_operator_steps(self):
+        """Issue 90: the disk is gone, so the notice must not speak of a disk that a re-run could protect."""
+        def cancel():
+            raise SystemExit(143)
+        self.destroy_inputs()
+        self.hooks["apply-tailnet"] = cancel
+        with self.assertRaises(SystemExit):
+            self.run_teardown()
+        self.assertFalse(self.data_disk_present)
+        self.assertIn("destroy interrupted after the data disk was deleted", self.stdout)
+        self.assertIn("receipts/demo/destroy-auth-" + KEY + ".json", self.stdout)
+        self.assertNotIn("NOTICE URGENT", self.stdout)
+
+    def test_lost_destroy_receipt_names_the_authorization(self):
+        """Issue 90: the target is destroyed, and only this run can say so."""
+        authorized = "receipts/demo/destroy-auth-" + KEY + ".json"
+        for name, error in (("the write fails", context.WorkflowError("azure-failed", "blob write")), ("the run is cancelled", SystemExit(143))):
+            with self.subTest(name):
+                self.fresh()
+                self.destroy_inputs()
+                with self.losing("destroy-2", error):
+                    if isinstance(error, SystemExit):
+                        with self.assertRaises(SystemExit):
+                            self.run_teardown()
+                    else:
+                        self.assertEqual(self.reason(self.run_teardown()), "destroy-record-failed")
+                        text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+                        self.assertIn("demo is destroyed, but its destroy receipt was not written", text)
+                        self.assertIn(authorized, text)
+                self.assertFalse(self.data_disk_present)
+                self.assertIn("Do not dispatch the destroy again", self.stdout)
+                self.assertIn(MANIFEST.replace("receipts/demo/destroy-" + KEY + ".json", authorized), self.stdout.splitlines())
+                self.assertNotIn(MANIFEST, self.stdout)
+                self.assertIn("then run: " + TRUST, self.stdout.splitlines())
+                self.assertNotIn("NOTICE URGENT", self.stdout)
+
+    def test_a_failed_marker_resolution_never_hides_the_outcome(self):
+        def deleted():
+            self.vm_present, self.in_state, self.power, self.data_disk_present = False, False, None, False
+            raise context.WorkflowError("terraform-failed", "saved plan operation")
+        for hook, action, expected in (("apply-destroy", deleted, "destroy interrupted after the data disk was deleted"),
+                                       ("plan-destroy", None, "destroy interrupted; protection restored")):
+            with self.subTest(hook):
+                self.fresh()
+                self.destroy_inputs()
+                if action:
+                    self.hooks[hook] = action
+                else:
+                    self.failing.add("destroy-plan")
+                self.resolve_failures.add(("disk-unprotected", KEY))
+                self.assertEqual(self.reason(self.run_teardown()), "terraform-failed")
+                self.assertIn(expected, self.alerts[("teardown-failed", w.TARGET, KEY)]["text"])
+                self.assertIn("disk-unprotected marker resolution failed", self.stdout)
+                self.assertNotIn("NOTICE URGENT", self.stdout)
+
     def test_protection_restore_verifies_plans(self):
         """6.7 step 9: no create in the protect plan and a no-change re-plan, else the marker stays open."""
         def create(data):
@@ -732,6 +888,31 @@ class DestroyTests(TeardownTestCase):
             self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
             self.assertIn("NOTICE the tailnet device of demo needs deletion by the operator (P-U follow-up)", self.stdout)
             self.assertNotIn("fixture-secret", self.stdout + str(self.alerts))
+
+    def test_destroy_verifies_the_copy_after_a_vault_switch(self):
+        """Issue 93: the switch gave the archive a new name and version; only the committed records say which."""
+        copied, version = "backups/migrated/" + "3" * 64 + ".age", "2026-11-30T11:00:00.7654321Z"
+
+        def switched(*copies, sha256=hashlib.sha256(rw.CIPHERTEXT).hexdigest()):
+            self.fresh()
+            record = self.parked()
+            blobs = {str(n): dict({"name": copied, "version": version, "sha256": sha256}, **copy) for n, copy in enumerate(copies)}
+            self.patch(mock.patch.object(teardown.receipts, "migration_map", lambda target: {record["blob"]: copied}))
+            self.patch(mock.patch.object(teardown.config, "load", lambda path: (
+                {"blobs": blobs} if path == "config/receipts/vault-move.json" else self.config_load(path))))
+            self.blob_version = version
+        switched({}, {"name": "backups/migrated/" + "4" * 64 + ".age"})
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertEqual([e[2:] for e in self.log if e[0] == "blob-show"], [(copied, "mint", version)])
+        for name in ("destroy-auth-", "destroy-"):
+            backup = self.records[name + KEY + ".json"]["backup"]
+            self.assertEqual((backup["blob"], backup["version"]), (copied, version))
+        for name, copies in (("no record of the copy", ()), ("two records of the copy", ({}, {})), ("another hash", ({"sha256": "a" * 64},)),
+                             ("no version", ({"version": None},))):
+            with self.subTest(name):
+                switched(*copies)
+                self.assertEqual(self.reason(self.run_teardown()), "backup-hash-mismatch")
+                self.assert_no_protection_change()
 
     def test_run_destroy_protocol_is_reusable(self):
         parameters = list(inspect.signature(teardown.run_destroy_protocol).parameters.values())
@@ -1379,6 +1560,21 @@ class UninitializedDestroyTests(TeardownTestCase):
         self.assertIsNone(self.run_teardown(), self.stdout)
         self.assertFalse(self.data_disk_present)
         self.assertIn("uninitialized", self.records["destroy-201-1.json"])
+        with self.subTest("the park receipt was lost, and a retry records the disk as empty"):
+            os.environ["GITHUB_RUN_ID"] = "200"
+            self.fresh()
+            self.stopped_install("pinned", "fetched")
+            self.use_phase("park")
+            self.hooks["apply-park"] = lambda: setattr(self, "disk_owned_at", self.now.isoformat())
+            with self.losing("park-2"):
+                self.assertEqual(self.reason(self.run_teardown()), "park-receipt-failed")
+            self.next_run()
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertEqual(self.records["park-201-1.json"]["empty_disk"],
+                             {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at, "never_used": True})
+            self.destroy_inputs()
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assertIn("uninitialized", self.records["destroy-201-1.json"])
         os.environ["GITHUB_RUN_ID"] = "200"
         self.assertIsNone(park(**{"join-started": {"protocol": 1}})["empty_disk"])
         self.assertNotIn("empty_disk", park(**{"last-backup": self.backup(w.NOW - timedelta(hours=1))}))
@@ -1394,10 +1590,6 @@ class UninitializedDestroyTests(TeardownTestCase):
         self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
         self.hooks.clear()
         self.log.clear()
-
-    def next_run(self):
-        self.patch(mock.patch.dict(os.environ, GITHUB_RUN_ID="201"))
-        self.now += timedelta(hours=1)
 
     def test_interrupted_uninitialized_destroy_is_finished_by_hand(self):
         """No park recorded the disk, so nothing proves that a rebuild did not attach it after the interrupted run."""
