@@ -245,7 +245,7 @@ else:
         upstream, fork = "agenticcodingops/software-factory", "example-fork/software-factory"
         cases = [(name, dict(pristine(), source=name), True) for name in (upstream, fork)]
         cases += [(fork, dict(pristine(), source=upstream), False), (upstream, dict(pristine(), source=fork), False),
-                  (upstream, dict(pristine(), source=None), False), (upstream, pristine(), False)]
+                  (upstream, dict(pristine(), source=None), False), (upstream, pristine(), True), (fork, pristine(), False)]
         for workflow, status, accepted in cases:
             commands = []
             def transport(*args, **kwargs):

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import shlex
 
-from . import context, envelope, selfref, timeguard
+from . import callers, context, envelope, selfref, timeguard
 
 # `current` links to the kit directory inside the active kit-<sha> checkout, not to the checkout root.
 KIT = "/opt/software-factory/current"
@@ -274,10 +274,11 @@ class RunCommand:
 def require_source(target):
     """Before each kit fetch: the host must fetch from the repository that this job's workflow runs from.
 
-    cloud-init writes the host's source once, when the VM is created, so a mismatch needs a new VM.
+    cloud-init writes the host's source once, when the VM is created, so a mismatch needs a new VM. An agent from before
+    this setting reports no `source` and can fetch only from upstream; `null` means that the host's file is not usable.
     """
     status, _ = agent(target, "status")
-    if status.get("source") != selfref.verify()["workflow_repository"]:
+    if status.get("source", callers.SOURCE) != selfref.verify()["workflow_repository"]:
         raise context.WorkflowError("refused", "source-mismatch", "the host does not fetch its kit from this workflow's "
                                     "repository; use the workflows of the host's repository, or rebuild the host")
 
