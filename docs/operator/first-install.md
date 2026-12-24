@@ -75,7 +75,8 @@ yourself. From A11 on:
 - **With a second person:** a login in `<reviewer-login>` that is not the author and did not push the
   last commit approves, then you merge.
 - **If you work alone:** for a pull request that you or bootstrap opened, note its last commit, read the
-  changes, resolve every conversation, then merge exactly that commit:
+  changes, resolve every conversation, then merge exactly that commit. If the pull request changes a
+  file that the step does not name, stop: any account with the Write role can push to its branch.
 
   ```sh
   gh pr view <number> --repo <org>/<instance-repo> --json headRefOid --jq .headRefOid
@@ -89,7 +90,10 @@ yourself. From A11 on:
   stop and report the message; do not change the ruleset by hand.
 
   A pull request that another account opened, for example Renovate or `<machine-user>`, needs no
-  bypass: approve it, then merge it without `--admin`.
+  bypass: note its last commit and read the changes in the same way, approve it, then run the merge
+  command without `--admin`. Keep `--match-head-commit`: your account has the bypass, so do not count on
+  the ruleset to stop a commit that is pushed after your approval. Do not push to such a pull request
+  yourself, because the account that pushed last cannot approve it.
 
 ## Values you will use
 
@@ -714,6 +718,8 @@ Then `--check` prints `instance-repo: match` and `solo-operator: match`. The las
 
 - Bootstrap records the choice in `bootstrap.json` and in `config/receipts/rulesets.json`. Later runs
   need no flag, and `rulesets --check` reports `drift` if somebody adds, removes or changes the bypass.
+  If a later `rulesets` run refuses `record different solo operator choices`, find out who changed
+  `bootstrap.json` before you add a flag.
 - Bootstrap refuses the option without `--external-source`. The organization-wide merge gate asks for
   an approval too, and nobody can bypass that gate. If you own `<source-repo>`, protect it by hand: see
   the [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md#applying-the-public-repository-payloads-by-hand).
@@ -865,6 +871,9 @@ pull request makes the new person a code owner, and you still need the bypass to
 4. Run `"$B" init --apply` and follow the list in [A11](#a11-rulesets-and-the-merge-gate-rulesets)
    again from step 1. From now on the other person approves your pull requests and every `production` or
    `restore` run that you started.
+5. Commit `bootstrap.json` and `config/receipts/` as in [A12](#a12-commit-the-instance-configuration),
+   steps 4 to 6, on a new branch, for example `chore/second-reviewer`. Until this is merged, `main` still
+   records you as the only reviewer, and a later `init` from a fresh copy would use that.
 
 ### A12. Commit the instance configuration
 
