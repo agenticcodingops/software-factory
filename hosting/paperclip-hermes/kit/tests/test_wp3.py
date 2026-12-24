@@ -1136,7 +1136,8 @@ def test_uncertain_manifest_invalidation_never_restarts_writers(tmp_path, capsys
 
 
 @pytest.mark.parametrize('wrong', ['run_id', 'operation_id', 'candidate_sha', 'previous_running'])
-def test_point_bound_to_run_before_activation_and_in_child(tmp_path, wrong):
+def test_point_bound_to_run_before_activation_and_in_child(tmp_path, wrong, monkeypatch):
+    monkeypatch.setattr(r, 'kit_commit', lambda kit=None: 'a' * 40)  # also passes from the release archive
     stack = Stack(tmp_path)
     stack.name = 'paperclip-hermes'
     point = tmp_path / 'point'
@@ -1287,7 +1288,8 @@ def test_no_replay_phases_block_another_upgrade(tmp_path, phase):
     compose.assert_not_called()
 
 
-def test_preparation_restart_has_durable_barrier_before_writer_start(tmp_path):
+def test_preparation_restart_has_durable_barrier_before_writer_start(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, 'kit_commit', lambda kit=None: 'a' * 40)  # also passes from the release archive
     stack = Stack(tmp_path)
     point = tmp_path / 'point'
     fields = dict(previous_sha=r.kit_commit(), candidate_sha='b' * 40, run_id='run', operation_id='c' * 64,
@@ -1578,7 +1580,8 @@ def test_failed_preparation_journal_cannot_skip_safe_restart(tmp_path, capsys):
 
 
 @pytest.mark.parametrize('modified', [True, 'unknown'])
-def test_upgrade_refuses_source_that_cannot_be_recovered_from_its_commit(tmp_path, modified):
+def test_upgrade_refuses_source_that_cannot_be_recovered_from_its_commit(tmp_path, modified, monkeypatch):
+    monkeypatch.setattr(r, 'kit_commit', lambda kit=None: 'a' * 40)  # also passes from the release archive
     with patch.object(r, 'kit_modified', return_value=modified), patch.object(r, 'Compose', return_value=Stack(tmp_path)) as compose, \
          patch.object(c, 'required_space', return_value=0), patch.object(c, 'ROLLBACK_ROOT', tmp_path / 'points'), \
          patch.object(c, 'rollback_point') as snapshot, pytest.raises(r.RecoveryError, match='recorded commit'):

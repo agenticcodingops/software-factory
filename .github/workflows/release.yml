@@ -22,11 +22,20 @@ jobs:
   release:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # The gate waits up to 60 minutes for CI on the release commit.
+    timeout-minutes: 90
     permissions:
-      # GITHUB_TOKEN lists draft releases, uploads assets and publishes the draft;
+      # GITHUB_TOKEN lists draft releases and uploads assets to the draft;
       # Release Please uses its machine-user token for the release PR, the tag and the draft.
       contents: write
+      # The gate reads the CI run of the release commit.
+      actions: read
+    outputs:
+      tag: ${{ steps.assets.outputs.tag }}
+      id: ${{ steps.assets.outputs.id }}
+      sha: ${{ steps.gate.outputs.sha }}
+      kit-digest: ${{ steps.attach.outputs.kit-digest }}
+      sum-digest: ${{ steps.attach.outputs.sum-digest }}
     steps:
       - name: Require a machine-user token for release PRs to trigger CI
         if: github.event_name != 'workflow_dispatch'
@@ -100,6 +109,13 @@ jobs:
           if jq -e --arg asset "$asset" \
             '(.assets // []) | any(.[]; .name == $asset) and any(.[]; .name == ($asset + ".sha256"))' \
             <<< "$release" > /dev/null; then
+            # An earlier run may have stopped after publishing, before it confirmed the tag. Release Please
+            # recorded the release commit in target_commitish, and the tag must still name it.
+            if ! python3 ci/release_assets.py check-tag --tag "$RELEASE_TAG" \
+              --sha "$(jq -r '.target_commitish' <<< "$release")"; then
+              echo "Release $RELEASE_TAG is published, but its tag is not confirmed at the release commit; do not use it until you have checked the tag" >&2
+              exit 1
+            fi
             if [[ "$explicit" == true ]]; then
               echo "Release $RELEASE_TAG is already published; only a draft release can receive assets" >&2
               exit 1
@@ -116,44 +132,140 @@ jobs:
             exit 1
           fi
           echo "::warning::$message"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         if: steps.assets.outputs.tag != ''
         with:
-          ref: refs/tags/${{ steps.assets.outputs.tag }}
-          persist-credentials: false
-      - name: Attach the kit archive and checksum to the draft, then publish it
+          python-version: '3.11.18'
+      - name: Require a green CI run on main for the release commit
+        id: gate
         if: steps.assets.outputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ steps.assets.outputs.tag }}
-          RELEASE_ID: ${{ steps.assets.outputs.id }}
+        run: |
+          # Keep main's reviewed copy: the tag checkout below replaces the working tree.
+          cp ci/release_assets.py "$RUNNER_TEMP/release_assets.py"
+          python3 "$RUNNER_TEMP/release_assets.py" gate --tag "$RELEASE_TAG"
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.assets.outputs.tag != ''
+        with:
+          ref: refs/tags/${{ steps.assets.outputs.tag }}
+          persist-credentials: false
+      - name: Attach the kit archive and checksum to the draft, then download and compare them
+        id: attach
+        if: steps.assets.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ steps.assets.outputs.tag }}
+          RELEASE_SHA: ${{ steps.gate.outputs.sha }}
         run: |
           set -euo pipefail
           asset="paperclip-hermes-kit-${RELEASE_TAG}.tar.gz"
-          git archive --format=tar --prefix=paperclip-hermes-kit/ HEAD:hosting/paperclip-hermes/kit | gzip -n > "$asset"
+          if [[ "$(git rev-parse HEAD)" != "$RELEASE_SHA" ]]; then
+            echo "The checkout of $RELEASE_TAG is not the commit CI passed on; not publishing" >&2
+            exit 1
+          fi
+          python3 "$RUNNER_TEMP/release_assets.py" build --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"
           sha256sum "$asset" > "$asset.sha256"
-          kit_digest="sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)"
-          sum_digest="sha256:$(sha256sum "$asset.sha256" | cut -d ' ' -f 1)"
+          echo "kit-digest=sha256:$(sha256sum "$asset" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+          echo "sum-digest=sha256:$(sha256sum "$asset.sha256" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
           gh release upload "$RELEASE_TAG" "$asset" "$asset.sha256" --clobber
+          python3 "$RUNNER_TEMP/release_assets.py" verify --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"
+
+  # The kit's tests run code from the archive as root, so they get their own runner and a read-only token.
+  test-archive:
+    needs: release
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11.18'
+      - name: Install kit test dependencies
+        run: |
+          cp ci/release_assets.py "$RUNNER_TEMP/release_assets.py"
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python3 -m pip install -r ci/requirements.txt
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.sha }}
+          persist-credentials: false
+      # A read-only token cannot read a draft. The archive is reproducible, so rebuild it and require the same digest.
+      - name: Run the kit's tests from the archive
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
+          KIT_DIGEST: ${{ needs.release.outputs.kit-digest }}
+        run: python3 "$RUNNER_TEMP/release_assets.py" test --tag "$RELEASE_TAG" --sha "$RELEASE_SHA" --digest "$KIT_DIGEST"
+
+  publish:
+    needs: [release, test-archive]
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    # The gate runs again here, and may wait up to 60 minutes for a newer CI run.
+    timeout-minutes: 75
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11.18'
+      - name: Check CI, the draft and the tag again, then publish the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          RELEASE_ID: ${{ needs.release.outputs.id }}
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
+          KIT_DIGEST: ${{ needs.release.outputs.kit-digest }}
+          SUM_DIGEST: ${{ needs.release.outputs.sum-digest }}
+        run: |
+          set -euo pipefail
+          asset="paperclip-hermes-kit-${RELEASE_TAG}.tar.gz"
           # Each check reads the release by id, so it sees the draft and then the published release.
           check_release() {
             local draft="$1" state
-            state=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
-            jq -e --arg tag "$RELEASE_TAG" --arg asset "$asset" --arg kit "$kit_digest" \
-              --arg sum "$sum_digest" --argjson draft "$draft" '
-              .tag_name == $tag and .draft == $draft and .prerelease == false and
+            state=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID") || return 1
+            jq -e --argjson id "$RELEASE_ID" --arg tag "$RELEASE_TAG" --arg asset "$asset" --arg kit "$KIT_DIGEST" \
+              --arg sum "$SUM_DIGEST" --arg sha "$RELEASE_SHA" --argjson draft "$draft" '
+              .id == $id and .tag_name == $tag and .target_commitish == $sha and .draft == $draft and .prerelease == false and
               ([(.assets // [])[] | select(.name == $asset and .state == "uploaded" and .digest == $kit)]
                 | length) == 1 and
               ([(.assets // [])[] | select(.name == ($asset + ".sha256") and .state == "uploaded" and .digest == $sum)]
                 | length) == 1' <<< "$state" > /dev/null
           }
+          # A newer CI run of this commit may have failed while the archive was tested.
+          python3 ci/release_assets.py gate --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"
           if ! check_release true; then
-            echo "Draft release $RELEASE_TAG does not carry both assets with the expected SHA-256 digests; not publishing" >&2
+            echo "Release $RELEASE_TAG is not a draft that targets $RELEASE_SHA and carries both assets with the verified SHA-256 digests; not publishing" >&2
             exit 1
           fi
-          gh release edit "$RELEASE_TAG" --draft=false
+          if ! python3 ci/release_assets.py check-tag --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"; then
+            echo "Tag $RELEASE_TAG is not confirmed at the verified commit; not publishing" >&2
+            exit 1
+          fi
+          # A failed request may still have published the release, so the checks below always run.
+          if ! gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false > /dev/null; then
+            echo "The request to publish $RELEASE_TAG failed; checking whether GitHub applied it" >&2
+          fi
           if ! check_release false; then
-            echo "Release $RELEASE_TAG is not published as a non-prerelease carrying both verified assets" >&2
+            echo "Release $RELEASE_TAG is not published as a non-prerelease carrying both verified assets, or could not be read; if it is public, do not use it until you have checked it and its tag" >&2
+            exit 1
+          fi
+          if ! python3 ci/release_assets.py check-tag --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"; then
+            echo "Release $RELEASE_TAG is published, but its tag is not confirmed at the verified commit; do not use it until you have checked the tag" >&2
             exit 1
           fi
