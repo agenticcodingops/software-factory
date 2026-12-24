@@ -154,8 +154,11 @@ of the phases already recorded, so it prints fewer lines than the tables in B3 a
 after the join it prints only the first `tailnet policy verified` line.
 
 This also holds when run 2 stops after it wrote `sf-approved-sha` but before `installation complete`:
-dispatch again before you start B6. The new run prints `first install: finishing after its approval tag`,
-checks the health and the ports again and prints the last lines of B3a.
+dispatch again before you start B6. The new run prints a line that starts with
+`first install: finishing after its approval tag`, checks the health and the ports again and prints the
+last lines of B3a. It applies no configuration change that you merged in the meantime: dispatch once more
+after B6 for that. It also does not check the GitHub token. If the token expires soon,
+[renew it](#renew-the-github-token) after B6.
 
 Resuming needs the same release. If the fix is in a later release:
 
@@ -252,6 +255,8 @@ You are now signed in. To connect the coding agent, Hermes and GitHub inside Pap
 [Private HTTPS and operator sign-in](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in)
 in the kit README, from its step 2.
 
+Note the day on which the GitHub token expires, and [renew it](#renew-the-github-token) before that day.
+
 **If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
 Azure turns it off every day at `shutdown_time`. `ph-power`, which starts and stops it, works only
 after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
@@ -308,8 +313,8 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    ```
 
    Before committing, check that `git status` lists no ledger file from
-   [A4](first-install.md#a4-make-the-instance-directory-a-working-copy). Get CODEOWNER approval and
-   merge.
+   [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Get
+   [the approval of another CODEOWNER](first-install.md#who-approves-a-review) and merge.
 5. Confirm the handoff tool agrees, from the public checkout:
 
    ```sh
@@ -347,3 +352,26 @@ the same command: it also works on a running VM.
 
 Continue with [live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback): its
 first step is the finalize of this install.
+
+## Renew the GitHub token
+
+The token of `<machine-user>` expires after 30 days. From 7 days before that, `ph-ops` keeps an issue
+`token-expiry: <target>` open. Renew the token then, after B6 is done. The token is in two places, on
+the host and in Paperclip, and you must replace both before you delete the old one:
+
+1. Sign in to GitHub as `<machine-user>` and create a new token exactly as in
+   [Application accounts](first-install.md#application-accounts). Keep the old one for now.
+2. Store it on the host. Start the host with `ph-power` first if it is off:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl secret set github-token
+   ```
+
+3. If you use the coding agent in Paperclip, replace the token in Paperclip's GitHub connection too
+   ([kit README](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in), step 6).
+   Nothing on the host updates that copy, and `ph-ops` does not check it.
+4. The running apps keep the old token until they restart. Do step 7 of
+   [D1](alert-drills.md#d1-worker-token-close-to-expiry): a `ph-power` start, and the check that the
+   containers restarted.
+5. Let a Paperclip coding run push a branch to `<fixture-repository>`, and check that the push works.
+6. Only then delete the old token on GitHub. The next `ph-ops` run closes the issue.

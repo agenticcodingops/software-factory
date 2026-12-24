@@ -102,7 +102,9 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    `Worker token expires within seven days or no longer matches the recorded token.`
    If there was a closed one from an earlier drill, the same issue is open again.
 6. Clean up. As `<machine-user>`, create a new normal token that expires well after 7 days, for example in 30 days, and
-   repeat steps 2 to 4 with it. Expected: the issue is `closed`, with the text
+   repeat steps 2 to 4 with it. If you use the coding agent in Paperclip, also replace the token in
+   Paperclip's GitHub connection, as in
+   [Renew the GitHub token](first-deploy.md#renew-the-github-token). Expected: the issue is `closed`, with the text
    `Resolved by the workflow's authoritative state check.`
 7. The running services keep the token they started with, and a closed alert does not prove that they
    use the new one. Run the `ph-power` start from [Before you start](#before-you-start), step 3, again.

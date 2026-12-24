@@ -512,17 +512,22 @@ daily shutdown, because the operator needs the host and `ph-power` refuses it un
 
 The last three steps of a first install are the `sf-approved-sha` tag, the handoff manifest and the
 `install-complete-*` record. A run that stops between them is finished by the next one
-(`deploy.interrupted_install`): it checks health, ports and tags again and writes no tag. This holds only
+(`deploy.interrupted_install`): it checks health, ports and tags again, renews a SAS that ends within 72
+hours and writes no tag. It applies no stack. When all four caller entries already name this release, the
+handoff is merged: the run writes only the missing record and goes on as a re-apply or a finalize. This holds only
 while every phase record names this VM and this release, the record is absent, and nothing shows an upgrade,
 a restore, a re-authorization or a move fence.
 
-Docker keeps the containers stopped when a workflow starts a VM after a pre-stop backup. So a run that
-started the VM also runs `sfctl start-services` when it needs the applications, after its refusals:
-ph-deploy, the final backup of ph-teardown, and the fence and authorize phases of ph-move. ph-restore,
-ph-vault-move and ph-rotate-age leave the containers as they are: a pre-stop backup at the end of such a run
-fails then, and the VM is stopped anyway. Recovery mode does not need the command, because
+Docker keeps the containers stopped when a workflow starts a VM after a pre-stop backup. So a run that needs
+the applications runs `sfctl start-services` after its refusals, also on a VM that already ran, because an
+earlier run may have stopped before this step: ph-deploy, the final backup of ph-teardown, and the fence and
+authorize phases of ph-move. A run that deallocates the VM again with a pre-stop backup, for example
+ph-rotate-age, ph-vault-move or a refused ph-deploy, runs it right before that backup. ph-restore
+`phase=rebuild` leaves the containers as they are. Recovery mode does not need the command, because
 `sfctl rollback` starts the services. A kit without that command, a kit that refuses, or a host that does
-not answer this command only gets a line in the log.
+not answer this command only gets a line in the log. On a restored host whose messaging is off, where the
+kit refuses, the re-authorization and the authorize phase run `sfctl messaging off` instead, which starts the
+whole stack and keeps messaging off.
 
 A rebuilt or restored VM gets no `configure-install`, so its `/etc/paperclip-hermes/config.json` lacks
 `target` and the new `vm_id`, and its unattended backups refuse. That must be solved before

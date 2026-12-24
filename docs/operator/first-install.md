@@ -31,9 +31,24 @@ reviewers and, when there are two or more, turns on GitHub's "prevent self-revie
 started the run cannot approve it. Bootstrap starts its probe runs as `<operator-login>`, and you
 dispatch the workflows yourself, so:
 
-- one reviewer: that reviewer approves (it may be `<operator-login>`);
+- one reviewer: that reviewer approves;
 - two or more reviewers: a reviewer **other than the login that started the run** approves. If
   only you are available, the run waits; ask another reviewer.
+
+**Pull requests need a second account too.** From step A11 on, a ruleset protects `main` of the
+instance repository. Every pull request then needs the approval of a login in `<reviewer-login>` that
+is not its author, and nobody can bypass the rule. Bootstrap and your own pushes open pull requests as
+`<operator-login>`, and GitHub does not let an author approve their own pull request. So
+`<reviewer-login>` must contain at least one login that is not `<operator-login>`. With only
+`<operator-login>` the install stops at A11 and cannot go on. That second login:
+
+- needs the **Write** role on the instance repository. Give it as soon as A3 has created the
+  repository; an organization owner has it already. If `init` in A3 stops while it sets the reviewers,
+  give the role and run the same command again;
+- must not be `<machine-user>`. The agents hold a token of that account, and bootstrap refuses a
+  reviewer as `--machine-user`.
+
+From A11 on, "review and merge" in this guide means: that login approves, then you merge.
 
 ## Values you will use
 
@@ -44,7 +59,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<org>` | GitHub organization that will own the private instance repository | Your GitHub Enterprise organization |
 | `<instance-repo>` | Name of the private instance repository, for example `sf-instance` | You choose it; `init` creates it |
 | `<operator-login>` | Your own GitHub login | `gh api user --jq .login` |
-| `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose; with two or more, nobody can approve their own run |
+| `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose. At least one must not be `<operator-login>`; see [Who approves a review](#who-approves-a-review). With two or more, nobody can approve their own run |
 | `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts) |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
 | `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
@@ -112,7 +127,8 @@ command argument, an issue or a workflow input.
    **Developer settings**, **Personal access tokens**, **Fine-grained tokens** and create a token with:
    - the organization of `<fixture-repository>` as the resource owner (an organization owner may have to
      approve the token first);
-   - an expiry of 30 days. The host refuses a token that has no expiry;
+   - an expiry of 30 days. The host refuses a token that has no expiry. Before it expires,
+     [renew it](first-deploy.md#renew-the-github-token);
    - access to only `<fixture-repository>`;
    - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
      **Metadata**: read is added for you.
@@ -309,13 +325,18 @@ which.
    git remote add origin https://github.com/<org>/<instance-repo>.git
    git fetch origin
    git reset origin/main
+   git ls-files --deleted -z | xargs -0 git restore --
+   git branch --set-upstream-to=origin/main main
    git status
    ```
 
-   Use `git reset` exactly as written: `--hard` would delete your configuration.
+   Use `git reset` exactly as written: `--hard` would delete your configuration. The `git restore`
+   line writes the files that exist only on GitHub, such as the workflow callers and
+   `.github/CODEOWNERS`, and leaves your own files alone. Without it, your next commit would delete
+   them. The last `git branch` line lets `git pull` work.
 
    Expected: `git status` lists `bootstrap.json`, `config/receipts/` and a modified
-   `config/instance.tfvars.json` (bootstrap rewrites it in compact JSON). Nothing is lost.
+   `config/instance.tfvars.json` (bootstrap rewrites it in compact JSON), and no deleted file.
 
 2. Keep the local ledgers out of Git. Create `<instance-dir>/.gitignore` with:
 
@@ -610,6 +631,13 @@ It saves the receipt only after all of them are written and read back. If the dr
 reading an organization's rulesets, add the organization scope to your `gh` login
 (`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
 
+**Before you add `--apply`**, check that `<reviewer-login>` contains a login that is not
+`<operator-login>` and that this login has the Write role on the instance repository
+([Who approves a review](#who-approves-a-review)). `"reviewer"` in `<instance-dir>/bootstrap.json`
+shows the logins in use. To change them, run the A3 `init ... --apply` command again with all logins
+in `--reviewer`, and merge its pull request before you go on here. The ruleset has no bypass, so
+afterwards you cannot merge your own pull requests alone.
+
 **If you do not own `<source-repo>`** (you install from the public repository of another
 organization, which is the normal case), use `--external-source`:
 
@@ -625,8 +653,9 @@ Expected: `EXTERNAL SOURCE: only instance-repo is managed; ...`, then one `insta
 line from `--check`. Bootstrap records the choice, so later runs need no flag. Two things differ
 from owning the source:
 
-- The merge mode is always `operator-only`: you review and merge every change to the workflow
-  callers yourself. The organization-wide merge gate needs a workflow from your own organization.
+- The merge mode is always `operator-only`: a login in `<reviewer-login>` other than the author must
+  approve every change to the workflow callers. The organization-wide merge gate needs a workflow from
+  your own organization.
 - The source's owner protects its branches and release tags, not you. Your callers pin a full
   commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
   each upgrade.
@@ -677,10 +706,11 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
 
 1. `"$B" init --machine-user <machine-user> --apply`. Expected: it stages
    `config/receipts/rulesets.json` and `.github/CODEOWNERS` and ends with the
-   "Merge bootstrap pull request" refusal. Review and merge that pull request.
+   "Merge bootstrap pull request" refusal. The other login in `<reviewer-login>` approves that pull
+   request, then you merge it.
 2. Run the same command again. Expected: it stages the initial probe caller
    `.github/workflows/sf-bootstrap-probe.yml` again (A6 replaced it on `main`) and ends with the
-   same refusal. Merge that pull request.
+   same refusal. Have it approved and merge it the same way.
 3. Run the same command again. Expected: `Probe dispatched on main. ...`, then
    `REFUSED: Setup incomplete: rerun init --probe-run RUN after both production and restore are waiting for review`.
 4. Find the run ID and wait until it shows **Waiting**, as in A3 step 6. Do not approve it yet.
@@ -857,10 +887,11 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    gh pr create --repo <org>/<instance-repo> --base main --head chore/instance-config --fill
    ```
 
-   Before committing, check `git status` lists no ledger file from A4.
+   Before committing, check that `git status` lists no ledger file from A4 and no `deleted:` line. If
+   it lists a deleted file, stop: run `git restore --staged --worktree -- <file>` for it first.
 
-5. Review and merge it. `ph-plan` runs on the PR; it may fail until the tailnet baseline exists
-   (A13); read its job summary for the reason. The merge starts a push `ph-deploy` run that
+5. Have it approved by the other login, as in A11, and merge it. `ph-plan` runs on the PR; it may fail
+   until the tailnet baseline exists (A13); read its job summary for the reason. The merge starts a push `ph-deploy` run that
    refuses `default-target-missing` as in A3: close the new alert issue.
 
 6. Pull `main` into `<instance-dir>` before any later bootstrap command:
