@@ -536,13 +536,17 @@ def start_services():
     # Docker does not start an 'unless-stopped' container after a reboot when
     # 'compose stop' stopped it, and a successful pre-stop backup leaves the
     # writers stopped that way. Start only what that backup stopped: a final
-    # backup, a restore or an operator's own stop stays as it is.
+    # backup, a restore or an operator's own stop stays as it is. One backup
+    # allows one start, so a service stopped by hand afterwards stays stopped.
     compose = r.Compose(KIT, 'paperclip-hermes')
+    proof = r.pre_stop_services(compose)
+    used = STATE / 'services-started.json'
     if set(compose('ps', '--services', '--status', 'running').split()) >= set(compose.services()):
+        if proof is not None:
+            r.atomic_json(used, proof[0])
         print('All services already run')
         return
-    proof = r.pre_stop_services(compose)
-    if proof is None:
+    if proof is None or used.exists() and json.loads(r.read_private(used)) == proof[0]:
         print('No pre-stop backup stopped these services; nothing started')
         return
     require_resolved_upgrade_for_startup()
@@ -550,6 +554,7 @@ def start_services():
         # Also the state a ph-move fence leaves: its source must not run beside the destination.
         r.fail('Messaging is off (restore or move fence); the services stay stopped')
     r.restart_services(compose, proof[1])
+    r.atomic_json(used, proof[0])
     print('Started the services that the last pre-stop backup stopped')
 
 

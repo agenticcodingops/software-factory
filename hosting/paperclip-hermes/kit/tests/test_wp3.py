@@ -1520,6 +1520,21 @@ def test_start_services_starts_only_what_a_pre_stop_backup_stopped(tmp_path, cas
     if starts:
         assert starts == [('up', '-d', '--no-recreate', '--no-build', '--pull', 'never', '--no-deps', '--wait',
                            '--wait-timeout', '300', *stack.installed)]
+    if case not in ('pre-stop', 'all running', 'start fails'):
+        return
+    # A failed start can be repeated. After a successful one, a service that the operator stops stays stopped,
+    # until another pre-stop backup stops the services.
+    stack.fail_restart = False
+    if case == 'start fails':
+        c.start_services()
+        assert stack.running == set(stack.installed)
+    stack.running, stack.calls = {'postgres'}, []
+    c.start_services()
+    assert stack.running == {'postgres'}
+    assert [call for call in stack.calls if call[0] == 'up'] == []
+    r.atomic_json(c.STATE / 'last-backup.json', {'success': True, 'reason': 'pre-stop', 'backup_id': 'next'})
+    c.start_services()
+    assert stack.running == set(stack.installed)
 
 
 @pytest.mark.parametrize('cleanup_fails', [False, True])

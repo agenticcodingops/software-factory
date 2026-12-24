@@ -337,7 +337,8 @@ Other commands:
 - `start-services`: starts the services that the last pre-stop backup left stopped.
   Docker keeps them stopped after a reboot, so `ph-power start` runs this before
   its catch-up backup. It does nothing when every service runs, or when a final
-  backup, a restore or an operator stopped them. While messaging is off (after a
+  backup, a restore or an operator stopped them. Each pre-stop backup allows one
+  successful start, so a service that you stop by hand afterwards stays stopped. While messaging is off (after a
   restore or a move fence) it refuses; `messaging on` starts the services.
 - `claim-url`: the Paperclip claim URL, for the operator's private terminal.
 - `delivery-recipient`: the public recipient of the host's 0600 delivery key.
