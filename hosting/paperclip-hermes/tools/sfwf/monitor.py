@@ -235,7 +235,7 @@ class Monitor:
         self.lines.append("dynamic runs: " + str(sum(dynamic(r) for r in self.runs)))
         for target in self.targets:
             accepted = sum(r["id"] in self.accepted and target in self.targets_of(r, self.accepted[r["id"]]) for r in self.runs)
-            ignored = sum(not dynamic(r) and r["id"] not in self.accepted and target in self.targets_of(r, self.jobs.get(r["id"], [])) for r in self.runs)
+            ignored = sum(not dynamic(r) and filename(r) in HOSTED and r["id"] not in self.accepted and target in self.targets_of(r, self.jobs.get(r["id"], [])) for r in self.runs)
             self.lines.append(f"{target}: accepted {accepted}, ignored {ignored}, pending {self.pending(target, self.runs)}")
 
     def targets_of(self, run, jobs):

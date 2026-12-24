@@ -146,7 +146,25 @@ before its host job ran gets no stop. `ph-power` then reads the receipts: a star
 no session, so its stop run ends green with `session-unopened`, unless the host is due by its own
 limits. If the host is due within 45 minutes, the start may have booted it and lost its receipt: the run
 then stops the host or fails with `session-not-due`, and the monitor's next attempts stop it. It fails
-with `session-unverified` when a start or stop receipt is unreadable or invalid.
+with `session-unverified` when a start or stop receipt is unreadable or invalid. If the VM booted more
+than 45 minutes after its start job began and the receipt was lost, the stop run ends green while the
+host still runs, and the `ph-ops` backstop stops it. The same happens when ARM gives no start time and
+`ph-ops` first saw that VM more than 45 minutes after the start job began.
+
+`ph-ops` writes one start receipt with `observed: true` for a running VM when ARM gives no start time and
+no start receipt of this VM is open, for example after a start in the portal. The runtime limits then
+count from that first sight. An observed start opens no session, and an earlier `ph-power` receipt goes
+before it, so it never postpones a stop.
+
+Receipts are read newest first, for at most 20 minutes. Those not read by then count as unreadable, so a
+slow vault does not use up the time that a stop needs.
+
+A stop sends a failed deallocation request once more and reads the power state ten times, 30 seconds apart.
+When Azure answers slowly, no further read begins after 10 minutes. If
+the VM is still not deallocated, the run fails and opens `stop-outstanding`. The alert says when the
+applications are already stopped, and the next run that finds the VM deallocated closes it. If the
+request completed but no read worked, the run writes the stop receipt and ends red. A stop of a host that
+did not answer is still reported as a stop without a backup if a receipt shows an earlier one of this VM.
 
 A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
 monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for
@@ -855,9 +873,11 @@ never rewritten. Alert text/reasons escape HTML comment starts. Status text
 rejects both opening and closing section delimiters before making API calls.
 
 Residual risk: Status updates are read-modify-write without an atomic Issues API
-compare-and-swap. Concurrent writers can lose a section or create duplicates;
-the next update repairs duplicates, and each writer's next run repairs its own
-section. Adding a shared writer concurrency group would conflict with rule c's
+compare-and-swap. Each update reads the issue again and merges its section once
+more when it is missing or different, at most 3 writes in all. A concurrent
+write after that check can still lose a section, and two writers can create
+duplicates; the next update repairs duplicates, and each writer's next run
+repairs its own section. Adding a shared writer concurrency group would conflict with rule c's
 host and hostless group model; this needs a later design decision. Status remains
 display data only. Bot authorship also does not authenticate subsequent edits by
 repository collaborators. See [issue updates](https://docs.github.com/en/rest/issues/issues#update-an-issue).

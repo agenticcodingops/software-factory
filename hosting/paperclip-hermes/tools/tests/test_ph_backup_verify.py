@@ -203,6 +203,27 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         self.records.append((previous["backup_id"]+".json",previous));self.records[0][1].update(pre_stop="true",stop_operation_id="99-1")
         self.assertIsNotNone(self.verify())
 
+    def test_starts_pair_with_their_own_stop_before_the_window_applies(self):
+        def day(age):
+            return self.now-timedelta(days=age)
+        def start(age):
+            return dict(started_at=day(age).isoformat())
+        def stop(age):
+            return dict(stopped_at=day(age).isoformat())
+        def days(*ages):
+            return {day(age).date() for age in ages}
+        # A run that ended before the window adds no day, also when a later stop exists.
+        self.assertEqual(backupcheck.running_days([start(50),start(3)],[stop(49),stop(2)],self.now),days(3,2))
+        # A VM that has run for 50 days ran on every day of the window.
+        self.assertEqual(backupcheck.running_days([start(50)],[],self.now),days(*range(46)))
+        self.assertEqual(backupcheck.running_days([start(50)],[stop(44)],self.now),days(45,44))
+        for op,begin,end in (("80-1",50,49),("90-1",1,0)):
+            self.records.extend([("start-"+op+".json",dict(start(begin),target="primary",vm_id=RESOURCE)),
+                                 ("stop-"+op+".json",dict(stop(end),target="primary",vm_id=RESOURCE,initialized=False,stop_operation_id=op))])
+        previous=self.backup(backup_id="b"*32,completed_at=day(1).isoformat())
+        self.records.append((previous["backup_id"]+".json",previous))
+        self.assertIsNotNone(self.verify(),self.status_text())
+
     def test_only_completed_utc_days_require_backups(self):
         from datetime import datetime, timezone
         saturday=datetime(2026,11,28,23,tzinfo=timezone.utc)

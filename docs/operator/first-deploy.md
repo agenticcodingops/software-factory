@@ -337,7 +337,8 @@ From now on `ph-ops` runs on schedule for this target, and the workflows stop th
 **When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
 most about two hours later. The instance template sets 8 hours, and 14 is the maximum. Azure still
 turns it off at `shutdown_time`, if that comes first. So a host that you started in the morning can
-stop in the afternoon, while you are still on B7. You can change `daily_run_hours` in
+stop in the afternoon, while you are still on B7. If Azure does not say when the host started, and you did
+not start it with `ph-power`, the hours count from the first `ph-ops` run that sees it. You can change `daily_run_hours` in
 `config/instance.tfvars.json`; for `shutdown_time`, see
 [A12](first-install.md#a12-commit-the-instance-configuration).
 

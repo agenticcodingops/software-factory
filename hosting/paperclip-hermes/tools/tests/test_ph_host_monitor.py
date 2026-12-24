@@ -239,7 +239,7 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
         self.assertEqual(self.alerts_of("queue-overflow"), [])
-        self.assertIn("a: accepted 1, ignored 100, pending 0", self.status_text)
+        self.assertIn("a: accepted 1, ignored 0, pending 0", self.status_text)
         self.assertEqual(set(self.job_reads()), {1})
 
     def test_overflow_alert_stays_while_another_request_waits(self):
@@ -877,6 +877,8 @@ class HostMonitorTests(ReadonlyTestCase):
                 run.update(change)
                 self.assertEqual(self.run_monitor(), 0)
                 self.assertEqual(self.writes("/dispatches"), [])
+                # Only runs of the hosted workflows are counted.
+                self.assertIn(f"a: accepted 0, ignored {int('path' not in change)}, pending 0", self.status_text)
 
     def test_squat_read_errors(self):
         path = ".github/workflows/ph-plan.yml"

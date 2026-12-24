@@ -20,7 +20,7 @@ import uuid
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
 from support import Fixture, fixture_sas, NOW, RECIPIENT, RESOURCE, stanza
-from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref, timeguard
+from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref, status, timeguard
 import workflow_policy as policy
 
 VAULT_SUB = str(uuid.UUID(int=10))
@@ -288,12 +288,256 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.values["daily_run_hours"]=20 if case=="cap-boundary" else 12
                 run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
                 self.assertEqual(ops.stop_due(run),expected)
-        with self.subTest(case="receipts-unavailable"):
-            self.started=self.now-timedelta(hours=12,minutes=1)
-            run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
-            with mock.patch.object(ops,"read_receipts",side_effect=context.WorkflowError("azure-error")):
+        with mock.patch.object(ops,"read_receipts",side_effect=context.WorkflowError("azure-error")) as reads:
+            with self.subTest(case="receipts-unavailable"):
+                self.started=self.now-timedelta(hours=11,minutes=59)
+                run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
+                self.assertFalse(ops.stop_due(run))
+                self.assertIn("recorded start deadline unavailable",run.lines[-1])
+            reads.reset_mock()
+            with self.subTest(case="due by uptime needs no receipt"):
+                self.started=self.now-timedelta(hours=12,minutes=1)
                 self.assertTrue(ops.stop_due(run))
-            self.assertIn("recorded start deadline unavailable",run.lines[-1])
+                reads.assert_not_called()
+            with self.subTest(case="due by the expires tag needs no receipt"):
+                self.vm["tags"]["expires"]=self.now.isoformat()
+                with mock.patch.object(azure,"start_time",side_effect=context.WorkflowError("invalid-state")):
+                    self.assertTrue(ops.stop_due(run))
+                reads.assert_not_called()
+
+    def open_starts(self):
+        return [value for name,value in self.writes if "/start-" in name]
+
+    def test_a_running_vm_without_a_known_start_gets_one_clock(self):
+        # ARM gives no start time and ph-power did not start this VM: the limits count from first sight.
+        with mock.patch.object(azure,"start_time",side_effect=context.WorkflowError("invalid-state")):
+            self.run_ops()
+            receipt,=self.open_starts()
+            self.assertEqual(timeguard.instant(receipt["started_at"]),self.now)
+            self.assertEqual(timeguard.instant(receipt["stop_due_at"]),self.now+timedelta(hours=12))
+            self.assertIs(receipt["observed"],True)
+            from sfwf import deploy
+            self.assertTrue(all(deploy.PRE_DATA_RECORD.fullmatch(name.rsplit("/",1)[1]) for name,_ in self.writes if "/start-" in name))
+            for hours,stopped in ((2,False),(11,False),(12,True)):
+                with self.subTest(hours=hours),mock.patch.dict(os.environ,GITHUB_RUN_ID=str(200+hours)):
+                    self.log.clear();self.now=NOW+timedelta(hours=hours)
+                    self.kit["last-backup"]["completed_at"]=self.now.isoformat()
+                    self.run_ops()
+                    self.assertEqual(("deallocate",) in self.log,stopped)
+                    self.assertEqual(self.open_starts(),[receipt])
+        with self.subTest("ARM knows the start"):
+            self.setup_fixture();self.run_ops()
+            self.assertEqual(self.open_starts(),[])
+        with self.subTest("the receipts cannot be listed"):
+            with mock.patch.object(azure,"start_time",side_effect=RuntimeError),mock.patch.object(ops,"read_receipts",side_effect=RuntimeError):
+                self.run_ops()
+            self.assertEqual(self.open_starts(),[])
+
+    def test_an_observed_start_never_postpones_a_stop(self):
+        # A ph-power receipt that could not be read at first sight is readable again.
+        begin=self.now-timedelta(hours=13)
+        started=dict(target="primary",vm_id=RESOURCE,started_at=begin.isoformat(),stop_due_at=(begin+timedelta(hours=12)).isoformat())
+        seen=dict(started,started_at=(self.now-timedelta(hours=3)).isoformat(),stop_due_at=(self.now+timedelta(hours=9)).isoformat(),observed=True)
+        later=dict(seen,started_at=(self.now-timedelta(hours=1)).isoformat())
+        self.records=[("start-80-1.json",started),("start-90-1.json",seen),("start-95-1.json",later)]
+        run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
+        with mock.patch.object(azure,"start_time",side_effect=RuntimeError):
+            self.assertTrue(ops.stop_due(run))
+            self.assertEqual(ops.session_state(run,"80")[0],"live")
+            self.assertEqual(ops.running_session(run,12)[0],begin)
+        self.assertEqual(ops.newest_start([later,seen]),seen)
+
+    def test_recovery_that_expires_during_a_run_stops_host_commands(self):
+        self.sha="b"*40
+        until=self.now+timedelta(minutes=30)
+        def recovery(minutes):
+            self.log.clear();self.writes=[];self.records=[];self.plain=[]
+            self.now=until-timedelta(minutes=30)
+            self.vm["tags"].update({"sf-recovery-sha":self.sha,"sf-recovery-until":until.isoformat()})
+            self.kit["last-op"]={"operation":"upgrade","phase":"installing"}
+            original=self.command
+            def command(*args,**kw):
+                obj=original(*args,**kw);inner=obj.run
+                def delayed(*a,**k):
+                    result=inner(*a,**k);self.now+=timedelta(minutes=minutes);return result
+                obj.run=delayed;return obj
+            with mock.patch.object(runcmd,"RunCommand",side_effect=command):self.run_ops()
+            return [v[1] for v in self.commands()]
+        self.assertEqual(recovery(29),[["sfctl","set-backup-credential"],["sfctl","recover"]])
+        self.assertEqual(recovery(30),[["sfctl","set-backup-credential"]])
+        self.assertIn("sf-recover: refused: the recovery authorization ended",self.status_text())
+        with self.subTest("a due host still stops"):
+            self.started=self.now-timedelta(hours=15);self.log.clear();self.now=until-timedelta(minutes=30)
+            with mock.patch.object(azure,"vm_tags",side_effect=RuntimeError):self.run_ops()
+            self.assertEqual(self.commands(),[]);self.assertIn(("deallocate",),self.log)
+
+    def stop_run(self,**kw):
+        run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running";run.mode="normal"
+        run.kit=self.kit;run.state,run.proof=ops.host_state(self.kit,self.health,RESOURCE,self.vm["timeCreated"])
+        for key,value in kw.items():setattr(run,key,value)
+        return run
+
+    def test_failed_deallocation_is_sent_once_more(self):
+        for failures,stopped in ((1,True),(2,False)):
+            with self.subTest(failures=failures):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                run=self.stop_run();calls=[]
+                def deallocate(target):
+                    calls.append(target)
+                    if len(calls)<=failures:raise context.WorkflowError("azure-error")
+                    self.deallocate(target)
+                with mock.patch.object(azure,"deallocate",side_effect=deallocate):
+                    if stopped:
+                        ops.stop(run)
+                    else:
+                        with self.assertRaises(context.WorkflowError) as failure:ops.stop(run)
+                        self.assertEqual(failure.exception.outcome,"stop-failed")
+                self.assertEqual(len(calls),2)
+                self.assertEqual(bool([n for n,v in self.writes if "/stop-" in n]),stopped)
+                alerts_=[v[1] for v in self.log if v[0]=="alert" and v[1][0]=="stop-outstanding"]
+                self.assertEqual(len(alerts_),int(not stopped))
+                if stopped:
+                    self.assertFalse(run.failed)
+                    self.assertIn(("resolve",("stop-outstanding","primary","ops")),self.log)
+                else:
+                    self.assertIn("application writers are stopped",alerts_[0][4])
+                    self.assertEqual(run.power,"running")
+        with self.subTest("the alert service is down too"):
+            self.log.clear();self.power_state="running";self.writes=[];self.records=[]
+            with mock.patch.object(azure,"deallocate",side_effect=RuntimeError),mock.patch.object(alerts,"open_or_update",side_effect=RuntimeError):
+                with self.assertRaises(context.WorkflowError):ops.stop(self.stop_run())
+        with self.subTest("a request that timed out but reached ARM"):
+            self.log.clear();self.power_state="running";self.writes=[];self.records=[]
+            def slow(target):
+                self.power_state="deallocated";raise subprocess.TimeoutExpired("az",120)
+            with mock.patch.object(azure,"deallocate",side_effect=slow) as request:ops.stop(self.stop_run())
+            request.assert_called_once()
+            self.assertTrue([n for n,v in self.writes if "/stop-" in n])
+
+    def test_unreadable_power_state_after_a_deallocation_keeps_the_stop_receipt(self):
+        for reads,failed in (([RuntimeError(),RuntimeError(),"deallocated"],False),(RuntimeError,True)):
+            with self.subTest(failed=failed):
+                self.log.clear();self.writes=[];self.records=[]
+                run=self.stop_run();begun=self.now
+                with mock.patch.object(azure,"power_state",side_effect=reads):ops.stop(run)
+                self.assertEqual((run.power,run.failed),("deallocated",failed))
+                stopped,=[v for n,v in self.writes if "/stop-" in n]
+                backup,=[v for n,v in self.writes if "/backup-" in n]
+                self.assertEqual(stopped["stop_operation_id"],backup["stop_operation_id"])
+                # The receipt has the time of the completed request, not of the last read.
+                self.assertEqual(timeguard.instant(stopped["stopped_at"]),begun)
+                self.assertTrue(ops.correlate(backup,stopped,15))
+        with self.subTest("a readable running state is no stop"):
+            self.log.clear();self.writes=[];self.records=[]
+            with mock.patch.object(azure,"power_state",side_effect=["running"]+[RuntimeError()]*9):
+                with self.assertRaises(context.WorkflowError):ops.stop(self.stop_run())
+            self.assertFalse([n for n,v in self.writes if "/stop-" in n])
+
+    def test_slow_power_state_reads_do_not_use_up_the_job(self):
+        # Every CLI call that hangs costs 120 s. Two reads always happen, and a failed request is always sent again.
+        for hung_request,reads in ((False,5),(True,3)):
+            with self.subTest(hung_request=hung_request):
+                self.log.clear();self.writes=[];self.records=[]
+                run=self.stop_run();spent=[0];requests=[]
+                def hang(target):
+                    spent[0]+=120;raise subprocess.TimeoutExpired("az",120)
+                def request(target):
+                    requests.append(target)
+                    if hung_request:hang(target)
+                with mock.patch.object(ops.time,"monotonic",side_effect=lambda:spent[0]),mock.patch.object(azure,"deallocate",side_effect=request),\
+                     mock.patch.object(azure,"power_state",side_effect=hang) as read:
+                    if hung_request:
+                        with self.assertRaises(context.WorkflowError):ops.stop(run)
+                    else:
+                        ops.stop(run)
+                self.assertEqual((read.call_count,len(requests)),(reads,2 if hung_request else 1))
+                self.assertIn("stop: time for reading the power state used up",run.lines)
+                self.assertEqual(bool([n for n,v in self.writes if "/stop-" in n]),not hung_request)
+                self.assertTrue([v for v in self.log if v[0]=="alert" and v[1][0]=="stop-outstanding"] or not hung_request)
+        with self.subTest("the second request and its read come after the limit too"):
+            self.log.clear();self.writes=[];self.records=[];self.power_state="running";spent=[0];calls=[]
+            def slow_first(target):
+                calls.append(target)
+                if len(calls)==1:spent[0]+=2*ops.STOP_SECONDS;raise subprocess.TimeoutExpired("az",120)
+                self.deallocate(target)
+            with mock.patch.object(ops.time,"monotonic",side_effect=lambda:spent[0]),mock.patch.object(azure,"deallocate",side_effect=slow_first):
+                ops.stop(self.stop_run())
+            self.assertEqual((len(calls),self.power_state),(2,"deallocated"))
+
+    def test_failed_receipts_and_status_do_not_keep_a_due_host_running(self):
+        self.started=self.now-timedelta(hours=15)
+        with (mock.patch.object(ops,"read_receipts",side_effect=RuntimeError),mock.patch.object(azure,"blob_write",side_effect=RuntimeError),
+              mock.patch.object(status,"update",side_effect=RuntimeError)):
+            with self.assertRaises(RuntimeError):self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+        self.assertEqual(self.power_state,"deallocated")
+
+    def test_transport_loss_in_the_pre_stop_backup_keeps_the_host_initialized(self):
+        for state,initialized in (("healthy",True),("uninitialized",False)):
+            with self.subTest(state=state):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                run=self.stop_run(state=state)
+                with mock.patch.object(runcmd,"RunCommand",side_effect=runcmd.RunCommandTransportError):ops.stop(run)
+                self.assertIn(("deallocate",),self.log)
+                stopped,=[v for n,v in self.writes if "/stop-" in n]
+                self.assertIs(stopped["initialized"],initialized)
+                self.assertEqual("dead-man" in self.alert_kinds(),initialized)
+
+    def test_stop_of_a_silent_host_that_held_data_reports_the_missing_backup(self):
+        # The host does not answer at all, so its state is unknown, but a receipt shows that this VM held data.
+        old=self.backup(completed_at=(self.now-timedelta(hours=20)).isoformat())
+        earlier_vm=self.backup(completed_at=(self.now-timedelta(days=3)).isoformat())
+        for record,failure,initialized in ((old,runcmd.RunCommandTransportError,True),(old,context.WorkflowError("azure-error"),True),
+                                           (earlier_vm,runcmd.RunCommandTransportError,False),(None,runcmd.RunCommandTransportError,False)):
+            with self.subTest(record=record and record["completed_at"],failure=failure):
+                self.log.clear();self.writes=[];self.power_state="running";self.started=self.now-timedelta(hours=15)
+                self.records=[(record["backup_id"]+".json",record)] if record else []
+                with mock.patch.object(runcmd,"kit_status",side_effect=failure):self.run_ops()
+                self.assertIn(("deallocate",),self.log)
+                stopped,=[v for n,v in self.writes if "/stop-" in n]
+                self.assertIs(stopped["initialized"],initialized)
+                self.assertEqual(any(v[0]=="alert" and v[1][:3]==("dead-man","primary","stop-100-1") for v in self.log),initialized)
+        with self.subTest("the receipts cannot be read either"):
+            self.log.clear();self.writes=[];self.power_state="running"
+            with mock.patch.object(runcmd,"kit_status",side_effect=runcmd.RunCommandTransportError),mock.patch.object(ops,"read_receipts",side_effect=RuntimeError):
+                self.run_ops()
+            # A first install without data must stay repeatable (deploy.never_held_data).
+            self.assertIs([v for n,v in self.writes if "/stop-" in n][0]["initialized"],False)
+
+    def test_deallocated_vm_closes_the_unconfirmed_stop_alert(self):
+        resolved=("resolve",("stop-outstanding","primary","ops"))
+        self.run_ops();self.assertNotIn(resolved,self.log)
+        self.log.clear();self.power_state="deallocated"
+        self.run_ops();self.assertIn(resolved,self.log)
+        self.log.clear()
+        ops.stop(self.stop_run(power="deallocated"));self.assertIn(resolved,self.log)
+
+    def test_invalid_backup_threshold_does_not_hide_the_start(self):
+        self.values["backup_runtime_threshold_hours"]="24"
+        begin=self.now-timedelta(hours=13)
+        self.records=[("start-80-1.json",dict(target="primary",vm_id=RESOURCE,started_at=begin.isoformat(),stop_due_at=(begin+timedelta(hours=12)).isoformat()))]
+        with mock.patch.object(azure,"start_time",side_effect=RuntimeError):self.assertIsNone(self.run_ops())
+        self.assertIn(("deallocate",),self.log)
+
+    def test_due_stop_recovers_an_interrupted_service_journal_first(self):
+        # last-op says failed, but the kit refuses a backup until recover closes service-op.
+        for recovered in (True,False):
+            with self.subTest(recovered=recovered):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                self.kit["last-op"]={"operation":"backup","phase":"failed"}
+                self.kit["service-op"]={"protocol":1,"operation":"backup","phase":"running"}
+                self.fail_command=None if recovered else "recover"
+                begun=self.now;run=self.stop_run()
+                ops.stop(run)
+                self.assertGreaterEqual(self.now-begun,timedelta(minutes=20))
+                self.assertEqual([v[1][:2] for v in self.commands()][0],["sfctl","recover"])
+                self.assertIn(("deallocate",),self.log)
+                self.assertEqual(run.failed,not recovered)
+        with self.subTest("a running operation still blocks the stop"):
+            self.log.clear();self.power_state="running";self.kit["last-op"]["phase"]="running"
+            ops.stop(self.stop_run())
+            self.assertNotIn(("deallocate",),self.log)
+            self.assertIn("stop-outstanding",self.alert_kinds())
 
     def test_second_backup_deadline(self):
         self.started=self.now-timedelta(hours=15);self.backup_age=timedelta(minutes=16)
@@ -639,6 +883,37 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         listing.assert_called_once()
         self.assertLessEqual(len(downloads),48)
         self.assertGreater(len(downloads),0)
+
+    def test_hung_receipt_downloads_do_not_block_a_due_stop(self):
+        # Every older download hangs. The current start is read first, and the rest ends at the time limit.
+        begin=self.now-timedelta(hours=13)
+        start=dict(target="primary",vm_id=RESOURCE,started_at=begin.isoformat(),stop_due_at=(begin+timedelta(hours=12)).isoformat())
+        def item(name,created):
+            return {"name":"receipts/primary/"+name,"properties":{"contentLength":100,"creationTime":created.isoformat()}}
+        items=[item(f"stop-{n}-1.json",self.now-timedelta(days=40,minutes=n)) for n in range(1,201)]+[item("start-900-1.json",begin)]
+        spent=[0]
+        def download(*args,**kw):
+            if "receipts/primary/start-900-1.json" not in args:
+                spent[0]+=120;raise subprocess.TimeoutExpired("az",120)
+            Path(args[args.index("--file")+1]).write_text(json.dumps(start))
+        with (mock.patch.object(ops,"read_receipts",REAL_READ_RECEIPTS),mock.patch.object(azure,"blob_list",return_value=items),
+              mock.patch.object(azure,"az",side_effect=download),mock.patch.object(azure,"start_time",side_effect=RuntimeError),
+              mock.patch.object(ops.time,"monotonic",side_effect=lambda:spent[0])):
+            run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
+            self.assertTrue(ops.stop_due(run))
+            self.assertTrue(ops.unreadable(run))
+        self.assertEqual(len(run.records()),201)
+        self.assertLessEqual(spent[0],20*60)
+
+    def test_backup_receipts_reach_one_window_further_back(self):
+        horizon=self.now-timedelta(days=47)
+        items=[{"name":"receipts/primary/"+name,"properties":{"contentLength":2,"creationTime":(horizon-timedelta(minutes=age)).isoformat()}}
+               for name,age in (("stop-1-1.json",-1),("stop-2-1.json",1),("start-2-1.json",1),("backup-1-1-"+"a"*32+".json",14),
+                                ("a"*32+".json",19),("b"*32+".json",21))]
+        with mock.patch.object(azure,"blob_list",return_value=items),mock.patch.object(azure,"az",
+                side_effect=lambda *args,**kw:Path(args[args.index("--file")+1]).write_text("{}")):
+            names=[name for name,_ in REAL_READ_RECEIPTS("primary",now=self.now)]
+        self.assertEqual(names,["stop-1-1.json","backup-1-1-"+"a"*32+".json","a"*32+".json"])
 
     def test_r3_workflow_sha_alerts_and_handoff_are_independent(self):
         self.sha="b"*40; self.run_ops()

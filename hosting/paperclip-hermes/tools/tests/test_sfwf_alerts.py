@@ -138,6 +138,46 @@ class AlertTests(FakeAPITestCase):
         self.assertNotIn("foreign", self.issues[0]["body"])
         self.assertEqual(len([call for call in self.calls if call[1] == "/graphql"]), 3)
 
+    def test_status_section_lost_to_a_concurrent_writer_is_merged_again(self):
+        for races, kept in ((1, True), (2, True), (9, False)):
+            with self.subTest(races=races):
+                self.issues.clear()
+                self.calls.clear()
+                status.update("ph-plan.yml", "demo", "plan")
+                stale, original, lost = self.issues[0]["body"], self.respond, []
+                def respond(method, path, body):
+                    result = original(method, path, body)
+                    if method == "PATCH" and len(lost) < races:
+                        # The other writer read the issue before this update and writes afterwards.
+                        lost.append(path)
+                        self.issues[0]["body"] = stale.replace("plan\n<", "other plan\n<")
+                    return result
+                self.respond = respond
+                try:
+                    self.assertIsNone(status.update("ph-ops.yml", "demo", "ops"))
+                finally:
+                    self.respond = original
+                self.assertEqual("\nops\n" in self.issues[0]["body"], kept)
+                self.assertIn("other plan", self.issues[0]["body"])
+                self.assertEqual(len([call for call in self.calls if call[0] == "PATCH"]), min(races + 1, status.ATTEMPTS))
+
+    def test_status_check_failure_keeps_the_written_section(self):
+        original, reads = self.respond, []
+        def respond(method, path, body):
+            if method == "GET":
+                reads.append(path)
+                if len(reads) == 2:
+                    return 500, {}
+                if len(reads) == 4:
+                    return 200, []  # the new issue is not listed yet
+            return original(method, path, body)
+        self.respond = respond
+        for _ in range(2):
+            self.issues.clear()
+            self.assertIsNone(status.update("ph-ops.yml", "demo", "ops"))
+            self.assertEqual(len(self.issues), 1)
+            self.assertIn("\nops\n", self.issues[0]["body"])
+
     def test_alerts_preserve_human_and_embedded_markers(self):
         marker = alerts._marker("disk", "demo", "disk")
         self.issues = [{"number": 10, "user": {"login": "operator", "type": "User"}, "body": marker + "\nhuman notes"},

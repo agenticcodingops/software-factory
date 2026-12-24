@@ -53,9 +53,13 @@ def header(target, name, storage_account=None):
 
 
 def running_days(starts, stops, now):
-    result = set()
+    """The UTC days the VM ran in the 45-day backup lifecycle window; a receipt can name a much older start."""
+    result, oldest = set(), now - timedelta(days=45)
+    # Pair every start with its own stop first: a start that is moved into the window can meet a later stop.
     for begin, end in ops.intervals(starts, stops, now):
-        day = begin.date()
+        if end <= oldest:
+            continue
+        day = max(begin, oldest).date()
         while day <= end.date():
             # A stop at exactly midnight contributes no runtime to the next day.
             if datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc) < end:
@@ -134,14 +138,11 @@ def verify(target=None, *, clock=None):
             except Exception:
                 passed.discard(key)
                 finding("Blob metadata or header verification could not be completed.", "transport")
-        # Restrict daily coverage to the backup lifecycle window, even if a
-        # receipt timestamp claims a much older start.
+        # Restrict daily coverage to the backup lifecycle window.
         oldest_day = (run.now()-timedelta(days=45)).date()
-        bounded_starts = [dict(v, started_at=max(timeguard.instant(v["started_at"]),
-            run.now()-timedelta(days=45)).isoformat()) for v in starts]
         # The current UTC day is unfinished and its backup may still arrive, so
         # only completed days are required; the next weekly run covers today.
-        expected = {day for day in running_days(bounded_starts, stops, run.now()) if day < run.now().date()}
+        expected = {day for day in running_days(starts, stops, run.now()) if day < run.now().date()}
         for day in sorted(expected | days):
             key = "day-"+day.isoformat()
             if day < oldest_day:
