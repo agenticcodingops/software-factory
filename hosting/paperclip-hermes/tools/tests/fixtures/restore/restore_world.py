@@ -447,6 +447,8 @@ class TeardownWorld(RestoreWorld):
         a = list(args)
         if a[:2] == ["disk", "list"]:
             self.log.append(("disk-list",))
+            if option(a, "--subscription") != w.SUBSCRIPTION:
+                return []
             return [{"id": disk, "uniqueId": self.disk_unique if disk == DISK_ID else "os", "LastOwnershipUpdateTime": self.disk_owned_at} for disk in ([DISK_ID] if self.data_disk_present else []) + ([OS_DISK_ID] if self.vm_present else [])]
         if a[:3] == ["storage", "blob", "show"] and option(a, "--container-name") == "backups" and option(a, "--version-id"):
             self.log.append(("blob-show", "backups", option(a, "--name"), identity, option(a, "--version-id")))

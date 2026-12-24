@@ -823,7 +823,8 @@ class UninitializedDestroyTests(TeardownTestCase):
     def stopped_install(self, *phases):
         """A first install of this VM that stopped after these phases; the kit reports no backup or restore."""
         self.destroy_inputs()
-        self.kit = {"last-op": None, "last-backup": None, "service-op": None, "join-started": None}
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None, "last-restore": None, "join-started": None,
+                    "docker-volumes": False}
         self.tags = {"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}
         self.records.pop("install-complete-" + w.GUID + ".json")
         self.records["render-90-1.json"] = {"custom_data": w.CUSTOM_OLD, "run_id": "90", "attempt": "1"}
@@ -833,6 +834,21 @@ class UninitializedDestroyTests(TeardownTestCase):
     def never_pinned(self):
         self.stopped_install()
         self.tags, self.agent_present, self.status_mode = {}, False, "fail"
+
+    def person(self, operation="runCommands/write", **options):
+        """An Activity Log event on the VM by somebody who is not a workflow of this instance."""
+        return self.event(operation, **{"caller": "00000000-0000-0000-0000-000000000000", **options})
+
+    # A host without a readable kit: only the Activity Log can show what was done on it.
+    def suspicious_logs(self):
+        serial = self.vm["id"] + "/providers/Microsoft.SerialConsole/serialPorts/0"
+        return {"a run command by a person": lambda: self.extra_events.append(self.person()),
+                "a serial console session": lambda: self.extra_events.append(self.person(resource=serial)),
+                "a ph-restore run command": lambda: self.extra_events.append(
+                    self.person(caller=teardown.config.client_id(w.TARGET, "restore", "target"))),
+                "a log that no longer holds the creation": lambda: setattr(self, "creating_event", False),
+                "an unreadable log": lambda: self.patch(mock.patch.object(
+                    deploy.azure, "activity_log", side_effect=context.WorkflowError("recipient-unproven", "activity-log-unavailable")))}
 
     def assert_destroyed(self, phases):
         self.assertFalse(self.data_disk_present or self.vm_present)
@@ -884,6 +900,20 @@ class UninitializedDestroyTests(TeardownTestCase):
                 with mock.patch.object(teardown, target, failure):
                     self.assertEqual(self.reason(self.run_teardown()), "run-command-transport")
                 self.assert_no_protection_change()
+        for name in self.suspicious_logs():
+            with self.subTest(name):
+                self.fresh()
+                self.never_pinned()
+                self.suspicious_logs()[name]()
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+                self.assert_no_protection_change()
+                self.assertTrue(self.data_disk_present and self.vm_present)
+        with self.subTest("a run command of the ops identity is no evidence of data"):
+            self.fresh()
+            self.never_pinned()
+            self.extra_events.append(self.person(caller=teardown.config.client_id(w.TARGET, "ops", "target")))
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assert_destroyed(())
         for name, change in (("a pinned phase", lambda: self.records.update({"install-phase-" + w.GUID + "-pinned.json": {"sha": w.OLD}})),
                              ("a recipient tag", lambda: self.tags.update({"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}))):
             with self.subTest(name):
@@ -893,6 +923,60 @@ class UninitializedDestroyTests(TeardownTestCase):
                 self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
                 self.assert_no_protection_change()
                 self.assertTrue(self.data_disk_present and self.vm_present)
+
+    def test_a_host_without_a_kit_needs_a_clean_activity_log(self):
+        def no_kit():
+            self.fresh()
+            self.stopped_install("pinned")
+            self.status_mode, self.agent_current = "fail", None
+        no_kit()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assert_destroyed(("pinned",))
+        for name in self.suspicious_logs():
+            with self.subTest(name):
+                no_kit()
+                self.suspicious_logs()[name]()
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
+                self.assert_no_protection_change()
+                no_kit()
+                self.suspicious_logs()[name]()
+                self.use_phase("park")
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertIsNone(self.records["park-" + KEY + ".json"]["empty_disk"])
+
+    # What the kit records when somebody restored or started it by hand on a host that never joined.
+    HAND_WORK = {
+        "a restore that failed or was cut off": {"last-op": {"operation": "restore", "phase": "failed"},
+                                                 "service-op": {"operation": "restore", "phase": "running"}},
+        "only the journal of a restore": {"service-op": {"operation": "restore", "phase": "complete"}},
+        "only the last operation": {"last-op": {"operation": "restore", "phase": "running"}},
+        "a failed backup": {"last-backup": {"success": False}},
+        "an earlier restore": {"last-restore": {"protocol": 1}},
+        "a stack that was started without a record": {"docker-volumes": True},
+        "a Docker that does not answer": {"docker-volumes": None},
+    }
+
+    def test_refuses_a_host_that_was_restored_or_started_by_hand(self):
+        def stopped(name):
+            self.fresh()
+            self.stopped_install("pinned", "fetched", "delivered")
+            self.kit.update(self.HAND_WORK.get(name, {}))
+            if name.startswith("a kit"):
+                del self.kit[name.rsplit(" ", 1)[1]]
+        for name in (*self.HAND_WORK, "a kit that does not report docker-volumes", "a kit that does not report service-op",
+                     "a kit that does not report last-restore"):
+            with self.subTest(name):
+                stopped(name)
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+                self.assert_no_protection_change()
+                self.assertTrue(self.data_disk_present and self.vm_present)
+                self.assertNotIn(("deallocate",), self.log)
+            with self.subTest("parked: " + name):
+                stopped(name)
+                self.use_phase("park")
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertIsNone(self.records["park-" + KEY + ".json"]["empty_disk"])
+                self.assertIn("the host may hold data: the parked disk is not recorded as empty", self.stdout)
 
     def test_refuses_once_any_evidence_of_data_exists(self):
         phase, day = "install-phase-" + w.GUID + "-", w.NOW - timedelta(days=3)
@@ -972,7 +1056,7 @@ class UninitializedDestroyTests(TeardownTestCase):
                 if parked:
                     self.records["park-100-1.json"] = {
                         "target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": None,
-                        "empty_disk": {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at},
+                        "empty_disk": {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at, "never_used": True},
                         "parked_at": (w.NOW - timedelta(days=1)).isoformat()}
                     self.vm_present, self.in_state, self.power = False, False, None
                 self.workflow, self.job_id = "ph-move.yml", "decommission"
@@ -989,7 +1073,7 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.fresh()
             self.stopped_install(*phases)
             self.records["park-100-1.json"] = dict({"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.GUID, "backup_id": None,
-                                                    "empty_disk": {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at},
+                                                    "empty_disk": {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at, "never_used": True},
                                                     "parked_at": (w.NOW - timedelta(days=9)).isoformat()}, **edit)
             self.vm_present, self.in_state, self.power = False, False, None
         park()
@@ -998,7 +1082,8 @@ class UninitializedDestroyTests(TeardownTestCase):
         for name, edit in (("with a backup", {"backup_id": "a" * 32}), ("another VM", {"vm_guid": "00000000-0000-0000-0000-000000000000"}),
                            ("another target", {"target": "other"}),
                            ("a park that did not prove the disk empty", {"empty_disk": None}),
-                           ("no ownership time", {"empty_disk": {"unique_id": self.disk_unique, "owned_at": None}})):
+                           ("a park of a release that checked less", {"empty_disk": {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at}}),
+                           ("no ownership time", {"empty_disk": {"unique_id": self.disk_unique, "owned_at": None, "never_used": True}})):
             with self.subTest(name):
                 park(**edit)
                 self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
@@ -1010,7 +1095,7 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
             self.assert_no_protection_change()
         with self.subTest("Azure reports no ownership time, then or now"):
-            park(empty_disk={"unique_id": w.DISK_UNIQUE, "owned_at": None})
+            park(empty_disk={"unique_id": w.DISK_UNIQUE, "owned_at": None, "never_used": True})
             self.disk_owned_at = None
             self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required")
             self.assert_no_protection_change()
@@ -1039,7 +1124,7 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.use_phase("park")
             self.assertIsNone(self.run_teardown(), self.stdout)
             return self.records["park-" + KEY + ".json"]
-        self.assertEqual(park()["empty_disk"], {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at})
+        self.assertEqual(park()["empty_disk"], {"unique_id": self.disk_unique, "owned_at": self.disk_owned_at, "never_used": True})
         self.log.clear()
         self.destroy_inputs()
         self.next_run()

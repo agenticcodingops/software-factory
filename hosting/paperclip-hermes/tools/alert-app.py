@@ -51,6 +51,8 @@ def run(args):
         require(not app.get("passwordCredentials") and not app.get("keyCredentials"), name + " has a credential, which it must not have")
         require((app.get("api") or {}).get("requestedAccessTokenVersion") in (None, 1),
                 name + " asks for version 2 tokens; the Logic App accepts only version 1")
+        require(app.get("identifierUris") in (None, [], ["api://" + app["appId"]]),
+                name + " has other identifier URIs, which --apply would remove; check who uses the app")
     if not args.apply:
         print("DRY-RUN: " + ("reuse" if app else "create") + f" {name}, set its api:// identifier, add the app role {ROLE}, and "
               "assign that role to Azure Monitor. Nothing was changed; add --apply.")

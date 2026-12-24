@@ -1227,16 +1227,18 @@ class FirstInstallTests(DeployTestCase):
                 change()
                 self.refused(self.run_deploy(), "restore-required")
                 self.assert_untouched()
-        never_attached = {"id": "/subscriptions/x/disks/Example-Data", "name": "example-data", "uniqueId": w.DISK_UNIQUE,
+        never_attached = {"id": w.DISK_ID.replace("resourceGroups/rg-example", "resourceGroups/RG-EXAMPLE"), "name": "example-data", "uniqueId": w.DISK_UNIQUE,
                           "diskState": "Unattached", "creationData": {"createOption": "Empty"}, "managedBy": None}
         in_state = "module.host.azurerm_managed_disk.data"
 
-        def failed_apply(records=(), disks=(never_attached,), state=(in_state,)):
+        def failed_apply(records=(), disks=(never_attached,), state=(in_state,), state_disk=w.DISK_ID):
             self.fresh()
             self.first_install_world()
             self.records.update({"render-100-1.json": {}, **dict(records)})
             self.disks.extend(copy.deepcopy(list(disks)))
             self.state_addresses.extend(state)
+            self.state_disk_id = state_disk
+        elsewhere = w.DISK_ID.replace(w.SUBSCRIPTION, "00000000-0000-0000-0000-000000000000")
         for name, options, unique in (
                 ("the empty disk is kept", {}, w.DISK_UNIQUE),
                 ("a reinstall after a proved destroy", {"records": stopped}, w.DISK_UNIQUE),
@@ -1256,6 +1258,9 @@ class FirstInstallTests(DeployTestCase):
                 ("no unique ID", {"disks": ({**never_attached, "uniqueId": ""},)}),
                 ("a second disk", {"disks": (never_attached, {**never_attached, "uniqueId": "other"})}),
                 ("the disk is not in state", {"state": ()}),
+                ("another disk than the one in state", {"state_disk": w.DISK_ID + "-2"}),
+                ("the disk in state is in another subscription", {"state_disk": elsewhere, "disks": ()}),
+                ("the disk in state has no ID", {"state_disk": None, "disks": ()}),
                 ("a joined phase", {"records": {"install-phase-" + w.GUID + "-joined.json": {}}}),
                 ("a kit backup receipt", {"records": {"a" * 32 + ".json": self.backup(self.now - timedelta(days=3))}}),
                 ("an unproved earlier install", {"records": {"install-" + w.GUID + ".json": {}}})):

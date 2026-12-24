@@ -740,7 +740,9 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      copy it into this file. It is safe to run again if it stops partway. It creates the app
      `sf-<prefix>-budget-webhook` with one app role, assigns that role to Azure Monitor, and adds no
      owner and no credential. It keeps version 1 access tokens, although Microsoft's page suggests
-     version 2, because the Logic App checks the version 1 issuer and the `appid` claim.
+     version 2, because the Logic App checks the version 1 issuer and the `appid` claim. Both runs
+     refuse, and change nothing, if an app with that name has a credential, version 2 tokens or
+     another identifier URI: check who uses that app, and report it.
 
      **If you see** the first deploy's `host apply` fail while creating the action group
      `<target>-deallocate` with an error that says the caller must own the Entra application,

@@ -76,8 +76,8 @@ it, dispatch `ph-deploy` again instead.
 
 This works only for an install that stopped **before the join**: no run printed
 `join-tailnet policy receipt written`. From then on the host can be reached and used, so it may hold
-data and the destroy refuses `backup-receipt-required`. Never start the kit by hand on a host that
-has not joined: no record would show it. In that case finish the install at its own
+data and the destroy refuses `backup-receipt-required`. The same holds if somebody started or
+restored the kit by hand on the host, even if that failed: never do that before the join. In that case finish the install at its own
 release, then use the normal destroy, which takes a final backup. If it cannot finish, stop and
 report.
 
@@ -91,8 +91,11 @@ report.
 
    `backup-receipt-required` here means that the records do not prove the host empty: for example, an
    install interrupted before its `step-3 receipt recorded` line and then resumed, a run that printed
-   `new data disk not recorded`, a host that a `ph-restore` rebuild joined, or a host installed by
-   v0.8.0 or earlier. Nothing was deleted, but a stopped VM may now be running: deallocate it, then
+   `new data disk not recorded`, a host that a `ph-restore` rebuild joined, a host installed by
+   v0.9.0 or earlier, a host on which a backup, a restore or the applications were ever started, or
+   Docker not answering. If the install stopped before the kit was prepared, it can also mean that Azure's Activity
+   Log shows a serial console session or a command by a person on the VM, or that the VM is older
+   than 90 days. Nothing was deleted, but a stopped VM may now be running: deallocate it, then
    report.
 3. The run also prints `tailnet device: never-joined`: there is no device to delete.
 4. To install again on the same target, do **not** commit the destroy JSON line and do **not** run
@@ -217,8 +220,10 @@ ships. A host parked before its first join takes no final backup. It can be dest
 `backup_receipt`, at any time, but only with the same proof as a running one
 ([Remove a first install that stopped](#remove-a-first-install-that-stopped), step 2): the install
 recorded its new data disk, the park receipt
-`receipts/<target>/park-<run-id>-<attempt>.json` holds an `empty_disk` with a `unique_id` and an
-`owned_at` (the log does not always say when it is missing), and nothing attached the disk since.
+`receipts/<target>/park-<run-id>-<attempt>.json` holds an `empty_disk` with a `unique_id`, an
+`owned_at` and `never_used: true` (parks by v0.9.0 or earlier have no `never_used`), and nothing
+attached the disk since. The park prints `the host may hold data` or `parked disk not recorded as
+empty` when it leaves `empty_disk` out.
 Otherwise the destroy refuses `backup-receipt-required` and no workflow can remove the disk. So
 **destroy** a stopped first install; do not park it.
 

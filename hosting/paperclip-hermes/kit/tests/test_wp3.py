@@ -2299,6 +2299,17 @@ def test_fetch_staged_runs_under_the_operation_lock():
     assert lock.return_value.__exit__.called
 
 
+@pytest.mark.parametrize('answer, expected', [('', False), ('paperclip-hermes_postgres\n', True), ('0123abcd\n', True),
+                                              (r.RecoveryError('no Docker'), None)])
+def test_status_reports_docker_volumes(tmp_path, capsys, answer, expected):
+    """Teardown destroys without a backup only at false: any volume is data, and null means that Docker did not answer."""
+    with patch.object(c, 'STATE', tmp_path / 'state'), patch.object(r.signal, 'signal'), patch.object(sys, 'argv', ['sfctl', 'status']), \
+         patch.object(r, 'run', side_effect=[answer]) as run:
+        assert c.main() == 0
+    assert run.call_args.args[0] == ['timeout', '30', 'docker', 'volume', 'ls', '--quiet']
+    assert json.loads(capsys.readouterr().out)['docker-volumes'] is expected
+
+
 def test_status_reports_last_restore_key(tmp_path, capsys):
     """PR15 (issue 99): the last-restore key is always present, null when absent; its presence marks the capability."""
     state = tmp_path / 'state'
@@ -2311,6 +2322,6 @@ def test_status_reports_last_restore_key(tmp_path, capsys):
         r.atomic_json(state / 'last-restore.json', record)
         assert c.main() == 0
         second = json.loads(capsys.readouterr().out)
-    assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started'}
+    assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started', 'docker-volumes'}
     assert first['last-restore'] is None
     assert second['last-restore'] == record

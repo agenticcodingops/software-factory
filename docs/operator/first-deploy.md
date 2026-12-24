@@ -89,7 +89,7 @@ Resuming needs the same release. If the fix is in a later release:
 - **Only a disk exists**: Azure refused the VM after the data disk was created, for example for
   quota or capacity. Fix the cause, then dispatch the same command again. The run prints
   `first install: continuing after a host apply that created no VM`, and uses the empty disk. It
-  does this only if no VM ever attached that disk; otherwise it refuses with `restore-required`,
+  does this only if no VM ever attached that disk and it is the data disk in the Terraform state; otherwise it refuses with `restore-required`,
   and you must stop and report. To change the region or the release first, delete the disk: check
   that `az disk list --resource-group <target-rg> -o table` shows exactly one disk, and that
   `az disk show --ids <disk-id> --query "[diskState, lastOwnershipUpdateTime, LastOwnershipUpdateTime]"`

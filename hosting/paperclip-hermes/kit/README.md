@@ -1178,6 +1178,10 @@ restore refused before that point keeps it. `sfctl status` always reports a
 `last-restore` key (`null` when the file is absent); ph-move uses that key to recognize a kit
 that records restore evidence, and authorize checks the record against the fence backup.
 
+`sfctl status` also reports `docker-volumes`: `true` when any Docker volume exists, `false` when none
+does, and `null` when Docker does not answer. All application data is in volumes, so ph-teardown
+removes a host without a final backup only at `false`, and only when no backup, restore or join record exists.
+
 The target must not exist yet (it is created root-only, mode 0700) or be an
 empty root-owned 0700 directory, and every parent must be root-owned and not
 group- or other-writable (so not under /var/tmp). Replace the example destination

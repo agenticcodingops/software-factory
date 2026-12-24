@@ -56,7 +56,7 @@ VERSION = restore.VERSION
 BLOB = restore.BLOB
 CHUNK = 1048576
 FRESHNESS = timedelta(hours=24)
-DATA_DISK = "module.host.azurerm_managed_disk.data"
+DATA_DISK = deploy.DATA_DISK
 # The four count = var.parked ? 0 : 1 modules of modules/host/main.tf, under stacks/host's module "host".
 # The NIC and the OS disk (delete_option Delete) live inside module.vm, the virtual network in module.network.
 PARK_DELETES = ("module.host.module.vm[0].", "module.host.module.nsg[0].", "module.host.module.network[0].",
@@ -181,12 +181,7 @@ def prepare(job, vm):
     return initial
 
 
-def state_resources(state):
-    def walk(module):
-        yield from module.get("resources", [])
-        for child in module.get("child_modules", []):
-            yield from walk(child)
-    return list(walk(((state or {}).get("values") or {}).get("root_module") or {}))
+state_resources = deploy.state_resources
 
 
 def disk_id(directory, target):
@@ -402,10 +397,14 @@ def _park(job, vm, run, attempt):
     prepare(job, vm)
     proof, status = host_proof(job, vm)
     backup = empty = None
+    unused = False
     if proof == "initialized":
         backup = final_backup(job, vm)
     else:
         job.line("final backup skipped: host uninitialized")
+        unused = never_used(t, vm, status)
+        if not unused:
+            job.line("the host may hold data: the parked disk is not recorded as empty")
     variables = config.load("config/host-" + t + ".tfvars.json")
     with deploy.host_stack(t) as directory:
         disk, state = disk_id(directory, t)
@@ -431,8 +430,8 @@ def _park(job, vm, run, attempt):
             raise context.WorkflowError("invalid-state", "park state unexpected")
         if disks(t) != [disk]:
             raise context.WorkflowError("invalid-state", "the resource group must hold only the data disk")
-        if backup is None:
-            empty = untouched_disk(job, disk, status)
+        if unused:
+            empty = untouched_disk(job, disk)
     # P-M: the VM is gone, so no maintenance tag remains to lapse.
     job.maintenance, job.vm = False, None
     deploy.write_record(t, "park", run + "-" + attempt, dict(
@@ -482,12 +481,38 @@ def check_expected(expected_vm, vm_id, vm_guid):
         raise deploy.refused("vm-identity-changed", "the VM is not the instance the move fenced; nothing was changed")
 
 
-def never_joined(status):
-    """The kit reports that no join started on this data disk, or no kit was ever prepared (status None, host_proof).
+# Records of the kit on the data disk. Each one means that data was, or may have been, written: the kit journals a
+# restore before its first change, so one that failed or was cut off counts too.
+HOST_RECORDS = ("last-op", "last-backup", "service-op", "last-restore", "join-started")
 
-    A kit that does not report the key proves nothing. A rebuild can join this host too and writes no receipt.
+
+def never_used(target, vm, status):
+    """The host proves that nobody restored, started or joined it, also by hand; a missing key proves nothing.
+
+    docker-volumes covers a stack that was started without a record: all application data is in Docker volumes.
+    Without a kit to ask (status None) the Activity Log must prove it.
     """
-    return status is None or "join-started" in status and status["join-started"] is None
+    if status is None:
+        return only_workflows_wrote(target, vm)
+    return all(name in status and status[name] is None for name in HOST_RECORDS) and status.get("docker-volumes") is False
+
+
+def only_workflows_wrote(target, vm):
+    """The Activity Log since the VM's creation shows no command or change by a person on the VM (serial console too).
+
+    The restore identity counts as a person here: it can import a backup and writes no receipt. An unreadable log, or
+    one that no longer holds the creation (Azure keeps 90 days), proves nothing.
+    """
+    try:
+        host = config.host(target)
+        workflows = {identity: config.client_id(target, identity, "target") for identity in ("deploy", "ops")}
+        events = deploy.azure.activity_log(host["subscription_id"], host["resource_group_name"],
+                                           timeguard.instant(vm["timeCreated"]) - timedelta(minutes=5), now())
+        # op "rebuild" accepts Run Commands of the ops identity, which never starts or restores the stack.
+        clean, _ = deploy.azure.provenance(events, vm, dict(workflows, restore=workflows["ops"]), "rebuild")
+        return clean
+    except (context.WorkflowError, config.ConfigError, KeyError, TypeError, ValueError):
+        return False
 
 
 def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None):
@@ -497,13 +522,11 @@ def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None)
                 install_phases=[phase for phase in deploy.PHASES if prefix + phase + ".json" in names])
 
 
-def untouched_disk(job, disk, status):
+def untouched_disk(job, disk):
     """Park without a backup: the disk's identity and ownership time now that the VM is gone, else None.
 
     A later rebuild attaches the disk and so changes the time, even though that job can write no receipt.
     """
-    if not never_joined(status):
-        return None
     try:
         found = [(unique, owned) for unique, (name, owned) in deploy.data_disks(job.target).items()
                  if name.lower() == disk.lower() and owned]
@@ -512,7 +535,7 @@ def untouched_disk(job, disk, status):
     if len(found) != 1:
         job.line("parked disk not recorded as empty; a destroy will need a final backup")
         return None
-    return {"unique_id": found[0][0], "owned_at": found[0][1]}
+    return {"unique_id": found[0][0], "owned_at": found[0][1], "never_used": True}
 
 
 def fresh_install(target, guid, names):
@@ -529,8 +552,8 @@ def fresh_install(target, guid, names):
 def live_uninitialized(target, vm, proof, status):
     """Issue 133: the proof that this VM is a first install that never held data, else None.
 
-    The host must also report that it is uninitialized and never started a join. Only a host whose agent was never
-    pinned may be silent: no workflow has run the kit on it.
+    The host must also prove that it was never used. Only a host whose agent was never pinned may be silent: no
+    workflow has run the kit on it, and the Activity Log must show that no person did.
     """
     names = deploy.record_names(target)
     unique = None if "sf-approved-sha" in vm["tags"] else fresh_install(target, vm["vmId"], names)
@@ -538,20 +561,22 @@ def live_uninitialized(target, vm, proof, status):
     if unique is None or disk is None:
         return None
     value = uninitialized_proof(target, vm["id"], vm["vmId"], names, unique, disk)
-    if proof == "uninitialized":
-        return value if never_joined(status) else None
-    return None if value["install_phases"] or "sf-delivery-recipient" in vm["tags"] else value
+    if proof is None and (value["install_phases"] or "sf-delivery-recipient" in vm["tags"]):
+        return None
+    return value if never_used(target, vm, status) else None
 
 
 def parked_uninitialized(target):
     """The same proof for a parked host: its park recorded the empty disk, and nothing has attached the disk since.
 
+    A park by v0.9.0 checked less and recorded no never_used, so it proves nothing.
     A destroy that was interrupted after it deleted the VM leaves no such record, so it is finished by hand.
     """
     park, names = newest_park(target), deploy.record_names(target)
     empty = (park or {}).get("empty_disk")
     if (not isinstance(empty, dict) or park.get("target") != target or park.get("backup_id", "") is not None
-            or not isinstance(park.get("vm_id"), str) or not isinstance(park.get("vm_guid"), str) or not empty.get("owned_at")):
+            or not isinstance(park.get("vm_id"), str) or not isinstance(park.get("vm_guid"), str) or not empty.get("owned_at")
+            or empty.get("never_used") is not True):
         return None
     unique = fresh_install(target, park["vm_guid"], names)
     disk, owned_at = deploy.data_disks(target).get(unique, (None, None))

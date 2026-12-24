@@ -102,12 +102,20 @@ class AlertAppTests(unittest.TestCase):
         code, _ = self.run_tool("--apply")
         self.assertEqual((code, len(self.entra.apps), len(self.entra.grants)), (0, 1, 1))
 
+    def test_a_dry_run_refuses_an_app_that_apply_would_refuse(self):
+        self.entra.apps.append({"appId": guid(50), "id": guid(51), "displayName": NAME, "identifierUris": ["api://other"], "appRoles": []})
+        code, text = self.run_tool()
+        self.assertEqual((code, self.entra.writes), (1, []))
+        self.assertIn("REFUSED: " + NAME + " has other identifier URIs", text)
+
     def test_refusals_change_nothing(self):
         app = {"appId": guid(50), "id": guid(51), "displayName": NAME, "identifierUris": [], "appRoles": []}
         for label, change in (("another tenant", lambda: setattr(self.entra, "tenant", guid(9))),
                               ("two apps", lambda: self.entra.apps.extend([app, app])),
                               ("a password", lambda: self.entra.apps.append({**app, "passwordCredentials": [{}]})),
                               ("a certificate", lambda: self.entra.apps.append({**app, "keyCredentials": [{}]})),
+                              ("another identifier URI", lambda: self.entra.apps.append({**app, "identifierUris": ["api://other"]})),
+                              ("a second identifier URI", lambda: self.entra.apps.append({**app, "identifierUris": ["api://" + guid(50), "api://other"]})),
                               ("version 2 tokens", lambda: self.entra.apps.append({**app, "api": {"requestedAccessTokenVersion": 2}}))):
             with self.subTest(label):
                 self.entra = Entra()
