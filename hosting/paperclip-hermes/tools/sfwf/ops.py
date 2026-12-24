@@ -162,12 +162,18 @@ def write_receipt(target, kind, key, record):
 def read_receipts(target, *, now=None, days=47):
     """Filter listing metadata BEFORE downloading; receipts have no lifecycle.
 
-    Only the duty horizon is read, including seven days of SAS receipts. Missing
+    Only the duty horizon is read, including seven days of SAS receipts. Backup
+    receipts are read one correlation window further back than stop receipts, so
+    the oldest stop keeps its backup (the 5 minutes cover the receipt writes). Missing
     service timestamps fail closed without downloading an unbounded history.
     The trust/vault owner may separately add receipts/ retention in Terraform.
     """
     now = timeguard.instant(now or _utcnow())
     prefix = f"receipts/{target}/"
+    try:
+        window = configured(target, "pre_stop_backup_window_minutes", 15)
+    except Exception:
+        window = 15
     result = []
     # After a vault switch, names resolve through the committed migration map (6.2 item 7); a bad map refuses here.
     mapping = receipts.migration_map(target)
@@ -185,7 +191,10 @@ def read_receipts(target, *, now=None, days=47):
                 stored = receipts.resolve(name, mapping)
                 props = item["properties"]
                 created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
-                if created < now - timedelta(days=7 if short.startswith("sas-") else days):
+                horizon = timedelta(days=7 if short.startswith("sas-") else days)
+                if not short.startswith(("sas-", "start-", "stop-")):
+                    horizon += timedelta(minutes=window + 5)
+                if created < now - horizon:
                     continue
                 size = props["contentLength"]
                 if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
@@ -487,6 +496,15 @@ class Run:
         if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=125):
             self.lines.append(name + ": deferred: per-run budget")
             return None
+        if self.mode == "recovery":
+            # The recovery window can end during a run, so each host command needs a decision on fresh tags. A failed
+            # read raises: the caller then handles the command as failed.
+            self.mode, _ = opscheck.decide(selfref.verify()["workflow_sha"], azure.vm_tags(self.target), self.now(),
+                                           gate_window_open=self.gate)
+            if self.mode == "refuse":
+                self.failed = True
+                self.lines.append(name + ": refused: the recovery authorization ended during this run")
+                return None
         self.slots += 1
         result = runcmd.RunCommand(self.target, name, self.mode, identity="ops").run(argv, protected=protected, canary=canary)
         alerts.from_kit_stderr(self.target, result.stderr)
@@ -616,13 +634,51 @@ def nightly(run):
     return True
 
 
+def service_unresolved(kit):
+    """True for a backup or restore journal that is not complete (backup-restore.py require_no_service_operation)."""
+    service = (kit or {}).get("service-op")
+    return isinstance(service, dict) and service.get("phase") != "complete"
+
+
+def op_running(kit):
+    return ((kit or {}).get("last-op") or {}).get("phase") == "running"
+
+
 def _waiting(run, tags, kit):
     try:
         maintenance = timedelta(0) < timeguard.instant(tags.get("sf-maintenance-until")) - run.now() <= timeguard.MAINTENANCE_CAP
     except (ValueError, TypeError):
         maintenance = False
-    locked = host_initialized(run.state) and run.mode != "refuse" and isinstance(kit, dict) and (kit.get("last-op") or {}).get("phase") == "running"
+    locked = host_initialized(run.state) and run.mode != "refuse" and isinstance(kit, dict) and (op_running(kit) or service_unresolved(kit))
     return maintenance or locked
+
+
+def deallocate(run):
+    """Deallocate, send a failed request once more, and wait until ARM shows the VM deallocated.
+
+    Returns (result, time of the stop). True: confirmed. None: the request completed, but no power state could be
+    read. False: the VM is not stopped. az vm deallocate returns after the operation unless --no-wait is given, so a
+    completed request is evidence of the stop. A failed one is no evidence that the VM still runs: the CLI call can
+    time out before ARM ends.
+    https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-deallocate
+    """
+    completed, state = None, None
+    for attempt in range(10):
+        if attempt:
+            run.sleep(30)
+        if completed is None and attempt < 2:
+            try:
+                azure.deallocate(run.target)
+                completed = run.now()
+            except Exception:
+                run.lines.append(f"stop: deallocation request {attempt + 1} of 2 failed")
+        try:
+            state = azure.power_state(run.target)
+        except Exception:
+            continue
+        if state == "deallocated":
+            return True, completed or run.now()
+    return None if completed is not None and state is None else False, completed
 
 
 def stop(run, reason="pre-stop"):
@@ -631,6 +687,8 @@ def stop(run, reason="pre-stop"):
         run.lines.append("stop: already deallocated")
         return
     end = run.now() + timedelta(minutes=20)
+    # transport() resets the state, but a host that was initialized still needs a backup for this stop.
+    initialized = host_initialized(run.state) and run.mode != "refuse"
     tags, kit = run.vm["tags"], run.kit
     for _ in range(21):
         if not _waiting(run, tags, kit):
@@ -645,10 +703,14 @@ def stop(run, reason="pre-stop"):
             recovered = []
             run.kit = kit
             run.duty("recover before stop", lambda: recovered.append(recover(run)))
-            if recovered != [True]:
+            if recovered != [True] and op_running(kit):
                 run.finding("stop-outstanding", "Stop skipped: op.lock unresolved after 20 minutes.")
                 run.failed = True
                 return
+            if recovered != [True]:
+                # A left-over backup or restore journal alone never keeps a due host running.
+                run.failed = True
+                run.lines.append("stop: interrupted service operation not recovered; stopping anyway")
             break
         run.sleep(min(60, max(0, (end - run.now()).total_seconds())))
         try:
@@ -710,14 +772,22 @@ def stop(run, reason="pre-stop"):
             run.duty("backup failure receipt", lambda: write_receipt(run.target, "backup-failed", f"{op}-{attempt}",
                 dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, success=False)))
             break
-    azure.deallocate(run.target)
-    if azure.power_state(run.target) != "deallocated":
+    stopped, stopped_at = deallocate(run)
+    if stopped is False:
+        run.duty("stop alert", lambda: run.finding("stop-outstanding", "The VM is not deallocated"
+            + (", and its application writers are stopped since the pre-stop backup" if backups else "")
+            + ". NEXT: dispatch ph-power stop again, or ph-power start to bring the applications back."))
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
     run.power = "deallocated"
-    record = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, stopped_at=run.now().isoformat(),
-                  initialized=host_initialized(run.state) and run.mode != "refuse" and not run.transport_failed, mode=run.mode)
-    run.save_receipt("stop", op, record)
     run.lines.append("stop: deallocated: " + reason)
+    if stopped is None:
+        run.failed = True
+        run.lines.append("stop: power state unreadable after the completed deallocation; the receipt relies on the request")
+    else:
+        run.duty("stop alert resolution", lambda: run.clear("stop-outstanding"))
+    record = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, stopped_at=stopped_at.isoformat(),
+                  initialized=initialized, mode=run.mode)
+    run.save_receipt("stop", op, record)
     if record["initialized"] and not any(correlate(backup, record, window) for backup in backups):
         run.finding("dead-man", "Stop has no correlated data backup.", "stop-" + op)
 
@@ -813,15 +883,55 @@ def running_start(run, starts=None, stops=None):
     except Exception:
         if starts is None:
             _, starts, stops = run.groups()
-        latest_stop = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
-        candidates = [timeguard.instant(v["started_at"]) for v in starts if of_this_vm(run, v)
-                      and (latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop)]
-        if candidates:
+        record = newest_start(open_starts(run, starts, stops))
+        if record is not None:
             run.lines.append("uptime: using newest current-VM start receipt")
-            return max(candidates)
+            return timeguard.instant(record["started_at"])
         run.failed = True
         run.lines.append("uptime unavailable: no ARM time or current start receipt; unmatched stops still checked")
         return None
+
+
+def open_starts(run, starts, stops):
+    """The start receipts of this VM that no stop receipt follows."""
+    stopped = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
+    return [v for v in starts if of_this_vm(run, v) and (stopped is None or timeguard.instant(v["started_at"]) > stopped)]
+
+
+def newest_start(starts):
+    """The newest ph-power start, else the earliest observed one, else None.
+
+    observe_start writes a receipt only while no other one can be read, so an
+    observed start never replaces an earlier clock and never postpones a stop.
+    """
+    opened = [v for v in starts if v.get("observed") is not True]
+    return (max if opened else min)(opened or starts, key=lambda v: timeguard.instant(v["started_at"]), default=None)
+
+
+def observe_start(run):
+    """Give a running VM with no known start one start receipt, so that its runtime limits apply (issue 58).
+
+    ARM may give no start time, and a VM that ph-power did not start has no receipt. The clock then begins at
+    first sight. Later passes find this receipt and write no other.
+    """
+    if run.power != "running":
+        return
+    try:
+        azure.start_time(run.target)
+        return
+    except Exception:
+        pass
+    _, starts, stops = run.groups()
+    if open_starts(run, starts, stops):
+        return
+    try:
+        hours = min(14, configured(run.target, "daily_run_hours", 14))
+    except Exception:
+        hours = 14
+    begin = run.now()
+    run.save_receipt("start", operation(), dict(target=run.target, vm_id=run.vm["id"], started_at=begin.isoformat(),
+        stop_due_at=(begin + timedelta(hours=hours)).isoformat(), observed=True))
+    run.lines.append("uptime: start receipt written at first sight; the runtime limits count from now")
 
 
 def named_starts(run):
@@ -845,7 +955,7 @@ def latest_stop(run):
 
 
 def current_start(run, started):
-    """Return (name, record) of this boot's ph-power start receipt, or None.
+    """Return this boot's start receipt, or None.
 
     Only a start receipt of this VM (of_this_vm) that is newer than every stop
     receipt and within the ten-minute start wait of the ARM start time belongs
@@ -853,12 +963,9 @@ def current_start(run, started):
     start time to start-receipt gap is an assumption for live probes.
     """
     stopped = latest_stop(run)
-    current = [(name, v) for name, v in named_starts(run) if of_this_vm(run, v)
-               and (stopped is None or timeguard.instant(v["started_at"]) > stopped)
-               and (started is None or abs(timeguard.instant(v["started_at"]) - started) <= timedelta(minutes=10))]
-    if not current:
-        return None
-    return max(current, key=lambda item: timeguard.instant(item[1]["started_at"]))
+    return newest_start([v for _, v in named_starts(run) if of_this_vm(run, v)
+                         and (stopped is None or timeguard.instant(v["started_at"]) > stopped)
+                         and (started is None or abs(timeguard.instant(v["started_at"]) - started) <= timedelta(minutes=10))])
 
 
 def unreadable(run):
@@ -881,10 +988,8 @@ def running_session(run, hours):
     if unreadable(run):
         raise ValueError("unreadable start or stop receipt")
     _, starts, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now())
-    stopped = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
-    owners = [v for v in starts if of_this_vm(run, v) and (stopped is None or timeguard.instant(v["started_at"]) > stopped)]
-    if owners:
-        record = max(owners, key=lambda v: timeguard.instant(v["started_at"]))
+    record = newest_start(open_starts(run, starts, stops))
+    if record is not None:
         return timeguard.instant(record["started_at"]), timeguard.instant(record["stop_due_at"])
     try:
         started = timeguard.instant(azure.start_time(run.target))
@@ -894,9 +999,9 @@ def running_session(run, hours):
 
 
 def recorded_deadline(run, started):
-    """Return stop_due_at from this boot's ph-power start receipt, or None (current_start)."""
+    """Return stop_due_at from this boot's start receipt, or None (current_start)."""
     found = current_start(run, started)
-    return None if found is None else timeguard.instant(found[1]["stop_due_at"])
+    return None if found is None else timeguard.instant(found["stop_due_at"])
 
 
 DRILL_CAP = timedelta(hours=3)
@@ -931,9 +1036,16 @@ def stop_due(run):
     so the backstop stops a VM up to two hours after its limit inside that span
     and up to eight hours after it between 23:00 and 07:00 UTC, plus job start,
     the bounded maintenance wait, the pre-stop backups and ARM deallocation.
+    The expires tag and the ARM uptime come first: a VM that is due by them
+    stops without a receipt download, which can fail or take long.
     """
     if run.power != "running":
         return False
+    try:
+        if timeguard.instant(run.vm["tags"].get("expires")) <= run.now():
+            return True
+    except (ValueError, TypeError):
+        pass
     due = False
     started = running_start(run)
     if started is not None:
@@ -948,16 +1060,14 @@ def stop_due(run):
             due |= uptime >= DRILL_CAP and drill_valid(run.target)
         except Exception:
             run.lines.append("stop due: drill check unavailable; other limits remain active")
+    if due:
+        return True
     try:
         deadline = recorded_deadline(run, started)
-        due |= deadline is not None and deadline <= run.now()
+        return deadline is not None and deadline <= run.now()
     except Exception:
         run.lines.append("stop due: recorded start deadline unavailable; uptime limits remain active")
-    try:
-        due |= timeguard.instant(run.vm["tags"].get("expires")) <= run.now()
-    except (ValueError, TypeError):
-        pass
-    return due
+        return False
 
 
 # Issue 107: an automatic ph-power stop names its session, the GitHub run id of
@@ -995,7 +1105,9 @@ def session_state(run, session):
         begin = timeguard.instant(record["started_at"])
         deadline = timeguard.instant(record["stop_due_at"])
         stopped = latest_stop(run)
-        newer = any(timeguard.instant(value["started_at"]) > begin for name, value in starts if not pattern.fullmatch(name))
+        # An observed start (observe_start) opens no session.
+        newer = any(timeguard.instant(value["started_at"]) > begin for name, value in starts
+                    if not pattern.fullmatch(name) and value.get("observed") is not True)
         rebuilt = not of_this_vm(run, record)
     except Exception:
         return "unverified", None, 0
@@ -1074,11 +1186,10 @@ def recover(run):
     # running. kit-control.py recover_service_operation() handles that journal
     # first and returns without touching an upgrade, so it also precedes the
     # handoff report; with no unresolved journal, recover only handles upgrades.
-    service = (run.kit or {}).get("service-op")
-    service_unresolved = isinstance(service, dict) and service.get("phase") != "complete"
-    interrupted = (service_unresolved or op.get("operation") == "upgrade"
+    unresolved = service_unresolved(run.kit)
+    interrupted = (unresolved or op.get("operation") == "upgrade"
                    and op.get("phase") in RECOVERY_PHASES - {"healthy-awaiting-handoff"})
-    if op.get("phase") == "healthy-awaiting-handoff" and not service_unresolved:
+    if op.get("phase") == "healthy-awaiting-handoff" and not unresolved:
         run.lines.append("recover: healthy-awaiting-handoff; awaiting reviewed caller handoff, then ph-deploy finalize_handoff=true")
     elif interrupted and host_initialized(run.state) and opscheck.allowed(run.mode, "recover"):
         result = run.long("sf-recover", ["sfctl", "recover"])
@@ -1211,6 +1322,7 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                 run.duty("stop", lambda: stop(run, "uptime cap, daily runtime or expires"))
             else:
                 run.lines.append("stop: not due")
+                run.duty("start observation", lambda: observe_start(run))
             run.duty("dead-man", lambda: dead_man(run))
             if not due and inside and run.proof != "restore":
                 run.duty("recover", lambda: recover(run))
