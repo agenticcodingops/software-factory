@@ -912,7 +912,8 @@ def observe_start(run):
     """Give a running VM with no known start one start receipt, so that its runtime limits apply (issue 58).
 
     ARM may give no start time, and a VM that ph-power did not start has no receipt. The clock then begins at
-    first sight. Later passes find this receipt and write no other.
+    first sight. Later passes find this receipt and write no other. Its name has the ph-power form, which
+    deploy.PRE_DATA_RECORD accepts for a target that never held data.
     """
     if run.power != "running":
         return

@@ -316,6 +316,8 @@ class OpsTests(Fixture, unittest.TestCase):
             self.assertEqual(timeguard.instant(receipt["started_at"]),self.now)
             self.assertEqual(timeguard.instant(receipt["stop_due_at"]),self.now+timedelta(hours=12))
             self.assertIs(receipt["observed"],True)
+            from sfwf import deploy
+            self.assertTrue(all(deploy.PRE_DATA_RECORD.fullmatch(name.rsplit("/",1)[1]) for name,_ in self.writes if "/start-" in name))
             for hours,stopped in ((2,False),(11,False),(12,True)):
                 with self.subTest(hours=hours),mock.patch.dict(os.environ,GITHUB_RUN_ID=str(200+hours)):
                     self.log.clear();self.now=NOW+timedelta(hours=hours)
