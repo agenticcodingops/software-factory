@@ -296,7 +296,12 @@ class OpsTests(Fixture, unittest.TestCase):
                 run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power=self.power_state
                 result=ops.dead_man(run)
                 self.assertEqual(result["runtime_exceeded"],case not in ("nightly","observed","matched","history"))
-                if case=="observed":self.assertTrue(any("observed-" in n for n,v in self.writes))
+                if case=="observed":
+                    self.assertTrue(any("observed-" in n for n,v in self.writes))
+                    # docs/operator/alert-drills.md D2 relies on this alert, its title, its key and the red run.
+                    self.assertEqual([v[1][:4] for v in self.log if v[0]=="alert"],
+                        [("dead-man","primary","stop-observed-100-1","dead-man: primary")])
+                    self.assertTrue(run.failed)
                 if case=="matched":self.assertFalse(result["unmatched_stops"])
                 if case=="history":
                     self.assertTrue(any("history" in line for line in run.lines))
