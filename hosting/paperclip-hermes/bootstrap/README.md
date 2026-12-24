@@ -177,7 +177,9 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    changed claims are deleted and recreated, withdrawn refs and their repository
    variables are deleted, and the remaining managed key inventory is read back. This mode never writes policy,
    settings or tag ownership and never joins a device. If creation needs reviewed
-   tag ownership, finish the separate hardening PR and retry. `tailscale
+   tag ownership, define the tags in the Tailscale console first and retry: `ph-deploy`
+   applies the hardening PR with the production identity, which itself needs
+   `tag:pc-deployer` to exist (steps: the first-install guide, A10). `tailscale
    --print-subject` (or top-level `--print-subject`) prints claims, scopes and tags
    for the console path without reading an API token.
    Bootstrap imports no tailnet baseline either. Once bootstrap is complete,

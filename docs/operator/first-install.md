@@ -113,7 +113,7 @@ Its main files:
 
 | File | Written by | Holds |
 | --- | --- | --- |
-| `bootstrap.json` | bootstrap, plus you (backends) | `org`, `instance_repo`, `operator_login`, `reviewer`, `source_repo`, `release_sha`, vault coordinates and Terraform `backends` |
+| `bootstrap.json` | bootstrap | `org`, `instance_repo`, `operator_login`, `reviewer`, `source_repo`, `release_sha`, vault coordinates and Terraform `backends` |
 | `config/instance.tfvars.json` | you and bootstrap | prefix, region, pilot dates, credit, `workflow_refs`, tailnet settings, targets |
 | `config/targets/<target>.json` | `trust` | the target's subscription, tenant, client IDs and status |
 | `config/host-<target>.tfvars.json` | you | the host stack inputs |
@@ -554,17 +554,30 @@ reading an organization's rulesets, add the organization scope to your `gh` logi
 (`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
 
 **If you do not own `<source-repo>`** (you install from the public repository of another
-organization), you cannot apply these rulesets, so you cannot get a receipt and every login
-refuses. **Blocked:** this release cannot install from a source repository you do not
-administer. The route the code supports instead is to fork the repository into an organization
-you own, publish a `vX.Y.Z` release in the fork (init refuses a SHA without a published,
-non-prerelease release), and use the fork as `<source-repo>`
-from A3 on: `rulesets` then writes to your fork and your organizations. The bootstrap README
-notes the limits of a fork: the merge gate, the monitor's write gate, the caller parser and the
-Renovate instance preset recognise only the upstream repository, so caller bumps need CODEOWNER
-review and the monitor only reports.
+organization, which is the normal case), use `--external-source`:
 
-Follow the
+```sh
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source --apply
+"$B" rulesets --check
+"$B" init --apply
+```
+
+It writes only the `instance-repo` ruleset, so you need no rights on `<source-repo>` and no fork.
+Expected: `EXTERNAL SOURCE: only instance-repo is managed; ...`, then one `instance-repo: match`
+line from `--check`. Bootstrap records the choice, so later runs need no flag. Two things differ
+from owning the source:
+
+- The merge mode is always `operator-only`: you review and merge every change to the workflow
+  callers yourself. The organization-wide merge gate needs a workflow from your own organization.
+- The source's owner protects its branches and release tags, not you. Your callers pin a full
+  commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
+  each upgrade.
+
+Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
+skip step 7.
+
+**If you own `<source-repo>`**, follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
 commands are:
 
@@ -643,13 +656,12 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
 
 ### A12. Commit the instance configuration
 
-1. Add the Terraform backends to `<instance-dir>/bootstrap.json`. Nothing writes these two
-   entries for you: `trust` writes only `backends.trust`. Add `tailnet` and `host-<target>` beside
-   it, in the same `backends` object, so that it reads:
+1. Check the Terraform backends in `<instance-dir>/bootstrap.json`. `trust` wrote all three (A8);
+   change nothing if the `backends` object reads like this:
 
    ```json
    "backends": {
-     "trust": {"...": "written by trust, keep as is"},
+     "trust": {"...": "..."},
      "tailnet": {"storage_account_name": "<state-account>", "resource_group_name": "rg-<prefix>-vault",
                  "subscription_id": "<vault-subscription-id>", "tenant_id": "<vault-tenant-id>", "key": "tailnet.tfstate"},
      "host-<target>": {"storage_account_name": "<state-account>", "resource_group_name": "rg-<prefix>-vault",
@@ -670,8 +682,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      the vault's state account.
 
    The `key` is the blob name in the `tfstate` container. Any unique name works; use the names
-   above, which match `trust.tfstate` and the repository's tests, and never change a key after
-   its first use. The host entry naming the target subscription works with state in the vault
+   above, and never change a key after its first use: `trust` keeps an entry that exists. The host entry naming the target subscription works with state in the vault
    subscription: the backend uses Microsoft Entra authentication on the storage data plane
    (`use_azuread_auth`), so Terraform reaches `<state-account>.blob.core.windows.net` by name and
    does not look the account up in that subscription. This guide assumes the vault and target
@@ -700,65 +711,38 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    }
    ```
 
-   - `timezone`: use `"UTC"`, and give `shutdown_time` and `backup_time` in UTC. The same key
-     goes to two readers that take different names. Terraform passes it to the VM's Azure
-     auto-shutdown schedule, which accepts only Windows time zone IDs (for example
-     `GMT Standard Time`). The workflows' Python guards read it with `ZoneInfo`, which accepts
-     only IANA names (for example `Europe/London`): `ph-deploy` refuses `shutdown-window` within
-     150 minutes of `shutdown_time` and also when it cannot read the zone, and `ph-ops` closes its
-     duty window. `UTC` is valid in both. The guards read `shutdown_time` and `timezone` from
-     `config/instance.tfvars.json` first and from this file only when the key is absent there;
-     the instance template already sets `"shutdown_time": "2200"`, so keep the two values equal.
-     (To run on local time instead, put the Windows ID here and the matching IANA name as
-     `"timezone"` in `config/instance.tfvars.json`; this guide does not cover that.)
+   - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
+     `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
+     `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`. The workflows read
+     `shutdown_time` and `timezone` from `config/instance.tfvars.json` first and from this file only
+     when the key is absent there; the instance template already sets `"shutdown_time": "2200"`, so
+     keep the two values equal.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
      webhook**, and the Logic App accepts only tokens whose issuer is
      `https://sts.windows.net/<target-tenant-id>/`, whose audience is `identifier_uri` and whose
-     `appid` is `monitor_application_id` (`terraform/modules/guardrails/main.tf`). Nothing in the
-     repository creates this app. Create it once, in the target tenant, after A8, following
-     Microsoft's [secure webhook procedure](https://learn.microsoft.com/en-us/azure/azure-monitor/alerts/action-groups#configure-authentication-for-secure-webhook)
-     with the Azure CLI:
+     `appid` is `monitor_application_id` (`terraform/modules/guardrails/main.tf`). Create the app
+     once, in the target tenant, after A8. First copy `<azns-app-id>`, the fixed application ID of
+     Azure Monitor's **AzNS AAD Webhook**, from the script in Microsoft's
+     [secure webhook](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#secure-webhook)
+     section ("Required. Do not change."); this guide does not print it because the repository's
+     deny-list rejects every literal GUID. Then, from the release checkout:
 
      ```sh
      az login --tenant <target-tenant-id>
-     az ad app create --display-name sf-<prefix>-budget-webhook --query "{appId:appId, objectId:id}" -o json
+     python3 hosting/paperclip-hermes/tools/alert-app.py --tenant <target-tenant-id> --prefix <prefix> \
+       --monitor-application-id <azns-app-id>
+     python3 hosting/paperclip-hermes/tools/alert-app.py --tenant <target-tenant-id> --prefix <prefix> \
+       --monitor-application-id <azns-app-id> --apply
      ```
 
-     Write down `appId` as `<app-id>` and `id` as `<app-object-id>`. Then:
-
-     ```sh
-     az ad app update --id <app-id> --identifier-uris api://<app-id>
-     cat > approle.json <<'EOF'
-     [{"allowedMemberTypes": ["Application"], "description": "Azure Monitor action groups",
-       "displayName": "ActionGroupsSecureWebhook", "isEnabled": true,
-       "value": "ActionGroupsSecureWebhook", "id": "<a new GUID from uuidgen>"}]
-     EOF
-     az ad app update --id <app-id> --app-roles @approle.json
-     az ad sp create --id <app-id>
-     az ad sp show --id <azns-app-id> --query id -o tsv \
-       || az ad sp create --id <azns-app-id> --query id -o tsv
-     ```
-
-     The last command prints the object ID of Azure Monitor's **AzNS AAD Webhook** service
-     principal (`<azns-sp-id>`); it creates it if your tenant has none. Get your app's service
-     principal object ID with `az ad sp show --id <app-id> --query id -o tsv` (`<app-sp-id>`) and
-     give AzNS AAD Webhook the app role:
-
-     ```sh
-     az rest --method POST \
-       --uri https://graph.microsoft.com/v1.0/servicePrincipals/<azns-sp-id>/appRoleAssignments \
-       --body '{"principalId": "<azns-sp-id>", "resourceId": "<app-sp-id>", "appRoleId": "<the GUID in approle.json>"}'
-     ```
-
-     Leave the app's access token version at its default (do not set
-     `accessTokenAcceptedVersion` to 2, although Microsoft's page suggests it): the Logic App
-     checks the version 1 issuer and the `appid` claim. `<azns-app-id>`
-     is the fixed AzNS AAD Webhook application ID that Microsoft's procedure gives ("Required. Do
-     not change."). Copy it from the script in Microsoft's
-     [secure webhook](https://learn.microsoft.com/azure/azure-monitor/alerts/action-groups#secure-webhook)
-     section; this guide does not print it because the repository's deny-list rejects every
-     literal GUID. Delete `approle.json` afterwards.
+     The first run changes nothing. Expected from the second: an `"alert_application": {...}` line;
+     copy it into this file. It is safe to run again if it stops partway. It creates the app
+     `sf-<prefix>-budget-webhook` with one app role, assigns that role to Azure Monitor, and adds no
+     owner and no credential. It keeps version 1 access tokens, although Microsoft's page suggests
+     version 2, because the Logic App checks the version 1 issuer and the `appid` claim. Both runs
+     refuse, and change nothing, if an app with that name has a credential, version 2 tokens or
+     another identifier URI: check who uses that app, and report it.
 
      **If you see** the first deploy's `host apply` fail while creating the action group
      `<target>-deallocate` with an error that says the caller must own the Entra application,

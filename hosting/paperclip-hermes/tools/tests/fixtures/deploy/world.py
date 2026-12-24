@@ -88,6 +88,7 @@ def nmap_xml(ip, expected, open_ports=(), *, hosts=1, count=None):
 
 
 DISK_UNIQUE = "disk-unique-1"
+DISK_ID = "/subscriptions/" + SUBSCRIPTION + "/resourceGroups/rg-example/providers/Microsoft.Compute/disks/example-data"
 
 
 class _Clock(datetime):
@@ -150,7 +151,7 @@ class DeployWorld:
         self.tags = {"sf-approved-sha": OLD, "sf-delivery-recipient": RECIPIENT + ";vm=" + GUID}
         self.vm_custom_data = CUSTOM_OLD
         self.resume_render, self.fresh_render = CUSTOM_RESUME, CUSTOM_FRESH
-        self.state_addresses, self.disks = [], []
+        self.state_addresses, self.disks, self.state_disk_id = [], [], DISK_ID
         self.power = "running"
         self.kit = {"last-op": journal("complete", candidate=OLD, previous="d" * 40), "last-backup": self.backup(NOW - timedelta(hours=1)),
                     "service-op": None}
@@ -380,7 +381,8 @@ class DeployWorld:
             return [{"virtualMachine": {"network": {"publicIpAddresses": [{"ipAddress": ip} for ip in self.ips]}}}]
         if args[:2] == ("disk", "list"):
             self.log.append(("disk-list",))
-            return copy.deepcopy(self.disks)
+            # Without --subscription the CLI asks the login's default subscription, which here has no such disk.
+            return copy.deepcopy(self.disks) if args[2:4] == ("--subscription", SUBSCRIPTION) else []
         raise AssertionError("unexpected az " + " ".join(args[:3]))
 
     # ------------------------------------------------------------ Terraform
@@ -441,7 +443,8 @@ class DeployWorld:
 
     def state(self):
         if not (self.vm_present and self.in_state):
-            return {"values": {"root_module": {}}}
+            return {"values": {"root_module": {"resources": [{"address": address, "type": "azurerm_managed_disk", "values": {"id": self.state_disk_id}}
+                                                             for address in self.state_addresses]}}}
         resource = {"address": VM_ADDRESS, "type": "azapi_resource",
                     "values": {"id": self.vm["id"], "type": "Microsoft.Compute/virtualMachines@2024-07-01", "tags": dict(self.tags)}}
         if self.state_custom_data:
@@ -483,7 +486,7 @@ class DeployWorld:
                 self.agent_current, self.data_disk = None, "formatted"
                 self.kit = {"last-op": None, "last-backup": None, "service-op": None}
                 if not self.disks:
-                    self.disks.append({"name": "example-data", "id": "/subscriptions/x/disks/Example-Data", "uniqueId": DISK_UNIQUE})
+                    self.disks.append({"name": "example-data", "id": DISK_ID.replace("example-data", "Example-Data"), "uniqueId": DISK_UNIQUE})
             self.hook("applied-" + kind)
             return ""
         if verb == "output":

@@ -876,6 +876,10 @@ def main():
         for name in ('last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started'):
             path = STATE / (name + '.json')
             result[name] = json.loads(r.read_private(path)) if path.exists() else None
+        # Teardown treats any Docker volume as application data, also when the stack was started by hand and left no
+        # record. null means that Docker did not answer; status must still report then, so the call is bounded.
+        volumes = probe(['timeout', '30', 'docker', 'volume', 'ls', '--quiet'])
+        result['docker-volumes'] = None if volumes is None else bool(volumes)
         receipt = result['github-token']
         if receipt is not None:
             try:

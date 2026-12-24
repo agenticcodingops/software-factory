@@ -79,8 +79,12 @@ variable "backup_time" {
 
 variable "timezone" {
   type        = string
-  description = "Azure shutdown schedule time zone."
+  description = "IANA time zone of the shutdown and backup times, for example Europe/London."
   default     = "UTC"
+  validation {
+    condition     = contains(keys(jsondecode(file("${path.module}/windows-zones.json"))), var.timezone)
+    error_message = "timezone must be an IANA name listed in modules/host/windows-zones.json, for example Europe/London."
+  }
 }
 
 variable "allow_disk_destroy" {

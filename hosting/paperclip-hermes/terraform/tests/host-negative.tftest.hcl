@@ -141,3 +141,19 @@ run "reject_lower_age_identity_in_receipt" {
   variables { bootstrap_custom_data = base64encode("#cloud-config\n${join("-", ["age", "secret", "key"])}-1${join("", [for i in range(58) : "Q"])}\n") }
   expect_failures = [terraform_data.invariants]
 }
+
+run "convert_iana_timezone_for_azure" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { timezone = "Europe/London" }
+  assert {
+    condition     = output.invariants.shutdown_timezone == "GMT Standard Time"
+    error_message = "Azure's shutdown schedule takes only Windows time zone IDs."
+  }
+}
+run "reject_windows_timezone" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { timezone = "GMT Standard Time" }
+  expect_failures = [var.timezone]
+}

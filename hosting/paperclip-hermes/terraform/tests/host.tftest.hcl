@@ -61,7 +61,7 @@ run "new_host_invariants" {
     error_message = "Creation-time cloud-init is independent of every release SHA."
   }
   assert {
-    condition     = output.invariants.expires_offset_days == 30 && output.invariants.expires_base == "2026-11-01T00:00:00Z" && output.invariants.tags.expires == "2026-12-01T00:00:00Z" && output.invariants.shutdown == "2200" && output.invariants.backup == "2115"
+    condition     = output.invariants.expires_offset_days == 30 && output.invariants.expires_base == "2026-11-01T00:00:00Z" && output.invariants.tags.expires == "2026-12-01T00:00:00Z" && output.invariants.shutdown == "2200" && output.invariants.shutdown_timezone == "UTC" && output.invariants.backup == "2115"
     error_message = "Stable expires is creation plus 30 days; shutdown follows backup by 45 minutes."
   }
   assert {

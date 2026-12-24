@@ -139,6 +139,7 @@ class Job:
         self.lines, self.maintenance, self.cancelled = [], False, False
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
+        self.unused_disk = None  # set by select_path (issue 137)
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
         self.policy_sha256, self.applied_policy_sha256 = None, None
@@ -379,7 +380,7 @@ def phases_done(target, vm_guid, sha, names):
 # Issue 133: the receipt kinds that can exist while a target never held application data. Receipts never expire (the
 # storage lifecycle rules cover backups/ and restore-staging/ only). Any other name, known or not, counts as data.
 # Matching names are necessary, not sufficient: a ph-restore rebuild joins without a receipt, so a destroy without a
-# backup also needs the host's own join-started record or the parked disk's ownership time (teardown.py).
+# backup also needs the host's own evidence or the parked disk's ownership time (teardown.py).
 _GUID = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 PRE_DATA_RECORD = re.compile(r"(?:(?:install|pin|tailnet-node)-" + _GUID + r"|install-phase-" + _GUID
                              + r"-(?:pinned|fetched|delivered)|(?:render|sas|start|stop|stop-observed|park|destroy-auth|destroy)-"
@@ -410,6 +411,39 @@ def removed_uninitialized(target, names):
     return bool(removed) and installed <= removed and never_held_data(target, names)
 
 
+DATA_DISK = "module.host.azurerm_managed_disk.data"
+
+
+def state_resources(state):
+    def walk(module):
+        yield from module.get("resources", [])
+        for child in module.get("child_modules", []):
+            yield from walk(child)
+    return list(walk(((state or {}).get("values") or {}).get("root_module") or {}))
+
+
+def state_data_disk(directory, target):
+    """The data disk's resource ID in host state, in lower case; None unless it is in the target's resource group."""
+    host = config.host(target)
+    prefix = ("/subscriptions/" + host["subscription_id"] + "/resourceGroups/" + host["resource_group_name"] + "/").lower()
+    try:
+        state = json.loads(terraform.tf(directory, "show", "-json", target=target, identity="deploy", side="target"))
+        (value,) = [r["values"]["id"].lower() for r in state_resources(state) if r.get("address") == DATA_DISK]
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return None
+    return value if value.startswith(prefix) else None
+
+
+def host_disks(target):
+    """az disk list of the host resource group; the login's default subscription can be another one."""
+    host = config.host(target)
+    values = azure.az("disk", "list", "--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"],
+                      target=target, identity="deploy")
+    if not isinstance(values, list):
+        raise context.WorkflowError("invalid-state", "disk list")
+    return values
+
+
 def data_disks(target):
     """{uniqueId: (resource ID, ownership time)} of the disks in the host resource group.
 
@@ -417,22 +451,40 @@ def data_disks(target):
     detached, or when its VM is started or deallocated; it is empty on a new disk.
     https://learn.microsoft.com/en-us/azure/virtual-machines/windows/find-unattached-disks
     """
-    host = config.host(target)
-    values = azure.az("disk", "list", "--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"],
-                      target=target, identity="deploy")
-    if not isinstance(values, list) or any(not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in values):
+    values = host_disks(target)
+    if any(not isinstance(item, dict) or not isinstance(item.get("id"), str) for item in values):
         raise context.WorkflowError("invalid-state", "disk list")
     return {item["uniqueId"]: (item["id"], item.get("lastOwnershipUpdateTime") or item.get("LastOwnershipUpdateTime"))
             for item in values if isinstance(item.get("uniqueId"), str) and item["uniqueId"]}
 
 
+def never_attached_disk(disks):
+    """Issue 137: the uniqueId when the only disk is the empty data disk that no VM has ever attached, else None.
+
+    A disk whose VM was deleted by hand keeps an ownership time, so it does not match.
+    """
+    try:
+        (disk,) = disks
+        if (disk["creationData"]["createOption"] == "Empty" and disk["diskState"] == "Unattached" and not disk.get("managedBy")
+                and not disk.get("lastOwnershipUpdateTime") and not disk.get("LastOwnershipUpdateTime")
+                and isinstance(disk["uniqueId"], str)):
+            return disk["uniqueId"] or None
+    except (KeyError, TypeError, ValueError):
+        pass
+    return None
+
+
 def new_data_disk(job, result):
     """Issue 133: the uniqueId of the empty data disk that this apply created together with the VM, else None.
 
+    A run that failed before the VM existed may have created the disk; select_path then proved it was never attached.
     Best effort: without it the install goes on, and only a destroy without a final backup is refused later.
     """
     if result.created_data_disk is None:
-        return None
+        try:
+            return job.unused_disk if job.unused_disk in data_disks(job.target) else None
+        except Exception:
+            return None
     try:
         found = [unique for unique, (disk, _) in data_disks(job.target).items()
                  if disk.rsplit("/", 1)[-1].lower() == result.created_data_disk.lower()]
@@ -1331,13 +1383,18 @@ def select_path(job, vm, directory):
                 and not removed_uninitialized(t, names)):
             raise refused("restore-required", guidance)
         addresses = terraform.tf(directory, "state", "list", target=t, identity="deploy", side="target").splitlines()
-        if any("azurerm_managed_disk.data" in address for address in addresses):
-            raise refused("restore-required", guidance)
-        disks = azure.az("disk", "list", "--resource-group", config.host(t)["resource_group_name"], target=t, identity="deploy")
-        if not isinstance(disks, list):
-            raise context.WorkflowError("invalid-state", "disk list")
-        if disks:
-            raise refused("restore-required", guidance)
+        in_state = any("azurerm_managed_disk.data" in address for address in addresses)
+        disks = host_disks(t)
+        if in_state or disks:
+            # Issue 137: a host apply that failed before the VM existed leaves its render record and at most the empty disk.
+            job.unused_disk = never_attached_disk(disks)
+            state_disk = state_data_disk(directory, t) if in_state else None
+            if not (state_disk and (job.unused_disk and str(disks[0].get("id")).lower() == state_disk or not disks)
+                    and never_held_data(t, names)
+                    and any(re.fullmatch(r"render-[0-9]+-[0-9]+\.json", name) for name in names)):
+                raise refused("restore-required", guidance)
+            job.line("first install: continuing after a host apply that created no VM; the data disk "
+                     + ("was never attached" if disks else "is gone"))
         return "fresh", names
     guid = vm["vmId"]
     if backups and "install-phase-" + guid + "-backed-up.json" not in names:

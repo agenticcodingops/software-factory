@@ -1,6 +1,8 @@
 locals {
-  rg_id                = "${var.subscription_resource_id}/resourceGroups/${var.resource_group_name}"
-  vm_tags              = merge(var.tags, { expires = time_offset.expires.rfc3339 }, var.protocol_tags)
+  rg_id   = "${var.subscription_resource_id}/resourceGroups/${var.resource_group_name}"
+  vm_tags = merge(var.tags, { expires = time_offset.expires.rfc3339 }, var.protocol_tags)
+  # Azure's shutdown schedule takes only Windows zone IDs. The table comes from Unicode CLDR, through .NET's TryConvertIanaIdToWindowsId.
+  shutdown_timezone    = jsondecode(file("${path.module}/windows-zones.json"))[var.timezone]
   disk_destroy_enabled = false # render-host.py changes this and the literal lifecycle together.
 }
 data "azurerm_resource_group" "workload" {
@@ -141,7 +143,7 @@ module "vm" {
       }
     }
   }
-  shutdown_schedules = { daily = { daily_recurrence_time = var.shutdown_time, timezone = var.timezone } }
+  shutdown_schedules = { daily = { daily_recurrence_time = var.shutdown_time, timezone = local.shutdown_timezone } }
   tags               = local.vm_tags
   enable_telemetry   = false
   depends_on         = [module.network]

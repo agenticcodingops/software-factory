@@ -56,7 +56,7 @@ VERSION = restore.VERSION
 BLOB = restore.BLOB
 CHUNK = 1048576
 FRESHNESS = timedelta(hours=24)
-DATA_DISK = "module.host.azurerm_managed_disk.data"
+DATA_DISK = deploy.DATA_DISK
 # The four count = var.parked ? 0 : 1 modules of modules/host/main.tf, under stacks/host's module "host".
 # The NIC and the OS disk (delete_option Delete) live inside module.vm, the virtual network in module.network.
 PARK_DELETES = ("module.host.module.vm[0].", "module.host.module.nsg[0].", "module.host.module.network[0].",
@@ -74,13 +74,16 @@ URGENT = ("URGENT: a destroy of {t} is in progress or was interrupted; its data 
 NOTICE = "NOTICE URGENT: the data disk of {t} may be unprotected"
 UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, then run ph-teardown mode=destroy so it "
                  "takes a fresh final backup")
+LOG_POLLS, LOG_INTERVAL = 40, 30
+LOG_UNPROVEN = ("Azure's Activity Log did not show within 20 minutes that only the workflows used the host; the VM is "
+                "stopped and nothing was deleted; dispatch the destroy again")
 PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; otherwise restore it to a "
           "fenced host to make a fresh one")
 MOVE_JOB = ("ph-move.yml", "decommission", "production")
 # No workflow resumes a destroy once the data disk is gone: a re-run refuses (no VM and no park receipt, or no data
 # disk in state), so the alert names the operator's steps instead (follow-up: a resume from the destroy-auth record).
 DISK_GONE = ("destroy interrupted after the data disk was deleted; no workflow can resume it and no destroy receipt or "
-             "manifest was written. Operator: remove the remaining host resources and the tailnet device of {t} by hand, "
+             "manifest was written. Operator: remove the remaining host resources of {t}{device} by hand, "
              "then record the outcome for review with the authorization receipts/{t}/destroy-auth-{key}.json")
 
 
@@ -181,12 +184,7 @@ def prepare(job, vm):
     return initial
 
 
-def state_resources(state):
-    def walk(module):
-        yield from module.get("resources", [])
-        for child in module.get("child_modules", []):
-            yield from walk(child)
-    return list(walk(((state or {}).get("values") or {}).get("root_module") or {}))
+state_resources = deploy.state_resources
 
 
 def disk_id(directory, target):
@@ -402,10 +400,19 @@ def _park(job, vm, run, attempt):
     prepare(job, vm)
     proof, status = host_proof(job, vm)
     backup = empty = None
+    unused = False
     if proof == "initialized":
         backup = final_backup(job, vm)
     else:
         job.line("final backup skipped: host uninitialized")
+        unused = never_used(t, vm, status)
+        if unused and status is None:
+            since = now()
+            deallocate(job)
+            job.started = False
+            unused = log_shows_stop(job, vm, since)
+        if not unused:
+            job.line("the host may hold data: the parked disk is not recorded as empty")
     variables = config.load("config/host-" + t + ".tfvars.json")
     with deploy.host_stack(t) as directory:
         disk, state = disk_id(directory, t)
@@ -431,8 +438,8 @@ def _park(job, vm, run, attempt):
             raise context.WorkflowError("invalid-state", "park state unexpected")
         if disks(t) != [disk]:
             raise context.WorkflowError("invalid-state", "the resource group must hold only the data disk")
-        if backup is None:
-            empty = untouched_disk(job, disk, status)
+        if unused:
+            empty = untouched_disk(job, disk)
     # P-M: the VM is gone, so no maintenance tag remains to lapse.
     job.maintenance, job.vm = False, None
     deploy.write_record(t, "park", run + "-" + attempt, dict(
@@ -482,12 +489,62 @@ def check_expected(expected_vm, vm_id, vm_guid):
         raise deploy.refused("vm-identity-changed", "the VM is not the instance the move fenced; nothing was changed")
 
 
-def never_joined(status):
-    """The kit reports that no join started on this data disk, or no kit was ever prepared (status None, host_proof).
+# Records of the kit on the data disk. Each one means that data was, or may have been, written: the kit journals a
+# restore before its first change, so one that failed or was cut off counts too.
+HOST_RECORDS = ("last-op", "last-backup", "service-op", "last-restore", "join-started")
 
-    A kit that does not report the key proves nothing. A rebuild can join this host too and writes no receipt.
+
+def never_used(target, vm, status):
+    """The host proves that nobody restored, started or joined it, also by hand; a missing key proves nothing.
+
+    docker-volumes covers a stack that was started without a record: all application data is in Docker volumes.
+    Without a kit to ask (status None) the Activity Log must prove it: the caller then stops the VM and also needs
+    log_shows_stop, because the log read here may be some minutes old.
     """
-    return status is None or "join-started" in status and status["join-started"] is None
+    if status is None:
+        return clean_log(target, vm) is not None
+    return all(name in status and status[name] is None for name in HOST_RECORDS) and status.get("docker-volumes") is False
+
+
+def clean_log(target, vm):
+    """The Activity Log since the VM's creation, or None unless it shows no command or change by a person on the VM
+    (serial console too).
+
+    The restore identity counts as a person here: it can import a backup and writes no receipt. An unreadable log, or
+    one that no longer holds the creation (Azure keeps 90 days), proves nothing.
+    """
+    try:
+        host = config.host(target)
+        workflows = {identity: config.client_id(target, identity, "target") for identity in ("deploy", "ops")}
+        events = deploy.azure.activity_log(host["subscription_id"], host["resource_group_name"],
+                                           timeguard.instant(vm["timeCreated"]) - timedelta(minutes=5), now())
+        # op "rebuild" accepts Run Commands of the ops identity, which never starts or restores the stack.
+        clean, _ = deploy.azure.provenance(events, vm, dict(workflows, restore=workflows["ops"]), "rebuild")
+        return events if clean else None
+    except (context.WorkflowError, config.ConfigError, KeyError, TypeError, ValueError):
+        return None
+
+
+def log_shows_stop(job, vm, since):
+    """Wait until the Activity Log holds this run's stop of the VM and is still clean; False when it never does.
+
+    Azure publishes events some minutes late. Nothing runs on a stopped VM, so a log that holds the stop also holds
+    what was done before it. That Azure publishes in order is an assumption, so fresh() reads the log again.
+    """
+    job.line("deallocated; waiting up to 20 minutes for Azure's Activity Log to show it")
+    deploy_id = config.client_id(job.target, "deploy", "target")
+    for attempt in range(LOG_POLLS):
+        events = clean_log(job.target, vm)
+        if events is None:
+            return False
+        for event in events:
+            operation, status, _, resource, timestamp, caller = deploy.azure._event_fields(event)
+            if (operation == "microsoft.compute/virtualmachines/deallocate/action" and status == "succeeded"
+                    and resource == vm["id"].lower() and caller == deploy_id and timestamp >= since):
+                return True
+        if attempt < LOG_POLLS - 1:
+            sleep(LOG_INTERVAL)
+    return False
 
 
 def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None):
@@ -497,13 +554,11 @@ def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None)
                 install_phases=[phase for phase in deploy.PHASES if prefix + phase + ".json" in names])
 
 
-def untouched_disk(job, disk, status):
+def untouched_disk(job, disk):
     """Park without a backup: the disk's identity and ownership time now that the VM is gone, else None.
 
     A later rebuild attaches the disk and so changes the time, even though that job can write no receipt.
     """
-    if not never_joined(status):
-        return None
     try:
         found = [(unique, owned) for unique, (name, owned) in deploy.data_disks(job.target).items()
                  if name.lower() == disk.lower() and owned]
@@ -512,7 +567,7 @@ def untouched_disk(job, disk, status):
     if len(found) != 1:
         job.line("parked disk not recorded as empty; a destroy will need a final backup")
         return None
-    return {"unique_id": found[0][0], "owned_at": found[0][1]}
+    return {"unique_id": found[0][0], "owned_at": found[0][1], "never_used": True}
 
 
 def fresh_install(target, guid, names):
@@ -529,8 +584,8 @@ def fresh_install(target, guid, names):
 def live_uninitialized(target, vm, proof, status):
     """Issue 133: the proof that this VM is a first install that never held data, else None.
 
-    The host must also report that it is uninitialized and never started a join. Only a host whose agent was never
-    pinned may be silent: no workflow has run the kit on it.
+    The host must also prove that it was never used. Only a host whose agent was never pinned may be silent: no
+    workflow has run the kit on it, and the Activity Log must show that no person did.
     """
     names = deploy.record_names(target)
     unique = None if "sf-approved-sha" in vm["tags"] else fresh_install(target, vm["vmId"], names)
@@ -538,20 +593,24 @@ def live_uninitialized(target, vm, proof, status):
     if unique is None or disk is None:
         return None
     value = uninitialized_proof(target, vm["id"], vm["vmId"], names, unique, disk)
-    if proof == "uninitialized":
-        return value if never_joined(status) else None
-    return None if value["install_phases"] or "sf-delivery-recipient" in vm["tags"] else value
+    if proof is None and (value["install_phases"] or "sf-delivery-recipient" in vm["tags"]):
+        return None
+    if status is None:
+        value["activity_log_since"] = vm["timeCreated"]
+    return value if never_used(target, vm, status) else None
 
 
 def parked_uninitialized(target):
     """The same proof for a parked host: its park recorded the empty disk, and nothing has attached the disk since.
 
+    A park by v0.9.0 checked less and recorded no never_used, so it proves nothing.
     A destroy that was interrupted after it deleted the VM leaves no such record, so it is finished by hand.
     """
     park, names = newest_park(target), deploy.record_names(target)
     empty = (park or {}).get("empty_disk")
     if (not isinstance(empty, dict) or park.get("target") != target or park.get("backup_id", "") is not None
-            or not isinstance(park.get("vm_id"), str) or not isinstance(park.get("vm_guid"), str) or not empty.get("owned_at")):
+            or not isinstance(park.get("vm_id"), str) or not isinstance(park.get("vm_guid"), str) or not empty.get("owned_at")
+            or empty.get("never_used") is not True):
         return None
     unique = fresh_install(target, park["vm_guid"], names)
     disk, owned_at = deploy.data_disks(target).get(unique, (None, None))
@@ -592,8 +651,11 @@ def evidence(job, receipt, expected_vm=None):
             never = live_uninitialized(t, vm, proof, status) if expected_vm is None else None
             if never is None:
                 raise unready or deploy.refused("backup-receipt-required", UNINITIALIZED)
+            since = now()
             deallocate(job)
             job.started = False
+            if status is None and not log_shows_stop(job, vm, since):
+                raise deploy.refused("backup-receipt-required", LOG_UNPROVEN)
             job.line("deallocated; no final backup: the first install stopped before the join")
             return None, vm, vm["id"], vm["vmId"], never
         kit = final_backup(job, vm)
@@ -666,9 +728,11 @@ def fresh(target, kit, disk, authorization):
     if kit is None:
         proof = authorization["uninitialized"]
         live, owned_at = deploy.data_disks(target).get(proof["data_disk_unique_id"], (None, None))
+        since = proof.get("activity_log_since")
         if (live is None or live.lower() != disk.lower()
                 or proof["data_disk_owned_at"] is not None and owned_at != proof["data_disk_owned_at"]
-                or not deploy.never_held_data(target, deploy.record_names(target))):
+                or not deploy.never_held_data(target, deploy.record_names(target))
+                or since is not None and clean_log(target, {"id": proof["vm_id"], "timeCreated": since}) is None):
             raise deploy.refused("backup-receipt-required", UNINITIALIZED)
         return
     if not timedelta(0) <= now() - timeguard.instant(kit["completed_at"]) <= FRESHNESS:
@@ -749,7 +813,8 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
     except Exception:
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
-    progress = {"applied": False}
+    progress = {"applied": False, "device": " (it never joined the tailnet, so it has no device there)" if kit is None else
+                " and the tailnet device of its deleted VM (vmId " + str(guid) + ")"}
     try:
         device = window(job, kit, vm, guid, disk, variables, data, authorization, run, progress)
     except (KeyboardInterrupt, SystemExit):
@@ -883,8 +948,9 @@ def protect(job, key, variables, data, disk, progress):
                     present = True
             if not present:
                 alerts.resolve("disk-unprotected", t, key)
-                job.alert("teardown-failed", DISK_GONE.format(t=t, key=key), key=key)
-                job.line(DISK_GONE.format(t=t, key=key))
+                gone = DISK_GONE.format(t=t, key=key, device=progress["device"])
+                job.alert("teardown-failed", gone, key=key)
+                job.line(gone)
                 return
             parked = deploy.azure.vm_show(t) is None
             saved = terraform.host_plan(t, env="production", apply=True, override_replace=False, working_dir=directory,

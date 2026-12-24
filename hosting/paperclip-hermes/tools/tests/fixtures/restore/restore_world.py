@@ -121,6 +121,7 @@ class RestoreWorld(w.DeployWorld):
         self.values.update(custody="operator")
         self.fresh_render = self.resume_render = CONTRACT_CUSTOM
         self.creating_event, self.extra_events = True, []
+        self.late_events, self.stop_lag = [], 0
         # Issue 83 P-F: join_path stands in for deploy.join_receipt; real_join runs the real writer against the fakes.
         self.join_path, self.real_join = None, False
         self.staged, self.stage_after, self.stage_fp, self.polls, self.decoys = {}, None, BACKUP_FP, 0, {}
@@ -233,6 +234,10 @@ class RestoreWorld(w.DeployWorld):
         for entry in self.log:
             if entry[0] == "command" and re.fullmatch(r"sf-agent-(?:recipient|status)-[0-9a-f]{32}", entry[2]["name"]):
                 events.append(self.event("runCommands/write", resource=self.vm["id"] + "/runCommands/" + entry[2]["name"], timestamp=self.now))
+        if ("deallocate",) in self.log:
+            # Azure publishes late: the stop, and whatever came before it, shows only after stop_lag more reads.
+            if self.log[self.log.index(("deallocate",)):].count(("activity",)) > self.stop_lag:
+                events += [self.event("deallocate/action", timestamp=self.now), *self.late_events]
         return events + self.extra_events
 
     def agent_status(self):
@@ -447,6 +452,8 @@ class TeardownWorld(RestoreWorld):
         a = list(args)
         if a[:2] == ["disk", "list"]:
             self.log.append(("disk-list",))
+            if option(a, "--subscription") != w.SUBSCRIPTION:
+                return []
             return [{"id": disk, "uniqueId": self.disk_unique if disk == DISK_ID else "os", "LastOwnershipUpdateTime": self.disk_owned_at} for disk in ([DISK_ID] if self.data_disk_present else []) + ([OS_DISK_ID] if self.vm_present else [])]
         if a[:3] == ["storage", "blob", "show"] and option(a, "--container-name") == "backups" and option(a, "--version-id"):
             self.log.append(("blob-show", "backups", option(a, "--name"), identity, option(a, "--version-id")))

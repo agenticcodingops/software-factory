@@ -5,6 +5,7 @@ command, nmap and the clock; the real sfwf code runs above it, including the
 merged plan-guard.py on every saved plan. Nothing leaves the process.
 """
 
+import copy
 import ast
 import contextlib
 from datetime import datetime, timedelta
@@ -1226,6 +1227,52 @@ class FirstInstallTests(DeployTestCase):
                 change()
                 self.refused(self.run_deploy(), "restore-required")
                 self.assert_untouched()
+        never_attached = {"id": w.DISK_ID.replace("resourceGroups/rg-example", "resourceGroups/RG-EXAMPLE"), "name": "example-data", "uniqueId": w.DISK_UNIQUE,
+                          "diskState": "Unattached", "creationData": {"createOption": "Empty"}, "managedBy": None}
+        in_state = "module.host.azurerm_managed_disk.data"
+
+        def failed_apply(records=(), disks=(never_attached,), state=(in_state,), state_disk=w.DISK_ID):
+            self.fresh()
+            self.first_install_world()
+            self.records.update({"render-100-1.json": {}, **dict(records)})
+            self.disks.extend(copy.deepcopy(list(disks)))
+            self.state_addresses.extend(state)
+            self.state_disk_id = state_disk
+        elsewhere = w.DISK_ID.replace(w.SUBSCRIPTION, "00000000-0000-0000-0000-000000000000")
+        for name, options, unique in (
+                ("the empty disk is kept", {}, w.DISK_UNIQUE),
+                ("a reinstall after a proved destroy", {"records": stopped}, w.DISK_UNIQUE),
+                ("the operator deleted the empty disk", {"disks": ()}, w.DISK_UNIQUE)):
+            with self.subTest("issue 137: retry: " + name):
+                failed_apply(**options)
+                self.ok(self.run_deploy())
+                self.assertIn("continuing after a host apply that created no VM", self.stdout)
+                self.assertEqual(self.records["install-" + w.NEW_GUID + ".json"]["new_data_disk"], unique)
+        for name, options in (
+                ("attached once, new spelling", {"disks": ({**never_attached, "lastOwnershipUpdateTime": "2026-01-01T00:00:00Z"},)}),
+                ("attached once, old spelling", {"disks": ({**never_attached, "LastOwnershipUpdateTime": "2026-01-01T00:00:00Z"},)}),
+                ("attached now", {"disks": ({**never_attached, "managedBy": "/subscriptions/x/vm"},)}),
+                ("reserved", {"disks": ({**never_attached, "diskState": "Reserved"},)}),
+                ("a copied disk", {"disks": ({**never_attached, "creationData": {"createOption": "Copy"}},)}),
+                ("no creation data", {"disks": ({k: v for k, v in never_attached.items() if k != "creationData"},)}),
+                ("no unique ID", {"disks": ({**never_attached, "uniqueId": ""},)}),
+                ("a second disk", {"disks": (never_attached, {**never_attached, "uniqueId": "other"})}),
+                ("the disk is not in state", {"state": ()}),
+                ("another disk than the one in state", {"state_disk": w.DISK_ID + "-2"}),
+                ("the disk in state is in another subscription", {"state_disk": elsewhere, "disks": ()}),
+                ("the disk in state has no ID", {"state_disk": None, "disks": ()}),
+                ("a joined phase", {"records": {"install-phase-" + w.GUID + "-joined.json": {}}}),
+                ("a kit backup receipt", {"records": {"a" * 32 + ".json": self.backup(self.now - timedelta(days=3))}}),
+                ("an unproved earlier install", {"records": {"install-" + w.GUID + ".json": {}}})):
+            with self.subTest("issue 137: no retry: " + name):
+                failed_apply(**options)
+                self.refused(self.run_deploy(), "restore-required")
+                self.assert_untouched()
+                self.absent("plan", "host")
+        with self.subTest("issue 137: no retry without a render record"):
+            failed_apply()
+            del self.records["render-100-1.json"]
+            self.refused(self.run_deploy(), "restore-required")
         with self.subTest("completed_installation never returns False for a read error"):
             self.fresh()
             self.first_install_world()

@@ -1749,6 +1749,8 @@ class Bootstrap:
         # writer-grant deletes run; restore_locks puts back the same lock ID, and the refresh plan below reads it back.
         refresh = ["-refresh=false"] if writer_scopes else []
         try:
+            if self.a.apply and self.a.remove_target:
+                self.require_no_vm(removed)  # again: a reinstall admitted since the first check may have created its VM
             self.tf("trust", "apply", "-input=false", "-auto-approve", *refresh, variables=tfvars, change=True)
         finally:
             if writer_scopes and self.a.apply:
@@ -1782,7 +1784,13 @@ class Bootstrap:
                 clients["vault"][identity] = vault_identity["clientId"]
                 clients["target"][identity] = target_identity["clientId"]
             self.retry(lambda: self.az("keyvault", "secret", "list", "--vault-name", "kv-" + prefix, "--subscription", vault))
-            self.config.setdefault("backends", {})["trust"] = backend
+            backends = self.config.setdefault("backends", {})
+            backends["trust"] = backend
+            # Only missing entries: a state key must never change after its first use.
+            backends.setdefault("tailnet", dict(backend, key="tailnet.tfstate"))
+            if not self.a.remove_target:
+                backends.setdefault("host-" + target, dict(backend, subscription_id=sub, tenant_id=target_tenant,
+                                                           key="host-" + target + ".tfstate"))
             self.config.update(vault_subscription=vault, subscription=vault, backup_account=prefix + "backups", staging_account=prefix + "staging", key_vault_name="kv-" + prefix,
                                key_vault_id=f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.KeyVault/vaults/kv-{prefix}")
             self.save("bootstrap.json", self.config)
@@ -2408,6 +2416,13 @@ class Bootstrap:
         team = getattr(self.a, "release_team", None) or self.config.get("release_team")
         require(team is None or isinstance(team, str) and re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,99}", team),
                 "Invalid release team slug")
+        external = self.a.external_source or self.config.get("external_source") is True
+        if external:
+            # Someone else's public source: its owner protects it, and this instance pins full commit SHAs. The merge
+            # mode stays operator-only, because a required workflow has to come from the instance's own organization.
+            require(team is None, "--external-source manages no source-side rulesets, so it takes no release team")
+            require(not set((self.load("config/receipts/rulesets.json", {}) or {}).get("rulesets", {})) - {"instance-repo"},
+                    "This instance already manages source-side rulesets; --external-source would drop them from its receipt")
         require(re.fullmatch(r"[a-f0-9]{40}", sha) and sha != "0" * 40, "Rulesets require a full non-placeholder release SHA")
         tags = self.gh(f"repos/{source}/tags?per_page=100")
         require(any(t["commit"]["sha"] == sha and re.fullmatch(r"v\d+\.\d+\.\d+", t["name"]) for t in tags), "Gate SHA must be a tagged release")
@@ -2420,8 +2435,11 @@ class Bootstrap:
                    ("org-release-notes-gate", f"orgs/{owner}/rulesets"),
                    ("public-release-tags", f"repos/{source}/rulesets"))
         require({stem for stem, _ in targets} == gate.RULESET_STEMS, "Managed ruleset stems differ from gate contract")
+        if external:
+            progress("EXTERNAL SOURCE: only instance-repo is managed; " + source + " is protected by its own owner")
+            targets = tuple(entry for entry in targets if entry[0] == "instance-repo")
         unmanaged = sorted(p.name for p in (HERE.parent / "rulesets").glob("*.json")
-                           if not p.name.endswith(".pin.json") and p.stem not in {t for t, _ in targets})
+                           if not p.name.endswith(".pin.json") and p.stem not in gate.RULESET_STEMS)
         if unmanaged:
             progress("NOT APPLIED by rulesets (operator applies by hand, see rulesets/README.md): " + ", ".join(unmanaged))
         planned, statuses = [], []
@@ -2490,7 +2508,7 @@ class Bootstrap:
         if self.a.check:
             for template, status in statuses:
                 progress(f"{template}: {status}")
-            require(all(status == "match" for _, status in statuses), "Rulesets check did not match all five payloads")
+            require(all(status == "match" for _, status in statuses), "Rulesets check did not match " + ("the instance payload" if external else "all five payloads"))
             return
         applied = {}
         for template, endpoint, body, existing, rule_id in planned:
@@ -2510,6 +2528,9 @@ class Bootstrap:
             self.save("config/receipts/rulesets.json", receipt)
             if team is not None:
                 self.config["release_team"] = team
+                self.save("bootstrap.json", self.config)
+            if external and self.config.get("external_source") is not True:
+                self.config["external_source"] = True
                 self.save("bootstrap.json", self.config)
             self.refresh_clearance(receipt)
 
@@ -3284,7 +3305,7 @@ def parser():
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
     p.add_argument("--custody", choices=["operator", "vault"])
     p.add_argument("--phase", choices=["prepare", "state", "barrier", "backups", "keys"])
-    for name in ("accept-vault-risk", "remove-target", "rotate", "token-stdin", "print-subject", "revoke", "close-pilot", "check"):
+    for name in ("accept-vault-risk", "remove-target", "rotate", "token-stdin", "print-subject", "revoke", "close-pilot", "check", "external-source"):
         p.add_argument("--" + name, action="store_true")
     p.add_argument("--attempts", type=int, default=6)
     p.add_argument("--retry-delay", type=float, default=5)
@@ -3295,6 +3316,7 @@ def main():
     args = parser().parse_args()
     require(args.mode or args.print_subject or args.revoke, "Select a mode")
     require(args.drill is None or args.mode == "target", "--drill applies to target mode only")
+    require(not args.external_source or args.mode == "rulesets", "--external-source applies to rulesets mode only")
     require(args.attempts >= 1 and 0 <= args.retry_delay <= 30, "Invalid retry bounds")
     app = Bootstrap(args)
     # A process lock prevents local concurrent use of the same assignment ledger.
