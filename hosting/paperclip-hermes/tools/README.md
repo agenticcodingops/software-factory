@@ -159,7 +159,8 @@ before it, so it never postpones a stop.
 Receipts are read newest first, for at most 20 minutes. Those not read by then count as unreadable, so a
 slow vault does not use up the time that a stop needs.
 
-A stop sends a failed deallocation request once more and reads the power state for up to 5 minutes. If
+A stop sends a failed deallocation request once more and reads the power state ten times, 30 seconds apart.
+When Azure answers slowly, no further read begins after 10 minutes. If
 the VM is still not deallocated, the run fails and opens `stop-outstanding`. The alert says when the
 applications are already stopped, and the next run that finds the VM deallocated closes it. If the
 request completed but no read worked, the run writes the stop receipt and ends red. A stop of a host that

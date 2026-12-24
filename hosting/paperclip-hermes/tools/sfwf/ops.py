@@ -163,6 +163,10 @@ def write_receipt(target, kind, key, record):
 # ph-backup-verify has 30. After this many seconds, the receipts not read yet count as unreadable.
 RECEIPT_SECONDS = 20 * 60
 
+# deallocate() reads the power state ten times, 30 s apart. A hung read costs minutes instead, so after this many
+# seconds no further read begins and the stop receipt or the alert is still written within the job.
+STOP_SECONDS = 10 * 60
+
 
 def _listed_at(item):
     props = item["properties"]
@@ -685,11 +689,15 @@ def deallocate(run):
     Returns (result, time of the stop). True: confirmed. None: the request completed, but no power state could be
     read. False: the VM is not stopped. az vm deallocate returns after the operation unless --no-wait is given, so a
     completed request is evidence of the stop. A failed one is no evidence that the VM still runs: the CLI call can
-    time out before ARM ends.
+    time out before ARM ends. The second request is sent however long the first one took.
     https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-deallocate
     """
     completed, state = None, None
+    end = time.monotonic() + STOP_SECONDS
     for attempt in range(10):
+        if attempt > 1 and time.monotonic() >= end:
+            run.lines.append("stop: time for reading the power state used up")
+            break
         if attempt:
             run.sleep(30)
         if completed is None and attempt < 2:

@@ -433,6 +433,37 @@ class OpsTests(Fixture, unittest.TestCase):
                 with self.assertRaises(context.WorkflowError):ops.stop(self.stop_run())
             self.assertFalse([n for n,v in self.writes if "/stop-" in n])
 
+    def test_slow_power_state_reads_do_not_use_up_the_job(self):
+        # Every CLI call that hangs costs 120 s. Two reads always happen, and a failed request is always sent again.
+        for hung_request,reads in ((False,5),(True,3)):
+            with self.subTest(hung_request=hung_request):
+                self.log.clear();self.writes=[];self.records=[]
+                run=self.stop_run();spent=[0];requests=[]
+                def hang(target):
+                    spent[0]+=120;raise subprocess.TimeoutExpired("az",120)
+                def request(target):
+                    requests.append(target)
+                    if hung_request:hang(target)
+                with mock.patch.object(ops.time,"monotonic",side_effect=lambda:spent[0]),mock.patch.object(azure,"deallocate",side_effect=request),\
+                     mock.patch.object(azure,"power_state",side_effect=hang) as read:
+                    if hung_request:
+                        with self.assertRaises(context.WorkflowError):ops.stop(run)
+                    else:
+                        ops.stop(run)
+                self.assertEqual((read.call_count,len(requests)),(reads,2 if hung_request else 1))
+                self.assertIn("stop: time for reading the power state used up",run.lines)
+                self.assertEqual(bool([n for n,v in self.writes if "/stop-" in n]),not hung_request)
+                self.assertTrue([v for v in self.log if v[0]=="alert" and v[1][0]=="stop-outstanding"] or not hung_request)
+        with self.subTest("the second request and its read come after the limit too"):
+            self.log.clear();self.writes=[];self.records=[];self.power_state="running";spent=[0];calls=[]
+            def slow_first(target):
+                calls.append(target)
+                if len(calls)==1:spent[0]+=2*ops.STOP_SECONDS;raise subprocess.TimeoutExpired("az",120)
+                self.deallocate(target)
+            with mock.patch.object(ops.time,"monotonic",side_effect=lambda:spent[0]),mock.patch.object(azure,"deallocate",side_effect=slow_first):
+                ops.stop(self.stop_run())
+            self.assertEqual((len(calls),self.power_state),(2,"deallocated"))
+
     def test_failed_receipts_and_status_do_not_keep_a_due_host_running(self):
         self.started=self.now-timedelta(hours=15)
         with (mock.patch.object(ops,"read_receipts",side_effect=RuntimeError),mock.patch.object(azure,"blob_write",side_effect=RuntimeError),
