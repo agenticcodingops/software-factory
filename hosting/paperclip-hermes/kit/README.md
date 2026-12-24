@@ -1201,8 +1201,9 @@ restore identity, so it reaches no plaintext) to the host's delivery key, and
 `sfctl fetch-staged` downloads that blob to `/data/restore-staged`. The flag
 stays False until the operator accepts that the read SAS reaches the host as
 ciphertext and live probes confirm the restore identity's blob-scoped
-user-delegation SAS, the staged directory under the host agent's data-mount
-checks, and `sfctl messaging off` after a restore; a reviewed PR then flips it.
+user-delegation SAS and the staged directory under the host agent's data-mount
+checks; a reviewed PR then flips it. `sfctl messaging off` after a restore is no
+longer open: with `--activate` (below) it acts on the restored project (issue 127).
 Until then the statement above holds for the workflow too.
 
 Set RESTORE_HOSTNAME to the destination host's actual MagicDNS FQDN in your private shell.

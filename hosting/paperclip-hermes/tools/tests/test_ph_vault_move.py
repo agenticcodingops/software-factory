@@ -881,6 +881,40 @@ class VerifyTests(VaultMoveTestCase):
         self.assertEqual(self.kit["last-restore"]["blob"], v.MIGRATED)
         self.assertIn("VERIFY MANIFEST config/receipts/vault-move-verify-" + TARGET + ".json", self.stdout)
 
+    def test_ph_restore_reads_an_older_archive_under_its_migrated_name(self):
+        # Issue 93: the operator dispatches the name that the receipts give; only the reads from the vault use the new one.
+        def ready():
+            self.setup_world()
+            self.workflow = "ph-restore.yml"
+            self.use_phase("restore")
+            self.values["vault_move"] = v.block("switched")
+            self.moved()
+            self.inputs["blob"] = v.ARCHIVE
+            self.rebuilt()
+            self.use_delivery()
+            self.stage_after, self.kit["last-restore"] = 1, None
+        for custody in ("operator", "vault"):
+            with self.subTest(custody):
+                ready()
+                self.values["custody"] = custody
+                self.inputs["accept_runner_exposure"] = custody == "vault"
+                self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+                reads = [e for e in self.log if e[0] in ("blob-show", "blob-download") and e[1] == "backups"]
+                self.assertEqual({e[2] for e in reads}, {v.MIGRATED})
+                self.assertEqual("blob-download" in {e[0] for e in reads}, custody == "vault")
+                self.assertEqual(" --blob " + v.MIGRATED + " --version " in self.stdout, custody == "operator")
+                argv = [c for c in self.commands() if c[0] == "restore.sh"]
+                self.assertEqual(argv[0][-4:], ("--blob", v.ARCHIVE, "--vm-id", self.vm["id"]))
+                self.assertEqual(self.kit["last-restore"]["blob"], v.ARCHIVE)
+                start = len(self.log)
+                self.assertIsNone(self.run_deploy(restore.restore), "a repeated dispatch continues after the import: " + self.stdout)
+                self.assertFalse([e for e in self.log[start:] if e[0] == "command" and e[1][0] == "restore.sh"])
+        with self.subTest("a switched instance without a valid map refuses before any change"):
+            ready()
+            self.commit("config/migration/map.json", {"entries": {}})
+            self.refused(self.run_deploy(restore.restore), "vault-move-map-invalid")
+            self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
+
     def test_verify_refusals(self):
         cases = {
             "staged delivery unavailable": (lambda: self.patch(mock.patch.object(restore, "staged_delivery", lambda target: None)),

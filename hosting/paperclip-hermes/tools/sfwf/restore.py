@@ -54,7 +54,7 @@ import subprocess
 import tempfile
 import time
 
-from . import config, context, deploy, envelope, ops, runcmd, selfref, terraform, timeguard
+from . import config, context, deploy, envelope, ops, receipts, runcmd, selfref, terraform, timeguard
 
 WORKFLOW = "ph-restore.yml"
 PHASES = ("rebuild", "restore")
@@ -97,7 +97,9 @@ CANDIDATE = ("Re-run failed jobs of the interrupted rebuild run at its original 
 PENDING = ("ph-restore restored {t} from its backup. The host is fenced from messaging unless the run unfenced it, and it "
            "carries no sf-approved-sha: ph-ops will only deallocate it and ph-deploy refuses it until a re-authorization "
            "path for a restored VM lands (P-T, operator follow-up).")
-DEFERRED = "upgrade deferred: {t} restored at {kit}; upgrade it through ph-deploy after the next ph-ops run has taken its first data backup"
+# ph-ops only deallocates a VM without sf-approved-sha, so it takes no backup there and is not the next step.
+DEFERRED = ("upgrade deferred: {t} restored at {kit}; in this release no workflow takes the first data backup of a restored host "
+            "or upgrades it (P-T, operator follow-up)")
 # Issue 83 P-T, only while deploy.REAUTHORIZE_RESTORED is True and only for ph-restore's own restore (not ph-move's).
 PENDING_REAUTHORIZE = ("ph-restore restored {t} from its backup. The host is fenced from messaging unless the run unfenced it, "
                        "and it carries no sf-approved-sha: ph-ops will only deallocate it until an approved ph-deploy target={t} "
@@ -123,6 +125,12 @@ RESTORED_GONE = ("the host's record names this backup, but the host did not conf
                  "restore) and dispatch the restore again. If another operation was running, wait for it and dispatch again")
 UNRESOLVED = ("a backup or restore on the host is still running or was interrupted, and sfctl recover did not settle it; wait for "
               "it, or see sfctl status and run sfctl recover on the host, then dispatch the restore again")
+FETCH_UNAVAILABLE = "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)"
+LEFTOVERS = "the one-use restore key and staged archive may remain on the host; the next restore removes them first"
+# Issue 90: kit/bootstrap.sh --prepare-only set the old state aside, and its output does not reach this run.
+RETAINED = ("old Docker state: if this host was rebuilt on a kept data disk, the old state is in /data/retained-<UTC time>. After "
+            "the first successful data backup of the restored host, remove it by hand (kit README, A data disk kept from the "
+            "old host)")
 INTERRUPTED = ("an earlier restore was cut off during its import; it is now fenced and its volumes are kept. Clear them (kit README, "
                "Clear a restore), then dispatch the restore again")
 
@@ -650,22 +658,31 @@ def vault_custody(job, opts, account, blob, meta, recipient, staging_blob):
 
 
 @leased
-def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=None, next_step=None):
+def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=None, next_step=None, expected_version=None):
     """ph-restore's restore flow; ph-vault-move verify and ph-move restore reuse it.
 
     next_step (ph-move only) is a mapping with "prepare", "pending" and "deferred" texts that replace the ph-restore and
     ph-deploy wording of the rebuild-required and rebuild-incomplete guidance, the restore-pending text and the deferred
     upgrade line. The defaults leave ph-restore and ph-vault-move unchanged.
+    expected_version is the blob version that the caller has already checked; another current version refuses.
     """
     t = job.target
     context.require_host(t)
     opts = read_inputs("restore", dispatch_phase=dispatch_phase, blob_pattern=blob_pattern)
     job.sha = selfref.verify()["workflow_sha"]
+    # After a vault switch the vault holds an older archive under its migrated name. name is only for reads from the vault:
+    # the evidence keeps the dispatched blob, which a repeated dispatch and ph-move authorize compare.
     blob = opts["blob"]
+    name = receipts.resolve(blob, receipts.migration_map(t))
     # Step 1.
     vm = deploy.azure.vm_show(t)
     if vm is None:
         raise deploy.refused("rebuild-required", next_step["prepare"] if next_step else "dispatch ph-restore phase=rebuild target=" + t + " first")
+    deliver = staged_delivery(t)
+    # Issue 90: never start a VM for a restore that cannot finish. A running host is asked first (below), because it may
+    # already hold this backup and then needs no delivery.
+    if deliver is None and deploy.azure.power_state(t) in ("deallocated", "stopped"):
+        raise deploy.refused("restore-fetch-unavailable", FETCH_UNAVAILABLE)
     # Step 2.
     set_maintenance(job)
     # Step 3: the unbounded gap may leave the rebuilt host deallocated (gap 20).
@@ -674,7 +691,11 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         wait_ready(t, sleep, "re-run the approved restore")
         job.line("VM started for the restore")
     # Step 4.
-    meta = metadata(t, blob, source_target=source_target)
+    meta = metadata(t, name, source_target=source_target)
+    if expected_version is not None and meta["version"] != expected_version:
+        raise deploy.refused("blob-metadata-invalid", "the backup blob's current version is not the version that was checked")
+    if name != blob:
+        job.line("the vault move stored this backup as " + name)
     job.line("backup " + meta["backup_id"] + " at kit " + meta["kit_commit"])
     # Step 5.
     recipient = runcmd.agent(t, "recipient")
@@ -696,10 +717,8 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         return _after_import(job, opts, vm, kit, next_step)
     if runcmd.host_initialized(held, vm["id"], vm["timeCreated"]) == "restore" or holds_restore(record, vm):
         raise deploy.refused("host-restored", RESTORED)
-    deliver = staged_delivery(t)
     if deliver is None:
-        raise deploy.refused("restore-fetch-unavailable",
-                             "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)")
+        raise deploy.refused("restore-fetch-unavailable", FETCH_UNAVAILABLE)
     # Step 6.
     if status["current"] != kit:
         fetched = runcmd.agent(t, "fetch", kit, "--prepare-only")
@@ -723,7 +742,11 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
     if not discard(job):
         raise deploy.refused("restore-failed", "the leftovers of an earlier restore could not be removed")
     try:
-        _restore_staged(job, opts, vm, meta, deliver, evidence, blob, hostname)
+        _restore_staged(job, opts, vm, meta, deliver, evidence, blob, name, hostname)
+    except (KeyboardInterrupt, SystemExit):
+        # A cancelled runner has seconds, and cleanup must still lapse the maintenance and open host-run-cancelled.
+        job.line("NOTICE the run was cancelled: " + LEFTOVERS)
+        raise
     except BaseException:
         # Also when restore.sh failed or its outcome is unknown. A restore that still runs holds the operation lock, so
         # restore-abort then changes nothing.
@@ -762,12 +785,12 @@ def discard(job):
     except Exception:
         done = False
     if not done:
-        job.line("NOTICE the host is busy or did not answer: the one-use restore key and staged archive may remain on it; "
-                 "the next restore removes them first")
+        job.line("NOTICE the host is busy or did not answer: " + LEFTOVERS)
     return done
 
 
-def _restore_staged(job, opts, vm, meta, deliver, evidence, blob, hostname):
+def _restore_staged(job, opts, vm, meta, deliver, evidence, blob, name, hostname):
+    """name is the archive's blob name in the vault; blob is the dispatched name, for the evidence."""
     t = job.target
     # Step 7.
     result = deploy._run(t, "sf-restore-key", ["sfctl", "restore-key-ephemeral"])
@@ -784,9 +807,9 @@ def _restore_staged(job, opts, vm, meta, deliver, evidence, blob, hostname):
     run, attempt = job.stamp()
     staging_blob = "restore/" + t + "-" + run + "-" + attempt
     if custody == "operator":
-        digest = operator_custody(job, account, blob, meta, ephemeral, staging_blob)
+        digest = operator_custody(job, account, name, meta, ephemeral, staging_blob)
     else:
-        digest = vault_custody(job, opts, account, blob, meta, ephemeral, staging_blob)
+        digest = vault_custody(job, opts, account, name, meta, ephemeral, staging_blob)
     # Step 9: a 1 h read SAS for the staging container (for the staged blob alone with P-S), encrypted only to the pinned
     # recipient.
     if STAGED_FETCH is True:
@@ -856,4 +879,6 @@ def _after_import(job, opts, vm, kit, next_step):
         text += " " + deferred[0].upper() + deferred[1:] + "."
     # Keyed by VM for ph-restore, so a re-authorization that is enabled later still resolves it (issue 123).
     job.alert("restore-pending", text, key="restore-" + vm["vmId"] if next_step is None else "-".join(job.stamp()))
+    if next_step is None:  # a move restores onto a new data disk
+        job.line(RETAINED)
     job.line("restore complete: " + t + "; restore-pending raised")
