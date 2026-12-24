@@ -1,0 +1,20 @@
+name: sf-scope
+description: List the jobs that a pull request cannot affect. See gates/required/README.md in this repository.
+inputs:
+  scopes:
+    description: The same JSON object as the scopes input of sf-required.yml.
+    required: true
+outputs:
+  skip:
+    description: JSON list of the job ids that need not run. Every other job must run, also when this is empty.
+    value: ${{ steps.scope.outputs.skip }}
+runs:
+  using: composite
+  steps:
+    - id: scope
+      shell: bash
+      env:
+        SF_SCOPES: ${{ inputs.scopes }}
+      # GitHub downloads the whole repository of an action, so the script has the same commit as this file:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/variables
+      run: python3 -I "$GITHUB_ACTION_PATH/../../../gates/required/sf_required.py" scope "$GITHUB_WORKSPACE"

@@ -130,6 +130,7 @@
     {
       "paths": [
         "ci/**",
+        "gates/**",
         "risk-map/**",
         "risk-map.json",
         "deny-list/**",

@@ -1,0 +1,76 @@
+name: sf-required
+
+# One required status for a repository. gates/required/README.md shows how to call it.
+on:
+  workflow_call:
+    inputs:
+      needs:
+        description: toJSON(needs) of the calling job
+        type: string
+        required: true
+      expected:
+        description: JSON list of the job ids that must pass
+        type: string
+        required: true
+      scopes:
+        description: 'JSON object: job id to {"paths": [globs], "reason": text}, for jobs that may be skipped'
+        type: string
+        default: '{}'
+      exempt:
+        description: 'JSON object: job id to the reason why this check does not judge the job'
+        type: string
+        default: '{}'
+
+permissions: {}
+
+jobs:
+  judge:
+    name: sf-required
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Check out the judge at the commit of this workflow file. Unlike the ph-* workflows, a local "./" call must
+      # work too, and its workflow_ref ends in a branch or pull request ref instead of the SHA:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
+      - id: self
+        env:
+          SF_JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          python3 -I <<'PY'
+          import json
+          import os
+          import re
+          context = json.loads(os.environ["SF_JOB_CONTEXT"])
+          repo, sha, path = (str(context.get("workflow_" + key)) for key in ("repository", "sha", "file_path"))
+          if not (re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and all(part.strip(".") for part in repo.split("/"))
+                  and re.fullmatch(r"[0-9a-f]{40}", sha)
+                  and path == ".github/workflows/sf-required.yml"):
+              raise SystemExit("unverified job workflow context")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+              output.write("repo=" + repo + "\nsha=" + sha + "\n")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.self.outputs.repo }}
+          ref: ${{ steps.self.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      # Beside sf/, not above it: a checkout into the workspace root can delete sf/. Depth 2 has the merge commit
+      # of a pull request and its parents.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: caller
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Judge the jobs of the calling workflow
+        env:
+          SF_WORKFLOW_REPOSITORY: ${{ steps.self.outputs.repo }}
+          SF_NEEDS: ${{ inputs.needs }}
+          SF_EXPECTED: ${{ inputs.expected }}
+          SF_SCOPES: ${{ inputs.scopes }}
+          SF_EXEMPT: ${{ inputs.exempt }}
+        run: python3 -I sf/gates/required/sf_required.py judge caller
