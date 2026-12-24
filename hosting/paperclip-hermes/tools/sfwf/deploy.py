@@ -1686,6 +1686,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
     if opts["stacks"] != STACKS:
         raise refused("invalid-input", "first install requires stacks=tailnet,host")
     if vm is not None:
+        phases_done(t, vm["vmId"], sha, names)  # an install at another release refuses before anything changes
         prepare(job, vm)
         if "install-phase-" + vm["vmId"] + "-joined.json" in names:
             # The operator needs a joined host on, and ph-power refuses it until it is approved: whatever stops this run,

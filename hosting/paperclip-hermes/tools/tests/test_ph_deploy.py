@@ -1057,10 +1057,12 @@ class FirstInstallTests(DeployTestCase):
             self.records[phase + "pinned.json"]["sha"] = w.OTHER
             start = len(self.log)
             self.resume_world()
+            self.power = "deallocated"
             self.refused(self.run_deploy(), "install-sha-changed")
             # After a destroy with a backup, select_path refuses a new install, so the advice to remove has a condition.
             self.assertIn("only if its applications were never started, you can instead remove this host", self.stdout)
-            self.assertFalse([e for e in self.log[start:] if e[0] in ("sas", "encrypt")])
+            self.assertFalse([e for e in self.log[start:] if e[0] in ("start", "tags", "apply", "command", "write", "sas", "encrypt")])
+            self.assertEqual(self.power, "deallocated")
         with self.subTest("fetched recorded while the host is at another SHA"):
             self.fresh()
             self.first_install_world()

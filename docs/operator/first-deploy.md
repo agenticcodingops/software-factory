@@ -162,8 +162,8 @@ once more for a change to the Azure resources, and see
 does not check the GitHub token. If the token expires soon,
 [renew it](#renew-the-github-token) after B6.
 
-Resuming needs the same release: a run at another release refuses `install-sha-changed`. If the fix is in a
-later release, or you want to give up:
+Resuming needs the same release: a run at another release refuses `install-sha-changed` and changes nothing.
+If the fix is in a later release, or you want to give up:
 
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
