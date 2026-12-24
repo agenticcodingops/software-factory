@@ -55,8 +55,13 @@ class Runner(unittest.TextTestRunner):
 def discover(suite, arguments):
     # Before Python 3.12, unittest exits 0 when it finds no tests:
     # https://docs.python.org/3/library/unittest.html#command-line-interface
-    result = unittest.main(module=None, argv=["python3 -m unittest", *arguments], testRunner=Runner,
-                           testLoader=unittest.TestLoader(), exit=False).result
+    try:
+        result = unittest.main(module=None, argv=["python3 -m unittest", *arguments], testRunner=Runner,
+                               testLoader=unittest.TestLoader(), exit=False).result
+    except SystemExit as stop:
+        # unittest lets sys.exit() in setUpClass() or setUpModule() end the run, even with status 0.
+        print(f"{suite}: the run stopped before its end (exit status {stop.code})", file=sys.stderr)
+        return 1
     # A skip inside subTest() is recorded for the subtest, so take the test it belongs to.
     skipped = {getattr(test, "test_case", test).id() for test, _ in result.skipped}
     failed = check(suite, [(name, name not in skipped) for name in result.started])

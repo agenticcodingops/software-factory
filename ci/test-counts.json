@@ -1,5 +1,5 @@
 {
-  "ci-tests": {"floor": 79, "must_run": []},
+  "ci-tests": {"floor": 80, "must_run": []},
   "tools": {"floor": 1283, "must_run": []},
   "journal-compat": {
     "floor": 6,

@@ -127,6 +127,19 @@ class DiscoverTests(CountTestCase):
         self.assertIn("planted", output)
         self.assertIn("example: 1 ran, 0 skipped (floor 1)\n", output)
 
+    def test_a_run_that_exits_before_its_end_fails(self):
+        status, output = self.discover("""\
+            import unittest
+            class First(unittest.TestCase):
+                def test_passes(self): pass
+            class Second(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): raise SystemExit(0)
+                def test_never_runs(self): self.fail("planted")
+            """)
+        self.assertEqual(status, 1, output)
+        self.assertIn("example: the run stopped before its end (exit status 0)\n", output)
+
     def test_a_pattern_that_matches_nothing_fails_the_command(self):
         result = subprocess.run([sys.executable, "-m", "ci.count_tests", "journal-compat", "discover",
                                  "-s", "ci/tests", "-p", "test_renamed.py"],
