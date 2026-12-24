@@ -290,6 +290,8 @@ class PlanTests(unittest.TestCase):
              ["fixture: custom_data changed/unknown"]),
             (before, {"body": {"properties": {"osProfile": {"customData": True}}}},
              ["fixture: custom_data changed/unknown"]),
+            (before, {"body": {"properties": {"osProfile": True}}},
+             ["fixture: custom_data changed/unknown"]),
         ):
             with self.subTest(after=after, unknown=unknown):
                 self.assertEqual(self.findings_for("azapi_resource", override=True, actions=["update"],
@@ -307,6 +309,36 @@ class PlanTests(unittest.TestCase):
                 affected = self.live_tags if unknown == {"tags": True} else (tag,)
                 self.assertEqual(plan.guard(p, True), [f"{address}: protocol tag changed/unknown: {key}" for key in affected],
                                  (tag, new, unknown))
+
+    def test_protocol_tag_names_are_compared_without_case(self):
+        rejected = ["fixture: protocol tag changed/unknown: sf-approved-sha"]
+        old = {"sf-approved-sha": "previous"}
+        for before, after, unknown, findings in (
+            ({}, {"SF-Approved-Sha": "candidate"}, {}, rejected),
+            ({"SF-Approved-Sha": "previous"}, {}, {}, rejected),
+            (old, {"SF-Approved-Sha": "previous"}, {}, rejected),
+            (old, {**old, "SF-Approved-Sha": "previous"}, {}, rejected),
+            ({**old, "SF-Approved-Sha": "previous"}, {**old, "SF-Approved-Sha": "previous"}, {}, rejected),
+            (old, old, {"tags": {"SF-Approved-Sha": True}}, rejected),
+            ({"SF-Approved-Sha": "previous"}, {"SF-Approved-Sha": "previous"}, {"tags": {"SF-Approved-Sha": False, "Owner": True}}, []),
+            (old, {**old, "Owner": "added"}, {"tags": {}}, []),
+        ):
+            with self.subTest(before=before, after=after, unknown=unknown):
+                self.assertEqual(self.findings_for("azurerm_linux_virtual_machine", override=True, actions=["update"],
+                                                   before={"name": "vm", "tags": before}, after={"name": "vm", "tags": after},
+                                                   after_unknown=unknown), findings)
+        rejected = ["fixture: new VM must not receive protocol tags before health approval"]
+        for after, unknown, findings in (
+            ({"SF-Approved-Sha": "candidate"}, {}, rejected),
+            ({}, {"tags": {"SF-Approved-Sha": True}}, rejected),
+            ({}, {"tags": True}, rejected),
+            ({"Owner": "added"}, {"tags": {"Owner": True}}, []),
+        ):
+            with self.subTest(after=after, unknown=unknown):
+                self.assertEqual(self.findings_for("azurerm_linux_virtual_machine", actions=["create"], before=None,
+                                                   after={"name": "vm", "tags": after}, after_unknown=unknown), findings)
+        self.assertIn(rejected[0], self.findings_for("azurerm_linux_virtual_machine", actions=["create"], before=None,
+                                                     after={"name": "vm"}, after_unknown=True))
 
     def test_azapi_vm_fingerprint_and_new_host(self):
         for triggers in (["changed"], None):

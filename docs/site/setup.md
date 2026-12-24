@@ -26,7 +26,7 @@ Versions, as CI pins them:
 | TFLint | 0.66.0 | [ci/install-tools.sh](../../ci/install-tools.sh) |
 | gitleaks | 8.30.1 | [ci/install-tools.sh](../../ci/install-tools.sh) |
 | Docker Compose (standalone) | 5.8.1 | [ci/install-tools.sh](../../ci/install-tools.sh) |
-| PyYAML, pytest, ruamel.yaml, Checkov, zizmor | 6.0.3, 8.4.2, 0.19.1, 3.4.11, 1.16.3 | [ci/requirements.txt](../../ci/requirements.txt) |
+| PyYAML, pytest, Hypothesis, ruamel.yaml, Checkov, zizmor | 6.0.3, 8.4.2, 6.177.1, 0.19.1, 3.4.11, 1.16.3 | [ci/requirements.txt](../../ci/requirements.txt) |
 | markdownlint-cli2, release-please, renovate | 0.24.2, 17.1.3, 45.1.0 | [package.json](../../package.json) |
 
 `install-tools.sh` checks each download against a pinned SHA-256 ([ci/install-tools.sh](../../ci/install-tools.sh)).

@@ -6,13 +6,15 @@ import hashlib
 import os
 import re
 from pathlib import Path
+from urllib.parse import unquote
 
 from repo_files import files
 
 GUID = re.compile(r"(?<![a-f0-9])[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}(?![a-f0-9])", re.I)
 EMAIL = re.compile(r"[a-z0-9][a-z0-9.!#$%&'*+=?^_`{|}~-]*@(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}", re.I)
-TAILNET = re.compile(r"(?<![a-z0-9])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+ts\.net\b", re.I)
+TAILNET = re.compile(r"(?<![a-z0-9])(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+ts\.net(?![a-z0-9])", re.I)
 TOKEN = re.compile(r"[A-Za-z0-9_@.+-]+")
+DECODE_PASSES = 3
 
 
 def entries(path: Path) -> set[str]:
@@ -45,7 +47,25 @@ def decode_text(data: bytes) -> str:
     return text
 
 
+def spellings(line: str):
+    """Yield the line as written, then percent-decoded up to DECODE_PASSES times."""
+    yield line
+    for _ in range(DECODE_PASSES):
+        decoded = unquote(line)
+        if decoded == line:
+            return
+        yield (line := decoded)
+
+
 def findings(text: str, allowed: set[str], private: set[str]):
+    # No pattern crosses a line. Decoding line by line keeps the numbers right when %0A decodes to a newline.
+    for number, line in enumerate(text.split("\n"), 1):
+        for spelling in spellings(line):
+            for kind in line_findings(spelling, allowed, private):
+                yield number, kind
+
+
+def line_findings(text: str, allowed: set[str], private: set[str]):
     for kind, pattern in (("guid", GUID), ("email", EMAIL), ("tailnet", TAILNET)):
         for match in pattern.finditer(text):
             value = match.group().casefold()
@@ -56,11 +76,11 @@ def findings(text: str, allowed: set[str], private: set[str]):
             if kind == "tailnet" and (value in ("example.ts.net", "test.ts.net")
                                        or value.endswith((".example.ts.net", ".test.ts.net"))):
                 continue
-            yield text.count("\n", 0, match.start()) + 1, kind
+            yield kind
     for match in TOKEN.finditer(text):
         digest = hashlib.sha256(match.group().casefold().encode()).hexdigest()
         if digest in private:
-            yield text.count("\n", 0, match.start()) + 1, "private-name"
+            yield "private-name"
 
 
 def main() -> int:

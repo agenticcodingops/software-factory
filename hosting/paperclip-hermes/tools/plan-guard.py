@@ -21,6 +21,16 @@ def unknown_at(value, *path):
     return bool(value)
 
 
+def live_tag(tags, name):
+    # Azure tag names are case-insensitive: return every spelling of the name.
+    return {key: value for key, value in (tags or {}).items() if key.casefold() == name}
+
+
+def unknown_tag(unknown, name):
+    tags = unknown.get("tags") if isinstance(unknown, dict) else unknown
+    return tags is True or any(unknown_at(value) for value in live_tag(tags, name).values())
+
+
 def azapi_kind(resource, before, after):
     if not resource.get("type", "").startswith("azapi_"):
         return ""
@@ -104,13 +114,12 @@ def guard(plan, override_replace=False):
             if any(disk.get("deleteOption", "Detach") != "Detach" for disk in disks) or configuration.get("delete_data_disks_on_termination") is True or unknown_at(unknown, "delete_data_disks_on_termination") or unknown_disk_deletion(unknown):
                 issues.append(f"{addr}: VM may delete protected data disks indirectly")
         if vm and not before:
-            new_tags = after.get("tags") or {}
-            if any(tag in new_tags or unknown_at(unknown, "tags", tag) for tag in LIVE_TAGS):
+            if any(live_tag(after.get("tags"), tag) or unknown_tag(unknown, tag) for tag in LIVE_TAGS):
                 issues.append(f"{addr}: new VM must not receive protocol tags before health approval")
         if vm and before and not authorized_delete:
             for tag in LIVE_TAGS:
-                old_tags, new_tags = before.get("tags") or {}, after.get("tags") or {}
-                if old_tags.get(tag) != new_tags.get(tag) or unknown_at(unknown, "tags", tag):
+                old, new = live_tag(before.get("tags"), tag), live_tag(after.get("tags"), tag)
+                if old != new or len(new) > 1 or unknown_tag(unknown, tag):
                     issues.append(f"{addr}: protocol tag changed/unknown: {tag}")
             for path in (("custom_data",), ("body", "properties", "osProfile", "customData")):
                 old, new = before, after
@@ -173,7 +182,7 @@ def main():
             print(issue)
         print(f"plan-guard: {len(issues)} finding(s)")
         return int(bool(issues))
-    except (OSError, ValueError, TypeError) as exc:
+    except (AttributeError, OSError, ValueError, TypeError) as exc:
         print(f"plan-guard: {exc}", file=sys.stderr)
         return 2
 

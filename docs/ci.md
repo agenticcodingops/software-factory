@@ -96,6 +96,10 @@ required `checks` status on `main`, in the merge queue, on dispatch and on every
 one that changes only `docs/` or top-level Markdown files ([policy](../ci/kit_e2e_scope.py)). The
 weekly scheduled CI run runs it too.
 Azure and GitHub settings checks require later packages and operator infrastructure.
+Property tests (`test_guard_properties.py` in the tools tests and `test_restore_fuzz.py` in the kit tests)
+give generated input to the plan guard, the deny-list and the restore code. They use a fixed seed and a
+bounded number of examples. For a longer run, set `SF_HYPOTHESIS_EXAMPLES` to a number, or dispatch **CI**
+with its `hypothesis_examples` input.
 Install Docker Compose v2.33.1 or later for the unit-test profile matrix (no daemon needed).
 The kit unit tests use sudo when needed to exercise root-only ownership protections.
 WP5 Bats tests replace every cloud CLI with a fail-closed local stub and exercise reviewer gates,

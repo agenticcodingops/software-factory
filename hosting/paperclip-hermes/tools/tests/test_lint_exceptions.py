@@ -21,11 +21,12 @@ class LintExceptionTests(unittest.TestCase):
         data = yaml.safe_load((ROOT / ".github/actionlint.yaml").read_text())
         self.assertEqual(data, {"paths": {".github/workflows/ph-*.yml": {"ignore": ['unexpected key "queue" for "concurrency"']}}})
         self.assertEqual(yaml.safe_load((ROOT / "zizmor.yml").read_text()), {"rules": {"artipacked": {"ignore": ["claude.yml:41"]}, "dangerous-triggers": {"ignore": ["release-notes-gate.yml:3"]}}})
+
     def test_e2_targets_the_pull_request_target_key(self):
         path = ROOT / ".github/workflows/release-notes-gate.yml"
         lines = path.read_text().splitlines()
-        self.assertEqual(lines[4].strip(), "pull_request_target:")
-        self.assertIn(lines[2].strip(), ("on:", "pull_request_target:"))
+        self.assertEqual(lines[2], "on:")
+        self.assertEqual(lines[4], "  pull_request_target:")
         # YAML 1.1 treats on as a bool; BaseLoader preserves workflow keys as text.
         workflow = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(workflow["on"], {"pull_request_target": {

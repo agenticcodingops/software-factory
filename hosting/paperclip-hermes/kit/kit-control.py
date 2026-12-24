@@ -243,9 +243,10 @@ def rollback_point(action, path, compose, operation=None):
 
 def read_point(point, operation=None, project=None):
     record = json.loads(r.read_private(Path(point) / 'rollback.json'))
-    if (record.get('protocol') != 1 or not isinstance(record.get('files'), dict)
+    if (not isinstance(record, dict) or record.get('protocol') != 1 or not isinstance(record.get('files'), dict)
             or not isinstance(record.get('volumes'), dict) or not record['volumes']
             or not isinstance(record.get('running'), list)
+            or any(not isinstance(service, str) for service in record['running'])
             or len(set(record['running'])) != len(record['running'])
             or not set(record['running']) <= {'postgres', *r.SERVICES}
             or (project is not None and record.get('project') != project)):
@@ -260,9 +261,9 @@ def read_point(point, operation=None, project=None):
         r.fail('Invalid rollback file inventory')
     if operation is not None:
         # Path relocation is allowed; the operation identity must remain exact.
-        binding = record.get('operation') or {}
+        binding = record.get('operation')
         keys = ('previous_sha', 'candidate_sha', 'run_id', 'operation_id', 'previous_running')
-        if (any(key not in operation or binding.get(key) != operation[key] for key in keys)
+        if (not isinstance(binding, dict) or any(key not in operation or binding.get(key) != operation[key] for key in keys)
                 or record['running'] != operation['previous_running']
                 or record.get('kit_commit') != operation['previous_sha']):
             r.fail('Rollback point does not belong to this operation')
