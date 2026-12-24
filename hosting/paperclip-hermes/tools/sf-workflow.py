@@ -113,7 +113,6 @@ def main(argv=None):
             from sfwf.selfref import print_context
             print_context()
         elif args.command == "print-claims":
-            import os
             from sfwf.claims import print_claims
             try:
                 print_claims()
