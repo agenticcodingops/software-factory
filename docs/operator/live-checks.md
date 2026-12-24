@@ -92,7 +92,7 @@ Steps:
      `recipient pin:`. A resumed run checks the policy right after `tailnet applied` too, so a
      refusal there does not mean the target is clean. The VM exists, and its install records
      carry the original release SHA once any phase was recorded. A run at another SHA then
-     refuses `install-sha-changed: re-run the approved deployment at the recorded SHA`
+     refuses `install-sha-changed: re-run the approved deployment at the recorded SHA; ...`
      (`phases_done`), so **no other release resumes this install**. **Stop** before installing
      another release. Do not assume the host is empty: an earlier run may have joined it,
      initialized it or backed it up before a later run was refused here. From all runs of this
@@ -100,8 +100,8 @@ Steps:
      `join-tailnet policy receipt written`, `tailnet node:`, `operator-secrets-required`,
      `health: healthy`, `installation complete`. Report it. To install a fixed release, the host must be removed
      first: [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped)
-     does that without a backup when the install stopped before the join. After the join it refuses
-     and deletes nothing until the kit is initialized. Once the kit is initialized, the destroy
+     does that without a backup while no application was ever started on the host. After that it refuses
+     and deletes nothing until the host has a backup. Once it has one, the destroy
      takes a final backup and then deletes the VM **and its data disk**, and this release cannot
      restore that backup yet, so report before you dispatch it.
 

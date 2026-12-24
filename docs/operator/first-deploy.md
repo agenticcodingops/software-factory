@@ -35,8 +35,8 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
 4. Confirm that you have the GitHub token of `<machine-user>`, not one of your own account, and the OpenAI key if you install Hermes, from
    [Application accounts](first-install.md#application-accounts), and that `fixture_repository` and
    `hermes_model` are in `config/instance.tfvars.json` on `main`. If an organization must approve the
-   GitHub token, wait for the approval. Once run 1 has joined the host, you can only finish the install,
-   at the same release: no workflow can remove the host or move it to another release before that.
+   GitHub token, wait for the approval. Once run 1 has created the host, only the same release can finish the
+   install. To use another release, you must remove the host first ([B4](#b4-when-the-run-stops)).
 5. On your computer in the tailnet, run `tailscale status`. It must list this computer with
    `<tailnet-login>`.
 
@@ -162,14 +162,16 @@ once more for a change to the Azure resources, and see
 does not check the GitHub token. If the token expires soon,
 [renew it](#renew-the-github-token) after B6.
 
-Resuming needs the same release. If the fix is in a later release:
+Resuming needs the same release: a run at another release refuses `install-sha-changed`. If the fix is in a
+later release, or you want to give up:
 
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
   the later release as below, then dispatch again.
 - **The VM exists**: remove the stopped host first:
-  [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). This works
-  only before the join. A host at the planned stop has joined: finish it at its own release. If that
+  [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). This also works
+  at the planned stop `operator-secrets-required`, and as long as no application was ever started on
+  the host. Once run 2 has started them, finish the install at its own release. If that
   release cannot finish it, stop and report, and
   [turn the host off while you wait](teardown.md#turn-a-joined-host-off-while-you-wait).
 - **Only a disk exists**: Azure refused the VM after the data disk was created, for example for
@@ -205,12 +207,13 @@ dispatch another one. After any other configuration merge, the run that it start
 | `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
 | `shutdown-window` | wait until more than 150 minutes before shutdown, or set `timezone` |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
+| `install-sha-changed` | this host belongs to an install at another release: dispatch again at that release. Only if its applications were never started, you can instead [remove the host](teardown.md#remove-a-first-install-that-stopped) and install at this one. Once the host has a backup, do not remove it for this: the same target cannot be installed again |
 | `merge-gate-missing` | [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets) is not complete |
 | `restore-required` | the target has old data, records or a disk: a first install never runs over them; report it |
 | `tailnet-join-receipt-unavailable` | the host's receipt writer failed; dispatch again |
 | `retry-later` | the new VM was still starting after about 45 checks, one a minute; dispatch again |
 | `port-scan-open` | a public port answers: stop and report the ports |
-| `deploy-failed` with `kit bootstrap failed` | dispatch again once. If it fails again, the log does not hold the error. The host has joined, so run the bootstrap on it and read the error: `tailscale ssh admin@<host-dns-name> -t sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data`. Report the error. Never run this on a host that has not joined |
+| `deploy-failed` with `kit bootstrap failed` | dispatch again once. If it fails again, the log does not hold the error. The host has joined, so run the bootstrap on it and read the error: `tailscale ssh admin@<host-dns-name> -t sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data`. Report the error. This starts the applications, so afterwards the host can no longer be removed without a backup. Never run it on a host that has not joined |
 | `deploy-failed` | read the reason after it (for example `host apply: ...`); report it |
 
 > **Report back after run 2:** the URL, the result and the duration of both runs, every `refused:`

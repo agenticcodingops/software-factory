@@ -1633,7 +1633,22 @@ class PreStopRetakeTests(unittest.TestCase):
             with self.subTest(journal=journal):
                 self.retake('7-1', allowed=False, journal=journal)
 
-    def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False):
+    def test_a_final_backup_repeats_the_final_backup_of_an_earlier_teardown(self):
+        # Issue 159: a teardown that stopped after its final backup is dispatched again, as another operation.
+        self.retake('8-1', allowed=True, reason='final')
+        self.retake('8-1', allowed=True, reason='final', fail_first=True)
+        self.retake('8-1', allowed=True, reason='final', restarted=True)
+
+    def test_a_final_backup_without_proof_never_reads_a_stopped_stack(self):
+        for change in ({'success': False}, {'reason': 'pre-stop'}, {'reason': 'nightly'}, {'target': 'other'}, {'vm_id': 'other'}):
+            with self.subTest(change):
+                self.retake('8-1', allowed=False, reason='final', change=change)
+        for journal in ({'operation': 'restore'}, {'phase': 'running'}, {'kit_path': '/other'},
+                        {'previous_running': ['postgres']}, {'containers': {'postgres': 'replaced'}}):
+            with self.subTest(journal=journal):
+                self.retake('8-1', allowed=False, reason='final', journal=journal)
+
+    def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False, reason='pre-stop'):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             upload, work, volume = root / 'upload', root / 'work', root / 'volume'
@@ -1673,7 +1688,7 @@ class PreStopRetakeTests(unittest.TestCase):
                     return None, b''
             def arguments(stop='7-1'):
                 return SimpleNamespace(local_dir=upload, recipient=public_key(), project='fixture', work_dir=work,
-                                       reason='pre-stop', stop_operation_id=stop, target=None, vm_id=None, canary=False,
+                                       reason=reason, stop_operation_id=stop, target=None, vm_id=None, canary=False,
                                        command='backup', _track_service_operation=True)
             operation = root / 'state/service-op.json'
             published, outage = [], []

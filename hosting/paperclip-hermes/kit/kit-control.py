@@ -715,7 +715,8 @@ def join_tailnet(receipt):
     profiles = r.Compose(KIT, 'paperclip-hermes').profiles
     key = decrypt_input().strip()
     # Issue 133: durable, on the data disk and before the join. From here on people can reach this host, so teardown
-    # never treats the disk as empty again, whichever workflow joined it.
+    # treats the disk as empty only when the receipts of a first install show this join and the host answers that no
+    # application was ever started (issue 159). A join by any other workflow has no such receipts.
     r.atomic_json(STATE / 'join-started.json', {'protocol': 1, 'started_at': r.utc()})
     with tempfile.TemporaryDirectory(dir='/run') as directory:
         path = Path(directory) / 'join.key'

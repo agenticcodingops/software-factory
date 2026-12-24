@@ -556,7 +556,8 @@ class DeployWorld:
                 raise runcmd.RunCommandTransportError("fixture")
             if self.messaging_off and self.services_stopped:  # kit-control.py start_services
                 return self.result(1, "", "Messaging is off (restore or move fence); the services stay stopped\n")
-            self.services_stopped = self.services_stopped and self.start_exit != 0
+            if self.services_stopped != "final":  # the kit leaves what a final backup stopped
+                self.services_stopped = self.services_stopped and self.start_exit != 0
             return self.result(self.start_exit, "", self.start_stderr)
         if head == "sf-host-agent":
             self.hook("agent-" + argv[1])
@@ -600,7 +601,8 @@ class DeployWorld:
             return self.result(self.rollback_exit)
         if head == "backup.sh":
             self.hook("backup")
-            if "backup" in self.failing or self.services_stopped:
+            # Only a final backup may repeat a final backup on the stopped stack (backup-restore.py stopped_for_same_stop).
+            if "backup" in self.failing or self.services_stopped and not (self.services_stopped == "final" and "final" in argv):
                 return self.result(1)
             self.now += timedelta(seconds=1)
             record = self.backup(self.now, vm=self.vm["id"])
@@ -608,7 +610,7 @@ class DeployWorld:
                 record["stop_operation_id"] = argv[argv.index("--stop-operation-id") + 1]
             self.kit["last-backup"] = record
             self.records[record["backup_id"] + ".json"] = copy.deepcopy(record)
-            self.services_stopped = "pre-stop" in argv
+            self.services_stopped = "final" if "final" in argv else "pre-stop" in argv
             return self.result(0)
         if argv == ["sfctl", "messaging", "off"]:  # update_settings, then compose up of the whole stack
             self.messaging_off, self.services_stopped = True, False

@@ -1113,6 +1113,189 @@ class UninitializedDestroyTests(TeardownTestCase):
         self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"])
         self.assertTrue(self.data_disk_present)
 
+    # Issue 159: a first install that went on to the join and then waited for the operator's secrets.
+    NODE = {"tailnet_node_id": "nExample159", "dns_name": "example.example.ts.net"}
+    DEVICE = "Machines page of the Tailscale admin console (https://console.tailscale.com/admin/machines): "
+    JOINED = ("pinned", "fetched", "delivered", "joined")
+
+    def joined_install(self, *, phases=JOINED, host_joined=True):
+        self.stopped_install(*phases)
+        self.records["install-joining-" + w.GUID + ".json"] = {"vm_guid": w.GUID, "sha": w.OLD, "run_id": "90", "attempt": "1"}
+        self.kit["join-started"] = {"protocol": 1, "started_at": (w.NOW - timedelta(days=1)).isoformat()} if host_joined else None
+        self.kit["github-token"] = {"expires_at": None}  # a secret is no application data
+        self.node_stdout = json.dumps(self.NODE) + "\n"
+
+    def assert_joined_destroyed(self, device):
+        self.assertFalse(self.data_disk_present or self.vm_present)
+        self.assertEqual(self.backups(), [])
+        record = self.records["destroy-" + KEY + ".json"]
+        self.assertEqual((record["uninitialized"]["join_receipt"], record["uninitialized"]["join_started"]), (True, True))
+        self.assertNotIn("backup", record)
+        self.assertEqual(record["tailnet_device"], "operator-pending")
+        self.assertIn(self.DEVICE + device, self.stdout)
+        self.assertIn(self.DEVICE + device, self.alerts[("teardown-failed", w.TARGET, "device-" + KEY)]["text"])
+        self.assertIn("stopped after the join, and its applications were never started", self.stdout)
+        self.assertIn(self.REINSTALL, self.stdout.splitlines())
+        self.assertTrue(self.resolved("disk-unprotected"))
+
+    def test_destroys_a_joined_install_that_was_never_started(self):
+        for power in ("running", "deallocated"):
+            for phases in (self.JOINED, self.JOINED[:3]):  # the second: the run died inside the join
+                with self.subTest(power=power, phases=phases):
+                    self.fresh()
+                    self.joined_install(phases=phases)
+                    self.power = power
+                    self.assertIsNone(self.run_teardown(), self.stdout)
+                    self.assert_joined_destroyed("example.example.ts.net (node ID nExample159)")
+                    self.assertEqual(self.records["destroy-" + KEY + ".json"]["uninitialized"]["install_phases"], list(phases))
+                    # The host is asked again after its device is known, right before the stop.
+                    node = self.command_index("sfctl", "tailnet-node")
+                    self.assert_order(node, self.command_index("sfctl", "status", start=node), self.index(lambda e: e == ("deallocate",)),
+                                      self.written("destroy-auth-" + KEY + ".json"),
+                                      self.index(lambda e: e == ("alert", "disk-unprotected", KEY)),
+                                      self.index(lambda e: e[0] == "apply" and e[-1] == "destroy"))
+        with self.subTest("the install recorded its device"):
+            self.fresh()
+            self.joined_install()
+            self.node_stdout = ""
+            self.records["tailnet-node-" + w.GUID + ".json"] = {"vm_id": w.GUID, "node_id": "nRecorded", "dns_name": "recorded.example.ts.net"}
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assert_joined_destroyed("recorded.example.ts.net (node ID nRecorded)")
+            # A run that is cancelled during this read leaves no open marker.
+            self.assert_order(self.index(lambda e: e == ("read", "tailnet-node-" + w.GUID + ".json")),
+                              self.index(lambda e: e == ("alert", "disk-unprotected", KEY)))
+        with self.subTest("nobody knows the device"):
+            self.fresh()
+            self.joined_install()
+            self.node_stdout = ""
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assert_joined_destroyed("the offline machine of this host with tag:pcpilot, if there is one")
+        with self.subTest("the run died before the host was asked to join"):
+            self.fresh()
+            self.joined_install(phases=self.JOINED[:3], host_joined=False)
+            self.assertIsNone(self.run_teardown(), self.stdout)
+            self.assert_destroyed(self.JOINED[:3])
+
+    def test_refuses_a_joined_host_without_full_proof(self):
+        joining, phase = "install-joining-" + w.GUID + ".json", "install-phase-" + w.GUID + "-"
+        cases = {
+            **{name: (lambda kit=kit: self.kit.update(kit)) for name, kit in self.HAND_WORK.items()},
+            **{"a kit that does not report " + key: (lambda key=key: self.kit.pop(key))
+               for key in (*teardown.HOST_RECORDS, "docker-volumes")},
+            "a completed join that the host does not know": lambda: self.kit.update({"join-started": None}),
+            "a malformed join record on the host": lambda: self.kit.update({"join-started": True}),
+            "a status that cannot be read": lambda: setattr(self, "status_mode", "fail"),
+            "a status that is not JSON": lambda: setattr(self, "status_mode", "text"),
+            # Then only the Activity Log could speak for the host, and it does not show who used Tailscale SSH.
+            "no status and an agent without a release": lambda: (setattr(self, "status_mode", "fail"), setattr(self, "agent_current", None)),
+            "no receipt of the join": lambda: self.records.pop(joining),
+            "a join receipt of another VM": lambda: self.records[joining].update(vm_guid=w.NEW_GUID),
+            "an empty join receipt": lambda: self.records[joining].clear(),
+            "no delivered phase": lambda: self.records.pop(phase + "delivered.json"),
+            "no step-3 receipt": lambda: self.records.pop("install-" + w.GUID + ".json"),
+            "a data disk that the install did not create": lambda: self.records["install-" + w.GUID + ".json"].update(new_data_disk=None),
+            "another data disk": lambda: setattr(self, "disk_unique", "disk-unique-2"),
+            "an initialized phase": lambda: self.records.update({phase + "initialized.json": {"sha": w.OLD}}),
+            "a backed-up phase": lambda: self.records.update({phase + "backed-up.json": {"sha": w.OLD}}),
+            "a kit backup receipt": lambda: self.records.update({"a" * 32 + ".json": self.backup(w.NOW - timedelta(days=3))}),
+            "a stop of an initialized host": lambda: self.records.update({"stop-100-1.json": {"initialized": True}}),
+            "a join of another VM": lambda: self.records.update({"install-joining-" + w.NEW_GUID + ".json": {"vm_guid": w.NEW_GUID}}),
+            "an approved VM": lambda: self.tags.update({"sf-approved-sha": w.OLD}),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.joined_install()
+                change()
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+                self.assert_no_protection_change()
+                self.assertTrue(self.data_disk_present and self.vm_present)
+                self.assertNotIn(("deallocate",), self.log)
+        failure = mock.Mock(side_effect=teardown.runcmd.RunCommandTransportError("fixture"))
+        for name, change, reason in (("receipts that cannot be read", lambda: self.failing.add("read"), "install-state-unreadable"),
+                                     ("receipts that cannot be listed", lambda: self.failing.add("list"), "install-state-unreadable"),
+                                     ("a silent host", lambda: self.patch(mock.patch.object(teardown, "host_proof", failure)),
+                                      "run-command-transport")):
+            with self.subTest(name):
+                self.fresh()
+                self.joined_install()
+                change()
+                self.assertEqual(self.reason(self.run_teardown()), reason, self.stdout)
+                self.assert_no_protection_change()
+                self.assertTrue(self.data_disk_present and self.vm_present)
+
+    def test_a_joined_host_that_is_started_during_the_destroy_is_kept(self):
+        for name, change in (("started", lambda: self.kit.update({"docker-volumes": True})),
+                             ("silent", lambda: setattr(self, "status_mode", "fail"))):
+            with self.subTest("before the stop: " + name):
+                self.fresh()
+                self.joined_install()
+                self.hooks["tailnet-node"] = change
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+                self.assertNotIn(("deallocate",), self.log)
+                self.assert_no_protection_change()
+        for hook in ("plan-prep", "apply-prep", "plan-destroy"):
+            with self.subTest("the VM is started again: " + hook):
+                self.fresh()
+                self.joined_install()
+                self.hooks[hook] = lambda: setattr(self, "power", "running")
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+                self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"])
+                self.assertTrue(self.data_disk_present and self.vm_present)
+        with self.subTest("a join receipt that the proof did not cover"):
+            self.fresh()
+            self.stopped_install("pinned", "fetched", "delivered")
+            self.hooks["plan-destroy"] = lambda: self.records.update({"install-joining-" + w.GUID + ".json": {"vm_guid": w.GUID}})
+            self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+            self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"])
+            self.assertTrue(self.data_disk_present)
+
+    def test_an_interrupted_destroy_of_a_joined_host_is_dispatched_again(self):
+        def cancel():
+            raise SystemExit(143)
+        for stop in ("status", "tailnet-node", "init", "plan-prep", "apply-prep", "plan-destroy", "apply-destroy"):
+            for used in (False, True):  # somebody starts the applications between the two runs
+                with self.subTest(stop=stop, used=used):
+                    self.fresh()
+                    self.joined_install()
+                    self.hooks[stop] = cancel
+                    with self.assertRaises(SystemExit):
+                        self.run_teardown()
+                    self.assertTrue(self.data_disk_present and self.vm_present)
+                    self.hooks.clear()
+                    self.next_run()
+                    self.kit["docker-volumes"] = used
+                    error = self.run_teardown()
+                    self.assertEqual(self.data_disk_present, used, self.stdout)
+                    if used:
+                        self.assertEqual(self.reason(error), "backup-receipt-required", self.stdout)
+                    else:
+                        self.assertIsNone(error, self.stdout)
+        self.fresh()
+        self.joined_install()
+        self.failing.add("prep-plan")
+        self.assertEqual(self.reason(self.run_teardown()), "terraform-failed")
+        self.assertTrue(self.data_disk_present and self.vm_present)
+        self.failing.clear()
+        self.next_run()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertFalse(self.data_disk_present)
+        # A reinstall that stops before its join: the removed VM's join receipts do not count against the new one.
+        self.assertTrue(teardown.no_data_receipts(w.TARGET, w.NEW_GUID, list(self.records), False))
+        self.assertFalse(teardown.no_data_receipts(w.TARGET, w.GUID, list(self.records), False))
+
+    def test_disk_gone_alert_of_a_joined_host_names_its_device(self):
+        self.joined_install()
+
+        def deleted():
+            self.vm_present, self.in_state, self.power, self.data_disk_present = False, False, None, False
+            raise context.WorkflowError("terraform-failed", "saved plan operation")
+        self.hooks["apply-destroy"] = deleted
+        self.assertEqual(self.reason(self.run_teardown()), "terraform-failed")
+        text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+        self.assertIn("the tailnet device of its deleted VM (vmId " + w.GUID + ") by hand", text)
+        self.assertIn(self.DEVICE + "example.example.ts.net (node ID nExample159)", text)
+
     def test_move_decommission_never_uses_the_uninitialized_path(self):
         for parked in (False, True):
             with self.subTest(parked=parked):
@@ -1250,6 +1433,22 @@ class UninitializedDestroyTests(TeardownTestCase):
                 self.assertEqual(self.reason(self.run_teardown()), expected)
                 self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply", "write")], self.log)
                 self.assertTrue(self.data_disk_present)
+
+    def test_a_destroy_that_stopped_after_its_final_backup_is_dispatched_again(self):
+        """Issue 159: nothing starts what the first final backup stopped, so the second one reads the stopped services."""
+        self.destroy_inputs()
+        self.blob_size = 5
+        self.assertEqual(self.reason(self.run_teardown()), "backup-hash-mismatch")
+        self.assertEqual((self.power, self.services_stopped), ("deallocated", "final"))
+        self.blob_size = None
+        self.next_run()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertEqual(len(self.backups()), 2)
+        self.assertEqual(self.kit["last-backup"]["stop_operation_id"], "201-1")
+        # The target has a backup, so ph-deploy refuses to install it again: the run must not speak of a new install.
+        self.assertIn("remove the tailnet device by hand. It is on the ", self.stdout)
+        self.assertNotIn("install this target again", self.stdout)
+        self.assertFalse(self.data_disk_present)
 
     def test_cancelled_destroy_with_a_live_vm_is_dispatched_again(self):
         """The documented recovery after disk-unprotected when the VM still exists: the same dispatch, a new final backup."""

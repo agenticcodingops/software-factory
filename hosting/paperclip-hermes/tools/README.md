@@ -574,26 +574,34 @@ A rebuilt or restored VM gets no `configure-install`, so its `/etc/paperclip-her
 `target` and the new `vm_id`, and its unattended backups refuse. That must be solved before
 `REAUTHORIZE_RESTORED`, `JOIN_RECEIPT_WRITER` or `STAGED_FETCH` is turned on.
 
-Host that never held data (issue 133). The workflow starts the applications, and people can
-reach the host over the tailnet, only after the join. When a first install stops before the join
-starts, there is nothing to back up, and `mode=destroy` removes the host without a final backup. The approval, the typed
+Host that never held data (issues 133 and 159). The workflow starts the applications only after the join and after
+the operator set the secrets. When a first install stops before that, there is nothing to back up, and `mode=destroy`
+removes the host without a final backup. The approval, the typed
 confirmation, the marker and every plan check stay the same. It needs all of:
 
 - a step-3 receipt `install-<vmGuid>.json` for this VM whose `new_data_disk` is the Azure
   `uniqueId` of the data disk that exists now. It is recorded only when one apply created both the
   VM and the empty disk, so rebuilt, restored and moved hosts, resumed creates, replaced disks and
   installs by a release before this one do not qualify; and no `sf-approved-sha` tag;
-- no receipt of the target that shows data: `install-joining-<vmGuid>.json` (written before the join
-  key is issued), a `joined` or later phase, a completed install, any backup (a canary too), a stop
-  of an initialized host, or a receipt of a kind the check does not know
-  (`deploy.never_held_data`; receipts never expire). The receipts and the disk are read again
-  before each apply;
+- no receipt of the target that shows data: an `initialized` or later phase, a completed install, any
+  backup (a canary too), a stop of an initialized host, or a receipt of a kind the check does not know
+  (`deploy.never_held_data`; receipts never expire). The join receipts, `install-joining-<vmGuid>.json`
+  (written before the join key is issued) and the `joined` phase, count as data too, except for this VM when
+  its host answers as below, and for VMs that an earlier destroy removed with that proof. The receipts, the
+  disk and that the VM is still stopped are read again before each apply;
 - a host that itself proves that it was never used (`teardown.never_used`). In `sfctl status`,
-  `last-op`, `last-backup`, `service-op`, `last-restore` and `join-started` must all be null: a restore
-  that failed or was cut off counts as data. The kit writes `join-started` to the data disk just before
+  `last-op`, `last-backup`, `service-op`, `last-restore` and `join-started` must all be null (see the next point
+  for a joined host): a restore that failed or was cut off counts as data. The kit writes `join-started` to the data disk just before
   every join, so it also covers a ph-restore rebuild, which has no mint identity and writes no receipt.
   `docker-volumes` must be `false`: any volume means that somebody started the stack, and null means that
   Docker did not answer. A kit that does not report one of these keys (v0.9.0 or earlier) does not qualify;
+- for an install that went on to the join, receipts and a host that agree. People can reach such a host over the
+  tailnet and run the kit's `bootstrap.sh` by hand, so the receipts alone prove nothing, and a host that does not answer
+  refuses. It needs `install-joining-<vmGuid>.json` that names this VM, the `delivered` phase, and, once the
+  `joined` phase exists, a `join-started` record on the host. A `join-started` record without the joining receipt
+  still refuses. The run records the host's tailnet node if no run did, asks the host a second time right before it stops
+  the VM, and refuses if the VM runs again before an apply. A started application always leaves a Docker volume, so
+  somebody would have to delete the data by hand to pass;
 - when there is no kit to ask, a clean Activity Log (`teardown.clean_log`): since the VM was
   created, only the deploy and ops identities ran commands on it or changed it. This covers a host whose kit
   was never prepared and a host that does not answer, which qualifies only before its agent was pinned. A
@@ -608,14 +616,19 @@ without a backup.
 
 Anything else refuses, mostly with `backup-receipt-required`, before any Terraform change or
 deletion. The run may already have started a stopped VM to read its status, and leaves it running unless it
-waited for the Activity Log. After the join, finish the
-install at its own release; the host then takes a normal final backup. If it cannot finish, removal
-is the operator's decision, by hand. A host parked before the join is destroyed the same way, with
+waited for the Activity Log. Once the applications were started, finish the
+install at its own release; the host then takes a normal final backup, and the target cannot be installed again after its
+destroy. `bootstrap.sh` turns on the backup timer before it builds the images, so a nightly backup that fails after a
+failed bootstrap also leaves `last-op` and refuses. If it cannot finish, removal
+is the operator's decision, by hand. No other release finishes a first install: ph-deploy refuses
+`install-sha-changed`, and the host must be removed first, which helps only while it has no backup. A park of a joined first install records no `empty_disk`, so
+its disk cannot be destroyed by a workflow: destroy it instead. A host parked before the join is destroyed the same way, with
 no `backup_receipt`, when its park receipt holds `empty_disk`: `never_used` (the park made the host checks
 above; a park by v0.9.0 has no such field and does not qualify), the disk's `uniqueId` and Azure's
 `LastOwnershipUpdateTime`, which must both be unchanged. A rebuild after the park attaches the disk and
 changes the time. The destroy receipt records `uninitialized` instead of `backup` and
-`tailnet_device: never-joined` (there is no device to delete), and ph-deploy
+`tailnet_device: never-joined` (there is no device to delete), or `operator-pending` when the host had started to
+join: the run and its `teardown-failed` alert then name the device, and ph-deploy
 accepts a new first install on the target once the VM and the data disk are gone. Choose one: reinstall,
 or commit the manifest and run `trust --remove-target`. The manifest names the target, not the VM, so
 once a reinstall was dispatched never commit it, and remove it if it was staged. Bootstrap refuses
@@ -629,7 +642,9 @@ lacked it, so no other workflow can plan the disk's deletion. Wait until the int
 ended, then check whether the VM and the data disk (the ID on the run's `destroy authorized`
 line) still exist:
 
-- VM present: dispatch the same destroy again without `backup_receipt`. It takes a new final backup.
+- VM present: dispatch the same destroy again without `backup_receipt`. It takes a new final backup. The first
+  final backup left the applications stopped and nothing starts them again (`sfctl start-services` leaves them alone),
+  so the kit reads the stopped services (`stopped_for_same_stop` in `kit/backup-restore.py`).
 - VM gone, data disk present: a host that was parked before the destroy is dispatched again as before.
   Any other target refuses, also one that never held data: nothing proves that the disk was not
   attached and written after the interrupted run's checks, and network resources may remain. The disk stays, and deleting it
@@ -689,7 +704,8 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   through `sfwf/tailscale.py` after verifying each one's node ID, tag and DNS
   name, and reads each back absent. While the flag is False, and for a VM with
   no node record (a rebuilt VM, or one joined before this release), the destroy
-  reports the device as `operator-pending` and raises `teardown-failed`.
+  reports the device as `operator-pending` and raises `teardown-failed` with the recorded name and node ID
+  and the address of the Machines page.
 - P-B: VM replacement is park then rebuild until plan-guard allows a
   single-run replacement.
 - Destroy resume: a destroy interrupted after the data disk was deleted is

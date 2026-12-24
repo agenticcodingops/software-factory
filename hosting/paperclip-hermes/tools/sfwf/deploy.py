@@ -414,7 +414,9 @@ def phases_done(target, vm_guid, sha, names):
         if short in names:
             value = read_record(target, short)
             if value.get("sha") != sha:
-                raise refused("install-sha-changed", "re-run the approved deployment at the recorded SHA")
+                raise refused("install-sha-changed", "re-run the approved deployment at the recorded SHA; only if its "
+                              "applications were never started, you can instead remove this host with ph-teardown mode=destroy "
+                              "and install it again at this release")
             done.add(phase)
     return done
 
@@ -429,16 +431,35 @@ PRE_DATA_RECORD = re.compile(r"(?:(?:install|pin|tailnet-node)-" + _GUID + r"|in
                              r"[0-9]+-[0-9]+)\.json")
 
 
+# Issue 159: people can reach a host from its join on, so these two count as data too, except for a VM that proved itself.
+JOIN_RECORD = re.compile(r"install-(?:joining-(" + _GUID + r")|phase-(" + _GUID + r")-joined)\.json")
+
+
 LISTING_CAP = 5000
 
 
-def never_held_data(target, names):
+def never_held_data(target, names, joined=()):
     """True only when no receipt of the target shows application data; an unreadable stop receipt raises.
 
+    joined: the vmIds whose join receipts are no evidence, because an approved destroy asked, or now asks, that host itself.
     One az storage blob list call returns at most LISTING_CAP names, so a full listing may be cut short and proves nothing.
     """
-    return (len(names) < LISTING_CAP and all(PRE_DATA_RECORD.fullmatch(name) for name in names)
+    def harmless(name):
+        join = JOIN_RECORD.fullmatch(name)
+        return (join[1] or join[2]) in joined if join else PRE_DATA_RECORD.fullmatch(name) is not None
+    return (len(names) < LISTING_CAP and all(map(harmless, names))
             and all(read_record(target, name).get("initialized") is False for name in names if name.startswith("stop-")))
+
+
+def removal_proofs(target, names):
+    """The proofs of approved destroys that a host never held data (teardown.uninitialized_proof)."""
+    records = [read_record(target, name) for name in names if re.fullmatch(r"destroy-(?:auth-)?[0-9]+-[0-9]+\.json", name)]
+    return [record["uninitialized"] for record in records if isinstance(record.get("uninitialized"), dict)]
+
+
+def removed_after_join(target, names):
+    """The vmIds of removed first installs whose host itself proved, after its join receipts, that it was never used."""
+    return {proof.get("vm_guid") for proof in removal_proofs(target, names) if proof.get("join_receipt") is True}
 
 
 def removed_uninitialized(target, names):
@@ -447,10 +468,9 @@ def removed_uninitialized(target, names):
     An authorization counts even when its run stopped and the operator finished by hand: the caller still requires that
     the VM and the data disk are gone.
     """
-    removed = {(read_record(target, name).get("uninitialized") or {}).get("vm_guid")
-               for name in names if re.fullmatch(r"destroy-(?:auth-)?[0-9]+-[0-9]+\.json", name)} - {None}
+    removed = {proof.get("vm_guid") for proof in removal_proofs(target, names)} - {None}
     installed = {match[1] for match in (re.fullmatch(r"install-(" + _GUID + r")\.json", name) for name in names) if match}
-    return bool(removed) and installed <= removed and never_held_data(target, names)
+    return bool(removed) and installed <= removed and never_held_data(target, names, removed_after_join(target, names))
 
 
 DATA_DISK = "module.host.azurerm_managed_disk.data"
@@ -1441,7 +1461,7 @@ def select_path(job, vm, directory):
             job.unused_disk = never_attached_disk(disks)
             state_disk = state_data_disk(directory, t) if in_state else None
             if not (state_disk and (job.unused_disk and str(disks[0].get("id")).lower() == state_disk or not disks)
-                    and never_held_data(t, names)
+                    and never_held_data(t, names, removed_after_join(t, names))
                     and any(re.fullmatch(r"render-[0-9]+-[0-9]+\.json", name) for name in names)):
                 raise refused("restore-required", guidance)
             job.line("first install: continuing after a host apply that created no VM; the data disk "
