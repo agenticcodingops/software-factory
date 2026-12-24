@@ -28,6 +28,11 @@ mutants. The workflow installs neither Terraform nor Hypothesis, so do not selec
 script has no list of accepted ones and no score. Its coverage floor in `ci/coverage-floors.json` still applies.
 `backup-restore.py` in the kit is not part of this run either.
 
+mutmut 3 changes only code inside functions, and it skips a function that has a decorator. A score therefore says
+nothing about the constants at the top of a guard: the protected types in `plan-guard.py`, the networks in
+`policy-lint.py` and the patterns in `deny-list.py`. Unit tests check them. When you change one of them, add a test
+that fails with the old value.
+
 ## Equivalent survivors
 
 These IDs refer to mutmut 3.9.0. For each guard, function and number below, the full ID is

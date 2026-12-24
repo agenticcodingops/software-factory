@@ -212,9 +212,11 @@ class FindingsTests(unittest.TestCase):
             self.assert_findings(expected, {"grants": [], "TagOwners": owners})
 
     def test_covers_pilot(self):
-        for value in (PILOT, "*", "autogroup:tagged", "autogroup:danger-all", "100.127.255.255", "0.0.0.0/0", "100.64.0.1/10", "::/0"):
+        for value in (PILOT, "*", "autogroup:tagged", "autogroup:danger-all", "100.127.255.255", "0.0.0.0/0", "100.64.0.1/10", "::/0",
+                      "fd7a:115c:a1e0:ffff::1", "::ffff:100.64.0.0", "::ffff:100.127.255.255"):
             self.assertIs(policy.covers_pilot(value), True, value)
-        for value in ("tag:x", OPERATOR, "autogroup:member", "100.63.255.255", "100.128.0.0", "fd7a:115c:a1e1::1"):
+        for value in ("tag:x", OPERATOR, "autogroup:member", "100.63.255.255", "100.128.0.0", "fd7a:115c:a1e1::1",
+                      "::ffff:100.63.255.255", "::ffff:100.128.0.0"):
             self.assertIs(policy.covers_pilot(value), False, value)
 
 

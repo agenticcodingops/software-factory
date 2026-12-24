@@ -82,6 +82,22 @@ class FindingsTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(list(deny.line_findings(value, set(), set())), [kind])
 
+    def test_patterns(self):
+        """mutmut changes no code outside functions, so these cases check the patterns themselves."""
+        for value in (GUID[:-1] + "g", "a" + GUID, GUID + "a", "name" + "@localhost", "name" + "@mail.x", "host.ts.network"):
+            with self.subTest(harmless=value):
+                self.assertEqual(list(deny.line_findings(value, set(), set())), [])
+        for value, kind in (("a" + "@b.co", "email"), ("a.b+c" + "@mail-1.sub.real.invalid", "email"), ("h" + ".ts.net", "tailnet")):
+            with self.subTest(value=value):
+                self.assertEqual(list(deny.line_findings(f"({value})", set(), set())), [kind])
+                # The match is the whole value, so an exact allow entry covers it.
+                self.assertEqual(list(deny.line_findings(value, {value}, set())), [])
+        for separator in "_@.+-":
+            name = f"Private{separator}Name"
+            with self.subTest(name=name):
+                digest = hashlib.sha256(name.lower().encode()).hexdigest()
+                self.assertEqual(list(deny.line_findings(f"({name})", set(), {digest})), ["private-name"])
+
 
 class MainTests(unittest.TestCase):
     def setUp(self):
