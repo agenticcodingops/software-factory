@@ -872,7 +872,7 @@ class Round3OpsTests(Fixture, unittest.TestCase):
             self.assertTrue(ops.stop_due(run))
             self.assertTrue(ops.unreadable(run))
         self.assertEqual(len(run.records()),201)
-        self.assertLessEqual(spent[0],ops.RECEIPT_SECONDS)
+        self.assertLessEqual(spent[0],20*60)
 
     def test_backup_receipts_reach_one_window_further_back(self):
         horizon=self.now-timedelta(days=47)
