@@ -1479,6 +1479,49 @@ def test_invalid_backup_identifiers_fail_before_downtime(tmp_path, field, value)
     compose.assert_not_called()
 
 
+@pytest.mark.parametrize('case', ['pre-stop', 'all running', 'final', 'failed', 'replaced container', 'interrupted',
+                                  'unresolved upgrade', 'messaging off', 'no backup', 'start fails'])
+def test_start_services_starts_only_what_a_pre_stop_backup_stopped(tmp_path, case, capsys, monkeypatch):
+    stack = Stack(tmp_path)
+    stack.kit = tmp_path
+    stack.container = lambda service: 'original-' + service
+    monkeypatch.setattr(c, 'KIT', tmp_path)
+    monkeypatch.setattr(r, 'Compose', lambda *args: stack)
+    monkeypatch.setattr(r, 'kit_commit', lambda: 'a' * 40)
+    monkeypatch.setattr(r, 'read_private', lambda path: Path(path).read_bytes())
+    monkeypatch.setattr(r, 'atomic_json', lambda path, record: (path.parent.mkdir(exist_ok=True), path.write_text(json.dumps(record))))
+    args = SimpleNamespace(command='backup', _track_service_operation=True)
+    r.service_operation(args, stack, stack.services())
+    if case != 'interrupted':
+        r.finish_service_operation(args)
+    if case != 'no backup':
+        r.atomic_json(c.STATE / 'last-backup.json', {'success': case != 'failed', 'reason': 'final' if case == 'final' else 'pre-stop'})
+    if case == 'replaced container':
+        stack.container = lambda service: 'other-' + service
+    if case == 'unresolved upgrade':
+        r.atomic_json(c.STATE / 'last-op.json', {'operation': 'upgrade', 'phase': 'installing'})
+    if case == 'messaging off':
+        (tmp_path / '.secrets').mkdir()
+        (tmp_path / '.secrets/compose.env').write_text('KIT_MESSAGING_OFF=1\n')
+    if case != 'all running':
+        stack.running = {'postgres'}
+    before = set(stack.running)
+    stack.fail_restart = case == 'start fails'
+    if case in ('unresolved upgrade', 'messaging off', 'start fails'):
+        with pytest.raises(r.RecoveryError, match={'unresolved upgrade': 'interrupted upgrade', 'messaging off': 'Messaging is off',
+                                                   'start fails': 'restart failed'}[case]):
+            c.start_services()
+    else:
+        c.start_services()
+    assert ('ops-alert:' in capsys.readouterr().err) == (case == 'start fails')
+    starts = [call for call in stack.calls if call[0] == 'up']
+    assert bool(starts) == (case in ('pre-stop', 'start fails'))
+    assert stack.running == (set(stack.installed) if case == 'pre-stop' else before)
+    if starts:
+        assert starts == [('up', '-d', '--no-recreate', '--no-build', '--pull', 'never', '--no-deps', '--wait',
+                           '--wait-timeout', '300', *stack.installed)]
+
+
 @pytest.mark.parametrize('cleanup_fails', [False, True])
 def test_interrupted_backup_removes_oneoffs_before_cleanup_and_restart(tmp_path, cleanup_fails, capsys):
     stack = Stack(tmp_path)

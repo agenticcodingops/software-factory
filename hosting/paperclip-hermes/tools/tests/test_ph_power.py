@@ -44,11 +44,12 @@ class PowerTests(Fixture, unittest.TestCase):
         with mock.patch.object(opscheck,"decide",side_effect=decide) as decision, mock.patch.object(ops,"host_state",side_effect=host),mock.patch.object(ops,"remint",side_effect=remint),mock.patch.object(ops,"host_initialized",wraps=ops.host_initialized) as initialized:
             self.power();decision.assert_called_once();self.assertTrue(initialized.called)
         names=[v[0] for v in self.log if v[0] not in ("resolve","alert")]
-        expected=["vm_show","decide","power_state","start","power_state","write","power_state","kit_status","health","host_state","remint"]
+        expected=["vm_show","decide","power_state","start","power_state","write","power_state","kit_status","health","host_state","construct","command","remint"]
         self.assertEqual(names[:len(expected)],expected)
         commands=self.commands()
-        self.assertEqual(commands[0][1],["sfctl","set-backup-credential"])
-        self.assertEqual(commands[1][1],["backup.sh","--reason","nightly","--target","primary","--vm-id",RESOURCE])
+        self.assertEqual(commands[0][1],["sfctl","start-services"])
+        self.assertEqual(commands[1][1],["sfctl","set-backup-credential"])
+        self.assertEqual(commands[2][1],["backup.sh","--reason","nightly","--target","primary","--vm-id",RESOURCE])
         self.assertEqual(names[-2:], ["health","status"])
         started=next(v for n,v in self.writes if "/start-" in n)
         self.assertEqual(started["vm_id"],RESOURCE)
@@ -161,6 +162,13 @@ class PowerTests(Fixture, unittest.TestCase):
         self.assertIsNone(self.power())
         self.assertIn("backup-failed",self.status_text())
 
+    def test_failed_service_start_fails_the_run(self):
+        self.fail_command="start-services"
+        self.assertIsNone(self.power())
+        self.assertIn("host services: failed",self.status_text())
+        self.assertIn("rollback-failed",self.alert_kinds())  # the kit's ops-alert
+        self.assertEqual(self.commands()[-1][1][0],"backup.sh")
+
     def test_uninitialized_start_and_stop(self):
         self.vm["timeCreated"]=(self.now-timedelta(minutes=30)).isoformat()
         self.kit["last-backup"]["completed_at"]=(self.now-timedelta(days=1)).isoformat()
@@ -185,8 +193,8 @@ class PowerTests(Fixture, unittest.TestCase):
     def test_restored_catch_up_without_canary(self):
         self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
         self.power()
-        self.assertFalse(self.commands()[0][2]["canary"])
-        self.assertEqual(self.commands()[1][1][2],"nightly")
+        self.assertFalse(self.commands()[1][2]["canary"])
+        self.assertEqual(self.commands()[2][1][2],"nightly")
 
     def test_recovery_start_is_outside_the_command_vocabulary(self):
         self.sha="b"*40

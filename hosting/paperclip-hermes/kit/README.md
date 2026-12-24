@@ -334,6 +334,11 @@ Other commands:
 - `recover`: resume an interrupted upgrade or service operation. Backup recovery
   checks original container IDs before restarting. Interrupted off-site restores
   are fenced by their unique generation label; use a fresh project for a new restore.
+- `start-services`: starts the services that the last pre-stop backup left stopped.
+  Docker keeps them stopped after a reboot, so `ph-power start` runs this before
+  its catch-up backup. It does nothing when every service runs, or when a final
+  backup, a restore or an operator stopped them. While messaging is off (after a
+  restore or a move fence) it refuses; `messaging on` starts the services.
 - `claim-url`: the Paperclip claim URL, for the operator's private terminal.
 - `delivery-recipient`: the public recipient of the host's 0600 delivery key.
 - `set-backup-credential`: envelope ciphertext on stdin; validates a replacement

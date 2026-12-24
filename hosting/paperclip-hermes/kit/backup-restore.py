@@ -936,29 +936,40 @@ def wait_stack(compose, expected=None):
          + ('; not running: ' + ', '.join(missing) if missing else '; some are not healthy'))
 
 
-def stopped_for_same_stop(args, compose):
-    # Issue 56: a successful pre-stop backup leaves the writers stopped. When the
-    # same stop operation asks again (its first backup is too old by now), return
-    # the services that backup captured: the new one reads them stopped and never
-    # starts a writer, so no write can follow the first receipt. The proof is that
-    # receipt, its completed journal and the journal's own containers. None means
-    # no proof or a running writer: the backup then needs the whole running stack.
+def pre_stop_services(compose):
+    # (receipt, captured services) of the pre-stop backup that left this stack's
+    # writers stopped, or None without proof. The proof is that receipt, its
+    # completed journal and the journal's own containers.
     paths = [STATE_DIR / name for name in ('last-backup.json', 'service-op.json')]
     if not all(path.exists() for path in paths):
         return None
     last, operation = (json.loads(read_private(path)) for path in paths)
     services = compose.services()
     captured = operation.get('previous_running')
-    if not (last.get('success') is True and last.get('reason') == 'pre-stop' and last.get('target') == args.target
-            and last.get('vm_id') == args.vm_id and last.get('stop_operation_id') == args.stop_operation_id
+    if not (last.get('success') is True and last.get('reason') == 'pre-stop'
             and operation.get('operation') == 'backup' and operation.get('phase') == 'complete'
             and operation.get('kit_path') == str(compose.kit.resolve()) and operation.get('project') == compose.name
             and isinstance(captured, list) and sorted(captured) == sorted(services)
             and operation.get('containers') == {service: compose.container(service) for service in services}):
         return None
+    return last, captured
+
+
+def stopped_for_same_stop(args, compose):
+    # Issue 56: a successful pre-stop backup leaves the writers stopped. When the
+    # same stop operation asks again (its first backup is too old by now), return
+    # the services that backup captured: the new one reads them stopped and never
+    # starts a writer, so no write can follow the first receipt. None means no
+    # proof or a running writer: the backup then needs the whole running stack.
+    proof = pre_stop_services(compose)
+    if proof is None:
+        return None
+    last, captured = proof
+    if any(last.get(key) != getattr(args, key) for key in ('target', 'vm_id', 'stop_operation_id')):
+        return None
     if set(compose('ps', '--services', '--status', 'running').split()) & set(SERVICES):
         return None
-    wait_stack(compose, [service for service in services if service not in SERVICES])
+    wait_stack(compose, [service for service in captured if service not in SERVICES])
     return captured
 
 

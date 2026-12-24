@@ -578,6 +578,17 @@ def remint(run, *, force=False):
     return True
 
 
+def start_services(run):
+    """Start what the last pre-stop backup stopped; the kit decides, and Docker keeps those containers stopped after a boot.
+
+    Outside run.long: the kit bounds its own wait, and the two slots are the re-mint's and the catch-up backup's.
+    """
+    result = runcmd.RunCommand(run.target, "sf-start-services", run.mode, identity="ops").run(["sfctl", "start-services"])
+    alerts.from_kit_stderr(run.target, result.stderr)
+    if result.exit_code:
+        raise context.WorkflowError("start-failed", "host services did not start")
+
+
 def nightly(run):
     if not host_initialized(run.state) or run.mode != "normal" or run.transport_failed:
         run.lines.append("nightly backup: skipped: host state or mode")
@@ -1273,6 +1284,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         run.duty("power observation", lambda: setattr(run, "power", azure.power_state(target)))
         run.duty("host status", run.observe_host)
         if host_initialized(run.state):
+            run.duty("host services", lambda: start_services(run))
             delivered = []
             run.duty("re-mint", lambda: delivered.append(remint(run, force=run.proof == "restore")))
             if delivered == [True]:
