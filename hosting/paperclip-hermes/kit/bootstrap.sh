@@ -111,7 +111,7 @@ if [[ $config_state == yes ]]; then
     for pair in "$old_docker:$mount/docker" "$old_containerd:$mount/containerd"; do
         src=${pair%%:*}; dst=${pair#*:}
         [[ $src == "$dst" || $dst != "$src/"* && $src != "$dst/"* ]] || die 'Overlapping data roots are unsafe to copy.'
-        if [[ $src != "$dst" && -d $dst ]] && [[ -n $(find "$dst" -mindepth 1 -print -quit) ]]; then
+        if [[ $src != "$dst" && -d $dst ]] && [[ -n $(find "$dst/" -mindepth 1 -print -quit) ]]; then
             die "Destination $dst is nonempty; reconcile any interrupted migration first."
         fi
     done

@@ -3598,9 +3598,10 @@ def replace_with_link(path):
     (lambda h: os.chown(h.state, 1000, 1000), {}),
     (lambda h: replace_with_link(h.state), {}),
     (lambda h: replace_with_link(h.data / 'docker'), {}),
+    (lambda h: [replace_with_link(h.data / name) for name in ('docker', 'containerd')], {}),
     (lambda h: os.chown(h.data / 'containerd', 1000, 1000), {}),
 ], ids=['normal bootstrap', 'docker installed', 'docker state here', 'containerd state here', 'no state directory', 'open state directory',
-        'state directory of a user', 'linked state directory', 'linked docker', 'containerd of a user'])
+        'state directory of a user', 'linked state directory', 'linked docker', 'linked docker and containerd', 'containerd of a user'])
 def test_prepare_still_refuses_a_nonempty_destination(rebuilt, change, options):
     change(rebuilt)
     before = rebuilt.tree()
@@ -3629,11 +3630,25 @@ def test_prepare_of_a_new_disk_sets_nothing_aside(rebuilt):
     assert rebuilt.tree() == before and not rebuilt.retained()
 
 
-@pytest.mark.parametrize('renames', [1, 2, 3])
-def test_setting_aside_can_be_repeated_after_it_was_cut_off(rebuilt, monkeypatch, renames):
-    spec = importlib.util.spec_from_file_location('cut_off_host_config', rebuilt.root / 'kit/host-config.py')
+def load_host_config(rebuilt):
+    spec = importlib.util.spec_from_file_location('rebuilt_host_config', rebuilt.root / 'kit/host-config.py')
     host = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(host)
+    return host
+
+
+def test_the_renames_are_on_disk_before_docker_gets_its_new_settings(rebuilt, monkeypatch):
+    # The settings are on the OS disk: after a power loss they must not point Docker at the old state.
+    host, synced = load_host_config(rebuilt), []
+    monkeypatch.setattr(host.os, 'sync', lambda: synced.append(rebuilt.tree()))
+    host.set_aside(str(rebuilt.data))
+    monkeypatch.undo()
+    assert synced == [rebuilt.tree()]
+
+
+@pytest.mark.parametrize('renames', [1, 2, 3])
+def test_setting_aside_can_be_repeated_after_it_was_cut_off(rebuilt, monkeypatch, renames):
+    host = load_host_config(rebuilt)
     real, done = os.rename, []
 
     def rename(*args):

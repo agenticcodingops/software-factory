@@ -177,6 +177,8 @@ def set_aside(mount):
     for path in [state / 'service-op.json', state / 'last-op.json', *kept]:
         if os.path.lexists(path):
             os.rename(path, retained / path.name)
+    # On disk before the OS disk gets the new Docker settings: after a power loss they must not lead to the old state.
+    os.sync()
     return retained
 
 
