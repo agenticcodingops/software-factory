@@ -1047,15 +1047,17 @@ def session_stop(run, session):
             if due_within(run, timedelta(0), deadline):
                 stop(run, f"session {session} due")
                 return
-    if state == "unopened":
-        run.lines.append(f"stop: skipped: session-unopened ({session}): its start wrote no receipt and owns no session; the host is not due")
-        return
-    # All attempts of a start share its run id. This stop can be the one of an earlier attempt that
-    # opened no session; the monitor asks again at the deadline of the newest. A deadline this close
-    # can be the newest one's own: then fail, because the monitor's three attempts still reach it.
-    if state in ("live", "restarted") and attempt > 1 and not due_within(run, 3 * SESSION_GRACE, deadline):
-        run.lines.append(f"stop: skipped: session-repeated ({session}): attempt {attempt} of its start owns the session; the host is not due")
-        return
+    # A deadline this close can belong to this start: its boot can be later than its job, and its receipt can
+    # be lost. Then fail, because the monitor's three attempts still reach the deadline and a success ends them.
+    if not due_within(run, 3 * SESSION_GRACE, deadline):
+        if state == "unopened":
+            run.lines.append(f"stop: skipped: session-unopened ({session}): its start wrote no receipt and owns no session; the host is not due")
+            return
+        # All attempts of a start share its run id. This stop can be the one of an earlier attempt that
+        # opened no session; the monitor asks again at the deadline of the newest.
+        if state in ("live", "restarted") and attempt > 1:
+            run.lines.append(f"stop: skipped: session-repeated ({session}): attempt {attempt} of its start owns the session; the host is not due")
+            return
     run.failed = True
     run.lines.append("stop: skipped: " + ("session-unverified" if state == "unverified" else "session-not-due") + f" ({session})")
 

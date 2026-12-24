@@ -144,7 +144,9 @@ failed, at `daily_run_hours` after that job began. So a start that fails after t
 on time, and a repeated start does not postpone the stop. A start cancelled in the queue or refused
 before its host job ran gets no stop. `ph-power` then reads the receipts: a start that wrote none owns
 no session, so its stop run ends green with `session-unopened`, unless the host is due by its own
-limits. It still fails with `session-unverified` when a start or stop receipt is unreadable or invalid.
+limits. If the host is due within 45 minutes, the start may have booted it and lost its receipt: the run
+then stops the host or fails with `session-not-due`, and the monitor's next attempts stop it. It fails
+with `session-unverified` when a start or stop receipt is unreadable or invalid.
 
 A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
 monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for

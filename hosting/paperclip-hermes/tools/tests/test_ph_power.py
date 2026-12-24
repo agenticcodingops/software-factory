@@ -371,6 +371,18 @@ class SessionStopTests(Fixture, unittest.TestCase):
                 self.assertFalse(self.alert_kinds())
                 self.assertEqual(self.now-begin>=timedelta(minutes=10), name=="due within the grace period")
                 self.now=begin
+        with self.subTest("the start booted the VM but lost its receipt"):
+            # The monitor counts from the start of the job, so its first stop comes before this boot is due.
+            self.log.clear();self.writes.clear();self.power_state="running";self.records=[]
+            begin=self.now;self.started=begin-timedelta(hours=11,minutes=40)
+            self.action("stop", "100")
+            self.assertIsNone(self.power())
+            self.assertIn("stop: skipped: session-not-due (100)",self.status_text())
+            self.assertNotIn(("deallocate",),self.log)
+            self.now=begin+timedelta(minutes=15)
+            self.assertIsNotNone(self.power())
+            self.assertIn(("deallocate",),self.log)
+            self.now=begin
         with self.subTest("no ARM start time and no start receipt"):
             self.log.clear();self.writes.clear();self.power_state="running";self.records=[]
             with mock.patch.object(azure,"start_time",side_effect=context.WorkflowError("invalid-state")):
