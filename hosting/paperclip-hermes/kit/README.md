@@ -677,7 +677,9 @@ Do not keep a second host `.env` in the checkout.
 CI is the authority. On every pull request and push to `main`, `ci.yml` runs `bash ci/check.sh`,
 including all kit unit tests. Its `kit-e2e` job runs the Docker end-to-end tests in
 `e2e/` on an Ubuntu 24.04 runner: on every pull request that changes more than prose,
-on pushes to `main` and weekly. A Windows Docker CLI can parse Compose without an engine;
+on pushes to `main` and weekly. It also measures how long a backup and a restore take. A separate weekly
+workflow, `kit-soak.yml`, repeats the nightly backup and watches disk and memory use
+([both in docs/ci.md](../../../docs/ci.md#backup-and-restore-times)). A Windows Docker CLI can parse Compose without an engine;
 the build, second-run/reboot behavior and the following checks require Linux.
 The credential/firewall integration tests require a POSIX shell and Python 3.
 The Hermes startup regression requires `ruamel.yaml==0.18.16`, matching the

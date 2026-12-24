@@ -94,7 +94,8 @@ federation is unavailable. Live token-exchange and controller acceptance still b
 The `kit-e2e` job exercises container upgrade rollback and cross-version restore. It is part of the
 required `checks` status on `main`, in the merge queue, on dispatch and on every pull request, except
 one that changes only `docs/` or top-level Markdown files ([policy](../ci/kit_e2e_scope.py)). The
-weekly scheduled CI run runs it too.
+weekly scheduled CI run runs it too. It also reports [how long a backup and a restore take](#backup-and-restore-times),
+and a separate workflow repeats the backup [many times each week](#weekly-soak-run).
 Azure and GitHub settings checks require later packages and operator infrastructure.
 Property tests (`test_guard_properties.py` in the tools tests and `test_restore_fuzz.py` in the kit tests)
 give generated input to the plan guard, the deny-list and the restore code. They use a fixed seed and a
@@ -130,6 +131,45 @@ such as the kit tests that need root.
 
 The script reads JUnit XML and TAP reports, and runs `unittest` itself. It does not cover the Terraform
 tests, the `kit-e2e` job, the archive test of the release workflow or `ci/renovate/check.cjs`.
+
+### Backup and restore times
+
+A backup stops the applications while it reads their data, and the restore time decides how long a recovery
+takes. So the cross-version restore test of the `kit-e2e` job writes the same dataset in every run (50 MiB of files
+and a table of 400,000 rows), and measures one backup and one restore. The job summary shows both times.
+
+The usual times are in [ci/kit-e2e-baseline.json](../ci/kit-e2e-baseline.json). A time that is more than 50 percent
+and more than 10 seconds above its baseline gives a warning on the run. A slow time never fails the job, because
+hosted runners are noisy. The job does fail if the times or the baseline file are missing or malformed.
+
+A baseline of `null` means that nobody has recorded one yet: the summary then shows the time and says `none yet`.
+To record it, take the middle value of about five green runs on `main`. Change it again in the pull request that
+makes a backup or a restore slower for a good reason, or when you change the dataset.
+
+### Weekly soak run
+
+The **Kit soak** workflow ([kit-soak.yml](../.github/workflows/kit-soak.yml)) finds what builds up over many
+nights, such as files that nobody deletes, growing logs or a memory leak. Every Sunday it starts the kit on a runner
+and runs the nightly backup 30 times. You can also start it by hand and choose the number of cycles, at least 11:
+`gh workflow run kit-soak.yml -f cycles=30`. The run fails when:
+
+- a cycle writes no new receipt, or its archive is not the one that the receipt names,
+- a service is not healthy after a cycle,
+- a cycle leaves a staging directory, a container, a volume or a network behind, or
+- disk or memory use grows more than its bound. The bounds, and how growth is measured, are in
+  [ci/kit_e2e_report.py](../ci/kit_e2e_report.py).
+
+The job summary shows the numbers of each cycle. When a run on `main` fails, the workflow opens an issue with the label
+`ops-alert` in this repository, and the next run that passes closes it. The issue is needed because GitHub
+[mails a failed scheduled run](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)
+only to the account that last changed the schedule. Watch the repository to get a message about the issue.
+
+The run has limits. It starts the backup command directly, so it does not test the systemd timer. It writes the
+backup to a local directory, not to Azure. Its stack has Paperclip, PostgreSQL and Caddy, but not Hermes.
+The workflow is separate from CI, so a failed soak run does not block a release.
+
+To run it yourself, use a disposable Linux host as root: `sudo env "PATH=$PATH" bash ci/kit-e2e.sh --soak`. The
+variable `SF_SOAK_CYCLES` sets the number of cycles.
 
 ## Releases and protection
 

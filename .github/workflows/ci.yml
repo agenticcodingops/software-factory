@@ -190,7 +190,7 @@ jobs:
           sudo apt-get install -y age
           python3 -m pip install -r ci/requirements.txt
       - name: Exercise upgrade rollback, dump failure and cross-version restore
-        run: sudo env "PATH=$PATH" bash ci/kit-e2e.sh
+        run: sudo env "PATH=$PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" bash ci/kit-e2e.sh
 
   journal-compat:
     name: Journal compatibility with the previous release

@@ -4,9 +4,9 @@ Run through ci/kit-e2e.sh on a Docker-capable root Linux runner. No cloud,
 GitHub credential, tailnet or model API call is used. The two fixture commits
 use the source commit's identity, without changing any Git configuration.
 """
-import importlib.util
 import json
 import os
+import random
 import re
 from pathlib import Path
 import secrets
@@ -14,107 +14,30 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from unittest.mock import patch
 import warnings
 
 import pytest
 import yaml
 
-SOURCE = Path(__file__).resolve().parents[1]
-REPO = SOURCE.parents[2]
+# pytest puts this directory on sys.path: https://docs.pytest.org/en/stable/explanation/pythonpath.html
+from conftest import SOURCE, container_status, load, run, sentinel
+
+DATASET_MIB = 50
+DATASET_ROWS = 400_000
 
 
-def run(*args, **kwargs):
-    if str(args[0]) == 'git' and 'env' not in kwargs:
-        kwargs['env'] = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
-        kwargs['env'].update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
-    return subprocess.run(list(map(str,args)), check=True, capture_output=True, text=True, **kwargs).stdout.strip()
-
-
-def load(kit):
-    spec=importlib.util.spec_from_file_location('e2e_control', kit/'kit-control.py')
-    module=importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-@pytest.fixture
-def installation():
-    # Restore's root-owned-parent contract deliberately excludes /tmp.
-    with tempfile.TemporaryDirectory(prefix='sf-kit-e2e-',dir='/root') as directory:
-        root=Path(directory)
-        old=root/'previous'
-        shutil.copytree(SOURCE,old)
-        # A local auth boundary for the TLS client regression; no Hermes API call.
-        caddyfile = old / 'Caddyfile'
-        caddyfile.write_text(caddyfile.read_text().replace('https://caddy {',
-                             'https://caddy {\n\trespond /health/detailed 401'))
-        run('git','init',old)
-        author=run('git','-C',REPO,'log','-1','--format=%an%n%ae').splitlines()
-        env={**{key: value for key, value in os.environ.items() if not key.startswith('GIT_')},
-             'GIT_CONFIG_GLOBAL':os.devnull,'GIT_CONFIG_NOSYSTEM':'1','GIT_AUTHOR_NAME':author[0],'GIT_AUTHOR_EMAIL':author[1],
-             'GIT_COMMITTER_NAME':author[0],'GIT_COMMITTER_EMAIL':author[1]}
-        run('git','-C',old,'add','.')
-        run('git','-C',old,'commit','-m','test: previous kit fixture',env=env)
-        previous=run('git','-C',old,'rev-parse','HEAD')
-        candidate=root/'candidate'
-        run('git','clone','--no-hardlinks',old,candidate)
-        # A real code/config delta: restoring under this commit must fail its
-        # byte comparison, whereas the original commit succeeds.
-        with (candidate/'Caddyfile').open('a') as stream:
-            stream.write('\n# Candidate release fixture.\n')
-        config = yaml.safe_load((candidate / 'compose.yaml').read_text())
-        config['volumes']['candidate_only'] = {}
-        config['services']['candidate_writer'] = {
-            'image': config['services']['postgres']['image'],
-            'entrypoint': ['/bin/sh', '-c'],
-            'command': ['while true; do echo candidate >> /shared/candidate-writes; sleep 0.1; done'],
-            'volumes': ['paperclip:/shared'], 'network_mode': 'none',
-        }
-        config['services']['caddy']['volumes'].append('candidate_only:/candidate-only')
-        (candidate / 'compose.yaml').write_text(yaml.safe_dump(config))
-        run('git','-C',candidate,'add','Caddyfile','compose.yaml')
-        run('git','-C',candidate,'commit','-m','test: candidate kit fixture',env=env)
-        candidate_sha=run('git','-C',candidate,'rev-parse','HEAD')
-        (root/'installation').mkdir()
-        control=load(old)
-        r=control.r
-        (old/'.secrets').mkdir(mode=0o700)
-        (old/'.secrets/compose.env').write_text('COMPOSE_PROFILES=paperclip\nTAILSCALE_HOSTNAME=fixture.example.ts.net\nFIXTURE_REPOSITORY=fixture-owner/fixture\nHERMES_MODEL=fixture-model\n')
-        (old/'.secrets/compose.env').chmod(0o600)
-        with patch.object(control,'KIT',old):
-            control.prepare_config()
-        for name in ('github-token','sandbox_ed25519','sandbox_ed25519.pub'):
-            control.atomic_secret(old/'.secrets'/name,secrets.token_hex(32).encode())
-        compose=r.Compose(old,'paperclip-hermes')
-        with patch.object(r,'STATE_DIR',root/'state'),patch.object(control,'STATE',root/'state'),patch.object(control,'ROLLBACK_ROOT',root/'rollback'):
-            try:
-                compose('up','-d','--wait','--wait-timeout','300')
-                compose('exec','-T','postgres','psql','-U','paperclip','-d','paperclip','-c',
-                        "CREATE TABLE wp3_sentinel (value text); INSERT INTO wp3_sentinel VALUES ('previous');")
-                yield root,old,candidate,previous,candidate_sha,control,compose
-            finally:
-                for name in ('paperclip-hermes','sf-e2e-restored','sf-e2e-wrong'):
-                    with patch.object(compose,'name',name):
-                        try:
-                            compose('down','--volumes','--remove-orphans')
-                        except r.RecoveryError:
-                            pass
-                # The previous Compose file cannot remove the candidate-only volume.
-                for project in ('paperclip-hermes', 'sf-e2e-restored', 'sf-e2e-wrong'):
-                    candidate_volume = project + '_candidate_only'
-                    if run('docker', 'volume', 'ls', '--quiet', '--filter', 'name=^' + candidate_volume + '$'):
-                        run('docker', 'volume', 'rm', candidate_volume)
-
-
-def sentinel(compose):
-    return compose('exec','-T','postgres','psql','-XAt','-U','paperclip','-d','paperclip','-c','SELECT value FROM wp3_sentinel').strip()
-
-
-def container_status(compose):
-    raw = compose('ps', '--format', 'json').strip()
-    # Compose releases emit either a JSON array or one JSON object per line.
-    return json.loads(raw) if raw.startswith('[') else [json.loads(line) for line in raw.splitlines()]
+def seed_dataset(compose):
+    # The same data in every run, so that the times of two runs compare. Nothing can compress random bytes.
+    data = random.Random(40)
+    path = compose.mount('paperclip', '/paperclip') / 'e2e-dataset'
+    with path.open('xb') as stream:
+        for _ in range(DATASET_MIB):
+            stream.write(data.randbytes(1024 * 1024))
+    compose('exec', '-T', 'postgres', 'psql', '-v', 'ON_ERROR_STOP=1', '-U', 'paperclip', '-d', 'paperclip', '-c',
+            f'CREATE TABLE e2e_dataset AS SELECT n, md5(n::text) AS value FROM generate_series(1, {DATASET_ROWS}) AS n')
+    return path
 
 
 def test_caddy_tls_probe_supports_private_ca_and_rejects_untrusted_ca(installation):
@@ -274,6 +197,7 @@ def test_dump_failure_keeps_old_stack_healthy(installation):
 
 def test_cross_version_restore(installation):
     root,old,candidate,previous,candidate_sha,c,compose=installation
+    dataset=seed_dataset(compose)
     identity=root/'key'
     run('age-keygen','-o',identity)
     identity.chmod(0o600)
@@ -282,7 +206,9 @@ def test_cross_version_restore(installation):
     r=c.r
     backup_args = r.parser().parse_args(['backup','--local-dir',str(uploads),'--recipient',recipient,'--work-dir',str(root)])
     backup_args._track_service_operation = True
+    started = time.monotonic()
     r.backup(backup_args)
+    times = {'backup': time.monotonic() - started}
     archive=next(uploads.glob('*.age'))
     candidate_control=load(candidate)
     args=candidate_control.r.parser().parse_args(['restore','--fenced','--archive',str(archive),'--identity',str(identity),'--target',str(root/'wrong'),'--project','sf-e2e-wrong','--work-dir',str(root)])
@@ -291,9 +217,17 @@ def test_cross_version_restore(installation):
     args=r.parser().parse_args(['restore','--fenced','--archive',str(archive),'--identity',str(identity),'--target',str(root/'restored'),'--project','sf-e2e-restored','--work-dir',str(root)])
     compose('stop','--timeout','90')
     args._track_service_operation = True
+    started = time.monotonic()
     r.restore(args)  # The backup's own commit, not the candidate's code.
+    times['restore'] = time.monotonic() - started
+    # ci/kit-e2e.sh sets this path, and fails when the file is missing.
+    if os.environ.get('SF_KIT_E2E_TIMES'):
+        Path(os.environ['SF_KIT_E2E_TIMES']).write_text(json.dumps(times))
     restored=r.Compose(root/'restored','sf-e2e-restored')
     assert sentinel(restored)=='previous'
+    assert r.digest(restored.mount('paperclip', '/paperclip') / dataset.name) == r.digest(dataset)
+    assert restored('exec', '-T', 'postgres', 'psql', '-XAt', '-U', 'paperclip', '-d', 'paperclip', '-c',
+                    'SELECT count(*) FROM e2e_dataset').strip() == str(DATASET_ROWS)
     intent = json.loads((root / 'state/service-op.json').read_text())
     assert intent['phase'] == 'complete'
     for service in restored.services():

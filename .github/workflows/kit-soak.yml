@@ -1,0 +1,59 @@
+name: Kit soak
+
+# Separate from ci.yml: the release gate reads the newest CI run on main, so a failed soak run there would block
+# a release. See docs/ci.md, "Weekly soak run".
+on:
+  schedule:
+    - cron: '33 3 * * 0'
+  workflow_dispatch:
+    inputs:
+      cycles:
+        description: Number of backup cycles, at least 11
+        default: '30'
+
+permissions: {}
+
+concurrency:
+  group: kit-soak
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python3 -m pip install -r ci/requirements.txt
+      - name: Run the nightly backup many times
+        env:
+          SF_SOAK_CYCLES: ${{ inputs.cycles }}
+        run: sudo env "PATH=$PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" "SF_SOAK_CYCLES=$SF_SOAK_CYCLES" bash ci/kit-e2e.sh --soak
+
+  alert:
+    needs: [soak]
+    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open or close the ops-alert issue
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOAK_RESULT: ${{ needs.soak.result }}
+        run: python3 -I ci/kit_soak_alert.py "$SOAK_RESULT"

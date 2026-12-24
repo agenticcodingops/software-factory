@@ -1,0 +1,5 @@
+{
+  "margin_percent": 50,
+  "margin_seconds": 10,
+  "seconds": {"backup": null, "restore": null}
+}
