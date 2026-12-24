@@ -48,7 +48,7 @@ elif args[:3]==["storage","blob","upload"]:
 elif args[:3]==["storage","blob","download"]:
     Path(flag("--file")).write_text(json.dumps(db["blobs"][flag("--name")]))
 elif args[:3]==["storage","container","generate-sas"]:
-    value="fixture-sas"
+    value="sig=fixture-sas&se=2026-12-07T11:55:00Z"
 elif args[:2]==["account","get-access-token"]:
     value={"accessToken":"fixture"}
 else:

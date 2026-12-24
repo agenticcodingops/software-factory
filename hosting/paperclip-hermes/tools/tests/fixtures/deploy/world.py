@@ -42,6 +42,7 @@ VM_ADDRESS = terraform.VM_ADDRESS
 FIXTURES = Path(__file__).resolve().parents[1]
 RUN, ATTEMPT = "200", "1"
 SAS_SECRET = "sv=2023-11-03&sig=fixture-secret-signature"
+SAS_EARLY = timedelta(minutes=5)  # azure._sign_delegation_sas ends a 7-day SAS this much earlier
 TAGS = {"v0.1.0": OLD, "v0.2.0": NEW, "v0.0.9": OTHER}
 DISPATCH, MAIN = "e" * 40, "9" * 40  # the trusted event commit and main's live head
 CHECK_RECIPIENT = envelope.check_recipient
@@ -49,6 +50,10 @@ CHECK_RECIPIENT = envelope.check_recipient
 
 def vm_id(name="example"):
     return "/subscriptions/" + SUBSCRIPTION + "/resourceGroups/rg-example/providers/Microsoft.Compute/virtualMachines/" + name
+
+
+def sas_text(expires):
+    return SAS_SECRET + "&se=" + (expires - SAS_EARLY).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def custom_data(label):
@@ -369,7 +374,7 @@ class DeployWorld:
     def sas(self, target, account, container, *, expires, now, permissions="acw", identity=None):
         self.hook("sas")
         self.log.append(("sas", permissions, identity))
-        return SAS_SECRET
+        return sas_text(expires)
 
     def blob_list(self, target, account, container, prefix="", *, identity=None):
         self.log.append(("list", identity))

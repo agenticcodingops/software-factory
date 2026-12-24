@@ -684,6 +684,10 @@ class AzureBaseTests(unittest.TestCase):
         with self.delegation() as (_, requests):
             sas = azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=expires, now=now)
         self.assertEqual(urllib.parse.parse_qs(sas)["se"], ["2026-12-01T12:35:49Z"])
+        self.assertEqual(azure.sas_expiry(sas), datetime(2026, 12, 1, 12, 35, 49, tzinfo=timezone.utc))
+        with self.delegation():
+            longest = azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=7), now=now)
+        self.assertEqual(azure.sas_expiry(longest), now + timedelta(days=7) - timedelta(minutes=5))
         self.assertEqual(requests[0].data, b"<KeyInfo><Start>2026-11-30T09:55:00Z</Start><Expiry>2026-12-01T12:35:49Z</Expiry></KeyInfo>")
         with mock.patch.object(azure, "_write_tags") as write:
             azure.set_maintenance("demo", now + timedelta(hours=1), now=now)

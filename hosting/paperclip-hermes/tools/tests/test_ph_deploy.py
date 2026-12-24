@@ -1815,12 +1815,24 @@ class InstallStateTests(DeployTestCase):
         def sas_receipt(**changes):
             (name,) = [name for name in self.records if name.startswith("sas-")]
             self.records[name].update(changes)
+
+        def newer_short_receipt():
+            (name,) = [name for name in self.records if name.startswith("sas-")]
+            minted = datetime.fromisoformat(self.records[name]["minted_at"]) + timedelta(minutes=1)
+            self.records["sas-199-1.json"] = dict(self.records[name], minted_at=minted.isoformat(),
+                                                  expires_at=(minted + timedelta(days=1)).isoformat())
         other = str(w.uuid.UUID(int=9))
         for name, hours, change, deliveries in (
                 ("73 h left", 73, lambda: None, 1), ("71 h left", 71, lambda: None, 2), ("expired", -1, lambda: None, 2),
                 ("malformed receipt", 167, lambda: sas_receipt(expires_at="soon"), 2),
                 ("receipt without a time zone", 167, lambda: sas_receipt(expires_at="2026-12-31T00:00:00"), 2),
-                ("another VM's receipt", 167, lambda: sas_receipt(vm_guid=other), 2)):
+                ("another VM's receipt", 167, lambda: sas_receipt(vm_guid=other), 2),
+                ("another target's receipt", 167, lambda: sas_receipt(target="other"), 2),
+                ("another recipient's receipt", 167, lambda: sas_receipt(recipient_fp="0" * 64), 2),
+                ("no mint time", 167, lambda: sas_receipt(minted_at=None), 2),
+                ("minted in the future", 167, lambda: sas_receipt(minted_at="2099-01-01T00:00:00Z", expires_at="2099-01-02T00:00:00Z"), 2),
+                ("an end after seven days", 167, lambda: sas_receipt(expires_at="2099-01-01T00:00:00Z"), 2),
+                ("a newer receipt that ends sooner", 160, newer_short_receipt, 2)):
             for stage in ("the planned stop", "initialized"):
                 with self.subTest(name, stage=stage):
                     self.fresh()

@@ -303,7 +303,7 @@ class RestoreWorld(w.DeployWorld):
     def sas(self, target, account, container, *, expires, now, permissions="acw", identity=None):
         self.hook("sas")
         self.log.append(("sas", permissions, identity, account, container, (expires - now).total_seconds()))
-        return w.SAS_SECRET
+        return w.sas_text(expires)
 
     def read_sas(self, target, account, blob, *, expires, now, identity):
         self.hook("read-sas")

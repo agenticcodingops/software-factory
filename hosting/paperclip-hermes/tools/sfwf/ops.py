@@ -504,6 +504,16 @@ class Run:
             raise context.WorkflowError("ops-failed", "one or more duties failed; see Status")
 
 
+def sas_receipt_times(value, target, vm, now):
+    """(minted, expiry) of a SAS receipt for this VM and its pinned recipient; raises for any other receipt."""
+    minted, expiry = timeguard.instant(value["minted_at"]), timeguard.instant(value["expires_at"])
+    if (value.get("target") != target or value.get("vm_id") != vm["id"] or value.get("vm_guid") != vm["vmId"]
+            or value.get("recipient_fp") != envelope.fingerprint(vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
+            or minted > now+timedelta(minutes=5) or not minted < expiry <= minted+timedelta(days=7)):
+        raise ValueError("SAS receipt binding")
+    return minted, expiry
+
+
 def remint(run, *, force=False):
     if not host_initialized(run.state) or run.power != "running" or run.mode == "refuse":
         run.lines.append("re-mint: skipped: host state or mode")
@@ -516,14 +526,7 @@ def remint(run, *, force=False):
     for name, value in run.records():
         if re.fullmatch(r"sas-[A-Za-z0-9_-]+\.json", name):
             try:
-                minted = timeguard.instant(value["minted_at"])
-                expiry = timeguard.instant(value["expires_at"])
-                if (value.get("target") != run.target or value.get("vm_id") != run.vm["id"]
-                        or value.get("vm_guid") != run.vm["vmId"]
-                        or value.get("recipient_fp") != envelope.fingerprint(run.vm["tags"]["sf-delivery-recipient"].split(";vm=", 1)[0])
-                        or minted > run.now()+timedelta(minutes=5) or not minted < expiry <= minted+timedelta(days=7)):
-                    raise ValueError("SAS receipt binding")
-                newest.append((minted, value))
+                newest.append((sas_receipt_times(value, run.target, run.vm, run.now())[0], value))
             except (KeyError, ValueError, TypeError):
                 invalid_receipt = True
     if invalid_receipt:
@@ -553,6 +556,7 @@ def remint(run, *, force=False):
     expires = now + timedelta(days=7)
     storage_account = account(run.target)
     sas = azure.user_delegation_sas(run.target, storage_account, "backups", expires=expires, now=now, permissions="cw", identity="ops")
+    expires = azure.sas_expiry(sas)
     recipient = runcmd.agent(run.target, "recipient")
     try:
         envelope.check_recipient(run.vm["tags"].get("sf-delivery-recipient"), run.vm["vmId"], recipient)

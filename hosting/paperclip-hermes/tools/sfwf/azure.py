@@ -292,6 +292,11 @@ def user_delegation_sas(target, account, container, *, expires, now, permissions
     return _sign_delegation_sas(target, account, container, None, permissions, expiry, now=now, identity=identity)
 
 
+def sas_expiry(sas):
+    """The signed end of a SAS made here. It can be earlier than the time asked for, so receipts record this one."""
+    return timeguard.instant(urllib.parse.parse_qs(sas)["se"][0])
+
+
 def blob_read_sas(target, account, blob, *, expires, now, identity):
     """Issue 83 P-S: a read-only user-delegation SAS for one restore-staging blob, at most 1 h."""
     expiry = timeguard.instant(timeguard.capped(expires, timedelta(hours=1), now=now))

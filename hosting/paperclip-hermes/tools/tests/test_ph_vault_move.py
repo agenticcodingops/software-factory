@@ -253,6 +253,8 @@ class FenceTests(VaultMoveTestCase):
                          "BACKUP_CONTAINER_SAS_URL=https://" + v.DESTINATION + ".blob.core.windows.net/backups")
         receipt = self.records[self.fence_name()]
         self.assertEqual((receipt["destination_account"], receipt["vm_guid"], receipt["power_restored"]), (v.DESTINATION, v.w.GUID, False))
+        self.assertEqual(receipt["sas_expires_at"], self.records[self.sas_name()]["expires_at"])
+        self.assertEqual(receipt["sas_expires_at"], deploy.azure.sas_expiry(self.plaintexts[0].decode().split("?")[1].strip()).isoformat())
         lines = self.stdout.splitlines()
         manifest = json.loads(lines[lines.index("FENCE MANIFEST config/receipts/vault-fence-" + TARGET + ".json") + 1])
         self.assertTrue(config.fence_manifest_valid(TARGET, manifest, v.DESTINATION))

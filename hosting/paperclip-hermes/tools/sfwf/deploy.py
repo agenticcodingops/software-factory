@@ -915,6 +915,7 @@ def deliver(job, vm, *, canary):
     # One account value mints the SAS and builds the envelope URL (the vault-move selector).
     storage_account = ops.account(t)
     sas = azure.user_delegation_sas(t, storage_account, "backups", expires=expires, now=minted, permissions="cw", identity="mint")
+    expires = azure.sas_expiry(sas)
     recipient = runcmd.agent(t, "recipient")
     live = azure.vm_show(t) or {}
     try:
@@ -1568,17 +1569,16 @@ def configure_install(job, vm, settings):
     return line
 
 
-def sas_due(target, vm_guid, names):
-    """True unless a readable SAS receipt of this VM is valid for longer than SAS_MARGIN."""
+def sas_due(target, vm, names):
+    """True unless the newest valid SAS receipt of this VM (the checks of ph-ops) lasts longer than SAS_MARGIN."""
+    valid = []
     for name in names:
         if name.startswith("sas-"):
             try:
-                value = read_record(target, name)
-                if value.get("vm_guid") == vm_guid and timeguard.instant(value.get("expires_at")) > now() + SAS_MARGIN:
-                    return False
-            except (context.WorkflowError, ValueError, TypeError):
+                valid.append(ops.sas_receipt_times(read_record(target, name), target, vm, now()))
+            except (context.WorkflowError, KeyError, ValueError, TypeError):
                 continue
-    return True
+    return not valid or max(valid)[1] <= now() + SAS_MARGIN
 
 
 def require_operator_input(job, host):
@@ -1652,7 +1652,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         write_phase(job, guid, "fetched")
     # Before the SAS and the join key exist: a host that refuses its settings gets neither.
     host = configure_install(job, vm, settings) if not {"joined", "initialized"} <= done else None
-    if "delivered" not in done or sas_due(t, guid, names):
+    if "delivered" not in done or sas_due(t, vm, names):
         facts = deliver(job, vm, canary=False)
         sas_receipt(job, vm, facts)
         if "delivered" not in done:
