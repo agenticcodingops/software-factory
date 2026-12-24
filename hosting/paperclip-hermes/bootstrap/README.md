@@ -95,8 +95,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    Required-workflow mode ends with the owner-less `.github/workflows/ph-*.yml`
    line only when the stem-keyed receipt, source ID, full org/tag/instance ruleset
    readbacks, active branch rule and machine-user role all verify. Supply
-   `--machine-user LOGIN`; its role must be below maintain and it must differ from
-   the operator and every reviewer. The login is saved in private bootstrap.json.
+   `--machine-user LOGIN`; its role must be exactly write and it must differ from
+   the operator and every reviewer. With read or triage its approval would not count,
+   so init stays operator-only and names the role in its `MERGE MODE` line. The login
+   is saved in private bootstrap.json.
    [CODEOWNERS uses the last matching pattern, including an empty owner list](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
    Init first sets [Actions workflow permissions](https://docs.github.com/en/rest/actions/permissions#set-default-workflow-permissions-for-a-repository)
    to read and can_approve_pull_request_reviews false and verifies the readback;
@@ -105,6 +107,9 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    one bootstrap PR. Without a receipt logins still refuse (issue 57).
    After merge it writes the first canonical clearance only if absent and never
    initialized before; an existing, deleted or mismatched clearance needs gate-clear.
+   It records clearance_initialized before that write and only creates the variable.
+   If the write fails or is interrupted, repeat init: it either finds the clearance or
+   names gate-clear, and never writes a second first clearance.
    It prints the machine-user token notice: fine-grained, Variables read-only,
    no Variables, Environments or Administration write; confirm with live probe P23.
 2. Approve the harmless run yourself. `oidc-probe --probe-run RUN --apply`
@@ -210,7 +215,8 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    match including IDs, rule parameters and arrays. Only after all pass is the
    stem-keyed config/receipts/rulesets.json saved with gate_sha,
    source_repository_id and rulesets IDs. The release_team slug is then stored in
-   bootstrap.json so subsequent runs need no flag. Dry-run writes nothing.
+   bootstrap.json so subsequent runs need no flag. An apply with another
+   `--release-team` overwrites the stored slug. Dry-run writes nothing.
    `NOTICE org-merge-gate re-pinned from <old> to <new>` identifies the re-pin.
    After saving the receipt, apply refreshes an outdated carve-out clearance only
    when CODEOWNERS is still carved out, both anchors have no latch status, and
@@ -218,13 +224,24 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    Missing coverage or a latch requires the Owner's gate-clear; malformed clearance
    also produces that notice. Operator-only, absent and already-current clearances
    are untouched. Dry-run and --check never access or write clearance.
+   If the refresh fails or is interrupted after its write, apply puts the previous
+   clearance back, which refuses logins, and refuses. It leaves a value that another
+   writer set meanwhile as it is. After a kill -9 or power loss right after the write,
+   private bootstrap.json still names the unchecked refresh: the next
+   `rulesets --apply` finishes the check, and `init --apply` refuses until then. If you
+   run gate-clear instead, it reviews from the clearance that the refresh replaced and
+   shows the latch statuses of both anchors.
    Apply notices when the published receipt differs: repeat init to publish it.
    Until that bootstrap PR merges the monitor may latch the anchor, requiring
    gate-clear afterwards.
    `rulesets --check` reuses resolution and reads only: each target reports match,
-   disabled, drift, unreadable, or tags skipped without a team. It exits 0 only
-   for five matches and otherwise 1 after every status. It changes neither
-   receipt nor configuration and rejects --check with --apply before requests.
+   disabled, drift, receipt-id-mismatch, unreadable, or tags skipped without a team.
+   `receipt-id-mismatch` means that the content matches but the live ruleset's ID is
+   not the one in the receipt, for example after it was deleted and created again:
+   rerun `rulesets --apply`, then `init --apply`. Without a receipt the IDs are not
+   compared, and a notice says so. It exits 0 only for five matches and otherwise 1
+   after every status. It changes neither receipt nor configuration and rejects
+   --check with --apply before requests.
    Before the first gate release use the three documented by-hand fallback
    blocks and follow the operator [rollout](../rulesets/README.md#rollout).
    `rulesets --external-source --solo-operator --apply` is an opt-in for an operator who
@@ -283,12 +300,17 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
 10. `gate-clear [--confirm SHA] [--apply]` is the Owner's clearance recovery command.
     It requires an instance admin using their own gh login, a distinct configured
     machine user below maintain, a valid published receipt, and an active matching
-    gate in carve-out mode. It refuses environment-variable shadows. Review its
-    deduplicated commit list, all five old latch-status fields and the reminder
-    that the API cannot identify who last wrote the old variable. Dry-run prints
-    the current head to confirm. Apply requires that exact head without latch
-    statuses; it POSTs/PATCHes the canonical value and verifies the readback, then
-    records clearance_initialized. Deleted variables are restored only here.
+    gate in carve-out mode. Only in operator-only mode may the machine user be
+    absent; one that is configured is checked in both modes. It refuses
+    environment-variable shadows. Review its commit list, all five old latch-status
+    fields and the reminder that the API cannot identify who last wrote the old
+    variable. The list holds every commit between the old anchor and the head that
+    touches `.github/workflows` or a CODEOWNERS file, and an incomplete answer
+    refuses. Without a usable old anchor on main it covers the whole history and a
+    notice says so. Dry-run prints the current head to confirm. Apply requires that
+    exact head without latch statuses and a variable that did not change during the
+    review; it records clearance_initialized, POSTs/PATCHes the canonical value and
+    verifies the readback. Deleted variables are restored only here.
 11. `target --drill NAME [--apply]` registers the config-only drill target `NAME`
     (`sf-bootstrap.sh target --drill drill --apply` for the default name). `NAME`
     must equal the instance `drill_target` (default `drill`); set another name
@@ -377,7 +399,11 @@ could, by hand); if the host never recovers, the remedy is
 
 Rollback is an approved `ph-deploy` run at the previous release (the recovery SHA)
 before `sf-recovery-until` passes: `sfctl rollback`, health, `sf-approved-sha`
-restored and read back. Its end states:
+restored and read back. A run uses the release that its caller pins, so a rollback
+first needs a reviewed PR on main that pins the instance's `ph-deploy` caller (SHA
+and version comment) back to the recovery SHA. The deploy trust for that ref must
+still be in place: keep it in `workflow_refs` until the handoff is finished. Merge
+the PR and approve the run before `sf-recovery-until`. Its end states:
 
 - The four caller entries are already at the recovery SHA (the forward handoff
   never merged): it removes the recovery tags with the same health re-check and
@@ -435,7 +461,13 @@ Operator actions this release depends on (never run by agents):
 
 ## Instance approvals and gate-window recovery
 
-Agents approve only through `tools/sf-approve.py`, which defaults to dry-run.
+Agents approve only through `tools/sf-approve.py`, which defaults to dry-run:
+
+```sh
+python3 hosting/paperclip-hermes/tools/sf-approve.py --repo OWNER/REPO --pr NUMBER
+python3 hosting/paperclip-hermes/tools/sf-approve.py --repo OWNER/REPO --pr NUMBER --apply
+```
+
 Every other `.github/**` PR needs CODEOWNER approval of the current head followed
 by a gate re-run; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
 Under last-push approval the pushing account cannot approve: either the machine
@@ -445,7 +477,7 @@ after an ops handoff or other ops evidence change, start a fresh pull_request ev
 
 ph-plan's merge-gate-missing failure is advisory: instance-repo.json has no required status check, because a same-named job could satisfy one. While the owner-less caller line is present and the org rule is inactive (repository renamed, disabled, evaluate mode or re-pinned), every workflow login except ops refuses and ops only deallocates. A credential-free latch job in ph-plan and the monitor appends a latch status no workflow token can remove. Logins stay latched after restoration until the Owner runs `sf-bootstrap.sh gate-clear`; closing, editing or deleting the merge-gate-missing issue changes nothing. Caller changes merged during the window stay on main and the open alert lists them; deleting a caller is detected but not undone.
 
-Recovery is operator-only, in this order: review and revert the listed commits; restore the rule or re-run `sf-bootstrap.sh init --apply` (which restages operator-only CODEOWNERS unless every carve-out condition verifies again); run `sf-bootstrap.sh gate-clear --confirm <head> --apply` last. A window shorter than the 15-minute monitor cadence with no ph-plan run inside it refuses live while open but is not latched afterwards; decision 11's history check still refuses uncovered caller commits. An org-level variable of the same name applies only after an admin deletes the repository variable. The machine user must have no Variables or Environments write credential; until P23 passes, treat the latch as advisory against that user. Humans can still approve during the window; the monitor detects it on its 15-minute check. sf-approve.py trusts only a ruleset run bound to the source repository and gate_sha, with the newest such run deciding (P15).
+Recovery is operator-only, in this order: run `sf-bootstrap.sh gate-clear` without `--confirm`, review the commit list it prints, and revert what you did not approve. Do not review from the alert: it starts at the newest CODEOWNERS commit, so it misses a caller commit made before that one. The list is printed even while the window is open, and the command then refuses until the gate is back. Next restore the rule or re-run `sf-bootstrap.sh init --apply` (which restages operator-only CODEOWNERS unless every carve-out condition verifies again). If the latched anchor is still the head of main, merge a reviewed commit first, because gate-clear refuses a head that carries a latch. Run `sf-bootstrap.sh gate-clear --confirm <head> --apply` last. A window shorter than the 15-minute monitor cadence with no ph-plan run inside it refuses live while open but is not latched afterwards; decision 11's history check still refuses uncovered caller commits. An org-level variable of the same name applies only after an admin deletes the repository variable. The machine user must have no Variables or Environments write credential; until P23 passes, treat the latch as advisory against that user. Humans can still approve during the window; the monitor detects it on its 15-minute check. sf-approve.py trusts only a ruleset run bound to the source repository and gate_sha, with the newest such run deciding (P15).
 
 The operator reviews and merges PR5 through the OrganizationAdmin PR bypass:
 the release-notes gate flags its rulesets docs and adds needs-operator. The label
@@ -935,7 +967,8 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | --- | --- |
 | Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
 | Actions settings and issue 57 fallback | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and notices issue 57 without a rulesets receipt` |
-| Clearance once, Owner recovery, guarded re-pin | `init writes the first clearance only when absent`, `gate-clear refuses unsafe operators, windows, shadows and anchors`, `gate-clear writes the exact clearance and reads it back`, `rulesets apply rewrites the clearance after a re-pin only at a clean anchor` |
+| Clearance once, Owner recovery, guarded re-pin | `init writes the first clearance only when absent`, `gate-clear refuses unsafe operators, windows, shadows and anchors`, `gate-clear works without a machine user in operator-only mode alone`, `gate-clear writes the exact clearance and reads it back`, `gate-clear lists every touching commit since the old anchor and refuses an incomplete list`, `rulesets apply rewrites the clearance after a re-pin only at a clean anchor` |
+| Interrupted and concurrent clearance writes | `init interrupted while it reads the merge mode stages no operator-only CODEOWNERS`, `init never repeats an interrupted first clearance or replaces one written meanwhile`, `rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh` |
 | All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |
 | Plan before writes, notes pin and readback safeguards | `rulesets notes gate refuses a blob mismatch and a non-ancestor commit`, `rulesets notes gate renders the resolved commit, source ID and selector union`, `rulesets port the by-hand apply safeguards` |
 | Read-only rulesets health | `rulesets check is read-only and reports match, drift, disabled and unreadable` |

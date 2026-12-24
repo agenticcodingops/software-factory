@@ -105,7 +105,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<instance-repo>` | Name of the private instance repository, for example `sf-instance` | You choose it; `init` creates it |
 | `<operator-login>` | Your own GitHub login | `gh api user --jq .login` |
 | `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose. Include at least one login that is not `<operator-login>`, or use only `<operator-login>` if you work alone; see [Who approves a review](#who-approves-a-review). With two or more, nobody can approve their own run |
-| `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts) |
+| `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts). For step A11, give it exactly the **Write** role on the instance repository |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
 | `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
@@ -729,8 +729,8 @@ Then `--check` prints `instance-repo: match` and `solo-operator: match`. The las
 - The two notes under the next heading, on the merge mode and on the source's owner, are true for you
   too.
 
-Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
-skip step 7.
+Then go on at "The last `init` does more" below and leave out `--machine-user <machine-user>`.
+Step 7 applies to you only in the case its last paragraph names.
 
 **If you see** `rulesets --solo-operator --apply` fail while it writes the ruleset, that is, after a line
 that starts with `APPLY gh api --method`: stop and report it, and do not add a bypass by hand. No live
@@ -758,8 +758,8 @@ from owning the source:
   commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
   each upgrade.
 
-Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
-skip step 7.
+Then go on at "The last `init` does more" below and leave out `--machine-user <machine-user>`.
+Step 7 applies to you only in the case its last paragraph names.
 
 **If you own `<source-repo>`** and a second person reviews, follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
@@ -792,8 +792,8 @@ is assumed.
 
 Expected: `rulesets --check` reports five `match` lines. Without `--release-team` the
 `public-release-tags` ruleset is skipped: `--check` then prints `public-release-tags: skipped`
-and refuses `Rulesets check did not match all five payloads`, although the receipt was written
-and `init` still runs in operator-only merge mode.
+and refuses `Rulesets check did not match all five payloads; pass --release-team SLUG to check public-release-tags`,
+although the receipt was written and `init` still runs in operator-only merge mode.
 
 The last `init` does more than publish the receipt. Every `init --apply` without `--probe-run`
 that gets past its pull request dispatches a new reviewer probe and rewrites
@@ -821,7 +821,8 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
    refuse `Owner allowlist differs from real probe claims; re-probe before federation`. If you
    did, repeat A6.
 
-7. **Only if these runs print `MERGE MODE required-workflow`** (you passed `--release-team`, set a
+7. **Only if these runs print `MERGE MODE required-workflow`, or a `NOTICE` that the clearance is
+   missing (last paragraph).** For `required-workflow` (you passed `--release-team`, set a
    machine user, and every merge-gate check passed; `merge_mode` in `bootstrap.py`): A3 wrote
    the merge-gate clearance variable `SF_MERGE_GATE_CLEARANCE` in `operator-only` mode, and
    `init` never replaces an existing clearance. Steps 2-3 then print
@@ -848,8 +849,14 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
    Expected: `CLEARANCE ...` and `NEXT: the monitor resolves the merge-gate-missing alert on its next clean run`.
    If it refuses `the new anchor carries a latch status; wait for the next commit`, or names a
    commit you do not recognise, stop and report. Run it as `<operator-login>`, never as the
-   machine user (it refuses `gate-clear must not run as the machine user`). With
-   `MERGE MODE operator-only`, skip this step.
+   machine user (it refuses `gate-clear must not run as the machine user`).
+
+   With `MERGE MODE operator-only`, skip this step unless `init` printed
+   `NOTICE SF_MERGE_GATE_CLEARANCE missing; restore it only with sf-bootstrap.sh gate-clear`. An
+   earlier `init` then failed or was interrupted while it wrote the first clearance, and every
+   workflow's Azure login refuses until you run the two `gate-clear` commands above. Run them after
+   the pull requests have merged, because they need the published receipt. No machine user is
+   needed. There is no old clearance, so the review covers the whole history of `main`.
 
 If step 5 says `Harmless probe did not wait for both reviewer gates`, stop and report, as in A3.
 A12 then commits the new `config/receipts/bootstrap.json` with the rest of the configuration.

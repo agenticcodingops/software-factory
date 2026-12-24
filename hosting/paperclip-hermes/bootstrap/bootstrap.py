@@ -389,6 +389,7 @@ class Bootstrap:
         self.tf_run = None
         self.trust_inventory = None
         self.gh_verified = False
+        self.interrupted = False  # set by the signal handler: a caught read error may really be the operator's interrupt
         self.pending_files = {}
         self.create_only = set()
         self.publish_base = None
@@ -699,12 +700,14 @@ class Bootstrap:
         return machine
 
     def machine_role(self, machine):
+        """The machine user's role when it is below maintain, else None."""
         # Legacy permission maps maintain to write; use role_name (probe P23).
         # https://docs.github.com/en/rest/collaborators/collaborators#get-repository-permissions-for-a-user
         try:
-            return self.gh(f"repos/{self.repo()}/collaborators/{machine}/permission").get("role_name") in ("read", "triage", "write")
+            role = self.gh(f"repos/{self.repo()}/collaborators/{machine}/permission").get("role_name")
+            return role if role in ("read", "triage", "write") else None
         except Exception:
-            return False
+            return None
 
     def ruleset_body(self, stem, source_id, sha, team, solo_id=None):
         """Share the security-sensitive payload construction with rulesets apply."""
@@ -782,9 +785,16 @@ class Bootstrap:
             reason = "no machine user configured"
             require(machine is not None, reason)
             reason = "machine user role is not below maintain"
-            require(self.machine_role(machine), reason)
+            role = self.machine_role(machine)
+            require(role, reason)
+            # The carve-out removes the CODEOWNER, so this approval must count: only write access gives that.
+            # https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets
+            reason = f"machine user role {role} cannot give a required approval; grant it the write role and rerun init"
+            require(role == "write", reason)
             return "required-workflow", None
         except Exception:
+            # An interrupted read says nothing about the carve-out: do not go on and stage operator-only CODEOWNERS.
+            require(not self.interrupted, "Interrupted while reading the merge mode; no CODEOWNERS was staged")
             return "operator-only", reason
 
     def head_sha(self):
@@ -834,14 +844,23 @@ class Bootstrap:
         except Exception:
             raise Refusal("clearance value invalid") from None
 
-    def write_clearance(self, text):
+    def clearance_text(self):
+        """The live clearance variable's value, or None when the variable does not exist."""
+        return next((v.get("value") for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), None)
+
+    def set_clearance(self, text):
         self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": text})
-        self.config["clearance_initialized"] = True
-        self.save("bootstrap.json", self.config)
+
+    def record_clearance(self):
+        """Remember that a first clearance was attempted or seen: init never writes one again, only gate-clear does."""
+        if self.a.apply and self.config.get("clearance_initialized") is not True:
+            self.config["clearance_initialized"] = True
+            self.save("bootstrap.json", self.config)
 
     def first_clearance(self, mode, receipt, anchor=None):
         old = next((v for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), None)
         if old is not None:
+            self.record_clearance()
             progress("NOTICE SF_MERGE_GATE_CLEARANCE exists; replace it only with sf-bootstrap.sh gate-clear")
             parsed = gate.parse_clearance(old.get("value"))
             if parsed is None or parsed["mode"] != mode:
@@ -857,8 +876,62 @@ class Bootstrap:
         require(not gate.latch_statuses(self.repo(), head, lambda path: self.gh(path.lstrip("/"))),
                 "the new anchor carries a latch status; wait for the next commit")
         text = self.clearance_value(mode, head, receipt)
-        self.write_clearance(text)
+        # Recorded first: after an interrupted write only the Owner's gate-clear continues, never a second first clearance.
+        self.record_clearance()
+        # Create, never update: a clearance that another writer added after the check above is not replaced.
+        # https://docs.github.com/en/rest/actions/variables#create-a-repository-variable
+        variables = f"repos/{self.repo()}/actions/variables"
+        self.gh(variables, "POST", {"name": gate.CLEARANCE_VARIABLE, "value": text})
+        require(self.gh(f"{variables}/{gate.CLEARANCE_VARIABLE}").get("value") == text, "Variable readback mismatch")
         progress("CLEARANCE written " + text)
+
+    def review_commits(self, previous, head, get):
+        """Commits for the Owner to read, newest first: each one that touches a workflow or a CODEOWNERS file."""
+        owners = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
+        if previous and previous["anchor"] == head:
+            return []
+        if previous:
+            import gate_history
+            root = f"/repos/{self.repo()}"
+            # https://docs.github.com/en/rest/commits/commits#compare-two-commits
+            try:
+                ahead = get(f"{root}/compare/{previous['anchor']}...{head}?per_page=1").get("status") == "ahead"
+            except Refusal:
+                if self.interrupted:
+                    raise
+                ahead = False
+            if ahead:
+                # The interval and each commit's own file list, as the login check reads them (gate_history): commit
+                # dates and path-list order cannot hide a commit, and an incomplete answer refuses.
+                try:
+                    commits = []
+                    for sha in gate_history._interval(root, previous["anchor"], head, get):
+                        files = gate.pages(f"{root}/commits/{sha}", get, key="files")
+                        # GitHub lists at most 3000 files of a commit: a list that long may be cut, so show the commit.
+                        # https://docs.github.com/en/rest/commits/commits#get-a-commit
+                        if len(files) >= 3000 or any(name in owners or name.startswith(".github/workflows/")
+                                for file in files for name in (file["filename"], file.get("previous_filename") or "")):
+                            commits.append(sha)
+                    return commits[::-1]
+                except Exception:
+                    raise Refusal("Commit review listing incomplete") from None
+        progress("NOTICE no old anchor on main to start from: the review list covers the whole history")
+        # Path-filtered lists are newest first; merge by committer date when provided.
+        # https://docs.github.com/en/rest/commits/commits#list-commits
+        commits = {}
+        for path in (".github/workflows", *owners):
+            for number in range(1, gate.PAGE_CAP + 1):
+                batch = self.gh(f"repos/{self.repo()}/commits?sha=main&path={path}&per_page=100&page={number}")
+                require(isinstance(batch, list) and len(batch) <= 100, "Commit review listing incomplete")
+                for commit in batch:
+                    sha = commit.get("sha")
+                    require(gate.valid_sha(sha), "Commit review listing invalid")
+                    commits.setdefault(sha, commit.get("commit", {}).get("committer", {}).get("date", ""))
+                if len(batch) < 100:
+                    break
+            else:
+                raise Refusal("Commit review listing incomplete")
+        return sorted(commits, key=lambda sha: commits[sha], reverse=True)
 
     def gate_clear(self):
         # https://docs.github.com/en/rest/users/users#get-the-authenticated-user
@@ -868,12 +941,13 @@ class Bootstrap:
         require(isinstance(login, str) and LOGIN.fullmatch(login)
                 and self.gh(f"repos/{repo}").get("permissions", {}).get("admin") is True,
                 "gate-clear requires an instance admin login")
-        machine = self.cfg("machine_user")
-        require(isinstance(machine, str) and LOGIN.fullmatch(machine), "Invalid machine user login")
-        require(machine.casefold() != login.casefold(), "gate-clear must not run as the machine user")
-        self.machine_user(required=True)
+        machine = self.a.machine_user or self.config.get("machine_user")
+        if machine is not None:
+            require(isinstance(machine, str) and LOGIN.fullmatch(machine), "Invalid machine user login")
+            require(machine.casefold() != login.casefold(), "gate-clear must not run as the machine user")
+            self.machine_user(required=True)
         head = self.head_sha()
-        require(self.machine_role(machine), "machine user role must be below maintain (decision 12)")
+        require(machine is None or self.machine_role(machine), "machine user role must be below maintain (decision 12)")
         try:
             codeowners = self.head_file(head, ".github/CODEOWNERS")
             receipt = gate.load_receipt(json.loads(self.head_file(head, "config/receipts/rulesets.json")))
@@ -882,35 +956,20 @@ class Bootstrap:
                 require({"org-merge-gate", "public-release-tags"} <= receipt.get("rulesets", {}).keys(), "invalid")
         except Exception:
             raise Refusal("rulesets receipt missing or invalid in the instance repository") from None
+        # In operator-only mode a CODEOWNER approves every caller change, so no machine user has to exist. The mode is
+        # read from main, and a login refuses a clearance whose mode differs from CODEOWNERS (gate._latched).
+        require(machine is not None or mode == "operator-only", "Missing --machine-user or bootstrap.json machine_user")
         get = lambda path: self.gh(path.lstrip("/"))
-        require(mode != "carve-out" or gate.rule_active(repo, receipt, get),
-                "merge gate window is open; restore the rule or re-run init --apply first")
-        old = next((v for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), {})
-        previous = gate.parse_clearance(old.get("value"))
+        old = self.clearance_text()
+        # After a refresh that died before its latch check, the anchor and latches to review are those of the value it replaced.
+        pending = self.config.get("clearance_refresh")
+        previous = gate.parse_clearance(pending["previous"] if pending and old == pending["text"] else old)
         self.no_clearance_shadow()
-        # Path-filtered lists are newest first; merge by committer date when provided.
-        # https://docs.github.com/en/rest/commits/commits#list-commits
-        commits = {}
-        for path in (".github/workflows", ".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"):
-            for number in range(1, gate.PAGE_CAP + 1):
-                batch = self.gh(f"repos/{repo}/commits?sha=main&path={path}&per_page=100&page={number}")
-                require(isinstance(batch, list) and len(batch) <= 100, "Commit review listing incomplete")
-                stop = False
-                for commit in batch:
-                    sha = commit.get("sha")
-                    require(gate.valid_sha(sha), "Commit review listing invalid")
-                    if previous and sha == previous["anchor"]:
-                        stop = True
-                        break
-                    commits.setdefault(sha, commit.get("commit", {}).get("committer", {}).get("date", ""))
-                if stop or len(batch) < 100:
-                    break
-            else:
-                raise Refusal("Commit review listing incomplete")
-        for sha in sorted(commits, key=lambda sha: commits[sha], reverse=True):
+        for sha in self.review_commits(previous, head, get):
             progress("REVIEW commit " + sha)
-        if previous:
-            for status in gate.latch_statuses(repo, previous["anchor"], get):
+        # Two anchors only after such a refresh: a latch job reads the live value, so it posts at that value's anchor.
+        for anchor in dict.fromkeys(value["anchor"] for value in (previous, gate.parse_clearance(old)) if value):
+            for status in gate.latch_statuses(repo, anchor, get):
                 creator = status.get("creator")
                 fields = [(creator.get("login") if isinstance(creator, dict) else None, LOGIN.pattern),
                     (status.get("created_at"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"),
@@ -922,6 +981,9 @@ class Bootstrap:
                           for i, (value, pattern) in enumerate(fields)]
                 progress("REVIEW latch " + " ".join(values))
         progress("REVIEW the API does not show who last wrote SF_MERGE_GATE_CLEARANCE; confirm you wrote the old value")
+        # After the lists: the Owner needs them while the window is still open, to decide what to revert.
+        require(mode != "carve-out" or gate.rule_active(repo, receipt, get),
+                "merge gate window is open; restore the rule or re-run init --apply first")
         if not self.a.apply:
             progress(f"DRY-RUN: confirm with --confirm {head} --apply")
             return
@@ -929,17 +991,88 @@ class Bootstrap:
         require(self.a.confirm == head, f"--confirm must equal the default-branch head {head}")
         require(not gate.latch_statuses(repo, head, get), "the new anchor carries a latch status; wait for the next commit")
         text = self.clearance_value(mode, head, receipt)
-        self.write_clearance(text)
+        require(self.clearance_text() == old, "SF_MERGE_GATE_CLEARANCE changed during the review; run gate-clear again and review the new value")
+        self.record_clearance()
+        self.set_clearance(text)
+        self.pending_refresh(None)
         progress("CLEARANCE " + text)
         progress("NEXT: the monitor resolves the merge-gate-missing alert on its next clean run")
 
+    def withdraw_clearance(self, text, previous):
+        """Put the previous clearance back, but only in place of the value this run wrote; say what is left."""
+        # GitHub has no conditional variable update, so read the value just before the write. The previous value
+        # refuses logins: its gate_sha or rule ID no longer matches the re-pinned rule.
+        # https://docs.github.com/en/rest/actions/variables#update-a-repository-variable
+        current = self.clearance_text()
+        if current == text:
+            self.set_clearance(previous)
+            return "the previous clearance was restored"
+        return ("the previous clearance is still in place" if current == previous else
+                "another writer changed the clearance and it was left as it is")
+
+    def pending_refresh(self, value):
+        """Record a refresh that is written but not yet checked for latches (None: finished), so that a kill -9 cannot hide it."""
+        if self.config.get("clearance_refresh") != value:
+            self.config["clearance_refresh"] = value
+            self.save("bootstrap.json", self.config)
+
+    def replace_clearance(self, anchor, head, previous, text, get, written=False):
+        """Write the refreshed clearance and keep it only when no latch appeared meanwhile."""
+        if not written:
+            if self.clearance_text() != previous:
+                progress("NOTICE SF_MERGE_GATE_CLEARANCE changed during the refresh and was left as it is; review it with sf-bootstrap.sh gate-clear")
+                return
+            self.pending_refresh({"anchor": anchor, "head": head, "previous": previous, "text": text})
+        failure = "latch status could not be posted at the new anchor"
+        try:
+            try:
+                if not written:
+                    self.set_clearance(text)
+            except Exception as error:
+                # A failed readback, a lost answer or a signal: the value may be live without its latch check.
+                failure = f"the clearance refresh did not finish ({error if isinstance(error, Refusal) else 'invalid response'})"
+                raise
+            # A latch job holding the old clearance may post between the check and the write.
+            try:
+                clean = not gate.latch_statuses(self.repo(), anchor, get) and not gate.latch_statuses(self.repo(), head, get)
+            except Exception:
+                clean = False
+            if self.interrupted:
+                # The signal ended a status read, which is no sign of a latch: post no permanent status for it.
+                failure = "the clearance refresh was interrupted during its latch check"
+                raise Refusal(failure)
+            if clean:
+                self.pending_refresh(None)
+                progress("CLEARANCE refreshed " + text)
+                return
+            require(gate.mark_latched(self.repo(), text, None, lambda path, body: self.gh(path.lstrip("/"), "POST", body)), failure)
+        except Exception:
+            # Twice: a signal raises only once (main), so it cannot stop the second attempt.
+            for final in (False, True):
+                try:
+                    left = self.withdraw_clearance(text, previous)
+                    break
+                except Exception:
+                    require(not final, f"{failure} and the previous clearance could not be restored; logins may accept the new clearance; run sf-bootstrap.sh gate-clear now")
+            self.pending_refresh(None)
+            raise Refusal(f"{failure}; {left}; run sf-bootstrap.sh gate-clear") from None
+        self.pending_refresh(None)
+        progress("NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear")
+
     def refresh_clearance(self, receipt):
         old = next((v for v in self.clearance_variables() if v["name"] == gate.CLEARANCE_VARIABLE), None)
+        pending = self.config.get("clearance_refresh")
+        if pending and old is not None and old.get("value") == pending["text"]:
+            # An earlier run died between this write and its latch check: do the check now.
+            self.replace_clearance(**pending, get=lambda path: self.gh(path.lstrip("/")), written=True)
+        elif pending:
+            self.pending_refresh(None)
         if old is not None:
             previous = gate.parse_clearance(old.get("value"))
             if previous is None:
                 progress("NOTICE merge-gate clearance is not canonical; run sf-bootstrap.sh gate-clear")
-            elif previous["mode"] == "carve-out" and (previous["ruleset_id"], previous["gate_sha"]) != (receipt["rulesets"]["org-merge-gate"], receipt["gate_sha"]):
+            elif previous["mode"] == "carve-out" and (previous["ruleset_id"], previous["gate_sha"]) != (receipt["rulesets"].get("org-merge-gate"), receipt["gate_sha"]):
+                # An external source's receipt has no org-merge-gate: clearance_value then refuses the refresh.
                 try:
                     import gate_history
                     require(self.gh(f"repos/{self.repo()}").get("default_branch") == "main", "unsafe clearance refresh")
@@ -954,29 +1087,7 @@ class Bootstrap:
                 except Exception:
                     progress("NOTICE org-merge-gate re-pinned: the clearance was not refreshed; run sf-bootstrap.sh gate-clear")
                 else:
-                    self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": text})
-                    # A latch job holding the old clearance may post between the check and the write.
-                    try:
-                        clean = (not gate.latch_statuses(self.repo(), previous["anchor"], get)
-                                 and not gate.latch_statuses(self.repo(), head, get))
-                    except Exception:
-                        clean = False
-                    if clean:
-                        progress("CLEARANCE refreshed " + text)
-                    else:
-                        posted = gate.mark_latched(self.repo(), text, None,
-                                                   lambda path, body: self.gh(path.lstrip("/"), "POST", body))
-                        if not posted:
-                            # The new clearance must not stay effective: restore the previous value, whose
-                            # gate_sha no longer matches the re-pinned rule, so logins refuse until gate-clear.
-                            try:
-                                self.setting(f"repos/{self.repo()}/actions/variables/{gate.CLEARANCE_VARIABLE}", {"name": gate.CLEARANCE_VARIABLE, "value": old["value"]})
-                                restored = True
-                            except Exception:
-                                restored = False
-                            require(restored, "latch status could not be posted and the previous clearance could not be restored; logins may accept the new clearance; run sf-bootstrap.sh gate-clear now")
-                        progress("NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear")
-                        require(posted, "latch status could not be posted at the new anchor; the previous clearance was restored; run sf-bootstrap.sh gate-clear")
+                    self.replace_clearance(previous["anchor"], head, old["value"], text, get)
         try:
             published = gate.load_receipt(json.loads(self.head_file(self.head_sha(), "config/receipts/rulesets.json")))
         except Exception:
@@ -988,6 +1099,9 @@ class Bootstrap:
         if getattr(self.a, "source_repo", None):
             # Refuse before any write: init records source_repo, the source that probe and trust are bound to.
             self.source_repo()
+        # Publishing the receipt is what lets logins accept a refreshed clearance.
+        require(not (self.a.apply and self.config.get("clearance_refresh")),
+                "An interrupted clearance refresh was not checked for latches: rerun rulesets --apply first")
         machine = self.machine_user()
         org = self.cfg("org")
         organization = self.gh(f"orgs/{org}")
@@ -1392,6 +1506,8 @@ class Bootstrap:
                 for line in logs.read(name).decode().splitlines():
                     marker = "SF_OIDC_CLAIMS="
                     if marker in line:
+                        # Refuse on purpose: nothing in the gate job echoes this marker, so any other text after it
+                        # is a broken or forged claim. The probe's log does echo its script; collect_claims skips that.
                         try:
                             claim = json.loads(line.split(marker, 1)[1])
                         except ValueError:
@@ -2492,6 +2608,17 @@ class Bootstrap:
                            if not p.name.endswith(".pin.json") and p.stem not in gate.RULESET_STEMS)
         if unmanaged:
             progress("NOT APPLIED by rulesets (operator applies by hand, see rulesets/README.md): " + ", ".join(unmanaged))
+        # The merge mode and the merge gate trust the IDs in the receipt, so a recreated ruleset is no match. No receipt
+        # yet means nothing to compare; an unreadable one matches nothing.
+        recorded = receipt = None
+        if self.a.check:
+            try:
+                receipt = self.load("config/receipts/rulesets.json")
+                recorded = None if receipt is None else gate.load_receipt(receipt).get("rulesets", {})
+            except ValueError:
+                recorded = {}
+            if recorded is None:
+                progress("NOTICE no rulesets receipt: live ruleset IDs are not compared; rulesets --apply writes it")
         planned, statuses = [], []
         # Resolve every body and read every existing object before the first write.
         for template, endpoint in targets:
@@ -2518,7 +2645,7 @@ class Bootstrap:
                         "release-notes workflow at main differs from the reviewed pin")
                 # https://docs.github.com/en/rest/commits/commits#compare-two-commits
                 require(self.gh(f"repos/{source}/compare/{commit}...{sha}").get("status") in ("ahead", "identical"),
-                        "release-notes workflow commit is not contained in the release")
+                        "release-notes workflow changed after the release tag; cut a new release")
                 workflow.update(repository_id=source_id, sha=commit)
                 body["conditions"]["repository_name"].update(include=[source_name], exclude=[])
             # List and full-object GET contracts; repository lists exclude inherited rulesets:
@@ -2526,14 +2653,15 @@ class Bootstrap:
             # https://docs.github.com/en/rest/repos/rules
             try:
                 current = self.gh(endpoint + "?per_page=100" + ("&includes_parents=false" if endpoint.startswith("repos/") else ""))
-                require(len(current) < 100, "Ruleset listing needs pagination")
+                require(len(current) < 100, f"Ruleset listing needs pagination: {endpoint}")
                 matches = [r for r in current if r["name"] == body["name"]]
                 require(len(matches) <= 1, "Duplicate managed ruleset name")
                 rule_id = matches[0]["id"] if matches else None
                 existing = self.gh(f"{endpoint}/{rule_id}") if matches else None
-            except Refusal:
+            except Refusal as error:
                 if not self.a.check:
                     raise
+                progress(f"NOTICE {template} is unreadable: {error}")
                 statuses.append((template, "unreadable"))
                 continue
             if template in ("org-merge-gate", "org-release-notes-gate"):
@@ -2552,17 +2680,23 @@ class Bootstrap:
                     require(source_name not in selector["exclude"], "release-notes source repository is excluded")
             if self.a.check:
                 status = "drift" if existing is None else ("disabled" if existing.get("enforcement") != "active" else
-                                                          "match" if subset(body, existing) else "drift")
+                                                          "drift" if not subset(body, existing) else
+                                                          "match" if recorded is None or recorded.get(template) == rule_id else "receipt-id-mismatch")
                 statuses.append((template, status))
             planned.append((template, endpoint, body, existing, rule_id))
         if self.a.check:
-            # Both records must hold the same choice.
-            recorded = (self.load("config/receipts/rulesets.json") or {}).get("solo_operator")
-            if recorded is not None or solo:
-                statuses.append(("solo-operator", "match" if recorded == solo_id else "drift"))
+            # Both records must hold the same choice. An unreadable receipt holds none.
+            choice = receipt.get("solo_operator") if isinstance(receipt, dict) else None
+            if choice is not None or solo:
+                statuses.append(("solo-operator", "match" if choice == solo_id else "drift"))
             for template, status in statuses:
                 progress(f"{template}: {status}")
-            require(all(status == "match" for _, status in statuses), "Rulesets check did not match " + ("the instance payload" if external else "all five payloads"))
+            advice = ""
+            if ("public-release-tags", "skipped") in statuses:
+                advice += "; pass --release-team SLUG to check public-release-tags"
+            if any(status == "receipt-id-mismatch" for _, status in statuses):
+                advice += "; rerun rulesets --apply to record the live ruleset IDs, then init --apply to publish them"
+            require(all(status == "match" for _, status in statuses), "Rulesets check did not match " + ("the instance payload" if external else "all five payloads") + advice)
             return
         if self.a.apply and not solo and self.config.pop("solo_operator", None) is not None:
             # Before the ruleset write: a rerun after an interruption must never add the bypass again.
@@ -3527,7 +3661,7 @@ def main():
         def interrupted(signum, _frame):
             if interruption["raised"]:
                 return
-            interruption["raised"] = True
+            interruption["raised"] = app.interrupted = True
             raise Refusal(f"Interrupted by signal {signum}; running cleanup")
         for sig in INTERRUPTS:
             signal.signal(sig, interrupted)

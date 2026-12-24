@@ -317,6 +317,7 @@ clearance refuses logins. Init writes the first clearance once after its PR merg
 clearance_initialized privately; it never replaces an existing or deleted value.
 The Owner's `sf-bootstrap.sh gate-clear` reviews commits and statuses, checks
 admin login, machine role, rule and shadows, and requires --confirm at a clean head.
+Only in operator-only mode may the machine user be absent.
 
 A credential-free latch job appends a failure status with context
 `sf/merge-gate-latch` on that anchor only after successful reads positively show
@@ -351,7 +352,7 @@ Administration write, plus the operator's P23 denial probe, form the boundary.
 
 ph-plan's merge-gate-missing failure is advisory: instance-repo.json has no required status check, because a same-named job could satisfy one. While the owner-less caller line is present and the org rule is inactive (repository renamed, disabled, evaluate mode or re-pinned), every workflow login except ops refuses and ops only deallocates. A credential-free latch job in ph-plan and the monitor appends a latch status no workflow token can remove. Logins stay latched after restoration until the Owner runs `sf-bootstrap.sh gate-clear`; closing, editing or deleting the merge-gate-missing issue changes nothing. Caller changes merged during the window stay on main and the open alert lists them; deleting a caller is detected but not undone.
 
-Recovery is operator-only, in this order: review and revert the listed commits; restore the rule or re-run `sf-bootstrap.sh init --apply` (which restages operator-only CODEOWNERS unless every carve-out condition verifies again); run `sf-bootstrap.sh gate-clear --confirm <head> --apply` last. A window shorter than the 15-minute monitor cadence with no ph-plan run inside it refuses live while open but is not latched afterwards; decision 11's history check still refuses uncovered caller commits. An org-level variable of the same name applies only after an admin deletes the repository variable. The machine user must have no Variables or Environments write credential; until P23 passes, treat the latch as advisory against that user. Humans can still approve during the window; the monitor detects it on its 15-minute check. sf-approve.py trusts only a ruleset run bound to the source repository and gate_sha, with the newest such run deciding (P15).
+Recovery is operator-only, in this order: run `sf-bootstrap.sh gate-clear` without `--confirm`, review the commit list it prints, and revert what you did not approve. Do not review from the alert: it starts at the newest CODEOWNERS commit, so it misses a caller commit made before that one. The list is printed even while the window is open, and the command then refuses until the gate is back. Next restore the rule or re-run `sf-bootstrap.sh init --apply` (which restages operator-only CODEOWNERS unless every carve-out condition verifies again). If the latched anchor is still the head of main, merge a reviewed commit first, because gate-clear refuses a head that carries a latch. Run `sf-bootstrap.sh gate-clear --confirm <head> --apply` last. A window shorter than the 15-minute monitor cadence with no ph-plan run inside it refuses live while open but is not latched afterwards; decision 11's history check still refuses uncovered caller commits. An org-level variable of the same name applies only after an admin deletes the repository variable. The machine user must have no Variables or Environments write credential; until P23 passes, treat the latch as advisory against that user. Humans can still approve during the window; the monitor detects it on its 15-minute check. sf-approve.py trusts only a ruleset run bound to the source repository and gate_sha, with the newest such run deciding (P15).
 
 Decision 11 also requires evidence for every post-anchor squash commit changing a
 ph caller or any CODEOWNERS location. Each must have one merged associated PR and
@@ -532,12 +533,14 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
    Actions workflow permissions read without PR approval and publishes the private
    rulesets receipt with the verified mode's CODEOWNERS in one bootstrap PR.
    The operator reviews and merges it, then repeats `init --apply`; this writes
-   the first clearance once, or names gate-clear for an existing/deleted value.
+   the first clearance once, or names gate-clear for an existing/deleted value and
+   after a first write that failed or was interrupted. The carve-out needs the
+   machine user to hold exactly the write role before this run.
    Until a valid config/receipts/rulesets.json reaches that repository tree,
    instance Azure logins refuse with merge-gate-missing even in operator-only
    mode (issue 57 remains open for the no-receipt gate case).
 9. Give the separate machine user a fine-grained token with Variables read-only,
-   no Variables, Environments or Administration write and a role below maintain.
+   no Variables, Environments or Administration write. Its role stays write.
    Rotate any classic token and run P23: repository-variable PATCH and environment
    variable POST must both return 403. Until then treat its latch as advisory.
 10. After a latch, mode mismatch or unrefreshable re-pin, run

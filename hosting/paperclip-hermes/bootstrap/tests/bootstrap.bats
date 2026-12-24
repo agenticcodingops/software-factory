@@ -2923,7 +2923,7 @@ PY
     case "$scenario" in
       blob) [[ "$output" == *'release-notes workflow at main differs from the reviewed pin'* ]] ;;
       unresolved) [[ "$output" == *'release-notes workflow commit is unresolved'* ]] ;;
-      *) [[ "$output" == *'release-notes workflow commit is not contained in the release'* ]] ;;
+      *) [[ "$output" == *'release-notes workflow changed after the release tag; cut a new release'* ]] ;;
     esac
     no_ruleset_write
   done
@@ -3086,9 +3086,10 @@ PY
   cp "$FAKE_DB" "$BATS_TEST_TMPDIR/applied"
   cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
   cp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/receipt-before"
-  for scenario in match drift disabled unreadable unreadable-full skipped; do
+  for scenario in match drift disabled unreadable unreadable-full hundred skipped recreated receipt-lacks receipt-invalid receipt-text receipt-list no-receipt; do
     cp "$BATS_TEST_TMPDIR/applied" "$FAKE_DB"
     cp "$BATS_TEST_TMPDIR/config-before" "$SF_INSTANCE_DIR/bootstrap.json"
+    cp "$BATS_TEST_TMPDIR/receipt-before" "$SF_INSTANCE_DIR/config/receipts/rulesets.json"
     python3 - "$scenario" <<'PY'
 import json,os,sys
 from pathlib import Path
@@ -3096,29 +3097,43 @@ p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); scenario=sys.argv[1]
 if scenario=='drift': d['rulesets']['orgs/sample/rulesets']['1']['rules'][0]['parameters']['workflows'][0]['sha']='b'*40
 if scenario=='disabled': d['rulesets']['repos/sample/instance/rulesets']['1']['enforcement']='disabled'
 if scenario.startswith('unreadable'): d['forbidden']=['repos/sample/instance/rulesets' + ('/1' if scenario=='unreadable-full' else '?')]
+rules=d['rulesets']['repos/sample/instance/rulesets']
+if scenario=='hundred': d['rulesets']['repos/sample/instance/rulesets']={str(i):dict(rules['1'],id=i) for i in range(1,101)}
+if scenario=='recreated': rules['5']=dict(rules.pop('1'),id=5)
 p.write_text(json.dumps(d))
+rp=Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/rulesets.json'; r=json.loads(rp.read_text())
+if scenario=='receipt-lacks': r['rulesets'].pop('instance-repo')
+if scenario=='receipt-invalid': r['rulesets']['instance-repo']=0
+if scenario.startswith('receipt-'): rp.write_text({'receipt-text':'not JSON','receipt-list':'[]'}.get(scenario) or json.dumps(r))
+if scenario=='no-receipt': rp.unlink()
 if scenario=='skipped':
  p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; c=json.loads(p.read_text()); c.pop('release_team'); p.write_text(json.dumps(c))
 PY
     forget_source  # ruleset_boot forgets the source too; compare against that file
     cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/check-config"
+    rm -rf "$BATS_TEST_TMPDIR/check-receipts"
+    cp -a "$SF_INSTANCE_DIR/config/receipts" "$BATS_TEST_TMPDIR/check-receipts"
     : > "$CALLS"
     run ruleset_boot --check
-    if [ "$scenario" = match ]; then
+    if [[ "$scenario" == match || "$scenario" == no-receipt ]]; then
       [ "$status" -eq 0 ]
       [ "$(printf '%s\n' "$output" | grep -c ': match$')" -eq 5 ]
+      if [ "$scenario" = no-receipt ]; then [[ "$output" == *'NOTICE no rulesets receipt: live ruleset IDs are not compared'* ]]; fi
     else
       [ "$status" -eq 1 ]
       case "$scenario" in
         drift) [[ "$output" == *'org-merge-gate: drift'* ]] ;;
         disabled) [[ "$output" == *'instance-repo: disabled'* ]] ;;
         unreadable*) [[ "$output" == *'instance-repo: unreadable'* && "$output" == *'public-release-tags: match'* ]] ;;
-        skipped) [[ "$output" == *'public-release-tags: skipped'* ]] ;;
+        hundred) [[ "$output" == *'NOTICE instance-repo is unreadable: Ruleset listing needs pagination: repos/sample/instance/rulesets'* && "$output" == *'instance-repo: unreadable'* ]] ;;
+        skipped) [[ "$output" == *'public-release-tags: skipped'* && "$output" == *'did not match all five payloads; pass --release-team SLUG to check public-release-tags'* ]] ;;
+        recreated|receipt-lacks) [[ "$output" == *'instance-repo: receipt-id-mismatch'* && "$output" == *'public-repo: match'* && "$output" == *'rerun rulesets --apply to record the live ruleset IDs'* ]] ;;
+        receipt-invalid|receipt-text|receipt-list) [ "$(printf '%s\n' "$output" | grep -c ': receipt-id-mismatch$')" -eq 5 ] ;;
       esac
     fi
     refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY|github.com user' "$CALLS"
     cmp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/check-config"
-    cmp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/receipt-before"
+    diff -r "$SF_INSTANCE_DIR/config/receipts" "$BATS_TEST_TMPDIR/check-receipts"
   done
   : > "$CALLS"
   run ruleset_boot --check --apply
@@ -3364,7 +3379,7 @@ PY
     run ruleset_boot --release-team example-release-team --apply
     [ "$status" -eq 1 ]
     if [ "$scenario" = duplicate ]; then [[ "$output" == *'Duplicate managed ruleset name'* ]]; fi
-    if [ "$scenario" = hundred ]; then [[ "$output" == *'Ruleset listing needs pagination'* ]]; fi
+    if [ "$scenario" = hundred ]; then [[ "$output" == *'Ruleset listing needs pagination: orgs/sample/rulesets'* ]]; fi
     no_ruleset_write
   done
   for scenario in post-missing post-zero post-bool extra-rule removed-rule enforcement conditions extra-bypass changed-bypass last-push merge integration removed-parameter; do
@@ -3615,7 +3630,7 @@ carveout_main() {
 
 @test 'init carve-out requires every readback and otherwise stages operator-only CODEOWNERS' {
   carveout_start
-  for scenario in good missing invalid-json name-keyed no-org no-tags source-id evaluate path repository sha no-branch other-id bypass tag-disabled tag-rules tag-bypass instance-review no-machine maintain admin no-collaborator; do
+  for scenario in good missing invalid-json name-keyed no-org no-tags source-id evaluate path repository sha no-branch other-id bypass tag-disabled tag-rules tag-bypass instance-review no-machine maintain admin read triage no-collaborator; do
     carveout_reset
     python3 - "$scenario" <<'PY'
 import copy,json,os,sys
@@ -3643,7 +3658,7 @@ if s=='tag-disabled': tag['enforcement']='disabled'
 if s=='tag-rules': tag['rules']=[]
 if s=='tag-bypass': tag['bypass_actors'].append({'actor_type':'OrganizationAdmin','bypass_mode':'always'})
 if s=='instance-review': instance['rules'][2]['parameters']['required_approving_review_count']=0
-if s in ('maintain','admin'): d['roles']={'example-machine-user':s}
+if s in ('maintain','admin','read','triage'): d['roles']={'example-machine-user':s}
 if s=='no-collaborator': d['no_collaborator']=True
 d['readback_overrides']={'orgs/sample/rulesets/1':org,'repos/sample/source/rulesets/2':tag,'repos/sample/instance/rulesets/1':instance}
 p.write_text(json.dumps(d))
@@ -3672,6 +3687,7 @@ PY
         tag-rules|tag-bypass) reason='public-release-tags ruleset readback mismatch' ;;
         instance-review) reason='instance ruleset readback mismatch' ;;
         no-machine) reason='no machine user configured' ;;
+        read|triage) reason="machine user role $scenario cannot give a required approval; grant it the write role and rerun init" ;;
         *) reason='machine user role is not below maintain' ;;
       esac
       [[ "$output" == *"MERGE MODE operator-only: $reason"* ]]
@@ -3822,6 +3838,62 @@ PY
   done
 }
 
+@test 'init interrupted while it reads the merge mode stages no operator-only CODEOWNERS' {
+  carveout_start
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+d['interrupt']={'path':'orgs/sample/rulesets/1','after':1}; p.write_text(json.dumps(d))
+PY
+  : > "$CALLS"
+  run carveout_boot --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Interrupted while reading the merge mode; no CODEOWNERS was staged'* ]]
+  [[ "$output" != *'MERGE MODE'* ]]
+  refute_match -- '--method (POST|PUT) repos/sample/instance/(git|contents|pulls)' "$CALLS"
+  run carveout_boot --apply
+  [[ "$output" == *'MERGE MODE required-workflow'* ]]
+}
+
+@test 'init never repeats an interrupted first clearance or replaces one written meanwhile' {
+  carveout_start
+  carveout_main
+  cp "$FAKE_DB" "$BATS_TEST_TMPDIR/carveout-cloud"
+  rm -rf "$BATS_TEST_TMPDIR/carveout-private"
+  cp -a "$SF_INSTANCE_DIR" "$BATS_TEST_TMPDIR/carveout-private"
+  for scenario in interrupted existing meanwhile; do
+    carveout_reset
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); s=sys.argv[1]
+assert 'clearance_initialized' not in json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json').read_text())
+if s=='existing': d['variables']['SF_MERGE_GATE_CLEARANCE']={'name':'SF_MERGE_GATE_CLEARANCE','value':'another writer'}
+if s=='meanwhile': d['clearance_race']={'after':1,'value':'another writer'}
+p.write_text(json.dumps(d))
+PY
+    if [ "$scenario" = interrupted ]; then export FAIL='--method POST repos/sample/instance/actions/variables'; fi
+    run carveout_boot --apply
+    unset FAIL
+    if [ "$scenario" = existing ]; then [ "$status" -eq 0 ]; else [ "$status" -eq 1 ]; fi
+    [[ "$output" != *'CLEARANCE written '* ]]
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+assert json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json').read_text())['clearance_initialized'] is True
+assert [v['value'] for v in d['variables'].values()]==([] if sys.argv[1]=='interrupted' else ['another writer'])
+d['variables']={}; p.write_text(json.dumps(d))
+PY
+    : > "$CALLS"
+    run carveout_boot --apply
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'NOTICE SF_MERGE_GATE_CLEARANCE missing; restore it only with sf-bootstrap.sh gate-clear'* ]]
+    refute_match 'GH_BODY .*SF_MERGE_GATE_CLEARANCE' "$CALLS"
+  done
+}
+
 @test 'init publishes no receipt and notices issue 57 without a rulesets receipt' {
   forget_source
   clearance_snapshot
@@ -3903,7 +3975,8 @@ from pathlib import Path
 p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
 old=dict(v=1,mode='carve-out',anchor='b'*40,ruleset_id=1,gate_sha='a'*40,cleared_at='2026-11-30T12:00:00Z')
 d['variables']['SF_MERGE_GATE_CLEARANCE']={'name':'SF_MERGE_GATE_CLEARANCE','value':json.dumps(old,separators=(',',':'))}
-d['history']={'.github/workflows':['a'*40,'b'*40],'.github/CODEOWNERS':['a'*40,'b'*40]}
+d['instance_compare']={'b'*40+'...'+'a'*40:{'status':'ahead','ahead_by':1,'behind_by':0,'merge_base_commit':{'sha':'b'*40},'commits':[{'sha':'a'*40}]}}
+d['commit_files']={'a'*40:[{'filename':'.github/workflows/ph-plan.yml'}]}
 s=dict(context='sf/merge-gate-latch',creator={'login':'operator'},created_at='2026-11-30T12:00:00Z',state='failure',target_url='https://github.com/sample/instance/actions/runs/1',description='merge gate missing')
 d['statuses']={'b'*40:[s,dict(s,description='bad\ntext')]}
 p.write_text(json.dumps(d))
@@ -3942,9 +4015,112 @@ PY
   done
 }
 
+@test 'gate-clear works without a machine user in operator-only mode alone' {
+  clear_start
+  for scenario in carve-out nonadmin other-login no-receipt shadow latch confirm maintain good; do
+    carveout_reset
+    python3 - "$scenario" <<'PY'
+import base64,json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); h=Path(os.environ['SF_INSTANCE_DIR']); c=json.loads((h/'bootstrap.json').read_text()); s=sys.argv[1]
+if s!='carve-out': d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml @first\n').decode()
+if s=='maintain': d['roles']={'example-machine-user':s}
+else: c.pop('machine_user')
+if s=='nonadmin': d['instance_admin']=False
+if s=='no-receipt': d['files'].pop('config/receipts/rulesets.json')
+if s=='shadow': d['env_variables']={'production':[{'name':'SF_MERGE_GATE_CLEARANCE'}]}
+if s=='latch': d['statuses']={'a'*40:[{'context':'sf/merge-gate-latch'}]}
+p.write_text(json.dumps(d)); (h/'bootstrap.json').write_text(json.dumps(c))
+PY
+    clearance_snapshot
+    if [ "$scenario" = other-login ]; then export GH_LOGIN=someone-else; fi
+    if [ "$scenario" = confirm ]; then
+      run clear_boot --confirm "$(printf 'b%.0s' {1..40})" --apply
+    else
+      run clear_boot --confirm "$(printf 'a%.0s' {1..40})" --apply
+    fi
+    unset GH_LOGIN
+    if [ "$scenario" = good ]; then
+      [ "$status" -eq 0 ]
+      python3 - <<'PY'
+import json,os
+from pathlib import Path
+value=json.loads(Path(os.environ['FAKE_DB']).read_text())['variables']['SF_MERGE_GATE_CLEARANCE']['value']
+assert value==json.dumps(dict(v=1,mode='operator-only',anchor='a'*40,ruleset_id=None,gate_sha=None,cleared_at='2026-11-30T12:00:00Z'),separators=(',',':'))
+PY
+      rm -rf "$BATS_TEST_TMPDIR/receipts-before"
+      continue
+    fi
+    [ "$status" -eq 1 ]
+    case "$scenario" in
+      carve-out) reason='Missing --machine-user or bootstrap.json machine_user' ;;
+      nonadmin) reason='gate-clear requires an instance admin login' ;;
+      other-login) reason='GitHub operator login mismatch' ;;
+      no-receipt) reason='rulesets receipt missing or invalid in the instance repository' ;;
+      shadow) reason='an environment defines SF_MERGE_GATE_CLEARANCE' ;;
+      latch) reason='the new anchor carries a latch status; wait for the next commit' ;;
+      confirm) reason='--confirm must equal the default-branch head' ;;
+      maintain) reason='machine user role must be below maintain (decision 12)' ;;
+    esac
+    [[ "$output" == *"$reason"* ]]
+    clearance_unchanged
+  done
+}
+
+@test 'gate-clear lists every touching commit since the old anchor and refuses an incomplete list' {
+  clear_start
+  for scenario in good window short malformed-files long-files diverged unreadable changed interrupted; do
+    carveout_reset
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); s=sys.argv[1]
+old,config,caller,moved,owners,head='b'*40,'1'*40,'2'*40,'3'*40,'4'*40,'a'*40
+clear=dict(v=1,mode='carve-out',anchor=old,ruleset_id=1,gate_sha=head,cleared_at='2026-11-30T12:00:00Z')
+d['variables']['SF_MERGE_GATE_CLEARANCE']={'name':'SF_MERGE_GATE_CLEARANCE','value':json.dumps(clear,separators=(',',':'))}
+interval=[config,caller,moved,owners,head]
+# The old anchor touches none of the reviewed paths, so it is in no path history.
+d['history']={'.github/workflows':[caller,'9'*40]}
+d['instance_compare']={old+'...'+head:{'status':'diverged' if s=='diverged' else 'ahead','ahead_by':6 if s=='short' else 5,'behind_by':0,'merge_base_commit':{'sha':old},'commits':[{'sha':c} for c in interval]}}
+if s=='unreadable': d['forbidden']=['repos/sample/instance/compare/']
+if s=='interrupted': d['interrupt']={'path':'repos/sample/instance/compare/','after':1}
+d['commit_files']={config:[{'filename':'config/instance.tfvars.json'}],caller:[{'filename':'.github/workflows/other.yml'}],
+ moved:[{'filename':'notes.txt','previous_filename':'.github/workflows/ph-plan.yml'}],owners:[{'filename':'docs/CODEOWNERS'}],head:[{'filename':'README.md'}]}
+if s=='window': d['branch_rules']=[]
+if s=='malformed-files': d['commit_files'][config]=[{}]
+if s=='long-files': d['commit_files'][config]=[{'filename':'config/'+str(i)} for i in range(3000)]
+if s=='changed': d['clearance_race']={'after':1,'value':'another writer'}
+p.write_text(json.dumps(d))
+PY
+    clearance_snapshot
+    run clear_boot --confirm "$(printf 'a%.0s' {1..40})" --apply
+    listed=$(printf '%s\n' "$output" | sed -n 's/^REVIEW commit \(.\).*/\1/p' | tr -d '\n')
+    case "$scenario" in
+      good|window|changed) [ "$listed" = 432 ] ;;
+      long-files) [ "$listed" = 4321 ] ;;
+      short|malformed-files|interrupted) [ -z "$listed" ] ;;
+      diverged|unreadable)
+        [ "$(printf '%s' "$listed" | fold -w1 | sort | tr -d '\n')" = 29 ]
+        [[ "$output" == *'NOTICE no old anchor on main to start from: the review list covers the whole history'* ]] ;;
+    esac
+    case "$scenario" in
+      good|long-files|diverged|unreadable) [ "$status" -eq 0 ]; rm -rf "$BATS_TEST_TMPDIR/receipts-before"; continue ;;
+      window) reason='merge gate window is open; restore the rule or re-run init --apply first' ;;
+      short|malformed-files) reason='Commit review listing incomplete' ;;
+      changed) reason='SF_MERGE_GATE_CLEARANCE changed during the review; run gate-clear again and review the new value' ;;
+      interrupted) reason='REFUSED: Interrupted by signal 15; running cleanup' ;;
+    esac
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$reason"* ]]
+    refute_match -- '--method (POST|PATCH) repos/sample/instance/actions/variables' "$CALLS"
+    if [ "$scenario" != changed ]; then clearance_unchanged; fi
+    rm -rf "$BATS_TEST_TMPDIR/receipts-before"
+  done
+}
+
 @test 'rulesets apply rewrites the clearance after a re-pin only at a clean anchor' {
   clear_start
-  for scenario in good old-latch head-latch owned uncovered diverged noncanonical operator-clearance absent unchanged dry check; do
+  for scenario in good old-latch head-latch owned uncovered diverged external noncanonical operator-clearance absent unchanged dry check; do
     carveout_reset
     python3 - "$scenario" <<'PY'
 import base64,json,os,sys
@@ -3957,6 +4133,10 @@ d['variables']['SF_MERGE_GATE_CLEARANCE']={'name':'SF_MERGE_GATE_CLEARANCE','val
 if s=='absent': d['variables']={}
 if s in ('old-latch','head-latch'): d['statuses']={old if s=='old-latch' else head:[{'context':'sf/merge-gate-latch'}]}
 if s=='owned': d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\n').decode()
+if s=='external':
+ # The private receipt is lost and the operator now treats the source as someone else's.
+ h=Path(os.environ['SF_INSTANCE_DIR']); (h/'config/receipts/rulesets.json').unlink()
+ c=json.loads((h/'bootstrap.json').read_text()); c.pop('release_team'); (h/'bootstrap.json').write_text(json.dumps(c))
 d['release_shas']=[head,pin]
 d['instance_compare']={old+'...'+head:{'status':'diverged' if s=='diverged' else 'ahead','ahead_by':1,'behind_by':0,'merge_base_commit':{'sha':old},'commits':[{'sha':head}]}}
 d['commit_files']={head:[{'filename':'.github/workflows/ph-plan.yml','status':'modified'}]}
@@ -3971,6 +4151,8 @@ PY
       run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})"
     elif [ "$scenario" = check ]; then
       run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --check
+    elif [ "$scenario" = external ]; then
+      run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --external-source --apply
     else
       run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --apply
     fi
@@ -3987,7 +4169,7 @@ PY
     else
       refute_match 'GH_BODY .*SF_MERGE_GATE_CLEARANCE' "$CALLS"
       case "$scenario" in
-        old-latch|head-latch|owned|uncovered|diverged) [[ "$output" == *'NOTICE org-merge-gate re-pinned: the clearance was not refreshed; run sf-bootstrap.sh gate-clear'* ]] ;;
+        old-latch|head-latch|owned|uncovered|diverged|external) [[ "$output" == *'NOTICE org-merge-gate re-pinned: the clearance was not refreshed; run sf-bootstrap.sh gate-clear'* ]] ;;
         noncanonical) [[ "$output" == *'NOTICE merge-gate clearance is not canonical; run sf-bootstrap.sh gate-clear'* ]] ;;
       esac
     fi
@@ -3996,16 +4178,28 @@ PY
 
 @test 'rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh' {
   clear_start
-  for scenario in posted post-fails; do
+  for scenario in posted post-fails post-fails-changed restore-retry restore-fails interrupted interrupted-check write-fails changed-before killed killed-clear; do
     carveout_reset
     python3 - "$scenario" <<'PY'
-import json,os,sys
+import base64,json,os,sys
 from pathlib import Path
 p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); s=sys.argv[1]; old='b'*40; head='a'*40; pin='d'*40
 clear=dict(v=1,mode='carve-out',anchor=old,ruleset_id=1,gate_sha=head,cleared_at='2026-11-30T12:00:00Z')
 d['variables']['SF_MERGE_GATE_CLEARANCE']={'name':'SF_MERGE_GATE_CLEARANCE','value':json.dumps(clear,separators=(',',':'))}
-d['status_sequence']={old:[[],[{'context':'sf/merge-gate-latch','state':'failure'}]]}
+if s in ('killed','killed-clear'): d['clearance_patches']=['kill']
+if s=='killed-clear':
+ # The re-pinned receipt is published already, so gate-clear can run (and the unchecked value would be accepted).
+ receipt=json.loads(base64.b64decode(d['files']['config/receipts/rulesets.json'])); receipt['gate_sha']=pin
+ d['files']['config/receipts/rulesets.json']=base64.b64encode(json.dumps(receipt).encode()).decode()
+if s not in ('interrupted','write-fails'): d['status_sequence']={old:[[],[{'context':'sf/merge-gate-latch','state':'failure'}]]}
 d['accept_status_posts']=s=='posted'
+if s=='post-fails-changed': d['status_post_race']='another writer'
+if s=='restore-retry': d['clearance_patches']=['ok','fail']
+if s=='restore-fails': d['clearance_patches']=['ok','fail','fail']
+if s=='interrupted': d['clearance_patches']=['signal']
+if s=='interrupted-check': d['interrupt']={'path':'repos/sample/instance/commits/'+old+'/statuses','after':2}
+if s=='write-fails': d['clearance_patches']=['fail']
+if s=='changed-before': d['clearance_race']={'after':1,'value':'another writer'}
 d['release_shas']=[head,pin]
 d['instance_compare']={old+'...'+head:{'status':'ahead','ahead_by':1,'behind_by':0,'merge_base_commit':{'sha':old},'commits':[{'sha':head}]}}
 d['commit_files']={head:[{'filename':'.github/workflows/ph-plan.yml','status':'modified'}]}
@@ -4018,10 +4212,55 @@ PY
     : > "$CALLS"
     run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --apply
     [[ "$output" != *'CLEARANCE refreshed '* ]]
-    [[ "$output" == *'NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear'* ]]
-    grep -F -- "statuses/$(printf 'a%.0s' {1..40})" "$CALLS"
-    if [ "$scenario" = posted ]; then
+    if [[ "$scenario" == killed* ]]; then
+      # Nothing ran after the write, so the unchecked value is live. init must not publish the receipt that would arm it.
+      [ "$status" -ne 0 ]
+      python3 - <<'PY'
+import json,os
+from pathlib import Path
+assert json.loads(json.loads(Path(os.environ['FAKE_DB']).read_text())['variables']['SF_MERGE_GATE_CLEARANCE']['value'])['anchor']=='a'*40
+PY
+      run carveout_boot --apply
+      [ "$status" -eq 1 ]
+      [[ "$output" == *'An interrupted clearance refresh was not checked for latches: rerun rulesets --apply first'* ]]
+      if [ "$scenario" = killed-clear ]; then
+        # A latch job that read the unchecked value posted at its anchor: the review shows that latch too.
+        cp "$FAKE_DB" "$BATS_TEST_TMPDIR/killed-cloud"
+        python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+d['statuses']['a'*40]=[{'context':'sf/merge-gate-latch','state':'failure','description':'posted at the unchecked anchor'}]
+p.write_text(json.dumps(d))
+PY
+        run clear_boot
+        [ "$status" -eq 0 ]
+        [ "$(printf '%s\n' "$output" | grep -c '^REVIEW latch ')" -eq 2 ]
+        [[ "$output" == *'REVIEW latch '*'posted at the unchecked anchor'* ]]
+        cp "$BATS_TEST_TMPDIR/killed-cloud" "$FAKE_DB"
+        # The Owner reviews from the replaced clearance, not from the unchecked one.
+        run clear_boot --confirm "$(printf 'a%.0s' {1..40})" --apply
+        [ "$status" -eq 0 ]
+        [[ "$output" == *"REVIEW commit $(printf 'a%.0s' {1..40})"* && "$output" == *'REVIEW latch '*' failure '* ]]
+      fi
+      run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --apply
+      if [ "$scenario" = killed-clear ]; then
+        [ "$status" -eq 0 ]
+        python3 -c "import json,os; assert json.load(open(os.environ['SF_INSTANCE_DIR']+'/bootstrap.json'))['clearance_refresh'] is None"
+        continue
+      fi
+    fi
+    case "$scenario" in
+      interrupted*|write-fails|changed-before) refute_match "method POST .*statuses/" "$CALLS" ;;
+      *) grep -F -- "--method POST repos/sample/instance/statuses/$(printf 'a%.0s' {1..40})" "$CALLS" ;;
+    esac
+    if [ "$scenario" = changed-before ]; then
       [ "$status" -eq 0 ]
+      [[ "$output" == *'NOTICE SF_MERGE_GATE_CLEARANCE changed during the refresh and was left as it is; review it with sf-bootstrap.sh gate-clear'* ]]
+      refute_match -- '--method PATCH repos/sample/instance/actions/variables' "$CALLS"
+    elif [ "$scenario" = posted ]; then
+      [ "$status" -eq 0 ]
+      [[ "$output" == *'NOTICE a latch status appeared during the clearance refresh; logins stay refused; run sf-bootstrap.sh gate-clear'* ]]
       python3 - <<'PY'
 import json,os
 from pathlib import Path
@@ -4031,14 +4270,25 @@ assert 'gate-clear' in d['statuses']['a'*40][0]['description']
 PY
     else
       [ "$status" -ne 0 ]
-      [[ "$output" == *'latch status could not be posted at the new anchor; the previous clearance was restored; run sf-bootstrap.sh gate-clear'* ]]
-      python3 - <<'PY'
-import json,os
-from pathlib import Path
-d=json.loads(Path(os.environ['FAKE_DB']).read_text())
-assert json.loads(d['variables']['SF_MERGE_GATE_CLEARANCE']['value'])['anchor']=='b'*40
-PY
+      [[ "$output" != *'logins stay refused'* ]]
+      case "$scenario" in
+        post-fails|restore-retry|killed) reason='latch status could not be posted at the new anchor; the previous clearance was restored; run sf-bootstrap.sh gate-clear' ;;
+        post-fails-changed) reason='latch status could not be posted at the new anchor; another writer changed the clearance and it was left as it is; run sf-bootstrap.sh gate-clear' ;;
+        restore-fails) reason='the previous clearance could not be restored; logins may accept the new clearance; run sf-bootstrap.sh gate-clear now' ;;
+        interrupted) reason='the clearance refresh did not finish (Interrupted by signal 15; running cleanup); the previous clearance was restored; run sf-bootstrap.sh gate-clear' ;;
+        interrupted-check) reason='the clearance refresh was interrupted during its latch check; the previous clearance was restored; run sf-bootstrap.sh gate-clear' ;;
+        write-fails) reason='the previous clearance is still in place; run sf-bootstrap.sh gate-clear' ;;
+      esac
+      [[ "$output" == *"$reason"* ]]
     fi
+    python3 - "$scenario" <<'PY'
+import json,os,sys
+from pathlib import Path
+s=sys.argv[1]; value=json.loads(Path(os.environ['FAKE_DB']).read_text())['variables']['SF_MERGE_GATE_CLEARANCE']['value']
+if s in ('post-fails-changed','changed-before'): assert value=='another writer', value
+else: assert json.loads(value)['anchor']==('a' if s in ('posted','restore-fails') else 'b')*40, value
+assert bool(json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json').read_text()).get('clearance_refresh'))==(s=='restore-fails')
+PY
   done
 }
 
