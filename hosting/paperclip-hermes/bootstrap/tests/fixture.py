@@ -263,6 +263,11 @@ if exe == 'gh':
     if method == 'POST' and re.fullmatch(r'repos/sample/instance/statuses/[0-9a-f]{40}', path) and state.get('accept_status_posts'):
         state.setdefault('statuses', {}).setdefault(path.rsplit('/', 1)[1], []).append(value)
         out({})
+    if method == 'POST' and path.startswith('repos/sample/instance/statuses/') and 'status_post_race' in state:
+        # The latch POST fails while another writer replaces the clearance.
+        state['variables']['SF_MERGE_GATE_CLEARANCE']['value'] = state.pop('status_post_race')
+        write(DB, state)
+        sys.exit(1)
     if path.startswith('repos/sample/instance/commits?sha=main&path='):
         name = path.split('&path=')[1].split('&')[0]
         entries = state.get('history', {}).get(name, [])
@@ -281,7 +286,8 @@ if exe == 'gh':
     if re.fullmatch(r'repos/sample/instance/commits/[^/?]+/pulls.*', path) and 'commit_pulls' in state:
         out(state['commit_pulls'][path.split('/commits/')[1].split('/')[0]])
     if re.fullmatch(r'repos/sample/instance/commits/[^/?]+(?:\?.*)?', path) and 'commit_files' in state:
-        out({'files': state['commit_files'][path.split('/commits/')[1].split('?')[0]]})
+        page = int(path.split('&page=')[1]) if '&page=' in path else 1
+        out({'files': state['commit_files'][path.split('/commits/')[1].split('?')[0]][(page-1)*100:page*100]})
     if path.startswith('repos/sample/instance/actions/runs?head_sha=') and 'pr_runs' in state:
         out(state['pr_runs'][path.split('head_sha=')[1].split('&')[0]])
     if re.fullmatch(r'repos/sample/instance/actions/runs/[0-9]+/jobs.*', path) and 'run_jobs' in state:
@@ -406,7 +412,25 @@ if exe == 'gh':
         out(result)
     if '/actions/variables' in path:
         name = path.rsplit('/', 1)[1]
-        if method == 'GET' and '?' in path: out({'variables': list(state['variables'].values()), 'total_count': len(state['variables'])})
+        if method == 'GET' and '?' in path:
+            listing = {'variables': list(state['variables'].values()), 'total_count': len(state['variables'])}
+            race = state.get('clearance_race')
+            if race:
+                # Another writer sets the clearance just after listing number race['after'] is served.
+                race['after'] -= 1
+                if race['after'] == 0:
+                    del state['clearance_race']
+                    state['variables']['SF_MERGE_GATE_CLEARANCE'] = {'name': 'SF_MERGE_GATE_CLEARANCE', 'value': race['value']}
+            out(listing)
+        if method == 'POST' and value['name'] in state['variables']: sys.exit(1)  # GitHub creates, it never replaces
+        fault = state['clearance_patches'].pop(0) if method == 'PATCH' and state.get('clearance_patches') else 'ok'
+        if fault == 'fail': write(DB, state); sys.exit(1)
+        if fault in ('signal', 'kill'):
+            # The write lands and bootstrap is interrupted, or dies, before it can check it.
+            state['variables'][value['name']] = value
+            write(DB, state)
+            os.kill(os.getppid(), signal.SIGTERM if fault == 'signal' else signal.SIGKILL)
+            sys.exit(0)
         if method == 'DELETE': state['variables'].pop(name, None); out({})
         if method != 'GET': state['variables'][value['name']] = value; out({})
         out(state['variables'][name])

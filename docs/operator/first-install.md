@@ -105,7 +105,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<instance-repo>` | Name of the private instance repository, for example `sf-instance` | You choose it; `init` creates it |
 | `<operator-login>` | Your own GitHub login | `gh api user --jq .login` |
 | `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose. Include at least one login that is not `<operator-login>`, or use only `<operator-login>` if you work alone; see [Who approves a review](#who-approves-a-review). With two or more, nobody can approve their own run |
-| `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts) |
+| `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it and give it exactly the **Write** role on the instance repository; see [Application accounts](#application-accounts) |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
 | `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
@@ -789,8 +789,8 @@ is assumed.
 
 Expected: `rulesets --check` reports five `match` lines. Without `--release-team` the
 `public-release-tags` ruleset is skipped: `--check` then prints `public-release-tags: skipped`
-and refuses `Rulesets check did not match all five payloads`, although the receipt was written
-and `init` still runs in operator-only merge mode.
+and refuses `Rulesets check did not match all five payloads; pass --release-team SLUG to check public-release-tags`,
+although the receipt was written and `init` still runs in operator-only merge mode.
 
 The last `init` does more than publish the receipt. Every `init --apply` without `--probe-run`
 that gets past its pull request dispatches a new reviewer probe and rewrites
