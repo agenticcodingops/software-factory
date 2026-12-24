@@ -225,7 +225,7 @@ if exe == 'gh':
     if path == 'orgs/sample': out({'plan': {'name': os.environ.get('PLAN', 'enterprise')}})
     if path == 'orgs/sample/actions/permissions': out({'enabled_repositories': 'all', 'allowed_actions': 'all' if not os.environ.get('BAD_ACTIONS') else 'selected'})
     if path == 'orgs/sample/actions/permissions/selected-actions': out({'patterns_allowed': json.loads(os.environ.get('ALLOWED_PATTERNS', '[]'))})
-    if path.startswith('users/'): out({'id': 2 if path.endswith('second') else 1})
+    if path.startswith('users/'): out({'id': state.get('user_id', 2 if path.endswith('second') else 1)})
     if path.startswith('orgs/sample/repos'):
         out([{'name': 'instance'}])
     if path.startswith('orgs/sample/teams/'):

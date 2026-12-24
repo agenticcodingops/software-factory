@@ -705,10 +705,16 @@ class Bootstrap:
         except Exception:
             return False
 
-    def ruleset_body(self, stem, source_id, sha, team):
+    def ruleset_body(self, stem, source_id, sha, team, solo_id=None):
         """Share the security-sensitive payload construction with rulesets apply."""
         body = json.loads((HERE.parent / "rulesets" / (stem + ".json")).read_text())
         body["enforcement"] = "active"
+        if stem == "instance-repo" and solo_id is not None:
+            # One named account and pull requests only: a role or OrganizationAdmin would also cover later admins and
+            # owners, and "pull_request" still blocks a direct push, a force push and deletion of main for the operator.
+            # https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset
+            # https://github.blog/changelog/2026-05-07-repository-rulesets-user-bypass-and-branch-renaming/
+            body["bypass_actors"] = [{"actor_id": solo_id, "actor_type": "User", "bypass_mode": "pull_request"}]
         if stem == "org-merge-gate":
             body["conditions"]["repository_name"]["include"] = [self.cfg("instance_repo")]
             body["rules"][0]["parameters"]["workflows"][0].update(repository_id=source_id, sha=sha)
@@ -725,6 +731,11 @@ class Bootstrap:
                 if actor["actor_type"] == "Team":
                     actor["actor_id"] = team_id
         return body
+
+    def only_operator_reviews(self):
+        """Whether the reviewers that init recorded (and wrote to CODEOWNERS) are the operator alone."""
+        operator = self.a.operator_login or self.config.get("operator_login") or ""
+        return operator != "" and [u.casefold() for u in self.config.get("reviewer", "").split(",")] == [operator.casefold()]
 
     def merge_mode(self, machine):
         reason = "no rulesets receipt"
@@ -1057,6 +1068,8 @@ class Bootstrap:
             raise Refusal("Actions workflow permissions readback mismatch: set default_workflow_permissions read and can_approve_pull_request_reviews false (an organization or enterprise policy may prevent it)") from None
         merge_mode, reason = self.merge_mode(machine)
         progress("MERGE MODE " + merge_mode + (": " + reason if reason else ""))
+        if self.config.get("solo_operator") is True and self.cfg("reviewer").casefold() != self.cfg("operator_login").casefold():
+            progress("NOTICE the operator can still merge without an approval: merge the bootstrap pull request that changes CODEOWNERS, then run rulesets --no-solo-operator --apply")
         if self.a.apply:
             if machine is not None:
                 self.config["machine_user"] = machine
@@ -2438,12 +2451,27 @@ class Bootstrap:
             require(team is None, "--external-source manages no source-side rulesets, so it takes no release team")
             require(not set((self.load("config/receipts/rulesets.json", {}) or {}).get("rulesets", {})) - {"instance-repo"},
                     "This instance already manages source-side rulesets; --external-source would drop them from its receipt")
+        require(self.a.solo_operator is None or not self.a.check, "--check verifies the recorded choice; leave out --solo-operator")
+        solo = self.config.get("solo_operator") is True if self.a.solo_operator is None else self.a.solo_operator
+        if solo:
+            require(external, "--solo-operator needs --external-source: the organization merge gate asks for a CODEOWNER approval, "
+                              "which the author of a pull request cannot give")
+            require(self.only_operator_reviews(), "--solo-operator needs the operator as the only recorded reviewer: run init --reviewer first, "
+                                                  "or rulesets --no-solo-operator --apply if a second person reviews now")
+        elif self.only_operator_reviews():
+            progress("NOTICE nobody can approve the operator's own pull requests: add a reviewer with init --reviewer, or see rulesets --solo-operator")
         require(re.fullmatch(r"[a-f0-9]{40}", sha) and sha != "0" * 40, "Rulesets require a full non-placeholder release SHA")
         tags = self.gh(f"repos/{source}/tags?per_page=100")
         require(any(t["commit"]["sha"] == sha and re.fullmatch(r"v\d+\.\d+\.\d+", t["name"]) for t in tags), "Gate SHA must be a tagged release")
         self.gh(f"repos/{source}/contents/.github/workflows/sf-merge-gate.yml?ref={sha}")
         source_id = self.gh(f"repos/{source}")["id"]
         require(type(source_id) is int and source_id > 0, "Source repository ID is unresolved")
+        solo_id = None
+        if solo:
+            # https://docs.github.com/en/rest/users/users#get-a-user
+            solo_id = self.gh(f"users/{self.cfg('operator_login')}").get("id")
+            require(gate.positive(solo_id), "Operator account ID is unresolved")
+            progress(f"SOLO OPERATOR: {self.cfg('operator_login')} can merge pull requests in {repo} without an approval; nobody else can")
         targets = (("public-repo", f"repos/{source}/rulesets"),
                    ("org-merge-gate", f"orgs/{org}/rulesets"),
                    ("instance-repo", f"repos/{repo}/rulesets"),
@@ -2466,7 +2494,7 @@ class Bootstrap:
                 else:
                     progress("SKIPPED public-release-tags: no release team configured (pass --release-team SLUG once the dedicated release team exists; see rulesets/README.md)")
                 continue
-            body = self.ruleset_body(template, source_id, sha, team)
+            body = self.ruleset_body(template, source_id, sha, team, solo_id)
             if template == "org-release-notes-gate":
                 workflow = body["rules"][0]["parameters"]["workflows"][0]
                 pin = json.loads((HERE.parent / "rulesets/org-release-notes-gate.pin.json").read_text())
@@ -2521,10 +2549,17 @@ class Bootstrap:
                 statuses.append((template, status))
             planned.append((template, endpoint, body, existing, rule_id))
         if self.a.check:
+            # CODEOWNERS covers the receipt in config/ but not bootstrap.json, so both must hold the same choice.
+            recorded = (self.load("config/receipts/rulesets.json") or {}).get("solo_operator")
+            if recorded is not None or solo:
+                statuses.append(("solo-operator", "match" if recorded == solo_id else "drift"))
             for template, status in statuses:
                 progress(f"{template}: {status}")
             require(all(status == "match" for _, status in statuses), "Rulesets check did not match " + ("the instance payload" if external else "all five payloads"))
             return
+        if self.a.apply and not solo and self.config.pop("solo_operator", None) is not None:
+            # Before the ruleset write: a rerun after an interruption must remove the bypass, never add it again.
+            self.save("bootstrap.json", self.config)
         applied = {}
         for template, endpoint, body, existing, rule_id in planned:
             if existing is None or not subset(body, existing):
@@ -2539,13 +2574,17 @@ class Bootstrap:
                         "Full ruleset readback mismatch")
                 applied[template] = readback["id"]
         if self.a.apply:
-            receipt = gate.load_receipt({"gate_sha": sha, "source_repository_id": source_id, "rulesets": applied})
+            receipt = gate.load_receipt({"gate_sha": sha, "source_repository_id": source_id, "rulesets": applied,
+                                         **({"solo_operator": solo_id} if solo else {})})
             self.save("config/receipts/rulesets.json", receipt)
             if team is not None:
                 self.config["release_team"] = team
                 self.save("bootstrap.json", self.config)
             if external and self.config.get("external_source") is not True:
                 self.config["external_source"] = True
+                self.save("bootstrap.json", self.config)
+            if solo and self.config.get("solo_operator") is not True:
+                self.config["solo_operator"] = True
                 self.save("bootstrap.json", self.config)
             self.refresh_clearance(receipt)
 
@@ -3449,6 +3488,8 @@ def parser():
     p.add_argument("--phase", choices=["prepare", "state", "barrier", "backups", "keys"])
     for name in ("accept-vault-risk", "remove-target", "rotate", "token-stdin", "print-subject", "revoke", "close-pilot", "check", "external-source"):
         p.add_argument("--" + name, action="store_true")
+    p.add_argument("--solo-operator", action=argparse.BooleanOptionalAction, default=None,
+                   help="rulesets mode, with --external-source: let the operator, as the only reviewer, merge pull requests in the instance repository without an approval; recorded until --no-solo-operator")
     p.add_argument("--attempts", type=int, default=6)
     p.add_argument("--retry-delay", type=float, default=5)
     return p
@@ -3459,6 +3500,7 @@ def main():
     require(args.mode or args.print_subject or args.revoke, "Select a mode")
     require(args.drill is None or args.mode == "target", "--drill applies to target mode only")
     require(not args.external_source or args.mode == "rulesets", "--external-source applies to rulesets mode only")
+    require(args.solo_operator is None or args.mode == "rulesets", "--solo-operator applies to rulesets mode only")
     require(args.attempts >= 1 and 0 <= args.retry_delay <= 30, "Invalid retry bounds")
     app = Bootstrap(args)
     # A process lock prevents local concurrent use of the same assignment ledger.
