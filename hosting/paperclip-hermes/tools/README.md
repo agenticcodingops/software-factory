@@ -165,6 +165,8 @@ the VM is still not deallocated, the run fails and opens `stop-outstanding`. The
 applications are already stopped, and the next run that finds the VM deallocated closes it. If the
 request completed but no read worked, the run writes the stop receipt and ends red. A stop of a host that
 did not answer is still reported as a stop without a backup if a receipt shows an earlier one of this VM.
+A run that started a stopped VM itself, for example ph-deploy or ph-rotate-age, stops it again in the same
+way, also when the pre-stop backup or its receipt failed (`deploy.restore_power`).
 
 A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
 monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for

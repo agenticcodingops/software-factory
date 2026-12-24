@@ -38,6 +38,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -230,18 +231,23 @@ def cleanup(job):
         except Exception:
             job.line("power restore failed; ph-ops stops the VM on its next run")
             try:
-                alerts.open_or_update("stop-outstanding", t, job.alert_key, "stop-outstanding: " + t,
+                # Key "ops": ph-ops closes this alert on its first run that finds the VM deallocated.
+                alerts.open_or_update("stop-outstanding", t, "ops", "stop-outstanding: " + t,
                                       job.workflow + " could not restore the deallocated state.")
             except Exception:
                 pass
 
 
 def restore_power(job):
-    """Stop-correlated pre-stop backup (the ops.stop pattern, deploy run commands), then deallocate."""
+    """Stop-correlated pre-stop backup (the ops.stop pattern, deploy run commands), then deallocate.
+
+    No failure of the backup or its receipt prevents the deallocation. The stop receipt says whether this stop needed a
+    backup, so that ph-ops reports a missing one, also when the host stopped answering.
+    """
     t, vm = job.target, job.vm
     run, attempt = job.stamp()
     op = run + "-" + attempt
-    backed = None
+    backed = False
     if job.proof is not None and not job.transport_failed:
         try:
             if not job.keep_stopped:
@@ -254,18 +260,33 @@ def restore_power(job):
             record = (runcmd.kit_status(t) or {}).get("last-backup", {}) if result.exit_code == 0 else {}
             if (record.get("stop_operation_id") == op and record.get("success") is True and record.get("data_backup") is True
                     and record.get("vm_id") == vm["id"] and re.fullmatch(r"[0-9a-f]{32}", str(record.get("backup_id")))):
-                backed = {key: record[key] for key in ops.BACKUP_FIELDS}
-                backed["pre_stop"] = True
-                write_record(t, "backup", op + "-" + backed["backup_id"], backed, create_only=True)
+                receipt = {key: record[key] for key in ops.BACKUP_FIELDS}
+                receipt["pre_stop"] = True
+                write_record(t, "backup", op + "-" + receipt["backup_id"], receipt, create_only=True)
+                backed = True
             else:
                 job.line("pre-stop backup failed; deallocating anyway")
         except runcmd.RunCommandTransportError:
             job.line("pre-stop backup transport failed; deallocating anyway")
-    azure.deallocate(t)
-    if azure.power_state(t) != "deallocated":
+        except Exception:
+            job.line("pre-stop backup or its receipt failed; deallocating anyway")
+    stop = SimpleNamespace(target=t, lines=[], sleep=sleep, now=now)
+    stopped, stopped_at = ops.deallocate(stop)
+    for text in stop.lines:
+        job.line(text)
+    if stopped is False:
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
-    write_record(t, "stop", op, dict(target=t, vm_id=vm["id"], stop_operation_id=op, stopped_at=now().isoformat(),
-                                    initialized=job.proof is not None and not job.transport_failed, mode="normal"), create_only=True)
+    if stopped is None:
+        job.line("stop: power state unreadable after the completed deallocation; the receipt relies on the request")
+    initialized = job.proof is not None
+    if not initialized:
+        # A host that did not answer has no proof. Its receipts can still show that it holds data (ops.held_data).
+        try:
+            initialized = backup_since(t, vm, timeguard.instant(vm["timeCreated"]))
+        except Exception:
+            job.line("stop: backup receipts unavailable; the stop is recorded as of a host without data")
+    write_record(t, "stop", op, dict(target=t, vm_id=vm["id"], stop_operation_id=op, stopped_at=stopped_at.isoformat(),
+                                    initialized=initialized, mode="normal"), create_only=True)
     job.line("power restored: deallocated" + (" after a correlated pre-stop backup" if backed else ""))
 
 
@@ -1221,12 +1242,17 @@ def pre_upgrade_backup(job, opts, vm, proof):
 
 
 def recent_backup(target, vm):
+    return backup_since(target, vm, now() - timedelta(hours=24))
+
+
+def backup_since(target, vm, start):
+    """True when the kit's own receipts show a data backup of this VM that ended at or after start."""
     for name in record_names(target):
         if re.fullmatch(r"[0-9a-f]{32}\.json", name):
             value = read_record(target, name)
             try:
                 if (value.get("target") == target and value.get("vm_id") == vm["id"] and value.get("success") is True
-                        and value.get("data_backup") is True and timedelta(0) <= now() - timeguard.instant(value["completed_at"]) <= timedelta(hours=24)):
+                        and value.get("data_backup") is True and start <= timeguard.instant(value["completed_at"]) <= now()):
                     return True
             except (KeyError, ValueError, TypeError):
                 continue

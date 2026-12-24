@@ -2264,6 +2264,104 @@ class InstallStateTests(DeployTestCase):
         self.assertEqual(self.records["sas-201-1.json"]["vm_guid"], self.vm["vmId"])
 
 
+class RestorePowerTests(DeployTestCase):
+    """The clean-up of a run that started a stopped VM always stops it again and never hides a missing backup."""
+
+    def setUp(self):
+        super().setUp()
+        self.power = "deallocated"
+
+    def stop_record(self):
+        return self.records["stop-200-1.json"]
+
+    def test_no_backup_failure_keeps_the_vm_on(self):
+        def receipt_fails(target, account, container, name, data, **kwargs):
+            if "/backup-" in name:
+                raise context.WorkflowError("azure-failed", "blob write")
+            return real(target, account, container, name, data, **kwargs)
+
+        def bad_record():
+            if self.kit["last-backup"].get("stop_operation_id"):
+                self.kit["last-backup"].pop("sha256", None)
+        cases = {"the receipt write fails": lambda: mock.patch.object(w.azure, "blob_write", receipt_fails),
+                 "the kit's record lacks a field": lambda: mock.patch.dict(self.hooks, status=bad_record)}
+        for name, patcher in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.power, real = "deallocated", w.azure.blob_write
+                with patcher():
+                    self.ok(self.run_deploy())
+                self.assertEqual(self.power, "deallocated")
+                self.assertIn("pre-stop backup or its receipt failed; deallocating anyway", self.stdout)
+                self.assertNotIn("after a correlated pre-stop backup", self.stdout)
+                self.assertIs(self.stop_record()["initialized"], True)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
+
+    def test_a_lost_host_never_hides_a_missing_backup(self):
+        real = self.host_command
+
+        def pre_stop_lost(argv, protected):
+            if "pre-stop" in argv:
+                raise w.runcmd.RunCommandTransportError("fixture")
+            return real(argv, protected)
+        with self.subTest("lost in the pre-stop backup"):
+            with mock.patch.object(self, "host_command", pre_stop_lost):
+                self.ok(self.run_deploy())
+            self.assertIs(self.stop_record()["initialized"], True)
+        for name, backups, expected in (("receipts show data", [timedelta(hours=1)], True),
+                                        ("only a backup before this VM existed", [timedelta(days=40)], False),
+                                        ("no backup receipt", [], False)):
+            with self.subTest("no answer at all: " + name):
+                self.fresh()
+                self.power = "deallocated"
+                for age in backups:
+                    record = self.backup(self.now - age)
+                    self.records[record["backup_id"] + ".json"] = record
+                self.failing.add("status-transport")
+                self.refused(self.run_deploy(), "run-command-transport")
+                self.assertEqual(self.power, "deallocated")
+                self.absent("command", "backup.sh")
+                self.assertIs(self.stop_record()["initialized"], expected)
+
+    def test_a_slow_or_failed_deallocation(self):
+        def world(requests, states):
+            self.fresh()
+            self.power = "deallocated"
+            real = self.power_state
+
+            def deallocate(target):
+                self.log.append(("deallocate",))
+                if requests.pop(0) == "fails":
+                    raise context.WorkflowError("azure-failed", "timeout")
+
+            def power_state(target):
+                if ("deallocate",) not in self.log:
+                    return real(target)
+                state = states.pop(0) if len(states) > 1 else states[0]
+                if state is None:
+                    raise context.WorkflowError("azure-failed", "read")
+                return state
+            return (mock.patch.object(w.azure, "deallocate", deallocate), mock.patch.object(w.azure, "power_state", power_state))
+        for name, requests, states, count in (
+                ("the state follows later", ["ok"], ["running", "deallocating", "deallocated"], 1),
+                ("the first request times out", ["fails", "ok"], ["running", "deallocated"], 2),
+                ("the state stays unreadable", ["ok"], [None], 1)):
+            with self.subTest(name):
+                first, second = world(requests, states)
+                with first, second:
+                    self.ok(self.run_deploy())
+                self.assertEqual(self.names().count("deallocate"), count)
+                self.assertIs(self.stop_record()["initialized"], True)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
+                self.assertEqual("power state unreadable" in self.stdout, states == [None])
+        with self.subTest("never stopped"):
+            first, second = world(["fails", "fails"], ["running"])
+            with first, second:
+                self.ok(self.run_deploy())
+            self.assertNotIn("stop-200-1.json", self.records)
+            self.at("alert", "stop-outstanding", "ops")  # the key that ph-ops closes
+
+
 class StartServicesTests(DeployTestCase):
     """A deploy path starts what a pre-stop backup stopped, after its refusals: Docker keeps those containers stopped after a boot."""
 
