@@ -148,6 +148,79 @@ class DiscoverTests(CountTestCase):
         self.assertIn("journal-compat: no tests ran\n", result.stderr)
 
 
+class ParallelTests(CountTestCase):
+    """--jobs: one process for each file, the same tests, and a failure for every file that does not finish."""
+
+    def discover(self, files, **rules):
+        for name, body in files.items():
+            (self.root / name).write_text("import os, sys, time, unittest\n" + textwrap.dedent(body), encoding="utf-8")
+            self.addCleanup(sys.modules.pop, name.removesuffix(".py"), None)
+        with mock.patch.object(sys, "path", list(sys.path)):
+            return self.count("discover", "-s", str(self.root), "-v", "--jobs", "2", **rules)
+
+    GOOD = """\
+        class Good(unittest.TestCase):
+            def test_one(self): pass
+            @unittest.skip("no tool")
+            def test_two(self): pass
+        """
+
+    def test_the_counts_and_rules_cover_all_files(self):
+        # Good is also a test class of the module that imports it, so its tests run twice, as in one process.
+        files = {"test_a.py": self.GOOD, "test_b.py": "from test_a import Good\n"}
+        status, output = self.discover(files, floor=2, must_run=["test_a.Good.test_one"])
+        self.assertEqual(status, 0, output)
+        self.assertIn("example: 2 ran, 2 skipped (floor 2)\n", output)
+        self.assertRegex(output, r"=== example: test_a\.py, \d+ s: passed\n")
+        for rules in ({"floor": 3}, {"must_run": ["test_a.Good.test_two"]}):
+            with self.subTest(rules=rules):
+                self.assertEqual(self.discover(files, **rules)[0], 1)
+
+    def test_a_failed_log_comes_last_and_in_one_piece(self):
+        status, output = self.discover({"test_a.py": self.GOOD, "test_bad.py": """\
+            class Bad(unittest.TestCase):
+                def test_fails(self):
+                    print("before", flush=True)
+                    time.sleep(1)
+                    self.fail("planted")
+            """})
+        self.assertEqual(status, 1)
+        self.assertRegex(output, r"(?s)test_a\.py, \d+ s: passed.*=== example: test_bad\.py, \d+ s: exit status 1\n"
+                                 r"test_fails [^\n]*before\n.*planted.*FAILED \(failures=1\)\n"
+                                 r".*=== example: test_bad\.py, \d+ s: exit status 1\nexample: 2 ran, 1 skipped")
+
+    def test_a_file_that_crashes_exits_or_hangs_fails(self):
+        for body, problem in (("os._exit(0)", "ended early with exit status 0"), ("os.kill(os.getpid(), 9)", "exit status -9"),
+                              ("raise SystemExit(0)", "exit status 1"), ("time.sleep(60)", "stopped after 5 s")):
+            limit = 5 if "sleep" in body else 60
+            with self.subTest(body=body), mock.patch.object(count_tests, "FILE_LIMIT_SECONDS", limit):
+                status, output = self.discover({"test_a.py": self.GOOD, "test_stop.py": f"""\
+                    class Stop(unittest.TestCase):
+                        @classmethod
+                        def setUpClass(cls): {body}
+                        def test_never_runs(self): pass
+                    """})
+                self.assertEqual(status, 1, output)
+                self.assertRegex(output, rf"=== example: test_stop\.py, \d+ s: {problem}\n")
+                # On a slow machine, the short limit can stop test_a.py too.
+                self.assertRegex(output, r"example: \d+ discovered tests did not start: .*test_stop\.Stop\.test_never_runs\n")
+
+    def test_a_file_that_cannot_be_imported_fails(self):
+        status, output = self.discover({"test_a.py": self.GOOD, "test_broken.py": "import no_such_module\n"})
+        self.assertEqual(status, 1)
+        self.assertIn("No module named 'no_such_module'", output)
+
+    def test_a_test_that_starts_twice_or_was_not_discovered_fails(self):
+        self.discover({"test_a.py": self.GOOD})
+        for listed, problem in ((["test_a.Good.test_one"], "1 tests started twice or were not discovered: test_a.Good.test_two"),
+                                (["test_a.Good.test_one", "test_a.Good.test_two", "test_z.Lost.test_it"],
+                                 "1 discovered tests did not start: test_z.Lost.test_it")):
+            with self.subTest(listed=listed), mock.patch.object(count_tests, "test_ids", return_value=listed):
+                status, output = self.discover({})
+                self.assertEqual(status, 1)
+                self.assertIn(f"example: {problem}\n", output)
+
+
 class RepositoryTests(unittest.TestCase):
     def test_every_suite_in_the_counts_file_is_checked_and_has_a_floor(self):
         counts = json.loads(count_tests.COUNTS.read_text(encoding="utf-8"))
@@ -163,7 +236,8 @@ class RepositoryTests(unittest.TestCase):
         workflows = [path.read_text(encoding="utf-8") for path in (ROOT / ".github/workflows").glob("*.yml")]
         for text in (CHECK, PACKAGE, *workflows):
             self.assertNotIn("-m unittest", text)
-        self.assertEqual(re.findall(r"^ *bats .*", CHECK, re.MULTILINE), ['  bats --tap "$2" | tee "$reports/$1.tap"'])
+        self.assertEqual(re.findall(r"^ *bats .*", CHECK, re.MULTILINE),
+                         ['  bats --tap "${bats_jobs[@]}" "$2" | tee "$reports/$1.tap"'])
 
 
 if __name__ == "__main__":
