@@ -389,6 +389,9 @@ class ParkTests(TeardownTestCase):
                 deploy.azure, "activity_log", side_effect=context.WorkflowError("recipient-unproven", "activity-log-unavailable"))), incomplete),
             "a disk used while the log may be late": (lambda: setattr(self, "disk_owned_at", (self.now - timedelta(minutes=29)).isoformat()),
                                                      incomplete),
+            "a disk that a VM of another resource group used": (lambda: (
+                setattr(self, "now", self.now + timedelta(hours=2)),
+                setattr(self, "disk_owned_at", (self.now - timedelta(hours=1)).isoformat())), incomplete),
             "no ownership time": (lambda: setattr(self, "disk_owned_at", None), incomplete),
             "a record older than the log": (lambda: setattr(self, "now", self.now + timedelta(days=89)), incomplete),
             "a record of another target": (lambda: self.records[pending].update(target="other"), incomplete),
@@ -408,6 +411,16 @@ class ParkTests(TeardownTestCase):
                 self.destroy_inputs(self.kit["last-backup"]["backup_id"])
                 self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-invalid", self.stdout)
                 self.assert_no_protection_change()
+
+    def test_a_retry_after_the_vm_was_deleted_later(self):
+        """The park apply failed, and the stopped VM was deleted two hours later: the log explains the ownership time."""
+        self.lose_the_park_receipt()
+        self.now += timedelta(hours=2)
+        deleted = self.now - timedelta(hours=1)
+        self.extra_events.append(self.event("delete", timestamp=deleted))
+        self.disk_owned_at = (deleted + timedelta(minutes=2)).isoformat()
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertIn("park-201-1.json", self.records)
 
     def test_park_records_its_intent_before_the_apply(self):
         with self.losing("park-pending-"):
@@ -699,7 +712,7 @@ class DestroyTests(TeardownTestCase):
                     else:
                         self.assertEqual(self.reason(self.run_teardown()), "destroy-record-failed")
                         text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
-                        self.assertIn("demo is destroyed, but its destroy receipt was not written", text)
+                        self.assertIn("demo is destroyed, but writing its destroy receipt failed or was cut off", text)
                         self.assertIn(authorized, text)
                 self.assertFalse(self.data_disk_present)
                 self.assertIn("Do not dispatch the destroy again", self.stdout)
@@ -784,6 +797,24 @@ class DestroyTests(TeardownTestCase):
                 error = self.run_teardown()
                 self.assertEqual(self.reason(error), "backup-receipt-required")
                 self.assertFalse([e for e in self.log if e[0] in ("tf-plan", "apply", "write")], self.log)
+
+    def test_interruption_after_the_device_was_deleted(self):
+        """Issue 125: the operator's steps never name a device that this run deleted."""
+        dns = "example.example.ts.net"
+        for result in (("deleted", (dns,)), ("deleted", ()), ("delete-refused", (dns,))):
+            with self.subTest(result=result):
+                self.fresh()
+                self.destroy_inputs()
+                self.records["tailnet-node-" + w.GUID + ".json"] = {"vm_id": w.GUID, "node_id": "nExample", "dns_name": dns}
+
+                def delete(target, vm_guid, result=result):
+                    self.extra_addresses.append(rw.PIP)
+                    return result
+                self.patch(mock.patch.object(teardown, "delete_device", delete))
+                self.assertEqual(self.reason(self.run_teardown()), "host resources remain after destroy", self.stdout)
+                text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
+                self.assertIn("remove the remaining host resources of demo (the tailnet device of its deleted VM is already gone) by hand", text)
+                self.assertNotIn(dns, text)
 
     def test_protection_restore_failure_raises_urgent_alert(self):
         self.destroy_inputs()
@@ -914,6 +945,17 @@ class DestroyTests(TeardownTestCase):
                 self.assertEqual(self.reason(self.run_teardown()), "backup-hash-mismatch")
                 self.assert_no_protection_change()
 
+    def test_destroy_refuses_the_backup_of_an_older_park(self):
+        """Issue 90: a later VM was parked and its receipt was lost, so the newest receipt is about an older VM."""
+        self.parked()
+        self.records["park-pending-150-1.json"] = {"target": w.TARGET, "vm_id": w.vm_id(), "vm_guid": w.NEW_GUID, "backup_id": None,
+                                                   "never_used": False, "disk": rw.DISK_ID, "recorded_at": (w.NOW - timedelta(hours=1)).isoformat()}
+        error = self.run_teardown()
+        self.assertEqual(self.reason(error), "backup-receipt-invalid", self.stdout)
+        self.assertIn("dispatch mode=park again first", str(error))
+        self.assert_no_protection_change()
+        self.assertTrue(self.data_disk_present)
+
     def test_partial_device_delete_names_what_is_gone(self):
         """Issue 125: the operator must not look for a device that this run deleted, and must check the VM's own."""
         key, record = ("teardown-failed", w.TARGET, "device-" + KEY), "tailnet-node-" + w.GUID + ".json"
@@ -958,11 +1000,15 @@ class DestroyTests(TeardownTestCase):
                 dispatch(**inputs)
                 self.assertEqual(self.reason(self.run_teardown()), "invalid-input")
                 self.assertEqual(calls, [])
-        with self.subTest("a failed probe says that nothing was changed"):
-            dispatch()
-            self.patch(mock.patch.object(teardown.tailscale, "probe", side_effect=deploy.refused("tailnet-probe-failed", "x")))
-            self.assertEqual(self.reason(self.run_teardown()), "tailnet-probe-failed")
-            self.assertIn("nothing was changed", self.alerts[("teardown-failed", w.TARGET, "teardown")]["text"])
+        for name, change in (("a failed probe", {"side_effect": deploy.refused("tailnet-probe-failed", "x")}),
+                             ("an unreadable record", {"side_effect": context.WorkflowError("invalid-state", "install-state-unreadable")})):
+            with self.subTest(name):
+                dispatch()
+                self.patch(mock.patch.object(teardown.tailscale, "probe", **change))
+                self.assertIsNotNone(self.run_teardown())
+                # Its own issue: "nothing was changed" must not replace the text of a failed park or destroy.
+                self.assertIn("nothing was changed", self.alerts[("teardown-failed", w.TARGET, "probe-device")]["text"])
+                self.assertNotIn(("teardown-failed", w.TARGET, "teardown"), self.alerts)
 
     def test_run_destroy_protocol_is_reusable(self):
         parameters = list(inspect.signature(teardown.run_destroy_protocol).parameters.values())

@@ -52,7 +52,8 @@ from . import alerts, config, context, deploy, ops, plan, receipts, restore, run
 from . import vaultmove
 
 WORKFLOW = "ph-teardown.yml"
-MODES = ("park", "destroy", "probe-device")
+PROBE = "probe-device"
+MODES = ("park", "destroy", PROBE)
 DESTROY_JOBS = (("ph-teardown.yml", "host", "production"), ("ph-move.yml", "decommission", "production"))
 BACKUP_ID = restore.BACKUP_ID
 DIGEST = restore.DIGEST
@@ -95,8 +96,9 @@ MOVE_JOB = ("ph-move.yml", "decommission", "production")
 DISK_GONE = ("destroy interrupted after the data disk was deleted; no workflow can resume it and no destroy receipt or "
              "manifest was written. Operator: remove the remaining host resources of {t}{device} by hand, "
              "then record the outcome for review with the authorization receipts/{t}/destroy-auth-{key}.json")
-NO_RECEIPT = ("{t} is destroyed, but its destroy receipt was not written, and no later run can write it. The authorization is "
-              "receipts/{t}/destroy-auth-{key}.json. Do not dispatch the destroy again: follow the lines below")
+DEVICE_GONE = " (the tailnet device of its deleted VM is already gone)"
+NO_RECEIPT = ("{t} is destroyed, but writing its destroy receipt failed or was cut off, and no later run can write it. The "
+              "authorization is receipts/{t}/destroy-auth-{key}.json. Do not dispatch the destroy again: follow the lines below")
 
 
 def _load_render():
@@ -164,7 +166,7 @@ class TeardownJob(deploy.Job):
         kind = ALERTS.get(name, "teardown-failed")
         prefix = "ph-teardown" if self.workflow == WORKFLOW else "ph-move phase=decommission"
         self.alert(kind, prefix + " stopped with " + name + "; see the run's job summary."
-                   + (" The probe only reads: nothing was changed." if name.startswith("tailnet-probe-") else ""))
+                   + (" The probe only reads: nothing was changed." if self.alert_key == PROBE else ""))
         self.line("refused: " + str(exc))
 
 
@@ -436,6 +438,8 @@ def unproven_park(target, pending, disk):
     The record was written after the VM was stopped, so any later write needs a start or a new VM (a ph-restore rebuild
     writes no receipt). The Activity Log shows both, some minutes late, and Azure's ownership time shows at once when the
     disk was last attached, detached, started or stopped: once that is older than the lag, the log covers it.
+    The log is this resource group's only. A VM of another group that attached the disk shows in the ownership time, which
+    is then later than the deletion of the parked VM.
     """
     try:
         since, end = timeguard.instant(pending["recorded_at"]), now()
@@ -449,7 +453,7 @@ def unproven_park(target, pending, disk):
     try:
         host = config.host(target)
         events = deploy.azure.activity_log(host["subscription_id"], host["resource_group_name"], since, end)
-        operations = [deploy.azure._event_fields(event)[0] for event in events]
+        fields = [deploy.azure._event_fields(event) for event in events]
         # Read after the log: a disk that is attached in between shows a newer time.
         (owned,) = [owned for name, owned in deploy.data_disks(target).values() if name.lower() == disk.lower()]
         changed = timeguard.instant(owned)
@@ -457,20 +461,29 @@ def unproven_park(target, pending, disk):
         return "Azure's Activity Log or the disk's ownership time cannot be read; dispatch mode=park again"
     # Any status counts: a VM whose creation failed may still have run.
     if any(operation.startswith("microsoft.compute/virtualmachines/") and operation not in STOPS and not operation.endswith("/delete")
-           for operation in operations):
+           for operation, *_ in fields):
         return "a VM was created, started or changed in the resource group after the park stopped the old one"
     if end - changed < LOG_LAG:
         return "the disk was in use less than 30 minutes ago, and Azure's Activity Log can be late; dispatch mode=park again after 30 minutes"
+    if changed - max([since, *(event[4] for event in fields if event[0] == "microsoft.compute/virtualmachines/delete")]) > LOG_LAG:
+        return "the disk was attached or detached after the park deleted the VM"
     return None
+
+
+def unfinished_park(target, names):
+    """The newest pending park record when its VM has no park receipt, else None."""
+    pending = newest_record(target, names, "park-pending", "recorded_at")
+    if pending is None or any(deploy.read_record(target, name).get("vm_guid") == pending.get("vm_guid") for name in names
+                              if re.fullmatch(r"park-[0-9]+-[0-9]+\.json", name)):
+        return None
+    return pending
 
 
 def complete_park(job, disk):
     """Issue 90: write the receipt of a park that stopped after its apply, from its pending record and Azure's evidence."""
     t = job.target
-    names = deploy.record_names(t)
-    pending = newest_record(t, names, "park-pending", "recorded_at")
-    if pending is None or any(deploy.read_record(t, name).get("vm_guid") == pending.get("vm_guid") for name in names
-                              if re.fullmatch(r"park-[0-9]+-[0-9]+\.json", name)):
+    pending = unfinished_park(t, deploy.record_names(t))
+    if pending is None:
         return
     reason = unproven_park(t, pending, disk)
     if reason is not None:
@@ -829,13 +842,16 @@ def evidence(job, receipt, expected_vm=None):
         check_expected(expected_vm, *((park_receipt.get("vm_id"), park_receipt.get("vm_guid")) if park_receipt else (None, None)))
     try:
         if (park_receipt is None or park_receipt.get("target") != t or park_receipt.get("backup_id") is None
-                or park_receipt["backup_id"] != receipt):
+                or park_receipt["backup_id"] != receipt
+                # The receipt of a later park was lost: this one is about an older VM, and its backup misses the data since.
+                or unfinished_park(t, deploy.record_names(t)) is not None):
             raise ValueError()
         kit = deploy.read_record(t, receipt + ".json")
         if timeguard.instant(kit["completed_at"]) > timeguard.instant(park_receipt["parked_at"]):
             raise ValueError()
     except (context.WorkflowError, KeyError, TypeError, ValueError):
-        raise deploy.refused("backup-receipt-invalid", "backup_receipt must be the newest park's final backup") from None
+        raise deploy.refused("backup-receipt-invalid", "backup_receipt must be the newest park's final backup; if that park "
+                             "stopped before its receipt was written, dispatch mode=park again first") from None
     # The VM being gone since that park is the writers-stopped evidence.
     return kit, None, park_receipt.get("vm_id"), park_receipt.get("vm_guid"), None
 
@@ -1130,6 +1146,10 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
                 job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: the recorded device delete "
                           "stopped (" + reason + "). Remove it by hand. " + find, key="device-" + run_id + "-" + attempt)
             job.line("remove the tailnet device by hand. " + find)
+            if own:
+                progress.update(device_name=None, device=DEVICE_GONE)
+        elif device == "deleted":
+            progress.update(device_name=None, device=DEVICE_GONE)
         job.line("tailnet device: " + device)
         # Step 11.
         if deploy.azure.vm_show(t) is not None:
@@ -1208,13 +1228,15 @@ def _main(job):
     mode = text_input("mode")
     if mode not in MODES:
         raise deploy.refused("invalid-input", "mode")
+    if mode == PROBE:
+        job.alert_key = PROBE  # its own issue: a failed probe never replaces the text of a failed park or destroy
     confirm = text_input("confirm")
     check_confirm(t, confirm)
     confirm_destroy, backup_receipt = text_input("confirm_destroy"), text_input("backup_receipt")
     if mode != "destroy" and (confirm_destroy or backup_receipt):
         raise deploy.refused("invalid-input", mode + " takes no confirm_destroy or backup_receipt")
     job.sha = selfref.verify()["workflow_sha"]
-    if mode == "probe-device":
+    if mode == PROBE:
         vm = deploy.azure.vm_show(t)
         tailscale.probe(t, vm["vmId"] if vm else None, job.line)
         return

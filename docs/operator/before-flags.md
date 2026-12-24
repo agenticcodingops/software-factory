@@ -149,6 +149,9 @@ production credential first. It has three parts.
 exchanges the job's GitHub token for a Tailscale token, reads each recorded device of the target, and compares it.
 Run it after the first install printed `tailnet node: recorded`, while the VM exists. The VM may be stopped.
 
+If your instance was created by an older release, its caller does not offer this mode, and GitHub refuses the dispatch. Add
+`- probe-device` under `options:` in `.github/workflows/ph-teardown.yml` in a reviewed PR first. Everything else works without it.
+
 1. Dispatch it. `<target-rg>` is the target's resource group:
 
    ```sh
@@ -163,7 +166,8 @@ Run it after the first install printed `tailnet node: recorded`, while the VM ex
    - `tailnet probe: passed; nothing was changed, and the right to delete was not tested`
 
    A rebuilt VM can print one more `node` line for each earlier VM. `HTTP 404` on such a line is fine: that device is
-   gone.
+   gone. The probe passes on the live VM's line alone. If an earlier line has any other status or a `false`, report it
+   too: a destroy would then delete no device.
 
 What each check compares:
 
