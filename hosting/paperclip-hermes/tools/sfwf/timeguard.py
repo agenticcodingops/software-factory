@@ -37,6 +37,10 @@ def recovery(value, *, now):
     return capped(value, RECOVERY_CAP, now=now)
 
 
+class ShutdownTooClose(ValueError):
+    """The settings are valid, and the shutdown is within WINDOW."""
+
+
 def instance_window(shutdown, timezone_name, *, now):
     if not isinstance(shutdown, str) or not re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", shutdown):
         raise ValueError("shutdown HHMM required")
@@ -45,5 +49,5 @@ def instance_window(shutdown, timezone_name, *, now):
     if stop < local:
         stop += timedelta(days=1)
     if stop.astimezone(timezone.utc) - local.astimezone(timezone.utc) <= WINDOW:
-        raise ValueError("within 150-minute shutdown window")
+        raise ShutdownTooClose("within 150-minute shutdown window")
     return stop

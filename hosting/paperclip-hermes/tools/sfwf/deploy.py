@@ -892,8 +892,10 @@ def guards(job, opts):
             raise refused("headroom", "forecast headroom below the configured threshold")
     try:
         timeguard.instance_window(ops.setting(t, "shutdown_time"), ops.setting(t, "timezone"), now=now())
-    except (ValueError, TypeError, KeyError):
+    except timeguard.ShutdownTooClose:
         raise refused("shutdown-window", "within 150 minutes of the instance shutdown") from None
+    except (ValueError, TypeError, KeyError, OSError):  # ZoneInfo raises each of these for a name it cannot use
+        raise refused("shutdown-settings", "set shutdown_time (HHMM) and timezone (for example Europe/London) in the settings") from None
     return lines
 
 
