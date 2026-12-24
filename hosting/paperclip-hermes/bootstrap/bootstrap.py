@@ -2534,6 +2534,19 @@ class Bootstrap:
                 self.save("bootstrap.json", self.config)
             self.refresh_clearance(receipt)
 
+    @staticmethod
+    def event_rules(policy, path):
+        """Return the allowed events of each active event rule that covers the workflow path."""
+        import fnmatch
+        target = (policy.get("conditions") or {}).get("workflow_path") or {}
+        # No condition or an empty include means every workflow. In fnmatch "*" also matches "/".
+        include, exclude = target.get("include") or ["~ALL"], target.get("exclude") or []
+        if policy["enforcement"] != "active" or any(fnmatch.fnmatchcase(path, p) for p in exclude) or not any(
+                p == "~ALL" or fnmatch.fnmatchcase(path, p) for p in include):
+            return []
+        return [set(rule["parameters"]["allowed_events"]) for rule in policy.get("rules", [])
+                if rule["type"] == "restrict_action_events"]
+
     def actions_policies(self):
         require(not (self.a.check and self.a.apply), "Choose --check or --apply")
         require(self.config.get("external_source") is not True,
@@ -2548,6 +2561,8 @@ class Bootstrap:
         # Resolve every payload before the first write.
         for body in payloads:
             wanted = {key: value for key, value in body.items() if key != "name"}
+            paths = body["conditions"]["workflow_path"]["include"]
+            events = {e for rule in body["rules"] for e in rule["parameters"]["allowed_events"]}
             policy_id = existing = None
             try:
                 # The listing includes inherited policies, in the same schema as a single policy.
@@ -2571,12 +2586,16 @@ class Bootstrap:
                 progress(f"NOTICE {body['name']}: an equivalent active policy with another name is already in place")
             else:
                 # A wider policy that also lets the event through is left alone; apply adds the narrow one beside it.
-                events = {e for rule in body["rules"] for e in rule["parameters"]["allowed_events"]}
-                wider = any(p["enforcement"] == "active" and rule["type"] == "restrict_action_events"
-                            and events <= set(rule["parameters"]["allowed_events"]) for p in listed for rule in p.get("rules", []))
+                wider = any(all(any(events <= allowed for allowed in self.event_rules(p, path)) for path in paths) for p in listed)
                 status = "drift" if wider else "missing"
             lines.append(f"{body['name']}: {status}")
             healthy = healthy and status == "match"
+            # Policies layer, so another one that omits the event still stops the workflow:
+            # https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution
+            for p in listed:
+                if p not in named and any(not events <= allowed for path in paths for allowed in self.event_rules(p, path)):
+                    progress(f"NOTICE {body['name']}: blocked by the active policy {p['name']!r} ({p['source_type']}), which omits the event")
+                    healthy = False
             if status != "match":
                 planned.append((body, policy_id))
         if self.a.check:
@@ -2586,7 +2605,8 @@ class Bootstrap:
                 healthy = healthy and started
             for line in lines:
                 progress(line)
-            require(healthy, "Actions policies check failed: every policy must match and the newest run must have started")
+            require(healthy, "Actions policies check failed: every policy must match, no other policy may block the event, "
+                             "and the newest run must have started")
             return
         for body, policy_id in planned:
             # https://docs.github.com/en/rest/actions/policies#create-a-repository-actions-policy

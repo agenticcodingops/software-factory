@@ -2929,6 +2929,8 @@ import copy,json,os,sys
 from pathlib import Path
 p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); body=json.loads(Path(sys.argv[1]).read_text())
 events=lambda policy: policy['rules'][0]['parameters']
+gate='.github/workflows/release-notes-gate.yml'
+only=lambda *include,exclude=(): {'workflow_path':{'include':list(include),'exclude':list(exclude)}}
 runs=lambda *results: [{'status':s,'conclusion':c,'html_url':f'https://github.com/sample/source/actions/runs/{i}'} for i,(s,c) in enumerate(results,1)]
 for scenario in sys.argv[2:]:
  policy=dict(copy.deepcopy(body),id=1,source_type='Repository',source='sample/source',target='actions')
@@ -2944,12 +2946,22 @@ for scenario in sys.argv[2:]:
  elif scenario=='broad':
   policy.update(name='hand-made',conditions={}); events(policy)['allowed_events']=['push','pull_request_target']
  elif scenario=='unrelated': policy.update(name='hand-made',rules=[{'type':'require_lockfile'}])
+ elif scenario=='other-workflow': policy.update(name='hand-made',conditions=only('.github/workflows/other.yml'))
+ elif scenario=='excluded': policy.update(name='hand-made',conditions=only(exclude=[gate]))
  else:
   policy=None
   if scenario=='forbidden': d['forbidden']=['repos/sample/source/actions/policies']
   elif scenario=='forbidden-full': d['forbidden']=['repos/sample/source/actions/policies/1']
   elif scenario=='forbidden-runs': d['forbidden']=['repos/sample/source/actions/workflows/']
   elif scenario=='duplicate': d['actions_policies']['2']=dict(d['actions_policies']['1'],id=2)
+  elif scenario.startswith('beside-'):
+   # A second, organization-wide policy that omits the event.
+   policies=d['actions_policies']; second=policies['2']=dict(copy.deepcopy(body),id=2,name='org-wide',source_type='Organization',source='sample')
+   events(second)['allowed_events']=['push','pull_request']
+   second['conditions']={'none':{},'all':only('~ALL'),'empty':only(),'exact':only(gate),'glob':only('.github/workflows/*.yml'),
+                         'other':only('.github/workflows/other.yml'),'excluded':only('~ALL',exclude=[gate]),'evaluate':{},'allows':{}}[scenario[7:]]
+   if scenario=='beside-evaluate': second['enforcement']='evaluate'
+   if scenario=='beside-allows': events(second)['allowed_events'].append('pull_request_target')
   elif scenario=='hundred': d['actions_policies']={str(i):dict(body,id=i,name=f'other-{i}',source_type='Repository') for i in range(1,101)}
   elif scenario=='bad-readback': d['policy_readback']={'enforcement':'disabled'}
   elif scenario=='bad-id': d['policy_post_response']={'id':True}
@@ -3007,7 +3019,7 @@ PY
     grep -F -- '--method PUT repos/sample/source/actions/policies/1 ' "$CALLS"
     refute_match -- '--method POST' "$CALLS"
   done
-  for scenario in broad unrelated equivalent-disabled inherited-name; do
+  for scenario in broad unrelated other-workflow equivalent-disabled inherited-name; do
     policy_state "$scenario"
     python3 -c "import json,os; print(json.load(open(os.environ['FAKE_DB']))['actions_policies']['1'])" > "$BATS_TEST_TMPDIR/other-before"
     : > "$CALLS"
@@ -3076,6 +3088,8 @@ drift runs-ok drift ok 1
 broad runs-ok drift ok 1
 none runs-ok missing ok 1
 unrelated runs-ok missing ok 1
+other-workflow runs-ok missing ok 1
+excluded runs-ok missing ok 1
 present,forbidden runs-ok unreadable ok 1
 present,forbidden-full runs-stopped unreadable startup_failure 1
 CASES
@@ -3083,6 +3097,30 @@ CASES
   run policy_boot --check --apply
   [ "$status" -eq 1 ]
   [ ! -s "$CALLS" ]
+}
+
+@test 'actions-policies check fails when another active policy that covers the gate omits the event' {
+  notice="NOTICE software-factory-release-notes-gate-event: blocked by the active policy 'org-wide' (Organization)"
+  for scenario in none all empty exact glob; do
+    policy_state present "beside-$scenario" runs-ok
+    run policy_boot --check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$notice"* ]]
+    [[ "$output" == *'software-factory-release-notes-gate-event: match'* ]]
+    [[ "$output" == *'release-notes-gate startup: ok'* ]]
+  done
+  for scenario in other excluded evaluate allows; do
+    policy_state present "beside-$scenario" runs-ok
+    run policy_boot --check
+    [ "$status" -eq 0 ]
+    [[ "$output" != *'blocked by'* ]]
+  done
+  policy_state present beside-none
+  : > "$CALLS"
+  run policy_boot --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"$notice"* ]]
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY' "$CALLS"
 }
 
 @test 'rulesets port the by-hand apply safeguards' {

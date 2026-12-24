@@ -20,15 +20,21 @@ sf-bootstrap.sh actions-policies --check   # read-only
 Do this before you activate `org-release-notes-gate` (`rulesets --apply`): that ruleset makes the gate
 required, and a required gate that cannot start blocks every merge.
 
-`--check` prints one line for the policy and one for the gate, and fails unless the first is `match`
-and the second is `ok`:
+`--check` prints one line for the policy and one for the gate. It fails unless the first is `match`,
+the second is `ok` and no other policy blocks the event:
 
 - `software-factory-release-notes-gate-event: match|drift|missing|unreadable`. `drift` also means that a
-  wider policy allows the event; `--apply` then adds this one and leaves the wider one alone.
+  wider policy allows the event for the gate; `--apply` then adds this one and leaves the wider one alone.
   `unreadable` usually means that your login is not an admin of the repository.
 - `release-notes-gate startup: ok|startup_failure (<run URL>)`, from the newest completed run. The API
   does not return the reason for a `startup_failure`: open the URL and read the annotation. After you fix
   the policy, only a new run changes this line. `no completed run` and `unreadable` also fail.
+- `NOTICE ... blocked by the active policy '<name>' (<level>)`: another repository, organization or
+  enterprise policy covers the gate and does not allow the event. Policies
+  [layer like rulesets](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution#preparing-to-add-protections),
+  so `--apply` cannot fix this: an owner at that level must allow the event or exclude the gate. The
+  startup line shows such a policy only after a new run. The command does not judge actor or lockfile
+  rules, which can also stop the gate.
 
 An instance whose source repository belongs to someone else does not need this: the owner of the source
 manages it, and the command refuses when `bootstrap.json` records an external source.
@@ -39,11 +45,10 @@ that does not use the event.
 
 ## Not verified on live GitHub
 
-The GitHub documentation does not state these points, and nobody has applied this file yet:
+Nobody has applied this file yet, and the GitHub documentation does not spell out these points:
 
 - `workflow_path` takes the path from the repository root, such as
   `.github/workflows/release-notes-gate.yml`.
-- When several policies apply to one workflow, each of them must allow the event. If so, an organization
-  or enterprise policy that does not allow `pull_request_target` still stops the gate, although this
-  policy reports `match`. The startup line shows that.
+- "Layer" means that every event policy that covers a workflow must allow the event. `--check` assumes so.
+- `*` in a workflow pattern also matches `/`. `--check` assumes so when it reads other policies.
 - The policy also covers the run that a required-workflow ruleset starts.

@@ -234,7 +234,8 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    with another name without a write, otherwise creates the policy, and reads back
    what it wrote. `--check` only reads: it reports match, drift, missing or
    unreadable, then whether the newest completed gate run started, and exits 0 only
-   when the policy matches and that run started. It writes no receipt.
+   when the policy matches, no other active policy blocks the event and that run
+   started. It writes no receipt.
 7. `sf restore-assist --backup-account ACCOUNT --staging-account STAGING --blob backups/NAME --version VERSION --staging-blob restore/UNIQUE --ephemeral-recipient RECIPIENT --key-cmd EXECUTABLE --apply`
    reads the recorded fingerprint before retrieving a key. The adapter returns
    the password-manager key on stdout into an anonymous pipe. Bootstrap verifies
@@ -924,7 +925,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |
 | Plan before writes, notes pin and readback safeguards | `rulesets notes gate refuses a blob mismatch and a non-ancestor commit`, `rulesets notes gate renders the resolved commit, source ID and selector union`, `rulesets port the by-hand apply safeguards` |
 | Read-only rulesets health | `rulesets check is read-only and reports match, drift, disabled and unreadable` |
-| Actions policy for the release-notes gate | the four `actions-policies ...` tests; `test_actions_policies.py` compares the payloads with the workflows |
+| Actions policy for the release-notes gate | the five `actions-policies ...` tests; `test_actions_policies.py` compares the payloads with the workflows |
 | Receipt-pinned gate evidence and retention | `WP6 gate-run accepts only the receipt-pinned gate claim`, `WP6 gate-run then probe then trust keeps the gate claim without Tailscale` |
 | Dry-run and idempotence | `dry-run is default...`, `trust applies WP4 variables...`, `rulesets apply all five payloads in order and write the stem-keyed receipt`, `rulesets dry-run renders all five payloads and writes nothing` |
 | Probe caller grants the called workflow's permission union (#87) | `#87 probe caller grants the union of every called job permission, skipped jobs included`, `#87 probe refuses an unreadable, unparseable or write-all called workflow before writing the caller`, `#87 probe refuses a privileged ref outside source_repo, an undocumented level or a duplicate key before writing the caller` |

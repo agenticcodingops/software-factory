@@ -601,7 +601,8 @@ gate that cannot start blocks every merge. Expected:
 `software-factory-release-notes-gate-event: match` and
 `release-notes-gate startup: ok (<run URL>)`. If the second line says `startup_failure` or
 `no completed run`, open or edit a pull request to `main` of `<source-repo>`, wait until its
-"Release notes gate" run ends, and check again. These commands have not run against the live GitHub
+"Release notes gate" run ends, and check again. If a `NOTICE` says `blocked by the active policy`,
+an owner at the level it names must allow `pull_request_target` for the gate there first. These commands have not run against the live GitHub
 API yet; the [policy README](../../hosting/paperclip-hermes/actions-policies/README.md) lists what
 is assumed.
 
