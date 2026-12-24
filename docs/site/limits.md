@@ -13,7 +13,7 @@ As of 2026-11-30 21:00 UTC. Components were checked against `main` at [`f8a6577`
 - The ruleset payloads change no setting when committed. The instance, org merge-gate and release-tag payloads are disabled templates ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
 - Update after this snapshot (WP6 PR13): the instance template's callers are proven only by an offline caller-fixture dry run; no live instance has run them yet ([templates/instance/](../../templates/instance/README.md); [issue 9](https://github.com/agenticcodingops/software-factory/issues/9)).
 - The ref-bump check tool remains future work ([README](../../README.md)).
-- Release attestations and an SBOM are absent ([factory adoption plan, Product inventory](../research/factory-adoption-plan.md#product-inventory)).
+- Release attestations and an SBOM are absent ([factory adoption plan, Product inventory](../research/factory-adoption-plan.md#product-inventory)). Update after this snapshot: releases after v0.9.0 get a build provenance attestation ([Verify a kit archive](../ci.md#verify-a-kit-archive)); there is still no SBOM.
 - The Claude review workflow is "not a complete deterministic two-reviewer merge evaluator" ([factory adoption plan](../research/factory-adoption-plan.md#product-inventory)). A numeric review count cannot enforce two distinct reviewing bots ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
 
 ## Controls that remain open

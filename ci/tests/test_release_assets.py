@@ -64,7 +64,8 @@ class GateTests(unittest.TestCase):
         for conclusion in ("failure", "cancelled", "skipped", "neutral", "timed_out", "action_required",
                            "stale", "startup_failure", None):
             with self.subTest(conclusion=conclusion):
-                self.refused("gh workflow run release.yml", [ci_run(conclusion=conclusion)])
+                self.refused("re-run the failed jobs of this Release run, .* gh workflow run release.yml",
+                             [ci_run(conclusion=conclusion)])
         for status in ("queued", "in_progress", "waiting"):
             with self.subTest(status=status):
                 self.refused("is " + status, [ci_run(status=status, conclusion=None)])
