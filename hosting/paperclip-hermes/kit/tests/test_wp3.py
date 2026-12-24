@@ -2,7 +2,7 @@
 import argparse
 import base64
 import uuid
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
@@ -1999,6 +1999,148 @@ def test_complete_upgrade_keeps_operation_fields_and_reruns_as_no_op(capsys):
     health.assert_not_called()
     assert (c.STATE / 'last-op.json').read_bytes() == before
     assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [{'journal': 'complete'}]
+
+
+def upgrade_point(root, name, age, **changes):
+    # A point as an upgrade writes it; HANDOFF is the upgrade being completed.
+    point = root / name
+    root.mkdir(mode=0o700, exist_ok=True)
+    point.mkdir(mode=0o700)
+    (point / 'database.dump').write_text('retained')
+    (point / 'home.tar').write_text('retained')
+    operation = {**HANDOFF, 'rollback_point': str(point), 'run_id': name}
+    if name != HANDOFF['run_id']:
+        operation['operation_id'] = r.hashlib.sha256(name.encode()).hexdigest()
+    record = {'protocol': 1, 'kit_commit': 'a' * 40, 'image_pins': {}, 'running': HANDOFF['previous_running'],
+              'project': 'paperclip-hermes', 'images': {}, 'volumes': {'home': {}},
+              'files': {'database.dump': 'd' * 64, 'home.tar': 'e' * 64}, 'operation': operation}
+    r.atomic_json(point / 'rollback.json', {**record, **changes})
+    os.utime(point / 'rollback.json', (1_800_000_000 - age, 1_800_000_000 - age))
+    return point
+
+
+def handoff_at(root):
+    c.journal('healthy-awaiting-handoff', **{**HANDOFF, 'rollback_point': str(root / 'run-1')})
+
+
+def test_complete_upgrade_prunes_older_upgrade_points(tmp_path, capsys):
+    root = tmp_path / 'rollback'
+    for name, age in (('run-0', 200), ('rolled-back-run', 100), ('run-1', 0)):
+        upgrade_point(root, name, age)
+    with patch.object(c, 'ROLLBACK_ROOT', root):
+        handoff_at(root)
+        assert complete_command()[0] == 0
+        assert {path.name for path in root.iterdir()} == {'run-1'}
+        assert (root / 'run-1/database.dump').read_text() == 'retained'
+        captured = capsys.readouterr()
+        assert captured.out.splitlines() == ['{"journal":"complete"}']
+        assert 'Removed older rollback point run-0' in captured.err and 'Kept' not in captured.err
+        # A rerun of the completed command prunes too.
+        upgrade_point(root, 'left-over', 100)
+        assert complete_command()[0] == 0
+        assert {path.name for path in root.iterdir()} == {'run-1'}
+
+
+def test_complete_upgrade_keeps_every_point_it_cannot_prove_superseded(tmp_path, capsys):
+    root, outside = tmp_path / 'rollback', tmp_path / 'outside'
+    upgrade_point(root, 'run-1', 0)
+    operation = {**HANDOFF, 'operation_id': 'f' * 64}
+    upgrade_point(root, 'manual', 100, operation=None)
+    upgrade_point(root, 'newer', -100)
+    upgrade_point(root, 'same-age', 0)
+    upgrade_point(root, 'other-project', 100, project='drill')
+    upgrade_point(root, 'other-protocol', 100, protocol=2)
+    upgrade_point(root, 'renamed', 100, operation={**operation, 'run_id': 'original'})
+    upgrade_point(root, 'same-operation', 100, operation={**HANDOFF, 'run_id': 'same-operation'})
+    upgrade_point(root, 'no-operation-id', 100, operation={**HANDOFF, 'run_id': 'no-operation-id', 'operation_id': None})
+    upgrade_point(root, 'other-commit', 100, kit_commit='d' * 40)
+    upgrade_point(root, 'other-inventory', 100, running=['postgres'])
+    upgrade_point(root, 'operation-is-text', 100, operation='upgrade')
+    upgrade_point(root, 'no-manifest', 100).joinpath('rollback.json').unlink()
+    for name, text in (('empty', ''), ('not-json', '{'), ('a-list', '[]'), ('too-deep', '[' * 100_000)):
+        (upgrade_point(root, name, 100) / 'rollback.json').write_text(text)
+    linked = upgrade_point(root, 'linked-manifest', 100) / 'rollback.json'
+    linked.rename(tmp_path / 'manifest')
+    linked.symlink_to(tmp_path / 'manifest')
+    upgrade_point(root, 'open-to-others', 100).chmod(0o755)
+    os.chown(upgrade_point(root, 'other-owner', 100), 10000, 10000)
+    (root / 'link').symlink_to(upgrade_point(outside, 'link', 100))
+    (root / 'note.txt').write_text('operator note')
+    before = {str(path) for path in (*root.rglob('*'), *outside.rglob('*'))}
+    with patch.object(c, 'ROLLBACK_ROOT', root):
+        handoff_at(root)
+        assert complete_command()[0] == 0
+    assert {str(path) for path in (*root.rglob('*'), *outside.rglob('*'))} == before
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ['{"journal":"complete"}']
+    assert 'Removed' not in captured.err and 'ops-alert' not in captured.err
+    assert f'Kept {len(list(root.iterdir())) - 1} other entries' in captured.err
+
+
+@pytest.mark.parametrize('case', ['missing', 'elsewhere', 'link', 'no manifest', 'another operation'])
+def test_complete_upgrade_prunes_nothing_without_its_own_valid_point(tmp_path, capsys, case):
+    root = tmp_path / 'rollback'
+    older = upgrade_point(root, 'run-0', 100)
+    point = root / 'run-1'
+    if case == 'elsewhere':
+        point = upgrade_point(tmp_path / 'elsewhere', 'run-1', 0)
+    elif case == 'link':
+        point.symlink_to(upgrade_point(tmp_path / 'elsewhere', 'run-1', 0))
+    elif case == 'no manifest':
+        (upgrade_point(root, 'run-1', 0) / 'rollback.json').unlink()
+    elif case == 'another operation':
+        upgrade_point(root, 'run-1', 0, operation={**HANDOFF, 'operation_id': 'f' * 64})
+    with patch.object(c, 'ROLLBACK_ROOT', root):
+        c.journal('healthy-awaiting-handoff', **{**HANDOFF, 'rollback_point': str(point)})
+        assert complete_command()[0] == 0
+    assert (older / 'database.dump').exists()
+    captured = capsys.readouterr()
+    assert captured.out.splitlines() == ['{"journal":"complete"}']
+    assert 'Warning: older rollback points were not pruned' in captured.err and 'ops-alert' not in captured.err
+    assert json.loads((c.STATE / 'last-op.json').read_text())['phase'] == 'complete'
+
+
+@pytest.mark.parametrize('stuck', ['database.dump', 'home.tar'])
+def test_complete_upgrade_survives_and_retries_a_failed_deletion(tmp_path, capsys, stuck):
+    root = tmp_path / 'rollback'
+    older = upgrade_point(root, 'run-0', 100)
+    upgrade_point(root, 'run-1', 0)
+    unlink, scandir = os.unlink, os.scandir
+
+    def busy(path, *args, **kwargs):
+        if Path(path).name == stuck:
+            raise OSError('busy')
+        return unlink(path, *args, **kwargs)
+
+    @contextmanager
+    def manifest_first(path):
+        # The worst directory order: a plain rmtree would delete the manifest before the stuck file.
+        with scandir(path) as entries:
+            yield iter(sorted(entries, key=lambda entry: entry.name != 'rollback.json'))
+    with patch.object(c, 'ROLLBACK_ROOT', root):
+        handoff_at(root)
+        with patch.object(os, 'unlink', busy), patch.object(os, 'scandir', manifest_first):
+            assert complete_command()[0] == 0
+        assert (older / 'rollback.json').exists() and (older / stuck).exists()
+        captured = capsys.readouterr()
+        assert captured.out.splitlines() == ['{"journal":"complete"}']
+        assert 'Warning: older rollback points were not pruned: OSError' in captured.err
+        # ph-deploy turns an ops-alert line into a rollback-failed issue.
+        assert 'ops-alert' not in captured.err
+        assert json.loads((c.STATE / 'last-op.json').read_text())['phase'] == 'complete'
+        assert complete_command()[0] == 0
+        assert {path.name for path in root.iterdir()} == {'run-1'}
+
+
+def test_complete_upgrade_refusal_prunes_nothing(tmp_path):
+    root = tmp_path / 'rollback'
+    older = upgrade_point(root, 'run-0', 100)
+    upgrade_point(root, 'run-1', 0)
+    with patch.object(c, 'ROLLBACK_ROOT', root):
+        handoff_at(root)
+        with pytest.raises(r.RecoveryError):
+            complete_command(healthy=False)
+    assert (older / 'database.dump').exists()
 
 
 def test_complete_upgrade_keeps_health_output_off_stdout(capsys):

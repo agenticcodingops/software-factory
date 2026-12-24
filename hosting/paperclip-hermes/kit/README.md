@@ -1358,10 +1358,31 @@ referring to the last off-site backup receipt. Healthy candidates retain a
 deployment finishes handoff or rolls back. An approved `ph-deploy
 finalize_handoff=true` first removes the target's recovery tags, then runs
 `sfctl complete-upgrade` (issue 83 P-E), which marks the journal `complete` and
-lets backups and the next upgrade proceed. Rollback points are not pruned yet
-(pruning after six successful checks or 24 running hours is a follow-up), so
-every upgrade still needs 2.2 times the volumes free on the data disk; watch its
-free space. Do not prune an unresolved handoff.
+lets backups and the next upgrade proceed. It then deletes the rollback points of
+older upgrades and keeps the one of the upgrade it completed, until the next
+upgrade completes. A failed deletion never fails the completion and opens no
+alert issue: the command prints a `Warning:` line on the host, which `ph-deploy`
+does not show. The next completed upgrade tries again. Running `ph-deploy
+finalize_handoff=true` again does not. To try again sooner, run the same `sfctl
+complete-upgrade` command by hand, as long as `last-op` in `sfctl status` is still
+this upgrade; the next backup replaces it.
+
+It deletes a point only when the point's own `rollback.json` proves that it
+belongs to another upgrade of this project and is older than the completed
+upgrade's point. Everything else in `/data/rollback` is kept, and the command
+prints how many entries it kept:
+
+- standalone points (`backup-restore.py rollback-point create`);
+- points that are newer, were moved or renamed, or belong to another project;
+- directories without a readable, valid `rollback.json`, such as the rest of an
+  interrupted upgrade preparation, and any other file, link or directory.
+
+The kit never removes these. The operator does, with
+`sudo rm -r /data/rollback/<name>`, when no upgrade is unresolved and the entry is
+no longer needed. If the completed upgrade's own point is missing or not valid,
+nothing is deleted. Every upgrade still needs 2.2 times the volumes free. Do not
+delete the point of an unresolved handoff by hand.
+
 Backups refuse an unresolved upgrade so their kit provenance cannot describe
 the previous checkout while capturing candidate data. Local Hermes and Sandbox
 builds use a fingerprint of the kit commit and code as their image tag; candidate builds cannot
@@ -1397,7 +1418,8 @@ a manual upgrade. It refuses unless the journal is an upgrade at
 in `sfctl status`) match the arguments, the installed kit is that commit and
 unmodified, and the stack is healthy; a refusal leaves the journal unchanged.
 It keeps every operation field, adds `completed_at`, prints
-`{"journal":"complete"}`, and an identical rerun exits 0. It prunes nothing.
+`{"journal":"complete"}`, and an identical rerun exits 0. It then deletes the
+rollback points of older upgrades as described above.
 Never run it by hand on a workflow-managed target that still has
 `sf-recovery-sha`/`sf-recovery-until` tags: a later dispatch at the recovery SHA
 would route to rollback, which a completed journal can no longer serve. Use

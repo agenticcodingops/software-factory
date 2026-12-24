@@ -737,9 +737,67 @@ def fetch_staged(account, name, sha256):
     return result
 
 
+def superseded_point(path, completed, before):
+    # Issue 126: true only when the point's own manifest binds it to another
+    # upgrade of this project and was written before the completed one's.
+    try:
+        r.private_directory(path)
+        record = read_point(path, project='paperclip-hermes')
+        binding = record['operation']
+        return (binding['run_id'] == path.name and re.fullmatch(r'[A-Za-z0-9_-]{1,255}', path.name) is not None
+                and all(re.fullmatch(r'[a-f0-9]{40}', binding[key]) for key in ('previous_sha', 'candidate_sha'))
+                and re.fullmatch(r'[a-f0-9]{64}', binding['operation_id']) is not None
+                and binding['operation_id'] != completed['operation_id']
+                and record['kit_commit'] == binding['previous_sha']
+                and record['running'] == binding['previous_running']
+                and (path / 'rollback.json').lstat().st_mtime_ns < before)
+    except Exception:
+        return False
+
+
+def remove_point(path):
+    # The manifest goes last, so a retry still recognises a half-deleted point.
+    for entry in path.iterdir():
+        if entry.name == 'rollback.json':
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    r.sync_directory(path)
+    shutil.rmtree(path)
+
+
+def prune_rollback_points(record):
+    # The completed upgrade's own point stays until the next upgrade completes.
+    # Never fails the completion; the next completed upgrade retries. No ops-alert
+    # line: ph-deploy would open a rollback-failed issue for a healthy host.
+    try:
+        keep = Path(record['rollback_point'])
+        if keep.parent != ROLLBACK_ROOT:
+            r.fail('the completed upgrade has no rollback point')
+        r.private_directory(ROLLBACK_ROOT)
+        r.private_directory(keep)
+        read_point(keep, record, 'paperclip-hermes')
+        before = (keep / 'rollback.json').lstat().st_mtime_ns
+        unproven = 0
+        for path in sorted(ROLLBACK_ROOT.iterdir()):
+            if path.name == keep.name:
+                continue
+            if superseded_point(path, record, before):
+                remove_point(path)
+                print('Removed older rollback point ' + path.name, file=sys.stderr)
+            else:
+                unproven += 1
+        r.sync_directory(ROLLBACK_ROOT)
+        if unproven:
+            print(f'Kept {unproven} other entries in {ROLLBACK_ROOT}: not proven to belong to an older upgrade', file=sys.stderr)
+    except Exception as failure:
+        print('Warning: older rollback points were not pruned: ' + type(failure).__name__, file=sys.stderr)
+
+
 def complete_upgrade(sha, operation_id):
     # Issue 83 P-E: end the rollback window of a healthy, handed-off upgrade.
-    # Nothing is pruned; the rollback point stays until a later cleanup.
     r.require_no_service_operation()
     if not isinstance(sha, str) or not re.fullmatch(r'[a-f0-9]{40}', sha):
         r.fail('Require a full candidate kit commit SHA')
@@ -751,6 +809,7 @@ def complete_upgrade(sha, operation_id):
     record = json.loads(r.read_private(path))
     if (record.get('operation') == 'upgrade' and record.get('phase') == 'complete'
             and record.get('candidate_sha') == sha and record.get('operation_id') == operation_id):
+        prune_rollback_points(record)
         print(json.dumps({'journal': 'complete'}, separators=(',', ':')))
         return record
     if record.get('operation') != 'upgrade' or record.get('phase') != 'healthy-awaiting-handoff':
@@ -766,6 +825,7 @@ def complete_upgrade(sha, operation_id):
     if not healthy:
         r.fail('Completion requires a healthy stack')
     completed = journal('complete', **operation_fields(record), completed_at=r.utc())
+    prune_rollback_points(completed)
     print(json.dumps({'journal': 'complete'}, separators=(',', ':')))
     return completed
 
