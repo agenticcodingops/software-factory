@@ -1,4 +1,11 @@
 {
+  "primary_environments": {
+    "plan": "plan",
+    "ops": "ops",
+    "mint": "production",
+    "deploy": "production",
+    "restore": "restore"
+  },
   "identities": {
     "plan": {
       "ph-plan.yml": [

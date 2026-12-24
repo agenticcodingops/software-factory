@@ -1,6 +1,7 @@
 """Pin, renderer and mock-plan checks that complement Terraform's runtime assertions."""
 
 from datetime import datetime, timezone
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -119,6 +120,138 @@ class PinTests(unittest.TestCase):
                                 for line in result.stdout.splitlines() if json.loads(line).get("type") == "diagnostic"]
                     self.assertTrue(any(message.startswith(expected) for message in messages), messages)
                     self.assertTrue(all("plan/ph-plan.yml" not in message for message in messages), messages)
+
+
+class CredentialKeyTests(unittest.TestCase):
+    """List order must never rename a federated credential, in Terraform or in bootstrap (issue #28)."""
+
+    PREFIX = "repo:example@1/instance@2"
+    SOURCE = "example-org/example-instance/.github/workflows/"
+    SHA = "@" + "a" * 40
+    # Identity, Terraform key, Azure name, environment and file of every credential of one full SHA set.
+    # The subject holds the last two. Existing rows never change.
+    CREDENTIALS = [tuple(row.split()) for row in """
+        plan    ph_plan               github-ph_plan               plan       ph-plan.yml
+        plan    ph_tailnet_import     github-ph_tailnet_import     plan       ph-tailnet-import.yml
+        plan    sf_merge_gate         github-sf_merge_gate         plan       sf-merge-gate.yml
+        plan    ph_selftest           github-ph_selftest           plan       ph-selftest.yml
+        ops     ph_ops                github-ph_ops                ops        ph-ops.yml
+        ops     ph_power              github-ph_power              ops        ph-power.yml
+        ops     ph_cost_guard         github-ph_cost_guard         ops        ph-cost-guard.yml
+        ops     ph_backup_verify      github-ph_backup_verify      ops        ph-backup-verify.yml
+        mint    ph_deploy             github-ph_deploy             production ph-deploy.yml
+        mint    ph_vault_move         github-ph_vault_move         production ph-vault-move.yml
+        mint    ph_move               github-ph_move               production ph-move.yml
+        mint    ph_teardown           github-ph_teardown           production ph-teardown.yml
+        mint    ph_rotate_age         github-ph_rotate_age         production ph-rotate-age.yml
+        mint    ph_selftest           github-ph_selftest           production ph-selftest.yml
+        deploy  ph_deploy             github-ph_deploy             production ph-deploy.yml
+        deploy  ph_teardown           github-ph_teardown           production ph-teardown.yml
+        deploy  ph_rotate_age         github-ph_rotate_age         production ph-rotate-age.yml
+        deploy  ph_selftest           github-ph_selftest           production ph-selftest.yml
+        deploy  ph_move               github-ph_move               production ph-move.yml
+        deploy  ph_move-restore       github-ph_move-restore       restore    ph-move.yml
+        deploy  ph_restore            github-ph_restore            production ph-restore.yml
+        deploy  ph_restore-restore    github-ph_restore-restore    restore    ph-restore.yml
+        deploy  ph_vault_move         github-ph_vault_move         production ph-vault-move.yml
+        deploy  ph_vault_move-restore github-ph_vault_move-restore restore    ph-vault-move.yml
+        restore ph_restore            github-ph_restore            restore    ph-restore.yml
+        restore ph_move               github-ph_move               restore    ph-move.yml
+        restore ph_vault_move         github-ph_vault_move         restore    ph-vault-move.yml
+    """.strip().splitlines()]
+
+    def setUp(self):
+        self.allow = json.loads((BASE / "modules/trust/federation-allowlist.json").read_text())
+        self.refs = {}
+        for identity, _, _, _, file in self.CREDENTIALS:
+            self.refs.setdefault(identity, {})[file.removesuffix(".yml").replace("-", "_")] = self.SOURCE + file + self.SHA
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name) / "terraform/modules/trust"
+        self.root.mkdir(parents=True)
+        text = (BASE / "modules/trust/main.tf").read_text()
+        derivation = re.search(r"^  allowlist .*?(?=^  backup_account_id )", text, re.M | re.S)[0]
+        roles = re.search(r"^  target_roles = \{.*?^  \}\n", text, re.M | re.S)[0]
+        contract = re.search(r'^resource "terraform_data" "federation_contract" \{.*?^\}\n', text, re.M | re.S)[0]
+        (self.root / "main.tf").write_text(
+            'variable "workflow_refs" {\n  type = map(map(string))\n}\nvariable "sub_claim_prefix" {\n  type = string\n}\n'
+            f"locals {{\n{derivation}{roles}}}\n{contract}")
+        (self.root / "terraform.tfvars.json").write_text(
+            json.dumps({"workflow_refs": self.refs, "sub_claim_prefix": self.PREFIX}))
+
+    def terraform(self, allow, *arguments, **options):
+        (self.root / "federation-allowlist.json").write_text(json.dumps(allow))
+        return subprocess.run(["terraform", *arguments], cwd=self.root, text=True, capture_output=True, check=False, **options)
+
+    def terraform_credentials(self, allow):
+        result = self.terraform(allow, "console", input="jsonencode(local.federations)\n")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        return {(identity, key): (value["name"], value["subject"])
+                for identity, entries in json.loads(json.loads(result.stdout)).items() for key, value in entries.items()}
+
+    def bootstrap_entries(self, allow):
+        """Import bootstrap beside this allowlist, because it reads the primary environments at import."""
+        (self.root / "federation-allowlist.json").write_text(json.dumps(allow))
+        path = self.root.parents[2] / "bootstrap/bootstrap.py"
+        path.parent.mkdir(exist_ok=True)
+        shutil.copyfile(BASE.parent / "bootstrap/bootstrap.py", path)
+        spec = importlib.util.spec_from_file_location("bootstrap_credential_keys", path)
+        bootstrap = importlib.util.module_from_spec(spec)
+        with patch.object(sys, "path", [str(BASE.parent / "tools"), *sys.path]):
+            spec.loader.exec_module(bootstrap)
+        return list(bootstrap.credential_entries(self.refs))
+
+    def assert_credentials(self, allow, rows):
+        subject = f"{self.PREFIX}:environment:{{}}:job_workflow_ref:{self.SOURCE}{{}}{self.SHA}"
+        self.assertEqual(self.terraform_credentials(allow),
+                         {(identity, key): (name, subject.format(env, file)) for identity, key, name, env, file in rows})
+        self.assertEqual(sorted(self.bootstrap_entries(allow)),
+                         sorted((identity, key, self.SOURCE + file + self.SHA, env) for identity, key, _, env, file in rows))
+
+    def test_committed_allowlist_keeps_every_key_name_and_subject(self):
+        self.assertEqual(len(self.CREDENTIALS), 27)
+        self.assert_credentials(self.allow, self.CREDENTIALS)
+
+    def test_reordered_environments_and_files_rename_nothing(self):
+        self.allow["identities"] = {identity: {file: envs[::-1] for file, envs in reversed(files.items())}
+                                    for identity, files in self.allow["identities"].items()}
+        self.assertEqual(next(iter(self.allow["identities"]["deploy"].values())), ["restore", "production"])
+        self.assert_credentials(self.allow, self.CREDENTIALS)
+
+    def test_prepended_environment_only_adds_its_own_credentials(self):
+        added = []
+        for identity, files in self.allow["identities"].items():
+            for file, envs in files.items():
+                envs.insert(0, "extra")
+                key = file.removesuffix(".yml").replace("-", "_") + "-extra"
+                added.append((identity, key, "github-" + key, "extra", file))
+        self.assert_credentials(self.allow, self.CREDENTIALS + added)
+
+    def test_every_identity_requires_a_primary_environment_that_it_uses(self):
+        initialized = self.terraform(self.allow, "init", "-input=false")
+        self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
+        accepted = self.terraform(self.allow, "plan", "-json", "-input=false")
+        self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
+        primary = self.allow["primary_environments"]
+        differ = ("primary_environments and identities differ in federation-allowlist.json: {}. "
+                  "Every identity requires exactly one primary environment; changing it renames credentials.")
+        unused = ("primary_environments in federation-allowlist.json names an environment that no file of the identity uses: {}. "
+                  "It would rename every credential of the identity.")
+        for message, changed in (
+                (differ.format("mint"), {k: v for k, v in primary.items() if k != "mint"}),
+                (differ.format("unknown"), {**primary, "unknown": "plan"}),
+                (unused.format("deploy/prod, mint/restore"), {**primary, "deploy": "prod", "mint": "restore"})):
+            with self.subTest(message=message):
+                allow = {**self.allow, "primary_environments": changed}
+                # Bootstrap must refuse the same allowlists, because init and the probe run before any Terraform plan.
+                with self.assertRaises(Exception) as refused:
+                    self.bootstrap_entries(allow)
+                self.assertEqual((type(refused.exception).__name__, str(refused.exception)), ("Refusal", message))
+                result = self.terraform(allow, "plan", "-json", "-input=false")
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                messages = [" ".join(json.loads(line)["diagnostic"]["detail"].split())
+                            for line in result.stdout.splitlines() if json.loads(line).get("type") == "diagnostic"]
+                self.assertEqual(messages, [message])
 
 
 class RendererTests(unittest.TestCase):
@@ -571,6 +704,9 @@ class MintBoundaryTests(unittest.TestCase):
     def test_allowlist_is_complete_and_excludes_probe(self):
         allow = json.loads((BASE / "modules/trust/federation-allowlist.json").read_text())
         self.assertEqual(set(allow["identities"]), {"plan", "deploy", "ops", "restore", "mint"})
+        self.assertEqual(allow["primary_environments"], {
+            "plan": "plan", "ops": "ops", "mint": "production", "deploy": "production", "restore": "restore"},
+            "Changing a primary environment renames existing credentials")
         expected = {
             "ops": {f + ".yml": ["ops"] for f in ("ph-ops", "ph-power", "ph-cost-guard", "ph-backup-verify")},
             "mint": {f + ".yml": ["production"] for f in (

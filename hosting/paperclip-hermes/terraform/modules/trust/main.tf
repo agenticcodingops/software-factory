@@ -2,11 +2,13 @@ locals {
   vault_rg_id  = "/subscriptions/${var.vault_subscription_id}/resourceGroups/rg-${var.prefix}-vault"
   allowlist    = jsondecode(file("${path.module}/federation-allowlist.json"))
   environments = { for identity, files in local.allowlist.identities : identity => files }
+  # The primary environment keeps the short key and name, so list order never renames a credential. lookup() lets
+  # federation_contract name an identity without a primary environment, instead of an index error.
   federations = { for identity, files in local.environments : identity => merge({}, [
     for key, ref in lookup(var.workflow_refs, identity, {}) : {
-      for index, env in lookup(files, basename(split("@", ref)[0]), []) :
-      (index == 0 ? key : "${key}-${env}") => {
-        name     = index == 0 ? "github-${key}" : "github-${key}-${env}"
+      for env in lookup(files, basename(split("@", ref)[0]), []) :
+      (env == lookup(local.allowlist.primary_environments, identity, "") ? key : "${key}-${env}") => {
+        name     = env == lookup(local.allowlist.primary_environments, identity, "") ? "github-${key}" : "github-${key}-${env}"
         issuer   = "https://token.actions.githubusercontent.com"
         audience = ["api://AzureADTokenExchange"]
         subject  = "${var.sub_claim_prefix}:environment:${env}:job_workflow_ref:${ref}"
@@ -215,6 +217,16 @@ resource "terraform_data" "federation_contract" {
     precondition {
       condition     = toset(keys(local.allowlist.identities)) == toset(keys(local.target_roles))
       error_message = "Identity allowlist and target role table differ: ${join(", ", setunion(setsubtract(toset(keys(local.allowlist.identities)), toset(keys(local.target_roles))), setsubtract(toset(keys(local.target_roles)), toset(keys(local.allowlist.identities)))))}. Every identity requires an explicit role entry."
+    }
+    precondition {
+      condition     = toset(keys(local.allowlist.primary_environments)) == toset(keys(local.allowlist.identities))
+      error_message = "primary_environments and identities differ in federation-allowlist.json: ${join(", ", setunion(setsubtract(toset(keys(local.allowlist.identities)), toset(keys(local.allowlist.primary_environments))), setsubtract(toset(keys(local.allowlist.primary_environments)), toset(keys(local.allowlist.identities)))))}. Every identity requires exactly one primary environment; changing it renames credentials."
+    }
+    precondition {
+      condition = alltrue([for identity, env in local.allowlist.primary_environments :
+        contains(flatten(values(lookup(local.allowlist.identities, identity, {}))), env)
+      if contains(keys(local.allowlist.identities), identity)])
+      error_message = "primary_environments in federation-allowlist.json names an environment that no file of the identity uses: ${join(", ", [for identity, env in local.allowlist.primary_environments : "${identity}/${env}" if contains(keys(local.allowlist.identities), identity) && !contains(flatten(values(lookup(local.allowlist.identities, identity, {}))), env)])}. It would rename every credential of the identity."
     }
     precondition {
       condition = alltrue([for identity, refs in var.workflow_refs :
