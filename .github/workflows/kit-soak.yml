@@ -42,7 +42,8 @@ jobs:
 
   alert:
     needs: [soak]
-    if: ${{ always() && github.ref == 'refs/heads/main' }}
+    # A shorter run by hand proves less than the weekly run, so it must not close the weekly run's issue.
+    if: ${{ always() && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || inputs.cycles >= 30) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

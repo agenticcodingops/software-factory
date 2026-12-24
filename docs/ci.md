@@ -155,12 +155,13 @@ and runs the nightly backup 30 times. You can also start it by hand and choose t
 
 - a cycle writes no new receipt, or its archive is not the one that the receipt names,
 - a service is not healthy after a cycle,
-- a cycle leaves a staging directory, a container, a volume or a network behind, or
+- a cycle leaves a file, a staging directory, a container, a volume or a network behind, or
 - disk or memory use grows more than its bound. The bounds, and how growth is measured, are in
   [ci/kit_e2e_report.py](../ci/kit_e2e_report.py).
 
 The job summary shows the numbers of each cycle. When a run on `main` fails, the workflow opens an issue with the label
-`ops-alert` in this repository, and the next run that passes closes it. The issue is needed because GitHub
+`ops-alert` in this repository, and the next run that passes closes it. A run by hand with fewer than 30 cycles does
+neither, because it proves less than the weekly run. The issue is needed because GitHub
 [mails a failed scheduled run](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)
 only to the account that created the workflow or last changed its schedule. Watch the repository to get a message about the issue.
 

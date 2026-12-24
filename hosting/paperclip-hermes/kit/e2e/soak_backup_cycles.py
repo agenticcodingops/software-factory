@@ -65,7 +65,7 @@ def test_nightly_backups_do_not_accumulate(installation):
     uploads = root / 'uploads'
     uploads.mkdir(mode=0o700)
     objects = docker_objects()
-    backups, samples = set(), []
+    backups, files, samples = set(), set(), []
     for cycle in range(1, int(os.environ['SF_SOAK_CYCLES']) + 1):
         started = time.monotonic()
         with patch.object(r.os, 'umask'), patch.object(r.signal, 'signal'):
@@ -85,6 +85,9 @@ def test_nightly_backups_do_not_accumulate(installation):
         assert sentinel(compose) == 'previous'
         assert not list(root.glob('paperclip-hermes-recovery-*'))
         assert docker_objects() == objects
+        # The first cycle creates the state files, and later ones replace them. Too small to show up as growth.
+        files = files or set(root.rglob('*'))
+        assert set(root.rglob('*')) == files
         samples.append({'cycle': cycle, 'seconds': seconds, **measure(compose, root / 'state')})
         # After each cycle, so that a failed run still reports the cycles before it.
         Path(os.environ['SF_SOAK_SAMPLES']).write_text(json.dumps(samples))

@@ -217,7 +217,10 @@ class WorkflowTests(unittest.TestCase):
         self.assertTrue(run["steps"][-1]["run"].endswith(
             '"GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" "SF_SOAK_CYCLES=$SF_SOAK_CYCLES" bash ci/kit-e2e.sh --soak'))
         self.assertFalse([step for step in run["steps"] if "continue-on-error" in step])
-        self.assertEqual((alert["needs"], alert["if"]), (["soak"], "${{ always() && github.ref == 'refs/heads/main' }}"))
+        # A run by hand with fewer cycles than the default must not open or close the weekly run's issue.
+        self.assertEqual(soak[True]["workflow_dispatch"]["inputs"]["cycles"]["default"], "30")
+        self.assertEqual((alert["needs"], alert["if"]), (["soak"], "${{ always() && github.ref == 'refs/heads/main' && "
+                                                         "(github.event_name == 'schedule' || inputs.cycles >= 30) }}"))
         self.assertEqual(alert["permissions"], {"contents": "read", "issues": "write"})
         self.assertEqual(alert["steps"][-1]["env"],
                          {"GITHUB_TOKEN": "${{ github.token }}", "SOAK_RESULT": "${{ needs.soak.result }}"})

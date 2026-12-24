@@ -1,9 +1,13 @@
 """The parts of the container suite in e2e/ that need no Docker: what pytest collects, and the soak run's helpers."""
+import hashlib
 import importlib
+import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -52,3 +56,64 @@ def test_disk_use_counts_nested_files_and_refuses_a_missing_directory(soak, tmp_
     assert soak.disk_bytes(tmp_path) - before >= 1024 * 1024
     with pytest.raises(AssertionError):
         soak.disk_bytes(tmp_path / 'missing')
+
+
+def soak_cycles(soak, monkeypatch, root, fault=None):
+    """Run three cycles of the soak test on a fake stack. From cycle 2 on, fault changes what a backup leaves."""
+    rows = [{'Service': 'paperclip', 'Health': 'healthy'}, {'Service': 'postgres', 'Health': 'healthy'}]
+    stack = SimpleNamespace(root=root, rows=rows, objects={'volume': {'data'}}, receipt={}, cycle=0)
+    (root / 'state').mkdir()
+
+    def main(arguments):
+        assert arguments[0] == 'backup' and '--reason' not in arguments
+        stack.cycle += 1
+        name = f'{stack.cycle}.age'
+        (root / 'uploads' / name).write_text(name)
+        stack.receipt = {'success': True, 'reason': 'nightly', 'backup_id': name, 'blob': 'backups/' + name,
+                         'sha256': hashlib.sha256(name.encode()).hexdigest()}
+        if fault and stack.cycle > 1:
+            fault(stack)
+        (root / 'state/last-backup.json').write_text(json.dumps(stack.receipt))
+
+    recovery = SimpleNamespace(os=os, signal=signal, main=main, digest=lambda path: hashlib.sha256(path.read_bytes()).hexdigest())
+    compose = SimpleNamespace(services=lambda: ['paperclip', 'postgres'])
+    monkeypatch.setenv('SF_SOAK_CYCLES', '3')
+    monkeypatch.setenv('SF_SOAK_SAMPLES', str(root.parent / 'samples.json'))
+    for name, value in (('run', lambda *args: ''), ('docker_objects', lambda: {kind: set(ids) for kind, ids in stack.objects.items()}),
+                        ('container_status', lambda _: stack.rows), ('sentinel', lambda _: 'previous'),
+                        ('measure', lambda *_: {'volumes': 1})):
+        monkeypatch.setattr(soak, name, value)
+    soak.test_nightly_backups_do_not_accumulate((root, None, None, None, None, SimpleNamespace(r=recovery), compose))
+
+
+def sampled(root):
+    return [sample['cycle'] for sample in json.loads((root.parent / 'samples.json').read_text())]
+
+
+@pytest.fixture
+def root(tmp_path):
+    (tmp_path / 'root').mkdir()
+    return tmp_path / 'root'
+
+
+def test_the_soak_run_measures_every_cycle(soak, monkeypatch, root):
+    soak_cycles(soak, monkeypatch, root)
+    assert sampled(root) == [1, 2, 3]
+
+
+@pytest.mark.parametrize('fault', [
+    pytest.param(lambda stack: (stack.root / f'state/{stack.cycle}.json').touch(), id='state file'),
+    pytest.param(lambda stack: (stack.root / f'{stack.cycle}.tmp').mkdir(), id='directory next to the kit'),
+    pytest.param(lambda stack: (stack.root / 'paperclip-hermes-recovery-x').mkdir(), id='staging directory'),
+    pytest.param(lambda stack: stack.objects['volume'].add('new'), id='volume'),
+    pytest.param(lambda stack: stack.rows[0].update(Health='starting'), id='service not healthy'),
+    pytest.param(lambda stack: stack.rows.pop(), id='service gone'),
+    pytest.param(lambda stack: stack.receipt.update(backup_id='1.age'), id='old receipt'),
+    pytest.param(lambda stack: stack.receipt.update(success=False), id='failed receipt'),
+    pytest.param(lambda stack: stack.receipt.update(sha256='0'), id='other archive'),
+])
+def test_a_cycle_that_leaves_something_behind_fails(soak, monkeypatch, root, fault):
+    with pytest.raises(AssertionError):
+        soak_cycles(soak, monkeypatch, root, fault)
+    # The cycle before the fault is still reported.
+    assert sampled(root) == [1]
