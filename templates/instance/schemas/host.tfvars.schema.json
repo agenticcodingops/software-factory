@@ -12,7 +12,11 @@
       "description": "The schema of this file, for editors. No workflow reads it.",
       "type": "string"
     },
-    "name": {"description": "Name of the target and of its VM.", "type": "string"},
+    "name": {
+      "description": "Name of the target and of its VM.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+    },
     "resource_group_name": {
       "description": "Resource group of the host, as in config/targets/<target>.json.",
       "type": "string",
@@ -39,17 +43,32 @@
       "type": "string",
       "pattern": "^(?:ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp[0-9]+) [A-Za-z0-9+/=]+"
     },
-    "deallocator_role_id": {"description": "From config/receipts/trust-deallocator-roles.json.", "type": "string"},
-    "operator_email": {"description": "Inbox for budget alerts.", "type": "string"},
-    "tenant_id": {"description": "Microsoft Entra tenant of the subscription.", "type": "string"},
+    "deallocator_role_id": {
+      "description": "From config/receipts/trust-deallocator-roles.json.",
+      "type": "string",
+      "pattern": "^/subscriptions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/providers/Microsoft\\.Authorization/roleDefinitions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "operator_email": {
+      "description": "Inbox for budget alerts.",
+      "type": "string",
+      "pattern": "^[^@\\s<>]+@[^@\\s<>]+$"
+    },
+    "tenant_id": {
+      "description": "Microsoft Entra tenant of the subscription.",
+      "type": "string",
+      "allOf": [{"$ref": "#/definitions/guid"}]
+    },
     "alert_application": {
       "description": "The Entra app of the budget webhook, as alert-app.py prints it.",
       "type": "object",
       "required": ["object_id", "identifier_uri", "monitor_application_id"],
       "properties": {
-        "object_id": {"type": "string"},
-        "identifier_uri": {"type": "string"},
-        "monitor_application_id": {"type": "string"}
+        "object_id": {"$ref": "#/definitions/guid"},
+        "identifier_uri": {
+          "type": "string",
+          "pattern": "^api://[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        },
+        "monitor_application_id": {"$ref": "#/definitions/guid"}
       }
     },
     "headroom": {
@@ -63,7 +82,7 @@
       "exclusiveMinimum": 0
     },
     "pilot_monthly_cap": {
-      "description": "Upper limit of the monthly budget of the host's resource group.",
+      "description": "Upper limit of the monthly budget of the host's resource group. Set it here or in config/instance.tfvars.json: ph-cost-guard refuses when both files leave it out.",
       "type": "number",
       "exclusiveMinimum": 0,
       "default": 35
@@ -230,6 +249,12 @@
       },
       "additionalProperties": {"type": "string"},
       "default": {}
+    }
+  },
+  "definitions": {
+    "guid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
     }
   }
 }

@@ -16,7 +16,7 @@
     "location": {
       "description": "Azure region of the vault, for example uksouth.",
       "type": "string",
-      "minLength": 1
+      "pattern": "^[A-Za-z][A-Za-z0-9 ]*$"
     },
     "state_account_name": {
       "description": "Storage account of the Terraform state. Globally unique.",
@@ -39,7 +39,7 @@
       "exclusiveMinimum": 0
     },
     "pilot_monthly_cap": {
-      "description": "Upper limit of the monthly budget of the host's resource group.",
+      "description": "Monthly limit of the host's resource group for ph-cost-guard. The Azure budget uses pilot_monthly_cap in config/host-<target>.tfvars.json. When it is not here, ph-cost-guard uses the value there too.",
       "type": "number",
       "exclusiveMinimum": 0
     },

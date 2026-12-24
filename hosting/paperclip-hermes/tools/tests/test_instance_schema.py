@@ -29,12 +29,12 @@ import jsonschema
 from test_sfwf_config import guid, target_config
 from test_sfwf_stdlib import ROOT, TOOLS
 from test_terraform_guards import module
-from sfwf import config, context, cost, deploy, envelope, monitor, move, ops, plan, pushresolve, resolve, runcmd, terraform, timeguard
+from sfwf import azure, config, context, cost, deploy, envelope, monitor, move, ops, plan, pushresolve, resolve, runcmd, terraform, timeguard
 
 spec = importlib.util.spec_from_file_location("schema_bootstrap", TOOLS.parent / "bootstrap/bootstrap.py")
 bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
-render_trust, retention = module("render-trust"), module("lock-backup-versions")
+render_trust, retention, alert_app = module("render-trust"), module("lock-backup-versions"), module("alert-app")
 
 TEMPLATE = ROOT / "templates/instance"
 SCHEMAS = {path.name.removesuffix(".schema.json"): json.loads(path.read_text(encoding="ascii"))
@@ -47,28 +47,35 @@ RECIPIENT = "age1" + "q" * 58
 # host_plan sets these on every plan, whatever the host file says.
 WORKFLOW_INPUTS = {"bootstrap_custom_data": None, "bootstrap_render_for_new_vm": True, "protocol_tags": {}, "allow_disk_destroy": False}
 ABSENT = object()
+HOST_EXAMPLE = "Create `<instance-dir>/config/host-<target>.tfvars.json`"
 
 
-def guide_json(heading):
+def role(subscription):
+    return f"/subscriptions/{subscription}/providers/Microsoft.Authorization/roleDefinitions/{guid(3)}"
+
+
+def guide_json(heading, fill=True):
     """The first JSON example after a heading or a sentence of the install guide, with its placeholders filled in."""
     text = GUIDE.split(heading, 1)[1].split("```json\n", 1)[1].split("```", 1)[0]
     for name, value in {"<prefix>": "example", "<region>": "uksouth", "<state-account>": "examplestate", "<target>": "pilot",
                         "<tailnet-login>": "octocat@github", "<fixture-repository>": "example/fixture", "<hermes-model>": "gpt-5-mini",
                         "<source-repo>": "agenticcodingops/software-factory", "<release-sha>": SHA, "<target-rg>": "rg-example-pilot",
-                        "<target-subscription-id>": guid(1), "<target-tenant-id>": guid(2)}.items():
+                        "<target-subscription-id>": guid(1), "<target-tenant-id>": guid(2), "<an inbox you read>": "operator@example.com",
+                        "<deallocator_role_id from config/receipts/trust-deallocator-roles.json>": role(guid(1)),
+                        "<app-object-id>": guid(4), "<app-id>": guid(5), "<azns-app-id>": guid(6)}.items() if fill else ():
         text = text.replace(name, value)
     return json.loads(text)
 
 
 def examples():
     """The four files of an instance after `trust` and `age-key`, from the template and the guide's own examples."""
-    host = guide_json("Create `<instance-dir>/config/host-<target>.tfvars.json`")
+    host = guide_json(HOST_EXAMPLE)
     instance = json.loads((TEMPLATE / "config/instance.tfvars.json").read_text()) | guide_json("### A5.")
     instance |= {"targets": {"pilot": {"subscription_resource_id": "/subscriptions/" + guid(1), "resource_group_name": "rg-example-pilot",
                                        "location": "uksouth", "rg_managed_by": "trust"}},
                  "role_home_target": "pilot", "vault_subscription_id": guid(8), "vault_tenant_id": guid(2), "target_tenant_id": guid(2),
                  "target_client_id": None, "operator_object_id": guid(9), "sub_claim_prefix": "repo:example/instance",
-                 "age_recipient": RECIPIENT, "age_fingerprint": hashlib.sha256(RECIPIENT.encode()).hexdigest(), "pilot_monthly_cap": 35}
+                 "age_recipient": RECIPIENT, "age_fingerprint": hashlib.sha256(RECIPIENT.encode()).hexdigest()}
     backend = {"storage_account_name": "examplestate", "resource_group_name": "rg-example-vault", "subscription_id": guid(8),
                "tenant_id": guid(2), "key": "tailnet.tfstate"}
     boot = {"org": "example", "instance_repo": "instance", "operator_login": "octocat", "reviewer": "octocat,hubot",
@@ -151,6 +158,30 @@ def drill_size(files):
     move.drill_estimate(dict({"vm_size": "Standard_B2as_v2"}, **files["host.tfvars"]))
 
 
+def vm_name(files):
+    """Every host job looks up the VM, which Terraform gives this name."""
+    host = files["target"]
+    vm = {"id": f"{host['subscription_resource_id']}/resourceGroups/{host['resource_group_name']}/providers/Microsoft.Compute/virtualMachines/"
+                + files["host.tfvars"]["name"], "vmId": guid(7), "timeCreated": "2026-12-01T00:00:00Z", "tags": {}}
+    with mock.patch.object(azure, "az", return_value=[vm]), mock.patch.object(azure.context, "require_host"):
+        azure.vm_show("pilot")
+
+
+def deallocator(files):
+    """`trust` checks the role of every host file; Azure answers here with a correct role."""
+    value = files["host.tfvars"]["deallocator_role_id"]
+    permissions = {"actions": bootstrap.DEALLOCATOR_ACTIONS, "notActions": [], "dataActions": [], "notDataActions": []}
+    found = [{"id": value, "roleType": "CustomRole", "roleName": "example SF VM Deallocator", "permissions": [permissions]}]
+    bootstrap.Bootstrap.deallocator_role(SimpleNamespace(az=lambda *args: found), value, files["instance.tfvars"]["targets"])
+
+
+def alert_ids(files):
+    values = files["host.tfvars"]
+    with mock.patch.object(alert_app, "run"), contextlib.redirect_stderr(io.StringIO()):
+        refuse(alert_app.main(["--tenant", values["tenant_id"], "--prefix", files["instance.tfvars"]["prefix"],
+                               "--monitor-application-id", values["alert_application"]["monitor_application_id"]]), "alert-app")
+
+
 # Each reader takes the four files and raises when the real code refuses them.
 READERS = {
     "bootstrap.backup_writers_enabled": lambda files: bootstrap.backup_writers_enabled(files["instance.tfvars"]),
@@ -183,6 +214,9 @@ READERS = {
     "ph-move hostname": hostname,
     "ph-move drill size": drill_size,
     "ph-host-monitor reaper": reap,
+    "VM lookup": vm_name,
+    "bootstrap.deallocator_role": deallocator,
+    "alert-app.py": alert_ids,
     "push default": push_default,
     "age key": age,
 }
@@ -309,6 +343,9 @@ BAD += [("host.tfvars", *case) for case in (
     ("shutdown_time", "2400", "deploy.install_settings"), ("timezone", "Europe/Lodnon", "tf:host:timezone must be"),
     ("tags", {"expires": "never"}, "tf:host:Protocol tags"), ("tags", {"team": ["a"]}, "tf:host:tags"),
     ("parked", "maybe", "tf:host:bool"), ("billing_month_verified", 2, "tf:host:bool"), ("override_cost", "maybe", "tf:host:bool"),
+    ("name", "pilot host", "VM lookup"), ("name", "", "VM lookup"), ("pilot_monthly_cap", 0, "ph-cost-guard"),
+    ("deallocator_role_id", role("example"), "bootstrap.deallocator_role"), ("deallocator_role_id", guid(3), "bootstrap.deallocator_role"),
+    ("tenant_id", "example.com", "alert-app.py"), ("alert_application/monitor_application_id", "Azure Monitor", "alert-app.py"),
     ("vm_size", "Standard B2", "ph-move drill size"), ("location", "UK South", "ph-move drill size"))]
 BAD += [("bootstrap", *case) for case in (
     ("org", ABSENT, "bootstrap settings"), ("instance_repo", "", "bootstrap settings"), ("operator_login", ABSENT, "bootstrap settings"),
@@ -328,7 +365,9 @@ GOOD = [
     ("instance.tfvars", "targets/pilot/rg_managed_by", ABSENT), ("instance.tfvars", "targets/pilot/note", "x"),
     ("target", "unknown_key", [1]), ("target", "tenant", guid(2)), ("target", "location", "westeurope"),
     ("host.tfvars", "unknown_key", 1), ("host.tfvars", "$schema", ABSENT), ("host.tfvars", "apps", ["hermes"]),
-    ("host.tfvars", "apps", ["hermes", "paperclip"]), ("host.tfvars", "vm_size", "Standard_B4as_v2"), 
+    ("host.tfvars", "apps", ["hermes", "paperclip"]), ("host.tfvars", "vm_size", "Standard_B4as_v2"),
+    ("host.tfvars", "name", "Pilot_1.a"), ("host.tfvars", "tenant_id", guid(2).upper()), ("instance.tfvars", "pilot_monthly_cap", 40),
+    ("instance.tfvars", "location", "UK South"),
     ("host.tfvars", "tags", {"team": "a"}), ("host.tfvars", "parked", True), ("host.tfvars", "alert_application/note", "x"),
     ("bootstrap", "unknown_key", True), ("bootstrap", "backends/tailnet/container_name", "tfstate"), ("bootstrap", "reviewer", ABSENT)]
 
@@ -407,16 +446,33 @@ class SchemaAgainstReadersTests(unittest.TestCase):
         with reading(same), self.assertRaises(REFUSALS):
             READERS["config.vault_move"](same)
 
-    def test_one_of_two_files_must_set_the_timezone(self):
-        """Terraform has a default, the shutdown guard of ph-deploy has none. A schema sees one file, so it says so in words."""
-        neither = changed(self.files, "host.tfvars", "timezone", ABSENT)
-        instance = changed(neither, "instance.tfvars", "timezone", "UTC")
-        self.assertEqual(self.errors(neither) + self.errors(instance), [])
-        with reading(instance):
-            READERS["shutdown window"](instance)
-        with reading(neither), self.assertRaises(REFUSALS):
-            READERS["shutdown window"](neither)
-        self.assertIn("refuses when both files leave it out", SCHEMAS["host.tfvars"]["properties"]["timezone"]["description"])
+    def test_one_of_two_files_must_set_the_timezone_and_the_cap(self):
+        """Terraform has a default, the workflows have none. A schema sees one file, so it says so in words."""
+        for key, value, reader in (("timezone", "UTC", "shutdown window"), ("pilot_monthly_cap", 35, "ph-cost-guard")):
+            neither = changed(self.files, "host.tfvars", key, ABSENT)
+            instance = changed(neither, "instance.tfvars", key, value)
+            with self.subTest(key=key):
+                self.assertEqual(self.errors(neither) + self.errors(instance), [])
+                with reading(instance):
+                    READERS[reader](instance)
+                with reading(neither), self.assertRaises(REFUSALS):
+                    READERS[reader](neither)
+                self.assertIn("refuses when both files leave it out", SCHEMAS["host.tfvars"]["properties"][key]["description"])
+
+    def test_a_placeholder_that_was_not_replaced_is_marked(self):
+        """The likely mistake with a copied example. Azure or Terraform refuses these values only later."""
+        def placeholders(value, path=()):
+            if isinstance(value, dict):
+                for key, item in value.items():
+                    yield from placeholders(item, (*path, key))
+            elif "<" in str(value):
+                yield "/".join(path), value
+        found = [(name, *item) for name, heading in (("instance.tfvars", "### A5."), ("host.tfvars", HOST_EXAMPLE))
+                 for item in placeholders(guide_json(heading, fill=False))]
+        self.assertGreater(len(found), 18)
+        for case in found:
+            with self.subTest(case=label(case)):
+                self.assertTrue(self.errors({case[0]: changed(self.files, *case)[case[0]]}))
 
     def test_files_that_bootstrap_writes_at_other_stages(self):
         template = json.loads((TEMPLATE / "config/instance.tfvars.json").read_text())

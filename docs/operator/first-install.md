@@ -826,6 +826,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "<azns-app-id>"},
      "headroom": 20,
      "monthly_credit": 150,
+     "pilot_monthly_cap": 35,
      "timezone": "UTC",
      "shutdown_time": "2200",
      "backup_time": "2115"
@@ -836,6 +837,9 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
      `ssh-keygen -t ed25519 -f ~/.ssh/sf-<target>` and paste the one line of `~/.ssh/sf-<target>.pub`.
      Never paste the other file, the private key. This guide does not use the key again: you reach the
      host over Tailscale SSH.
+   - `pilot_monthly_cap`: the most that the host's resource group may cost in a month, in the currency of
+     `monthly_credit`. The budget is this number or `headroom`, whichever is lower, but at least 5. Do not
+     leave it out: Terraform would use 35, but `ph-cost-guard` has no default and every run of it would fail.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
      `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.

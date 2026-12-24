@@ -16,7 +16,7 @@ operator. Do not look for a way around it.
 | `config/host-<target>.tfvars.json` | Terraform inputs of one host | The operator or you, through a pull request |
 | `config/tailnet/` | The tailnet policy and its identities | Only when the operator asks |
 | `bootstrap.json`, `config/targets/`, `config/receipts/` | Records and evidence | Bootstrap, or a workflow that prints the exact content. Never write them from memory |
-| `.github/workflows/ph-*.yml` | Callers, each pinned to one release | Renovate and the deploy handoff. Never edit a `uses:` line by hand |
+| `.github/workflows/ph-*.yml` | Callers, each pinned to one release | Renovate and the deploy handoff. Edit a `uses:` line by hand only when the operator asks |
 | `schemas/`, `.vscode/settings.json` | JSON Schemas of the files above, for editors | Copied from the release |
 
 ## Before you propose a change
