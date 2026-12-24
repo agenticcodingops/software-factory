@@ -11,7 +11,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 CHECK = ROOT / "ci" / "check.sh"
-BOOTSTRAP_SUITE = "bats hosting/paperclip-hermes/bootstrap/tests"
+BOOTSTRAP_SUITE = "bats_suite bats-bootstrap hosting/paperclip-hermes/bootstrap/tests"
 
 
 def ci_jobs():
@@ -29,11 +29,11 @@ def ci_jobs():
 
 
 class CheckModeTests(unittest.TestCase):
-    def run_check(self, *args):
+    def run_check(self, *args, status=7):
         with TemporaryDirectory() as tmp:
             record = Path(tmp) / "bats-args"
             stub = Path(tmp) / "bats"
-            stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\nexit 7\n', encoding="utf-8")
+            stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\necho 1..0\nexit {status}\n', encoding="utf-8")
             stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
             env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}")
             result = subprocess.run(["bash", str(CHECK), *args], cwd=ROOT, env=env,
@@ -43,7 +43,13 @@ class CheckModeTests(unittest.TestCase):
     def test_bootstrap_mode_runs_only_the_bootstrap_suite_and_keeps_its_status(self):
         result, recorded = self.run_check("--bootstrap-tests")
         self.assertEqual(result.returncode, 7, result.stderr)
-        self.assertEqual(recorded, "hosting/paperclip-hermes/bootstrap/tests\n")
+        self.assertEqual(recorded, "--tap\nhosting/paperclip-hermes/bootstrap/tests\n")
+
+    def test_bootstrap_mode_fails_when_bats_passes_without_running_a_test(self):
+        result, recorded = self.run_check("--bootstrap-tests", status=0)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("bats-bootstrap: no tests ran\n", result.stderr)
+        self.assertIn("bootstrap/tests", recorded)
 
     def test_unknown_or_combined_modes_are_refused(self):
         for args in (("--bootstrap",), ("--repository", "--bootstrap-tests"), ("--bootstrap-tests", "x")):
@@ -57,7 +63,7 @@ class CheckModeTests(unittest.TestCase):
         script = CHECK.read_text(encoding="utf-8")
         self.assertEqual(script.count(BOOTSTRAP_SUITE), 2)
         self.assertIn(f"if [[ $mode == all ]]; then\n  {BOOTSTRAP_SUITE}\nfi\n", script)
-        self.assertIn("bats ci/tests\nif [[ $mode == all ]]", script)
+        self.assertIn("bats_suite bats-ci ci/tests\nif [[ $mode == all ]]", script)
 
 
 class CiSplitTests(unittest.TestCase):
