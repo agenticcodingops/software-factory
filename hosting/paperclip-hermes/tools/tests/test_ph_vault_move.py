@@ -253,6 +253,8 @@ class FenceTests(VaultMoveTestCase):
                          "BACKUP_CONTAINER_SAS_URL=https://" + v.DESTINATION + ".blob.core.windows.net/backups")
         receipt = self.records[self.fence_name()]
         self.assertEqual((receipt["destination_account"], receipt["vm_guid"], receipt["power_restored"]), (v.DESTINATION, v.w.GUID, False))
+        self.assertEqual(receipt["sas_expires_at"], self.records[self.sas_name()]["expires_at"])
+        self.assertEqual(receipt["sas_expires_at"], deploy.azure.sas_expiry(self.plaintexts[0].decode().split("?")[1].strip()).isoformat())
         lines = self.stdout.splitlines()
         manifest = json.loads(lines[lines.index("FENCE MANIFEST config/receipts/vault-fence-" + TARGET + ".json") + 1])
         self.assertTrue(config.fence_manifest_valid(TARGET, manifest, v.DESTINATION))
@@ -261,7 +263,7 @@ class FenceTests(VaultMoveTestCase):
         self.assertNotIn("stop-", " ".join(self.writes()))
 
     def test_fence_deallocated_vm_restored_with_destination_backup(self):
-        self.power = "deallocated"
+        self.power, self.services_stopped = "deallocated", True  # the daily state
         self.assertIsNone(self.fence(), self.stdout)
         start = self.at("start")
         delivery = self.at("command", "sfctl", "set-backup-credential")
@@ -278,6 +280,7 @@ class FenceTests(VaultMoveTestCase):
         self.assertEqual(set(self.accounts()), {v.DESTINATION}, self.log)
         self.assertTrue(self.records[self.fence_name()]["power_restored"])
         self.assertEqual(self.power, "deallocated")
+        self.assertLess(delivery, self.at("command", "sfctl", "start-services"))  # for the backup; the canary needs no application
 
     def test_fence_refuses_uninitialized_host(self):
         self.power = "deallocated"

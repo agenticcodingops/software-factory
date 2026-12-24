@@ -13,6 +13,8 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from contextlib import redirect_stdout, suppress
 
@@ -33,6 +35,17 @@ UNCAPTURED_VOLUMES = frozenset({'claude_auth'})
 RESOLVED_PHASES = ('complete', 'rolled-back', 'prepare-failed')
 NO_REPLAY_PHASES = (*RESOLVED_PHASES, 'restored-services-started', 'preparation-restarting')
 JOIN_RECEIPT = 'join-policy.json'
+# sfctl configure-install repeats the checks that the workflow's command allowlist makes.
+INSTALL_SETTINGS = {
+    'target': r'[a-z0-9][a-z0-9-]{0,30}',
+    'vm_id': r'(?ai:(?=.{1,512}$)/subscriptions/[0-9a-f-]{36}/resourceGroups/[a-z0-9_.-]+'
+             r'/providers/Microsoft\.Compute/virtualMachines/[a-z0-9_.-]+)',
+    'timezone': r'[A-Za-z][A-Za-z0-9_+-]{0,31}(?:/[A-Za-z0-9_+-]{1,32}){0,2}',
+    'shutdown_time': r'(?:[01][0-9]|2[0-3]):[0-5][0-9]',
+    'apps': r'paperclip|hermes|paperclip,hermes',
+    'fixture_repository': r'(?!owner/fixture-repository$)[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}',
+    'hermes_model': r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',
+}
 RECOVERY_PHASES = ('installing', 'healthy-awaiting-handoff', 'rollback-failed', 'creating-rollback-point', 'restored-services-started', 'preparation-restarting')
 
 
@@ -624,19 +637,51 @@ def secret_set(name, stdin=False):
     if name == 'github-token':
         request = urllib.request.Request('https://api.github.com/', headers={
             'Authorization': 'Bearer ' + value.decode(), 'User-Agent': 'software-factory'})
-        with urllib.request.urlopen(request, timeout=30) as response:
-            expiry = response.headers.get('github-authentication-token-expiration')
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                expiry = response.headers.get('github-authentication-token-expiration')
+        except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise r.RecoveryError('GitHub rejected this token; nothing was stored') from None
+            raise r.RecoveryError(f'GitHub answered with HTTP status {error.code}; nothing was stored, try again') from None
+        except OSError:
+            raise r.RecoveryError('The host cannot reach api.github.com; nothing was stored') from None
         if not expiry:
             r.fail('GitHub token has no real expiration header; use a fine-grained expiring token')
         try:
-            expires = r.datetime.strptime(expiry, '%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=r.timezone.utc)
+            # A numeric offset is valid too. The workflows read only the UTC form, so store that one.
+            expires = r.datetime.strptime(re.sub(' UTC$', ' +0000', expiry), '%Y-%m-%d %H:%M:%S %z').astimezone(r.timezone.utc)
             if expires <= r._utcnow():
                 r.fail('GitHub token is expired')
-        except ValueError:
+        except (ValueError, OverflowError):
             r.fail('Invalid GitHub token expiration header')
+        expiry = expires.strftime('%Y-%m-%d %H:%M:%S UTC')
         r.atomic_json(STATE / 'github-token.json', {
             'expires_at': expiry, 'token_sha256': r.hashlib.sha256(value).hexdigest()})
     atomic_secret(KIT / '.secrets' / name, value + b'\n')
+
+
+def github_token_matches(receipt):
+    try:
+        installed = r.read_private(KIT / '.secrets/github-token').rstrip(b'\n')
+        return receipt.get('token_sha256') == r.hashlib.sha256(installed).hexdigest()
+    except (OSError, r.RecoveryError):
+        return False
+
+
+def github_token_usable():
+    # False when the receipt of secret_set names another token or a past expiry. A token without a receipt, or one whose
+    # receipt has no expiry, proves nothing: it counts as set.
+    path = STATE / 'github-token.json'
+    if not path.exists():
+        return True
+    try:
+        receipt = json.loads(r.read_private(path))
+        expiry = receipt.get('expires_at')
+        return github_token_matches(receipt) and (expiry is None or r.datetime.strptime(
+            expiry, '%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=r.timezone.utc) > r._utcnow())
+    except (AttributeError, TypeError, ValueError):
+        return False
 
 
 def update_settings(**changes):
@@ -665,6 +710,9 @@ def join_tailnet(receipt):
             or not re.fullmatch(r'[a-f0-9]{64}', evidence.get('policy_sha256', ''))
             or evidence.get('applied_policy_sha256') != evidence['policy_sha256']):
         r.fail('Join requires reviewed, enforcing hardening with matching applied policy evidence')
+    # The selected profiles, not the Compose model: a host prepared for a restore has no compose.env yet. Then both
+    # apps get a route, and one that is not restored has nothing behind it. A bad selection fails before the join.
+    profiles = r.Compose(KIT, 'paperclip-hermes').profiles
     key = decrypt_input().strip()
     # Issue 133: durable, on the data disk and before the join. From here on people can reach this host, so teardown
     # never treats the disk as empty again, whichever workflow joined it.
@@ -673,37 +721,68 @@ def join_tailnet(receipt):
         path = Path(directory) / 'join.key'
         atomic_secret(path, key.encode())
         r.run(['tailscale', 'up', '--auth-key=file:' + str(path), '--ssh', '--advertise-tags=tag:pcpilot'])
-    # The selected profiles, not the Compose model: a host prepared for a restore has no compose.env yet. Then both
-    # apps get a route, and one that is not restored has nothing behind it.
-    profiles = r.Compose(KIT, 'paperclip-hermes').profiles
-    if 'paperclip' in profiles:
-        r.run(['tailscale', 'serve', '--bg', '--https=443', 'http://127.0.0.1:3100'])
-    if 'hermes' in profiles:
-        r.run(['tailscale', 'serve', '--bg', '--https=9443', 'http://127.0.0.1:9119'])
+    serve_routes(profiles)
     # Issue 83 P-F: a receipt is single use. A failed join leaves it for the
     # rerun; a successful one consumes it, so a later join needs a new receipt.
     Path(receipt).unlink(missing_ok=True)
     print_tailnet_node()
 
 
-def print_tailnet_node():
-    # Issue 83 P-U: best effort. The workflow records this node so a destroy
-    # can delete exactly this device. The status field names are unverified
-    # (live probe Q-F), so a missing or malformed value prints nothing and
-    # never fails the join; no record simply means no automatic delete.
+def serve_routes(profiles):
+    if 'paperclip' in profiles:
+        r.run(['tailscale', 'serve', '--bg', '--https=443', 'http://127.0.0.1:3100'])
+    if 'hermes' in profiles:
+        r.run(['tailscale', 'serve', '--bg', '--https=9443', 'http://127.0.0.1:9119'])
+
+
+def tailnet_status():
     try:
-        status = json.loads(r.run(['tailscale', 'status', '--json']))
+        return json.loads(r.run(['tailscale', 'status', '--json']))
+    except Exception:
+        return None
+
+
+def tailnet_node(status, joined=False):
+    # (node ID, DNS name), or None for a missing or malformed value: the status
+    # field names are unverified (live probe Q-F). With joined, only a node that
+    # runs with this kit's tag counts.
+    try:
         node = status['Self']['ID']
         name = status['Self']['DNSName']
         if not isinstance(node, str) or not isinstance(name, str):
-            return
+            return None
         name = name[:-1] if name.endswith('.') else name
         if (not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', node)
-                or not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net', name)):
-            return
+                or not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net', name)
+                or joined and (status['BackendState'] != 'Running' or 'tag:pcpilot' not in list(status['Self']['Tags']))):
+            return None
     except Exception:
-        return
-    print(json.dumps({'tailnet_node_id': node, 'dns_name': name}, separators=(',', ':')))
+        return None
+    return node, name
+
+
+def joined_node():
+    # The joined node, or None only when tailscaled itself reports that this host is not logged in: ph-deploy then makes
+    # a join key. NeedsLogin is also the state of a new installation. NoState and Starting pass, so ask again for a while;
+    # every other answer, or none, proves nothing and must not lead to a second key.
+    # https://github.com/tailscale/tailscale/blob/main/ipn/backend.go (State)
+    for attempt in range(7):
+        if attempt:
+            time.sleep(5)
+        status = tailnet_status()
+        found = tailnet_node(status, joined=True)
+        if found or isinstance(status, dict) and status.get('BackendState') == 'NeedsLogin':
+            return found
+    r.fail('Tailscale reports neither a logged-out host nor a running node with tag:pcpilot; check tailscale status')
+
+
+def print_tailnet_node():
+    # Issue 83 P-U: best effort. The workflow records this node so a destroy
+    # can delete exactly this device. An unusable status prints nothing and
+    # never fails the join; no record simply means no automatic delete.
+    found = tailnet_node(tailnet_status())
+    if found:
+        print(json.dumps({'tailnet_node_id': found[0], 'dns_name': found[1]}, separators=(',', ':')))
 
 
 def join_receipt(policy_sha256, applied_policy_sha256, run_id):
@@ -910,7 +989,7 @@ def prepare_config():
     atomic_secret(KIT / '.secrets/compose.env', ''.join(f'{k}={v}\n' for k, v in values.items()).encode())
 
 
-def configure_host(prepare_only=False):
+def configure_host(prepare_only=False, keep_timer=False):
     config = json.loads((HOST / 'config.json').read_text()) if (HOST / 'config.json').exists() else {}
     zone = config.get('timezone', 'Etc/UTC')
     if not re.fullmatch(r'[A-Za-z0-9_+/-]+', zone) or '..' in zone:
@@ -929,11 +1008,47 @@ def configure_host(prepare_only=False):
         destination.write_text(text)
         destination.chmod(0o644)
     r.run(['systemctl', 'daemon-reload'])
+    if keep_timer:
+        return
     if not prepare_only and (HOST / 'backup.env').exists():
         r.backup_settings(HOST / 'backup.env', KIT)
         r.run(['systemctl', 'enable', '--now', 'paperclip-hermes-backup.timer'])
     else:
         r.run(['systemctl', 'disable', '--now', 'paperclip-hermes-backup.timer'])
+
+
+def configure_install(args):
+    # The settings of a first install, before bootstrap.sh. Safe to repeat: ph-deploy runs it in every first-install run
+    # and once more after the join. It reports only the names of the secrets that a person still has to set.
+    values = {name: getattr(args, name) for name in INSTALL_SETTINGS}
+    for name, pattern in INSTALL_SETTINGS.items():
+        if not re.fullmatch(pattern, values[name]):
+            r.fail('Invalid --' + name.replace('_', '-'))
+    # bootstrap.sh follows and starts the applications: 'sfctl recover' needs the containers of a backup that was cut off.
+    if r.interrupted_operation(STATE / 'service-op.json') is not None:
+        r.fail('A backup or restore was cut off; run sfctl recover first')
+    config = {name: values[name] for name in ('target', 'vm_id', 'timezone', 'shutdown_time')}
+    atomic_secret(HOST / 'config.json', json.dumps(config, separators=(',', ':')).encode() + b'\n')
+    update_settings(COMPOSE_PROFILES=values['apps'], FIXTURE_REPOSITORY=values['fixture_repository'],
+                    HERMES_MODEL=values['hermes_model'])
+    # Proves the time zone. bootstrap.sh turns the backup timer on; on a host where it already did, the timer stays on,
+    # because this run can still stop before it reaches bootstrap.sh.
+    configure_host(keep_timer=True)
+    found = joined_node()
+    if found:
+        serve_routes(r.Compose(KIT, 'paperclip-hermes').profiles)
+        update_settings(TAILSCALE_HOSTNAME=found[1])
+        # A join that was cut off after 'tailscale up' leaves its single-use receipt.
+        (r.LOCK_DIR / JOIN_RECEIPT).unlink(missing_ok=True)
+    missing = []
+    for name in ('github-token', *(['openai-api-key'] if 'hermes' in values['apps'] else [])):
+        try:
+            r.private_file(KIT / '.secrets' / name)
+        except r.RecoveryError:
+            missing.append(name)
+    if 'github-token' not in missing and not github_token_usable():
+        missing.insert(0, 'github-token')
+    print(json.dumps({'hostname': found[1] if found else None, 'missing': missing}, separators=(',', ':')))
 
 
 def main():
@@ -981,6 +1096,9 @@ def main():
     cmd.add_argument('hostname')
     cmd = sub.add_parser('messaging')
     cmd.add_argument('mode', choices=['on', 'off'])
+    cmd = sub.add_parser('configure-install')
+    for name in INSTALL_SETTINGS:
+        cmd.add_argument('--' + name.replace('_', '-'), required=True)
     cmd = sub.add_parser('join-tailnet')
     cmd.add_argument('--policy-receipt', type=Path, required=True)
     args = parser.parse_args()
@@ -1006,12 +1124,7 @@ def main():
         result['docker-volumes'] = None if volumes is None else bool(volumes)
         receipt = result['github-token']
         if receipt is not None:
-            try:
-                installed = r.read_private(KIT / '.secrets/github-token').rstrip(b'\n')
-                matches = receipt.get('token_sha256') == r.hashlib.sha256(installed).hexdigest()
-            except (OSError, r.RecoveryError):
-                matches = False
-            result['github-token'] = {'expires_at': receipt.get('expires_at') if matches else None}
+            result['github-token'] = {'expires_at': receipt.get('expires_at') if github_token_matches(receipt) else None}
         # Issue 127: the workflow checks this key before it asks this kit for restore.sh --activate and restore-abort.
         result['restore-activate'] = True
         print(json.dumps(result))
@@ -1037,6 +1150,8 @@ def main():
             prepare_config()
         elif args.command == 'configure-host':
             configure_host(args.prepare_only)
+        elif args.command == 'configure-install':
+            configure_install(args)
         elif args.command == 'secret':
             secret_set(args.name, args.stdin)
         elif args.command == 'upgrade':

@@ -1,6 +1,6 @@
 # Later: before a flag is turned on
 
-**None of this is needed for the first install.** Release v0.9.0 ships three features switched
+**None of this is needed for the first install.** This release ships three features switched
 off by a module constant. Each is turned on only by a reviewed PR to the public repository and a
 new release, after the operator steps below. Until then the related workflows stop with a named
 refusal, and you do the manual alternative.
@@ -27,44 +27,22 @@ only ciphertext; the key that decrypts it is delivered separately.
 
 > **Report back (#123 decision 1):** accept or reject.
 
-### Probe Q-E: the SAS the workflow will mint
+### Q-E: the SAS that the workflow signs
 
-The workflow runs this command as the restore identity:
+There is no probe to run. The workflow does not use `az storage blob generate-sas`: the Azure CLI signs
+with a newer service version, and the host accepts only `2023-11-03`. The workflow signs the SAS itself
+at that version (`_sign_delegation_sas` in `hosting/paperclip-hermes/tools/sfwf/azure.py`), with a key
+that it gets from Azure Storage. So a SAS that you make with your own `az` proves nothing here.
 
-```sh
-az storage blob generate-sas --account-name <prefix>staging --container-name restore-staging \
-  --name restore/<name> --auth-mode login --as-user --https-only --permissions r \
-  --expiry <UTC time at most 1 hour ahead, as YYYY-MM-DDTHH:MMZ> -o tsv
-```
+The same code signs two forms:
 
-Run this probe under **your own** `az login`; it can be run no other way in this release. The
-command above is `azure.blob_read_sas` in `hosting/paperclip-hermes/tools/sfwf/azure.py`, and its
-only caller, `restore.py`, uses it only while `STAGED_FETCH` is on. With the flag off, `ph-restore`
-refuses `restore-fetch-unavailable` before it mints any SAS, so no workflow runs this
-command, and the restore identity is a managed identity you cannot sign in as from your machine.
-The probe therefore proves the SAS fields that the `az` CLI produces for this command, not the
-restore identity's rights; the workflow's own run proves those once the flag is on. Your login
-needs the right to get a user delegation key on `<prefix>staging`
-(`Microsoft.Storage/storageAccounts/blobServices/generateUserDelegationKey/action`): the Owner
-role on the vault subscription from the prerequisites includes it, and so does Storage Blob
-Delegator.
+- **The container form**, for the host's backups. Your first install proves it: the host accepts the SAS
+  before it joins, and the first backup uses it. A run that printed `installation complete` did both.
+- **The blob form**, for a staged restore. Tests compare its signature with a known value and pass it to
+  the host's own check. Azure Storage itself has not accepted one yet: the first staged restore, after
+  the flag is on, proves that, and the rights of the restore identity.
 
-1. Use a probe name of the required form, for example `restore/probe-1-1`. The blob need not
-   exist.
-2. Run the command above. It prints a SAS query string. **It is a credential for one hour: do
-   not paste it anywhere.**
-3. Check its fields locally, without printing the signature:
-
-   ```sh
-   SAS='<paste the output here, in your terminal only>'
-   printf '%s\n' "$SAS" | tr '&' '\n' | grep -v '^sig=' | sort
-   unset SAS
-   ```
-
-4. Expected: `sv=2023-11-03`, `skv=2023-11-03`, `sr=b`, `sp=r`, `spr=https`, `sks=b`, an `se=`
-   at most one hour ahead, and `skoid=`, `sktid=` GUIDs. The host refuses any other `sv`.
-
-> **Report back (Q-E):** `az version` output, and the sorted field list without `sig`.
+> **Report back (Q-E):** the URL of the first-install run that printed `installation complete`.
 
 ### Check: `/data/restore-staged` on the host
 

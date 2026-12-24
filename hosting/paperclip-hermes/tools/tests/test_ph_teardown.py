@@ -151,6 +151,7 @@ class ParkTests(TeardownTestCase):
             with self.subTest(initial=initial):
                 self.fresh()
                 self.power = initial
+                self.services_stopped = initial == "deallocated"  # as its last pre-stop backup left them
                 self.assertIsNone(self.run_teardown(), self.stdout)
                 maintenance = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1])
                 status = self.command_index("sfctl", "status")
@@ -179,15 +180,26 @@ class ParkTests(TeardownTestCase):
                 self.assertNotIn("stop-outstanding", self.alert_kinds())
                 self.assertNotIn(("deallocate",), self.log)
 
+    def test_a_second_park_starts_the_services_on_a_running_vm(self):
+        self.power, self.services_stopped = "deallocated", True
+        self.failing.add("start-services-transport")
+        self.assertEqual(self.reason(self.run_teardown()), "final-backup-failed")
+        self.assertEqual((self.power, self.services_stopped), ("running", True))
+        self.failing.clear()
+        with mock.patch.dict(os.environ, GITHUB_RUN_ID="201"):
+            self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertFalse(self.vm_present)
+
     def test_park_skips_backup_when_uninitialized(self):
         uninitialized = {"last-op": None, "last-backup": None, "service-op": None}
         for name in ("well-formed status, no backup since timeCreated", "status fails, agent current null"):
             with self.subTest(name):
                 self.fresh()
-                self.kit = dict(uninitialized)
+                self.kit, self.power = dict(uninitialized), "deallocated"
                 if name.startswith("status fails"):
                     self.status_mode, self.agent_current = "fail", None
                 self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sfctl", "start-services")), -1)
                 self.assertEqual(self.backups(), [])
                 self.assertIn("final backup skipped: host uninitialized", self.stdout)
                 self.assertIsNone(self.records["park-" + KEY + ".json"]["backup_id"])

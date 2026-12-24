@@ -1,13 +1,14 @@
 # First install of a Paperclip and Hermes host on Azure
 
 This guide takes you from an empty Azure subscription to one healthy host that has joined your
-tailnet. Follow the steps in order. Each step does one thing, says what you should see and says
-what to do if you see something else.
+tailnet, and to your first sign-in in Paperclip and Hermes. Follow the steps in order. Each step does
+one thing, says what you should see and says what to do if you see something else.
 
-The guide has four parts:
+The guide has these parts:
 
 - This page: prerequisites and the bootstrap.
-- [First deploy](first-deploy.md): the first `ph-deploy` run, its log, and the ops handoff.
+- [First deploy](first-deploy.md): the two `ph-deploy` runs of a first install, the first sign-in and
+  the ops handoff.
 - [Live checks](live-checks.md): checks built into the first install and its first upgrades,
   with what to report back.
 - [Teardown](teardown.md): how to remove the host if you want to stop paying for it.
@@ -30,9 +31,26 @@ reviewers and, when there are two or more, turns on GitHub's "prevent self-revie
 started the run cannot approve it. Bootstrap starts its probe runs as `<operator-login>`, and you
 dispatch the workflows yourself, so:
 
-- one reviewer: that reviewer approves (it may be `<operator-login>`);
+- one reviewer: that reviewer approves;
 - two or more reviewers: a reviewer **other than the login that started the run** approves. If
   only you are available, the run waits; ask another reviewer.
+
+**Pull requests need a second account too.** From step A11 on, a ruleset protects `main` of the
+instance repository. Every pull request then needs an approval from somebody other than its author. If it
+changes a file in `.github/` or `config/`, that must be a login in `<reviewer-login>`. One exception: when
+`init` prints `MERGE MODE required-workflow`, `<machine-user>` can approve a pull request that only moves
+the workflow callers to another release. Nobody can bypass the rule. Bootstrap and your own pushes open pull requests as
+`<operator-login>`, and GitHub does not let an author approve their own pull request. So
+`<reviewer-login>` must contain at least one login that is not `<operator-login>`. With only
+`<operator-login>` the install stops at A11 and cannot go on. That second login:
+
+- needs the **Write** role on the instance repository. Give it as soon as A3 has created the
+  repository; an organization owner has it already. If `init` in A3 stops while it sets the reviewers,
+  give the role and run the same command again;
+- must not be `<machine-user>`. The agents hold a token of that account, and bootstrap refuses a
+  reviewer as `--machine-user`.
+
+From A11 on, "review and merge" in this guide means: that login approves, then you merge.
 
 ## Values you will use
 
@@ -43,10 +61,10 @@ Write these down before you start. Every command uses these placeholders.
 | `<org>` | GitHub organization that will own the private instance repository | Your GitHub Enterprise organization |
 | `<instance-repo>` | Name of the private instance repository, for example `sf-instance` | You choose it; `init` creates it |
 | `<operator-login>` | Your own GitHub login | `gh api user --jq .login` |
-| `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose; with two or more, nobody can approve their own run |
-| `<machine-user>` | A separate GitHub account for agents (optional for the first install) | You create it |
+| `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose. At least one must not be `<operator-login>`; see [Who approves a review](#who-approves-a-review). With two or more, nobody can approve their own run |
+| `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts) |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
-| `<release-tag>` | The release you install, for example `v0.9.0` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **v0.9.0 or later**: earlier releases cannot pass step A13 |
+| `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
 | `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
@@ -56,6 +74,8 @@ Write these down before you start. Every command uses these placeholders.
 | `<target-rg>` | Resource group for the host, for example `rg-<prefix>-<target>` | You choose; never `rg-<prefix>-drill` |
 | `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; globally unique |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
+| `<fixture-repository>` | The one GitHub repository that the agents work in, as `owner/name` | You create it; see [Application accounts](#application-accounts) |
+| `<hermes-model>` | The OpenAI model that Hermes uses, for example `gpt-5-mini` | You choose; see [Application accounts](#application-accounts) |
 | `<tailnet-login>` | Your Tailscale login as it appears in the policy file, in lowercase, for example `<name>@github` or `<name>@example.com` | Tailscale admin console, Users page |
 
 ## Prerequisites
@@ -79,10 +99,50 @@ Write these down before you start. Every command uses these placeholders.
 4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
    turned on (admin console, DNS page). You need the right to create API access tokens and to
    edit the policy file.
+5. **A computer in that tailnet**, signed in as `<tailnet-login>`. Only this login may reach the host,
+   and you need it halfway through the first install and for every sign-in. It can be the machine that
+   you use for the bootstrap. Install the Tailscale client on it and run `sudo tailscale up`.
+   Expected: `tailscale status` lists the computer with your login. The computer also needs an OpenSSH
+   client (`ssh`), because `tailscale ssh` starts it. On a Mac, install the **Standalone** Tailscale
+   client from [pkgs.tailscale.com](https://pkgs.tailscale.com): the App Store build has no
+   `tailscale ssh`.
+
+### Application accounts
+
+The first install stops once and asks for two secrets. Prepare these before you dispatch it. Keep the
+two secrets in your password manager: they go only into a prompt on the host, never into a file, a
+command argument, an issue or a workflow input.
+
+1. **A second GitHub account**, `<machine-user>`. The agents act as the account that owns their token, so
+   this must not be your own account. With your own token, the agents could do in the fixture repository
+   what you may do, including any ruleset bypass that you have, and GitHub would not let you approve
+   their pull requests, because they would be yours. There is no safe way to install with one account.
+2. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
+   Use one that holds nothing you cannot lose.
+   - Create it in an organization, and make `<machine-user>` a member of that organization. A
+     fine-grained token does not work for an outside collaborator.
+   - Give `<machine-user>` the **Write** role on the repository, never **Maintain** or **Admin**.
+   - Give its default branch a ruleset that requires a pull request, approval of the latest push and
+     your CI checks, and that lets only you update the branch. `<machine-user>` must not be on the
+     bypass list, also not through a team or a role. You review and merge what the agents propose.
+3. **A GitHub token for that repository.** Sign in to GitHub as `<machine-user>`, open **Settings**,
+   **Developer settings**, **Personal access tokens**, **Fine-grained tokens** and create a token with:
+   - the organization of `<fixture-repository>` as the resource owner (an organization owner may have to
+     approve the token first);
+   - an expiry of 30 days. The host refuses a token that has no expiry. Before it expires,
+     [renew it](first-deploy.md#renew-the-github-token);
+   - access to only `<fixture-repository>`;
+   - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
+     **Metadata**: read is added for you.
+4. **An OpenAI API key**, only if you install Hermes. Create an OpenAI API project with a hard spend
+   limit, and a key in that project. A ChatGPT subscription is not an API key.
+5. **A model name**, `<hermes-model>`, that this project may use. The install needs a name even without
+   Hermes. It checks only the form of the name, so a model that the project cannot use fails later, when
+   Hermes answers.
 
 ### Local tools
 
-Use a Linux machine (the bootstrap uses Linux file locking). Install:
+Use a Linux machine for the bootstrap (the bootstrap uses Linux file locking). Install:
 
 | Tool | Version | Used for |
 | --- | --- | --- |
@@ -93,17 +153,25 @@ Use a Linux machine (the bootstrap uses Linux file locking). Install:
 | Terraform | 1.17.2 exactly | trust stack |
 | age (`age`, `age-keygen`) | current | backup key |
 | curl, git, sha256sum, perl, jq | any current | checks in this guide |
-| Tailscale client | current | SSH to the host after the join |
+| Tailscale client (on a Mac, not the App Store build) | current | SSH to the host after the join, on your computer in the tailnet |
+| OpenSSH client (`ssh`, `ssh-keygen`) | any current | `tailscale ssh` starts `ssh`, on the same computer; `ssh-keygen` makes the key in A12 |
 
 Then sign in:
 
 ```sh
 az login
-gh auth login --hostname github.com
+gh auth login --hostname github.com --git-protocol https --scopes workflow
+gh auth setup-git
 ```
 
-Expected: `gh api user --jq .login` prints `<operator-login>`. The bootstrap refuses any GitHub
-write when the signed-in user is not the operator.
+The `workflow` scope is required: the bootstrap and your own pushes write files under
+`.github/workflows/`. If you are signed in already, add it with
+`gh auth refresh --hostname github.com --scopes workflow`. `gh auth setup-git` lets `git push` use
+this login.
+
+Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists `workflow`
+under the token scopes. The bootstrap refuses any GitHub write when the signed-in user is not the
+operator.
 
 ### The private instance repository
 
@@ -114,7 +182,7 @@ Its main files:
 | File | Written by | Holds |
 | --- | --- | --- |
 | `bootstrap.json` | bootstrap | `org`, `instance_repo`, `operator_login`, `reviewer`, `source_repo`, `release_sha`, vault coordinates and Terraform `backends` |
-| `config/instance.tfvars.json` | you and bootstrap | prefix, region, pilot dates, credit, `workflow_refs`, tailnet settings, targets |
+| `config/instance.tfvars.json` | you and bootstrap | prefix, region, pilot dates, credit, `workflow_refs`, tailnet settings, fixture repository, Hermes model, targets |
 | `config/targets/<target>.json` | `trust` | the target's subscription, tenant, client IDs and status |
 | `config/host-<target>.tfvars.json` | you | the host stack inputs |
 | `config/tailnet/federation.json` | `tailscale` | the Tailscale federated identities |
@@ -272,13 +340,18 @@ which.
    git remote add origin https://github.com/<org>/<instance-repo>.git
    git fetch origin
    git reset origin/main
+   git ls-files --deleted -z | xargs -0 git restore --
+   git branch --set-upstream-to=origin/main main
    git status
    ```
 
-   Use `git reset` exactly as written: `--hard` would delete your configuration.
+   Use `git reset` exactly as written: `--hard` would delete your configuration. The `git restore`
+   line writes the files that exist only on GitHub, such as the workflow callers and
+   `.github/CODEOWNERS`, and leaves your own files alone. Without it, your next commit would delete
+   them. The last `git branch` line lets `git pull` work.
 
    Expected: `git status` lists `bootstrap.json`, `config/receipts/` and a modified
-   `config/instance.tfvars.json` (bootstrap rewrites it in compact JSON). Nothing is lost.
+   `config/instance.tfvars.json` (bootstrap rewrites it in compact JSON), and no deleted file.
 
 2. Keep the local ledgers out of Git. Create `<instance-dir>/.gitignore` with:
 
@@ -323,6 +396,8 @@ Edit `<instance-dir>/config/instance.tfvars.json`. Keep the keys already there a
   "tailnet_operator_login": "<tailnet-login>",
   "non_operator_login": null,
   "isolation_destinations": ["tag:example:22"],
+  "fixture_repository": "<fixture-repository>",
+  "hermes_model": "<hermes-model>",
   "workflow_refs": {
     "plan": {
       "phPlanR1": "<source-repo>/.github/workflows/ph-plan.yml@<release-sha>",
@@ -359,6 +434,11 @@ What each value means:
   `null` if there is none.
 - `isolation_destinations`: a provisional, non-empty list. You replace it in A13 with a sample
   of every other tag, user and `host:port` in your imported policy.
+- `fixture_repository`, `hermes_model`: the values from [Application accounts](#application-accounts).
+  They are not secrets. Every target of the instance uses the same two values. Put them only in this
+  file: `ph-deploy` does not read them from the host file. The first install writes them to the host
+  and refuses `instance-setting-missing` while one is absent or has another form. Later runs do not
+  change them on the host.
 - `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. Entry names must
   start with a letter and contain only letters, digits, `_` and `-`. The ops refs come later
   (step B6). The `ph-teardown` refs are here so that [Teardown](teardown.md) works later.
@@ -566,6 +646,13 @@ It saves the receipt only after all of them are written and read back. If the dr
 reading an organization's rulesets, add the organization scope to your `gh` login
 (`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
 
+**Before you add `--apply`**, check that `<reviewer-login>` contains a login that is not
+`<operator-login>` and that this login has the Write role on the instance repository
+([Who approves a review](#who-approves-a-review)). `"reviewer"` in `<instance-dir>/bootstrap.json`
+shows the logins in use. To change them, run the A3 `init ... --apply` command again with all logins
+in `--reviewer`, and merge its pull request before you go on here. The ruleset has no bypass, so
+afterwards you cannot merge your own pull requests alone.
+
 **If you do not own `<source-repo>`** (you install from the public repository of another
 organization, which is the normal case), use `--external-source`:
 
@@ -581,8 +668,9 @@ Expected: `EXTERNAL SOURCE: only instance-repo is managed; ...`, then one `insta
 line from `--check`. Bootstrap records the choice, so later runs need no flag. Two things differ
 from owning the source:
 
-- The merge mode is always `operator-only`: you review and merge every change to the workflow
-  callers yourself. The organization-wide merge gate needs a workflow from your own organization.
+- The merge mode is always `operator-only`: a login in `<reviewer-login>` other than the author must
+  approve every change to the workflow callers. The organization-wide merge gate needs a workflow from
+  your own organization.
 - The source's owner protects its branches and release tags, not you. Your callers pin a full
   commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
   each upgrade.
@@ -604,7 +692,7 @@ commands are:
 "$B" init --machine-user <machine-user> --apply
 ```
 
-Without a machine user, leave out `--machine-user <machine-user>`: run `"$B" init --apply`, here
+If `<machine-user>` gets no role in the instance repository, leave out `--machine-user <machine-user>`: run `"$B" init --apply`, here
 and everywhere below in this step. Bootstrap then uses the `operator-only` merge mode.
 
 `actions-policies` needs admin of `<source-repo>`. GitHub blocks `pull_request_target` workflows in
@@ -633,10 +721,11 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
 
 1. `"$B" init --machine-user <machine-user> --apply`. Expected: it stages
    `config/receipts/rulesets.json` and `.github/CODEOWNERS` and ends with the
-   "Merge bootstrap pull request" refusal. Review and merge that pull request.
+   "Merge bootstrap pull request" refusal. The other login in `<reviewer-login>` approves that pull
+   request, then you merge it.
 2. Run the same command again. Expected: it stages the initial probe caller
    `.github/workflows/sf-bootstrap-probe.yml` again (A6 replaced it on `main`) and ends with the
-   same refusal. Merge that pull request.
+   same refusal. Have it approved and merge it the same way.
 3. Run the same command again. Expected: `Probe dispatched on main. ...`, then
    `REFUSED: Setup incomplete: rerun init --probe-run RUN after both production and restore are waiting for review`.
 4. Find the run ID and wait until it shows **Waiting**, as in A3 step 6. Do not approve it yet.
@@ -739,12 +828,29 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    }
    ```
 
+   - `ssh_public_key`: Azure requires one for the VM's administrator. Create a key pair with
+     `ssh-keygen -t ed25519 -f ~/.ssh/sf-<target>` and paste the one line of `~/.ssh/sf-<target>.pub`.
+     Never paste the other file, the private key. This guide does not use the key again: you reach the
+     host over Tailscale SSH.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
-     `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`. The workflows read
-     `shutdown_time` and `timezone` from `config/instance.tfvars.json` first and from this file only
-     when the key is absent there; the instance template already sets `"shutdown_time": "2200"`, so
-     keep the two values equal.
+     `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.
+     Prefer the current name of a zone, for example `Asia/Kolkata` and not `Asia/Calcutta`. Azure
+     accepts some old names that Ubuntu does not have, and the host then refuses the install with
+     `install-settings-refused`.
+   - `shutdown_time` and `timezone` must be the same in this file and in `config/instance.tfvars.json`,
+     or a first install refuses `schedule-mismatch`. The instance template already sets
+     `"shutdown_time": "2200"` there, so change both files together. A `timezone` that only this file
+     has is fine: the workflows read the instance file first and this file when the key is absent
+     there.
+   - `backup_time` must be at least 45 minutes before `shutdown_time`. The host itself does not read
+     it: its nightly backup always starts 45 minutes before `shutdown_time`. Only the first install
+     writes the schedule to the host. If you change it later, Azure follows your change, but the
+     host's backup timer does not. Then also edit `/etc/paperclip-hermes/config.json` on the host and
+     run `sudo /opt/software-factory/current/sfctl configure-host` there.
+   - `apps` is optional. Without it you get both apps. For one app, add `"apps": ["paperclip"]` or
+     `"apps": ["hermes"]` to this file. The `apps` key in `config/instance.tfvars.json` does not
+     change what is installed.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
      webhook**, and the Logic App accepts only tokens whose issuer is
@@ -796,10 +902,11 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    gh pr create --repo <org>/<instance-repo> --base main --head chore/instance-config --fill
    ```
 
-   Before committing, check `git status` lists no ledger file from A4.
+   Before committing, check that `git status` lists no ledger file from A4 and no `deleted:` line. If
+   it lists a deleted file, stop: run `git restore --staged --worktree -- <file>` for it first.
 
-5. Review and merge it. `ph-plan` runs on the PR; it may fail until the tailnet baseline exists
-   (A13); read its job summary for the reason. The merge starts a push `ph-deploy` run that
+5. Have it approved by the other login, as in A11, and merge it. `ph-plan` runs on the PR; it may fail
+   until the tailnet baseline exists (A13); read its job summary for the reason. The merge starts a push `ph-deploy` run that
    refuses `default-target-missing` as in A3: close the new alert issue.
 
 6. Pull `main` into `<instance-dir>` before any later bootstrap command:
@@ -817,7 +924,8 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 - A merge that changes **only** `config/targets/<target>.json` and/or
   `config/host-<target>.tfvars.json` names `<target>` itself, so it starts a production deploy of
   `<target>` even with `default_target` unset. It waits for `production` approval: reject it
-  unless you meant it. Every merge in this guide also changes another file, so none does this.
+  unless you meant it. In this guide only a fix from
+  [B4](first-deploy.md#b4-when-the-run-stops) can do this, when it changes nothing but the host file.
 
 ### A13. Tailnet baseline and hardening
 

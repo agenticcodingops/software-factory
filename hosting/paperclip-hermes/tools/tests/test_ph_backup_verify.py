@@ -113,7 +113,7 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
                     if cli:
                         self.assertEqual(result, 0)
                     self.assertEqual(calls, [("session", "primary", "ops", "vault"), ("session", "primary", None, "vault"),
-                                             ("az", "account", "get-access-token", "--resource", "https://storage.azure.com/"),
+                                             ("az", "account", "get-access-token", "--scope", "https://storage.azure.com/.default"),
                                              ("POST", "POST", "https://examplebackups.blob.core.windows.net/?restype=service&comp=userdelegationkey")])
                     self.assertEqual(len(lines), 1)
                     record = json.loads(lines[0].split("=", 1)[1])

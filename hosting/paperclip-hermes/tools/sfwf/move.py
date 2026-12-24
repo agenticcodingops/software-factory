@@ -1014,7 +1014,9 @@ def _fence(job):
     # messaging changes; cleanup restores the source's power state.
     if not restore.evidence_capable(status_value):
         raise deploy.refused("restore-evidence-unsupported", FENCE_EVIDENCE)
-    # Step 4: stop the application writers; cleanup deallocates a VM this job started.
+    # Step 4: stop the application writers; cleanup deallocates a VM this job started. Messaging off also starts what a
+    # pre-stop backup stopped, which the final backup needs. Never start-services: the source would send messages again.
+    job.keep_stopped = True
     if deploy._run(f, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code:
         raise deploy.refused("fence-failed", "messaging off failed")
     job.line("messaging: off")
@@ -1152,6 +1154,7 @@ def _authorize(job):
             and last.get("candidate_sha") == sha)
     if not done and last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
         raise deploy.refused("previous-upgrade-unresolved", "the destination's last upgrade is unresolved")
+    deploy.start_services(job, vm, fenced=True)
     if done:
         job.line("upgrade to the source release already awaiting handoff")
         deploy.check_health(job)

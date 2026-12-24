@@ -297,13 +297,14 @@ class RestoreWorld(w.DeployWorld):
             return self.result(0)
         if argv[:2] == ["sfctl", "messaging"]:
             self.messaging = argv[2]
+            self.messaging_off, self.services_stopped = argv[2] == "off", False
             return self.result(0)
         return super().host_command(argv, protected)
 
     def sas(self, target, account, container, *, expires, now, permissions="acw", identity=None):
         self.hook("sas")
         self.log.append(("sas", permissions, identity, account, container, (expires - now).total_seconds()))
-        return w.SAS_SECRET
+        return w.sas_text(expires)
 
     def read_sas(self, target, account, blob, *, expires, now, identity):
         self.hook("read-sas")
@@ -385,7 +386,9 @@ class RestoreWorld(w.DeployWorld):
             argv[0] = "sf-host-agent" if argv[0] == contract else argv[0][len(runcmd.KIT) + 1:] if argv[0].startswith(runcmd.KIT + "/") else argv[0]
             protected = None
             if "--protected-parameters" in args:
-                protected = envelope.Ciphertext(base64.b64decode(json.loads(option(args, "--protected-parameters"))[0]["value"]))
+                parameter, _, value = option(args, "--protected-parameters").partition("=")
+                assert parameter == "ciphertext", parameter
+                protected = envelope.Ciphertext(base64.b64decode(value))
             self.log.append(("command", tuple(argv), {"protected": protected is not None, "canary": False, "name": name}))
             self.runs[name] = self.host_command(argv, protected)
             return {}

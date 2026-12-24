@@ -27,6 +27,11 @@ def stanza(file, target="primary", sha="a" * 40, permissions=None):
             + "".join(f"      {key}: {value}\n" for key, value in callers.WITH[file]))
 
 
+def fixture_sas(*args, expires, **kwargs):
+    """As azure._sign_delegation_sas: the SAS ends 5 minutes before the time asked for."""
+    return "sig=fixture-sas&se=" + (expires - timedelta(minutes=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class Fixture:
     def setup_fixture(self):
         self.directory = tempfile.TemporaryDirectory()
@@ -71,7 +76,7 @@ class Fixture:
         self.patch(mock.patch.object(runcmd, "health", side_effect=lambda t: self.record("health", copy.deepcopy(self.health))))
         self.patch(mock.patch.object(runcmd, "agent", side_effect=lambda t,c: self.record(c, RECIPIENT)))
         self.patch(mock.patch.object(ops, "read_receipts", side_effect=lambda t,**kw: self.record("read_receipts", copy.deepcopy(self.records))))
-        self.patch(mock.patch.object(azure, "user_delegation_sas", return_value="fixture-sas"))
+        self.patch(mock.patch.object(azure, "user_delegation_sas", side_effect=fixture_sas))
         self.patch(mock.patch.object(azure, "blob_write", side_effect=self.write))
         self.patch(mock.patch.object(runcmd, "RunCommand", side_effect=self.command))
         self.patch(mock.patch.object(envelope, "encrypt", side_effect=self.encrypt))

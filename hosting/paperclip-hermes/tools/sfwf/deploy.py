@@ -55,7 +55,9 @@ SCANS = ((("-Pn", "-sT", "--top-ports", "1000", "-oX", "-"), 1000),
          (("-Pn", "-sT", "-p", "22,443,9443", "-oX", "-"), 3))
 LAPSE = timedelta(seconds=60)
 FIRST_BACKUP_REASON = "nightly"  # kit/backup.sh: the scheduled full backup; pre-upgrade needs a previous release
-PIN_POLLS = 5
+PIN_POLLS = 45  # one a minute: on the first boot cloud-init may check the whole data disk
+SECRETS = ("github-token", "openai-api-key")  # the names sfctl configure-install may report as missing
+SAS_MARGIN = timedelta(hours=72)  # a resumed first install delivers a new SAS when the last one ends sooner
 ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-failed", "public-ip-unavailable": "deploy-failed",
           "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
           "port-scan-open": "port-scan-open", "rollback-failed": "rollback-failed", "recipient-mismatch": "recipient-mismatch",
@@ -63,7 +65,8 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed",
           "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed",
           "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed",
-          "reauthorize-release-mismatch": "deploy-failed"}
+          "reauthorize-release-mismatch": "deploy-failed", "install-settings-refused": "deploy-failed",
+          "tailnet-hostname-unknown": "deploy-failed"}
 # Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
 COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
 # Issue 83 P-F: how the applied tailnet policy is read back (Q-D live probe, tailscale provider 0.30.0). "bytes" requires
@@ -77,6 +80,7 @@ JOIN_RECEIPT_JOBS = frozenset(azure.PIN_JOBS)
 # Issue 83 P-T: reviewed module constant, False in this release. True makes main's four ops caller entries the source of
 # approval for writing sf-approved-sha on a restored VM (an operator decision; the restore.py text follows it too).
 REAUTHORIZE_RESTORED = False
+MESSAGING_OFF = "Messaging is off"  # the kit's refusal in kit-control.py start_services
 POLICY_UNVERIFIED = "the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)"
 
 
@@ -140,6 +144,7 @@ class Job:
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
         self.unused_disk = None  # set by select_path (issue 137)
+        self.keep_stopped = False  # set by the ph-move fence: restore_power must not start the source's services
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
         self.policy_sha256, self.applied_policy_sha256 = None, None
@@ -239,6 +244,11 @@ def restore_power(job):
     backed = None
     if job.proof is not None and not job.transport_failed:
         try:
+            if not job.keep_stopped:
+                start_services(job, vm)  # the kit backs up a whole running stack only
+        except Exception:
+            job.line("host services: start failed")  # the VM must still be stopped
+        try:
             result = runcmd.RunCommand(t, "sf-backup-pre-stop").run(
                 ["backup.sh", "--reason", "pre-stop", "--stop-operation-id", op, "--target", t, "--vm-id", vm["id"]])
             record = (runcmd.kit_status(t) or {}).get("last-backup", {}) if result.exit_code == 0 else {}
@@ -260,7 +270,10 @@ def restore_power(job):
 
 
 def prepare(job, vm):
-    """6.5 step 1 / 6.7: remember power, set maintenance, start if deallocated."""
+    """6.5 step 1 / 6.7: remember power, set maintenance, start if deallocated.
+
+    The containers stay as the last stop left them: a run that needs them calls start_services after its refusals.
+    """
     t = job.target
     job.vm = vm
     job.power = azure.power_state(t)
@@ -268,6 +281,35 @@ def prepare(job, vm):
     job.maintenance = True
     if job.power in ("deallocated", "stopped"):
         azure.start(t)
+
+
+def start_services(job, vm, *, fenced=False):
+    """Start what the last pre-stop backup stopped, as ph-power does (ops.start_services); the kit decides.
+
+    Docker keeps those containers stopped after a boot. A running VM is asked too: an earlier run may have started it and
+    stopped before this step. Nothing here refuses: a kit without the command, one that keeps its services stopped, or a
+    host that does not answer must not block a deploy or a rollback. What follows decides.
+
+    fenced: a restored host may have messaging off, and the kit then refuses. `messaging off` starts the whole stack and
+    keeps it off. Never for a fenced ph-move source, which must not run beside its destination.
+    """
+    t, tags = job.target, vm["tags"]
+    if job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
+        return  # recovery mode (opscheck.decide): sfctl rollback starts the services
+    try:
+        if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) is None:
+            return
+        result = _run(t, "sf-start-services", ["sfctl", "start-services"])
+        if fenced and result.exit_code == 1 and MESSAGING_OFF in result.stderr:
+            result = _run(t, "sf-messaging-off", ["sfctl", "messaging", "off"])
+    except runcmd.RunCommandTransportError:
+        job.line("host services: not started; the host did not answer")
+        return
+    alerts.from_kit_stderr(t, result.stderr)
+    if result.exit_code == 2:  # argparse: an unknown command, refused before the kit does anything
+        job.line("host services: the installed kit has no start-services command")
+    elif result.exit_code:
+        job.line("host services: not started; the kit refused")
 
 
 def host_guard(job, vm, *, allow_restore=True):
@@ -881,6 +923,7 @@ def deliver(job, vm, *, canary):
     # One account value mints the SAS and builds the envelope URL (the vault-move selector).
     storage_account = ops.account(t)
     sas = azure.user_delegation_sas(t, storage_account, "backups", expires=expires, now=minted, permissions="cw", identity="mint")
+    expires = azure.sas_expiry(sas)
     recipient = runcmd.agent(t, "recipient")
     live = azure.vm_show(t) or {}
     try:
@@ -1056,12 +1099,18 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     if proof == "restore" and opts["allow_stale_backup"]:
         raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
     last = status_value.get("last-op") or {}
+    if interrupted_install(job, vm, names, status_value, proof):
+        if all(value == sha for value in entries.values()):
+            record_complete(job, vm)  # the handoff is merged: only the record is missing, so this run goes on
+        elif not opts["finalize_handoff"]:
+            return finish_install(job, vm, names, source, tag)
     mode = decide(job, opts, tags, entries, last)
     job.line("mode: " + mode)
     if mode == "finalize":
         return finalize(job, entries, approved, source)
     if mode == "rollback":
         return rollback(job, opts, vm, entries, source, tag, last)
+    start_services(job, vm)
     if mode in ("upgrade", "reapply"):
         facts = deliver(job, vm, canary=proof != "restore")
         sas_receipt(job, vm, facts)
@@ -1247,6 +1296,7 @@ def finalize(job, entries, approved, source):
     t = job.target
     if any(value != approved for value in entries.values()):
         raise refused("handoff-unresolved", "the four ops caller entries are not all at sf-approved-sha on main")
+    start_services(job, job.vm)
     status_value = runcmd.kit_status(t)
     if not isinstance(status_value, dict):
         # An unreadable status is not "no upgrade journal": that branch would report success over a journal still
@@ -1329,6 +1379,7 @@ def rollback(job, opts, vm, entries, source, tag, last):
                       "merge the rollback manifest via sf-handoff.py --manifest FILE, then re-dispatch ph-deploy at the "
                       "recovery SHA to clear the recovery tags (allowed after sf-recovery-until because it only removes "
                       "authority)")
+    start_services(job, vm)
     clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
     close_rollback_alerts(job, sha, (runcmd.kit_status(t) or {}).get("last-op") or {})
     job.line("rollback: complete")
@@ -1397,7 +1448,9 @@ def select_path(job, vm, directory):
                      + ("was never attached" if disks else "is gone"))
         return "fresh", names
     guid = vm["vmId"]
-    if backups and "install-phase-" + guid + "-backed-up.json" not in names:
+    # A joined record of this VM means this install wrote the backups: the nightly timer runs from bootstrap.sh on, and a
+    # run can stop between the first backup and its backed-up record.
+    if backups and not any("install-phase-" + guid + "-" + phase + ".json" in names for phase in ("joined", "backed-up")):
         raise refused("restore-required", guidance)
     if "install-" + guid + ".json" in names or any(re.fullmatch(r"render-[A-Za-z0-9_-]+\.json", name) for name in names):
         return "resume", names
@@ -1488,12 +1541,90 @@ def record_rebuilt_node(job, guid):
     record_tailnet_node(job, {"vmId": guid}, result)
 
 
-def first_install(job, opts, vm, names, directory, variables, source, tag, path):
+def install_settings(target, variables):
+    """The configure-install flags that come from configuration, checked before anything changes in Azure.
+
+    apps and the schedule are the host variables, with the defaults of terraform/stacks/host/variables.tf. The fixture
+    repository and the model are in the instance file only: Terraform does not know them.
+    """
+    instance = config.instance()
+    apps, shutdown, zone = (variables.get(key, default) for key, default in
+                            (("apps", ["paperclip", "hermes"]), ("shutdown_time", "2200"), ("timezone", "UTC")))
+    values = {"--timezone": zone,
+              "--shutdown-time": shutdown[:2] + ":" + shutdown[2:] if isinstance(shutdown, str) else None,
+              # Reversed: the allowlist takes paperclip,hermes in this order only.
+              "--apps": ",".join(sorted(set(map(str, apps)), reverse=True)) if isinstance(apps, list) else None,
+              "--fixture-repository": instance.get("fixture_repository"), "--hermes-model": instance.get("hermes_model")}
+    for flag, value in values.items():
+        if not isinstance(value, str) or not re.fullmatch(runcmd.INSTALL_SETTINGS[flag], value):
+            raise context.WorkflowError("instance-setting-missing", flag[2:].replace("-", "_"))
+    # Azure and the host follow the host file; the guards and ph-ops read the instance file first.
+    if (ops.setting(target, "shutdown_time", default="2200"), ops.setting(target, "timezone", default="UTC")) != (shutdown, zone):
+        raise refused("schedule-mismatch", "shutdown_time and timezone must be the same in config/instance.tfvars.json and "
+                      "config/host-" + target + ".tfvars.json")
+    return values
+
+
+def configure_install(job, vm, settings):
+    """Write the host settings (safe to repeat). Returns {"hostname": the tailnet name or None, "missing": secret names}.
+
+    None proves that the host is not logged in to a tailnet. On any other unusable Tailscale status the host refuses, so
+    that no second join key is made.
+    """
+    argv = ["sfctl", "configure-install", "--target", job.target, "--vm-id", vm["id"]]
+    for flag, value in settings.items():
+        argv += [flag, value]
+    line = runcmd.json_line(_run(job.target, "sf-configure-install", argv))
+    if (line is None or set(line) != {"hostname", "missing"}
+            or line["hostname"] is not None and not (isinstance(line["hostname"], str) and re.fullmatch(TAILNET_DNS_NAME, line["hostname"]))
+            or not isinstance(line["missing"], list) or any(name not in SECRETS for name in line["missing"])):
+        raise refused("install-settings-refused", "the host did not accept its settings; close any open sfctl secret set prompt, "
+                      "run sfctl recover on the host if sfctl status shows a backup that was cut off, "
+                      "check that Ubuntu knows the timezone name, that HTTPS certificates are on in the tailnet and that a "
+                      "joined host shows as connected with tag:pcpilot in the Tailscale admin console, then re-run the "
+                      "approved deployment")
+    if line["hostname"] is not None:
+        job.power = "running"  # joined: it stays on (first_install)
+    return line
+
+
+def sas_due(target, vm, names):
+    """True unless the newest valid SAS receipt of this VM (the checks of ph-ops) lasts longer than SAS_MARGIN."""
+    valid = []
+    for name in names:
+        if name.startswith("sas-"):
+            try:
+                valid.append(ops.sas_receipt_times(read_record(target, name), target, vm, now()))
+            except (context.WorkflowError, KeyError, ValueError, TypeError):
+                continue
+    return not valid or max(valid)[1] <= now() + SAS_MARGIN
+
+
+def require_operator_input(job, host):
+    """The planned stop of a first install: a person sets the secrets on the joined host, then dispatches again."""
+    if host["hostname"] is None:
+        raise refused("tailnet-hostname-unknown", "the host joined earlier but is logged out of the tailnet now; check it in "
+                      "the Tailscale admin console, then re-run the approved deployment")
+    if not host["missing"]:
+        return
+    job.line("The host is ready for its secrets. Run these commands on a computer in the tailnet, then approve the new run:")
+    for name in host["missing"]:
+        job.line("tailscale ssh admin@" + host["hostname"] + " -t sudo " + runcmd.KIT + "/sfctl secret set " + name)
+    job.line("gh workflow run " + job.workflow + " --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + job.target)
+    raise refused("operator-secrets-required", "set " + " and ".join(host["missing"]) + " on the host, then dispatch again; "
+                  "this stop is planned and the VM stays on")
+
+
+def first_install(job, opts, vm, names, directory, variables, source, tag, path, settings):
     t, sha = job.target, job.sha
     if opts["stacks"] != STACKS:
         raise refused("invalid-input", "first install requires stacks=tailnet,host")
     if vm is not None:
         prepare(job, vm)
+        if "install-phase-" + vm["vmId"] + "-joined.json" in names:
+            # The operator needs a joined host on, and ph-power refuses it until it is approved: whatever stops this run,
+            # leave it on until the daily shutdown, also when this run started it.
+            job.power = "running"
     pre = vm
     job.line("first install: " + path + "; VM " + ("absent" if pre is None else "present"))
     apply_tailnet(job, first_install=True)
@@ -1524,6 +1655,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
     job.line("step-3 receipt recorded")
     outcome = pin(job, result, digest)
     job.line("recipient pin: " + outcome["outcome"])
+    refresh_maintenance(job)  # the pin may have waited for most of an hour
     names = record_names(t)
     done = phases_done(t, guid, sha, names)
     if "pinned" not in done:
@@ -1537,50 +1669,111 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
         if fetched.get("prepared") is not True:
             raise refused("deploy-failed", "fetch --prepare-only did not prepare")
         write_phase(job, guid, "fetched")
-    if "delivered" not in done:
+    # Before the SAS and the join key exist: a host that refuses its settings gets neither. In every run, because the
+    # settings on main can change between two runs; bootstrap.sh below applies them.
+    host = configure_install(job, vm, settings)
+    if "delivered" not in done or sas_due(t, vm, names):
         facts = deliver(job, vm, canary=False)
         sas_receipt(job, vm, facts)
-        write_phase(job, guid, "delivered")
+        if "delivered" not in done:
+            write_phase(job, guid, "delivered")
     recipient = runcmd.agent(t, "recipient")
     live = azure.vm_show(t) or {}
     try:
         envelope.check_recipient(live.get("tags", {}).get("sf-delivery-recipient"), guid, recipient)
     except envelope.RecipientMismatch:
         raise refused("recipient-mismatch", "approved rebuild required") from None
-    if "joined" not in done:
+    joining = dict(vm_guid=guid, sha=sha, run_id=run, attempt=attempt)
+    if "joined" not in done and host["hostname"] is not None:
+        # An earlier run joined this host and stopped before its record: no new key.
+        write_record(t, "install-joining", guid, joining, compare=("vm_guid",))
+        write_phase(job, guid, "joined")
+        record_rebuilt_node(job, guid)
+    elif "joined" not in done:
         # Issue 83 P-F: the receipt before the key, so a failed writer leaves no unusable preauthorized key in state.
         receipt_path = join_receipt(job)
         if receipt_path is None:
             raise refused("tailnet-join-receipt-unavailable", "the host receipt writer failed; the install is resumable")
         # Issue 133: from here on the host can be reached and used even if this run dies before the joined checkpoint.
-        write_record(t, "install-joining", guid, dict(vm_guid=guid, sha=sha, run_id=run, attempt=attempt), compare=("vm_guid",))
+        write_record(t, "install-joining", guid, joining, compare=("vm_guid",))
         key = join_key(job, recipient)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")
+        job.power = "running"
         write_phase(job, guid, "joined")  # the joined checkpoint never waits on the best-effort node record
         record_tailnet_node(job, vm, result_join)
+        host = configure_install(job, vm, settings)  # stores the tailnet name
+    require_operator_input(job, host)
+    refresh_maintenance(job)
+    result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
+    if result_init.exit_code:
+        raise refused("deploy-failed", "kit bootstrap failed; to see the error, run on the host: sudo bash " + runcmd.KIT
+                      + "/bootstrap.sh --non-interactive /data")
     if "initialized" not in done:
-        result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
-        if result_init.exit_code:
-            raise refused("deploy-failed", "kit bootstrap failed")
         write_phase(job, guid, "initialized")
+    start_services(job, vm)
     check_health(job)
     job.line(port_scan(public_ip(t, vm)))
+    # In every run: a backup of an earlier run may hold older settings.
+    result_backup = _run(t, "sf-backup-first", ["backup.sh", "--reason", FIRST_BACKUP_REASON, "--target", t, "--vm-id", vm["id"]])
+    if result_backup.exit_code:
+        raise refused("deploy-failed", "first backup failed")
+    job.proof = "backup"
     if "backed-up" not in done:
-        result_backup = _run(t, "sf-backup-first", ["backup.sh", "--reason", FIRST_BACKUP_REASON, "--target", t, "--vm-id", vm["id"]])
-        if result_backup.exit_code:
-            raise refused("deploy-failed", "first backup failed")
-        job.proof = "backup"
         write_phase(job, guid, "backed-up")
     tags = azure.vm_tags(t)
     if "sf-approved-sha" in tags or any(key in tags for key in ("sf-recovery-sha", "sf-recovery-until")):
         raise refused("tags-changed", "protocol tags appeared during the first install")
     azure.set_protocol_tags(t, {"sf-approved-sha": sha})
     tag_readback(t, {"sf-approved-sha": sha})
-    write_record(t, "install-complete", guid, dict(sha=sha, run_id=run, attempt=attempt), compare=("sha",))
+    complete_install(job, vm, source, tag)
+
+
+def complete_install(job, vm, source, tag):
+    """The last steps of a first install. The record comes last: without it, the next run repeats them (finish_install)."""
+    emit_manifest(job, job.sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
+    record_complete(job, vm)
+
+
+def record_complete(job, vm):
+    run, attempt = job.stamp()
+    write_record(job.target, "install-complete", vm["vmId"], dict(sha=job.sha, run_id=run, attempt=attempt), compare=("sha",))
     job.line("installation complete")
-    emit_manifest(job, sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
+
+
+def interrupted_install(job, vm, names, status_value, proof):
+    """True only for a first install that stopped between its approval tag and its install-complete record.
+
+    Every phase record names this VM and this SHA, which no restored or moved VM has. A host that was ever upgraded,
+    restored in place or fenced is not one either; each pre-upgrade backup leaves a receipt, also after a rollback.
+    """
+    t, guid, tags = job.target, vm["vmId"], vm["tags"]
+    phases = ["install-phase-" + guid + "-" + phase + ".json" for phase in PHASES]
+    if (tags.get("sf-approved-sha") != job.sha or any(key in tags for key in azure.RECOVERY_TAGS) or proof != "backup"
+            or "install-complete-" + guid + ".json" in names or not {"install-" + guid + ".json", *phases} <= set(names)
+            or any(name.startswith(("move-fence-", "reauthorize-")) for name in names)
+            or (status_value.get("last-op") or {}).get("operation") in ("upgrade", "restore") or status_value.get("last-restore")):
+        return False
+    return (all(read_record(t, name).get("sha") == job.sha for name in phases)
+            and all(read_record(t, name).get("reason") != "pre-upgrade" for name in names if re.fullmatch(r"[0-9a-f]{32}\.json", name)))
+
+
+def finish_install(job, vm, names, source, tag):
+    """Repeat the last checks and steps of an interrupted first install; every step is safe to repeat."""
+    t, sha = job.target, job.sha
+    job.line("first install: finishing after its approval tag; it applies no merged configuration change")
+    job.power = "running"  # as first_install: ph-power cannot start this host before the handoff
+    start_services(job, vm)
+    if sas_due(t, vm, names):
+        sas_receipt(job, vm, deliver(job, vm, canary=True))  # no backup follows that would prove the new SAS
+        job.line("backup credential delivered")
+    check_health(job)
+    job.line(port_scan(public_ip(t, vm)))
+    tags = azure.vm_tags(t)
+    if tags.get("sf-approved-sha") != sha or any(key in tags for key in azure.RECOVERY_TAGS):
+        raise refused("tags-changed", "protocol tags changed before the first install was finished")
+    complete_install(job, vm, source, tag)
 
 
 # ---------------------------------------------------------------- restored-VM re-authorization (issue 83 P-T)
@@ -1617,6 +1810,7 @@ def reauthorize(job, opts, vm, names, source, tag):
     if current is None:
         raise refused("deploy-failed", "the agent reports no active kit")
     job.line("re-authorize: callers, recipient and restored host verified")
+    start_services(job, vm, fenced=True)
     if not own:
         facts = deliver(job, vm, canary=False)
         sas_receipt(job, vm, facts)
@@ -1702,6 +1896,7 @@ def main():
                 raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
             if path not in ("upgrade", "reauthorize") and opts["stacks"] != STACKS:
                 raise refused("invalid-input", "first install requires stacks=tailnet,host")
+            settings = install_settings(job.target, variables) if path in ("fresh", "resume") else None
             guard_plan(job, opts, vm, names, directory, variables, path)
             for line in lines:
                 job.line(line)
@@ -1711,7 +1906,7 @@ def main():
             elif path == "reauthorize":
                 reauthorize(job, opts, vm, names, source, tag)
             else:
-                first_install(job, opts, vm, names, directory, variables, source, tag, path)
+                first_install(job, opts, vm, names, directory, variables, source, tag, path, settings)
     run_job(job, body)
 
 

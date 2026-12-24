@@ -852,35 +852,35 @@ class FirstInstallTests(DeployTestCase):
         self.assertIn("recipient pin: pinned-new", self.stdout)
         self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
         self.assertEqual(self.tags["sf-delivery-recipient"], w.RECIPIENT + ";vm=" + w.NEW_GUID)
-        with self.subTest("retry-later is polled at most 5 times"):
+        with self.subTest("retry-later is polled at most PIN_POLLS times"):
             self.fresh()
             self.first_install_world()
-            self.pin_modes = ["retry-later"] * 6
+            self.pin_modes = ["retry-later"] * (deploy.PIN_POLLS + 1)
             self.refused(self.run_deploy(), "retry-later")
-            self.assertEqual(self.names().count("pin"), 5)
-            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 4)
+            self.assertEqual(self.names().count("pin"), deploy.PIN_POLLS)
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * (deploy.PIN_POLLS - 1))
             self.absent("sas")
             self.absent("command", "sf-host-agent", "fetch")
 
     def test_cloud_init_running_is_polled_like_pin_retry(self):
         def status_reads():
             return [e for e in self.log if e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")]
-        with self.subTest("cloud-init finishes on the third read"):
-            self.cloud_init_modes = ["running", "running"]
+        with self.subTest("cloud-init finishes on read 20"):
+            self.cloud_init_modes = ["running"] * 19
             self.ok(self.run_deploy())
-            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 2)
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 19)
             self.assertEqual(self.names().count("pin"), 1)
             self.assertLess(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sf-host-agent", "status")), self.at("pin"))
-            self.assertGreaterEqual(len(status_reads()), 3)
-        with self.subTest("cloud-init still running after 5 reads"):
+            self.assertGreaterEqual(len(status_reads()), 20)
+        with self.subTest("cloud-init still running after PIN_POLLS reads"):
             self.fresh()
             self.first_install_world()
-            self.cloud_init_modes = ["running"] * 6
+            self.cloud_init_modes = ["running"] * (deploy.PIN_POLLS + 1)
             error = self.run_deploy()
             self.refused(error, "retry-later")
             self.assertIn("install is resumable", str(error))
-            self.assertEqual(len(status_reads()), 5)
-            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * 4)
+            self.assertEqual(len(status_reads()), deploy.PIN_POLLS)
+            self.assertEqual([e for e in self.log if e[0] == "sleep"], [("sleep", 60)] * (deploy.PIN_POLLS - 1))
             self.absent("pin")
             self.absent("sas")
             self.absent("command", "sf-host-agent", "fetch")
@@ -1635,6 +1635,681 @@ class TailnetNodeTests(DeployTestCase):
                     self.assertNotIn(self.record_name(), self.records)
 
 
+class InstallStateTests(DeployTestCase):
+    """The first install over several runs: host settings, the planned stop for the secrets, and a stop at every step."""
+
+    HOST = "example.example.ts.net"  # world.tailnet_name
+
+    def setUp(self):
+        super().setUp()
+        self.first_install_world()
+
+    def next_run(self, run="201"):
+        self.new_run(run)
+        self.now += timedelta(minutes=5)
+        self.resume_render, self.data_disk = self.fresh_render, "mounted-existing"
+
+    def dies_in(self, function, when=lambda *args: True, owner=None):
+        """One run that stops where `function` would do its work."""
+        owner = owner or deploy
+        real = getattr(owner, function)
+
+        def stops(*args, **kwargs):
+            if when(*args):
+                raise KeyboardInterrupt()
+            return real(*args, **kwargs)
+        with mock.patch.object(owner, function, stops), self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+
+    def dies_at_hook(self, name):
+        self.interrupt_on(name)
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+
+    def dies_at_phase(self, phase):
+        self.dies_in("write_phase", lambda job, guid, name: name == phase)
+
+    def count(self, *command):
+        return len([c for c in self.commands() if c[:len(command)] == command])
+
+    def totals(self):
+        """(SAS deliveries, join keys, joins, configure-install calls, bootstrap.sh calls) over every run so far."""
+        return (self.count("sfctl", "set-backup-credential"), self.names().count("join-key-output"), self.count("sfctl", "join-tailnet"),
+                self.count("sfctl", "configure-install"), self.count("bash"))
+
+    def phase(self, name):
+        return "install-phase-" + w.NEW_GUID + "-" + name + ".json"
+
+    def assert_installed(self):
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+        for phase in deploy.PHASES:
+            self.assertIn("install-phase-" + self.vm["vmId"] + "-" + phase + ".json", self.records)
+        self.assertIn("install-complete-" + self.vm["vmId"] + ".json", self.records)
+        self.assertEqual(self.install_hostname, self.HOST)
+        self.assertEqual(self.install_settings["--vm-id"], self.vm["id"])
+
+    def test_one_run_when_nothing_is_missing(self):
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals(), (1, 1, 1, 2, 1))
+        settings = [i for i, e in enumerate(self.log) if e[0] == "command" and e[1][:2] == ("sfctl", "configure-install")]
+        self.assertEqual(self.log[settings[0]][1], (
+            "sfctl", "configure-install", "--target", w.TARGET, "--vm-id", w.vm_id(), "--timezone", "UTC", "--shutdown-time", "23:00",
+            "--apps", "paperclip,hermes", "--fixture-repository", "example-org/fixture", "--hermes-model", "example-model"))
+        self.assertFalse(self.log[settings[0]][2]["protected"])
+        order = [self.at("write", self.phase("fetched")), settings[0], self.at("sas"), self.at("command", "sfctl", "join-tailnet"),
+                 self.at("write", self.phase("joined")), settings[1], self.at("command", "bash")]
+        self.assertEqual(order, sorted(order), self.log)
+        # The 2 h maintenance deadline is renewed after the pin and again right before the long bootstrap.
+        renewals = [i for i, e in enumerate(self.log) if e[0] == "tags" and "sf-maintenance-until" in e[1]]
+        self.assertTrue(any(self.at("pin") < i < settings[0] for i in renewals), self.log)
+        self.assertTrue(any(settings[1] < i < order[-1] for i in renewals), self.log)
+
+    def test_planned_stop_for_the_secrets(self):
+        openai, token = (f"tailscale ssh admin@{self.HOST} -t sudo /opt/software-factory/current/sfctl secret set {name}"
+                         for name in ("openai-api-key", "github-token"))
+        again = f"gh workflow run ph-deploy.yml --repo {w.REPO} --ref main -f target={w.TARGET}"
+        self.host_secrets = set()
+        error = self.run_deploy()
+        self.refused(error, "operator-secrets-required")
+        self.assertIn(self.phase("joined"), self.records)
+        self.assertNotIn(self.phase("initialized"), self.records)
+        lines = self.stdout.splitlines()
+        self.assertEqual(lines[lines.index(token):][:3], [token, openai, again])
+        self.assertIn(token, Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+        self.assertEqual((self.alert_kinds(), self.power), ([], "running"))
+        self.absent("command", "bash")
+        self.absent("deallocate")
+        self.maintenance_cleared()
+        # Too early, with one of the two: the stop repeats and names only the other one.
+        self.host_secrets, self.stdout = {"github-token"}, ""
+        self.next_run()
+        self.refused(self.run_deploy(), "operator-secrets-required")
+        self.assertIn(openai, self.stdout.splitlines())
+        self.assertNotIn(token, self.stdout.splitlines())
+        self.absent("command", "bash")
+        self.host_secrets.add("openai-api-key")
+        self.next_run("202")
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals(), (1, 1, 1, 4, 1))
+        self.assertEqual(self.alert_kinds(), ["owner-trust-step"])
+
+    def test_without_hermes_no_openai_key(self):
+        self.host_values["apps"] = ["paperclip"]
+        self.host_secrets = set()
+        self.refused(self.run_deploy(), "operator-secrets-required")
+        self.assertIn("secret set github-token", self.stdout)
+        self.assertNotIn("openai-api-key", self.stdout)
+        self.assertEqual(self.install_settings["--apps"], "paperclip")
+        self.host_secrets = {"github-token"}
+        self.next_run()
+        self.ok(self.run_deploy())
+        self.assert_installed()
+
+    def test_a_stop_at_every_step_resumes(self):
+        def polls_run_out():
+            self.cloud_init_modes = ["running"] * deploy.PIN_POLLS
+            self.refused(self.run_deploy(), "retry-later")
+            self.absent("sas")
+
+        def nightly_ran():
+            self.dies_at_hook("nmap")
+            self.assertIn(self.phase("initialized"), self.records)
+            record = self.kit["last-backup"] = self.backup(self.now, vm=self.vm["id"])
+            self.records[record["backup_id"] + ".json"] = copy.deepcopy(record)
+        # What stops run 1; then the totals over both runs, as in totals().
+        cases = {
+            "the VM exists, without a step-3 receipt": (lambda: self.dies_at_hook("applied-host"), (1, 1, 1, 2, 1)),
+            "the pin polls run out": (polls_run_out, (1, 1, 1, 2, 1)),
+            "pinned": (lambda: self.dies_at_phase("pinned"), (1, 1, 1, 2, 1)),
+            "fetched": (lambda: self.dies_in("configure_install"), (1, 1, 1, 2, 1)),
+            "inside configure-install": (lambda: self.dies_at_hook("configure-install"), (1, 1, 1, 3, 1)),
+            "the SAS delivered, without its receipt": (lambda: self.dies_in("sas_receipt"), (2, 1, 1, 3, 1)),
+            "the SAS receipt, without the phase": (lambda: self.dies_at_phase("delivered"), (2, 1, 1, 3, 1)),
+            "the join receipt": (lambda: self.dies_in("join_key"), (1, 1, 1, 3, 1)),
+            "the join key, before tailscale up": (lambda: self.dies_at_hook("join"), (1, 2, 2, 3, 1)),
+            "tailscale up done": (lambda: self.dies_at_hook("joined"), (1, 1, 1, 2, 1)),
+            "tailscale up done, before the record": (lambda: self.dies_at_phase("joined"), (1, 1, 1, 2, 1)),
+            "joined, before the hostname is stored": (lambda: self.dies_in("record_tailnet_node"), (1, 1, 1, 2, 1)),
+            "inside bootstrap.sh": (lambda: self.dies_at_hook("bootstrap"), (1, 1, 1, 3, 2)),
+            "initialized, and a nightly backup ran": (nightly_ran, (1, 1, 1, 3, 2)),
+            "the first backup, before its record": (lambda: self.dies_at_phase("backed-up"), (1, 1, 1, 3, 2)),
+            "backed-up, before the tag": (lambda: self.dies_in("set_protocol_tags", owner=deploy.azure), (1, 1, 1, 3, 2)),
+        }
+        for name, (stop, expected) in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                stop()
+                self.assertNotIn("sf-approved-sha", self.tags)
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assert_installed()
+                self.assertEqual(self.totals(), expected)
+                self.assertEqual((self.created, self.power), (1, "running"))
+
+    def test_a_resumed_run_applies_the_settings_that_changed_on_main(self):
+        for name, stop in (("initialized", lambda: self.dies_at_phase("initialized")),
+                           ("the backup, before the tag", lambda: self.dies_in("set_protocol_tags", owner=deploy.azure))):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                stop()
+                self.assertEqual(self.install_settings["--hermes-model"], "example-model")
+                self.values["hermes_model"] = "newer-model"
+                start = len(self.log)
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assertEqual(self.install_settings["--hermes-model"], "newer-model")
+                order = [self.at("command", "sfctl", "configure-install", start=start), self.at("command", "bash", start=start),
+                         self.at("nmap", start=start), self.at("command", "backup.sh", "--reason", "nightly", start=start)]
+                self.assertEqual(order, sorted(order), self.log)
+
+    def test_resume_after_the_join_records_the_node_without_a_key(self):
+        self.dies_at_hook("joined")
+        self.assertNotIn(self.phase("joined"), self.records)
+        self.node_stdout = json.dumps(TailnetNodeTests.NODE) + "\n"
+        start = len(self.log)
+        self.next_run()
+        self.ok(self.run_deploy())
+        second = self.log[start:]
+        self.assertFalse([e for e in second if e == ("join-key-output",) or e[:2] == ("encrypt", "join-key")])
+        self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] in (("sfctl", "join-receipt"), ("sfctl", "join-tailnet"))])
+        self.assertEqual(self.records["tailnet-node-" + w.NEW_GUID + ".json"]["node_id"], "nExample1CNTRL")
+        self.assertIn("install-joining-" + w.NEW_GUID + ".json", self.records)
+
+    def test_missing_read_watermark_leaves_the_host(self):
+        self.dies_at_hook("applied-host")
+        self.next_run()
+        self.pin_modes = ["watermark-missing"]
+        self.refused(self.run_deploy(), "read-watermark-missing")
+        self.assertEqual(self.names().count("pin"), 1)  # not polled: the wait is inside pin_recipient
+        self.assertEqual((self.totals(), self.created, self.vm_present), ((0, 0, 0, 0, 0), 1, True))
+        self.assertNotIn("sf-delivery-recipient", self.tags)
+
+    def test_sas_renewed_only_when_it_ends_soon(self):
+        def sas_receipt(**changes):
+            (name,) = [name for name in self.records if name.startswith("sas-")]
+            self.records[name].update(changes)
+
+        def newer_short_receipt():
+            (name,) = [name for name in self.records if name.startswith("sas-")]
+            minted = datetime.fromisoformat(self.records[name]["minted_at"]) + timedelta(minutes=1)
+            self.records["sas-199-1.json"] = dict(self.records[name], minted_at=minted.isoformat(),
+                                                  expires_at=(minted + timedelta(days=1)).isoformat())
+        other = str(w.uuid.UUID(int=9))
+        for name, hours, change, deliveries in (
+                ("73 h left", 73, lambda: None, 1), ("71 h left", 71, lambda: None, 2), ("expired", -1, lambda: None, 2),
+                ("malformed receipt", 167, lambda: sas_receipt(expires_at="soon"), 2),
+                ("receipt without a time zone", 167, lambda: sas_receipt(expires_at="2026-12-31T00:00:00"), 2),
+                ("another VM's receipt", 167, lambda: sas_receipt(vm_guid=other), 2),
+                ("another target's receipt", 167, lambda: sas_receipt(target="other"), 2),
+                ("another recipient's receipt", 167, lambda: sas_receipt(recipient_fp="0" * 64), 2),
+                ("no mint time", 167, lambda: sas_receipt(minted_at=None), 2),
+                ("minted in the future", 167, lambda: sas_receipt(minted_at="2099-01-01T00:00:00Z", expires_at="2099-01-02T00:00:00Z"), 2),
+                ("an end after seven days", 167, lambda: sas_receipt(expires_at="2099-01-01T00:00:00Z"), 2),
+                ("a newer receipt that ends sooner", 160, newer_short_receipt, 2)):
+            for stage in ("the planned stop", "initialized"):
+                with self.subTest(name, stage=stage):
+                    self.fresh()
+                    self.first_install_world()
+                    if stage == "initialized":
+                        self.dies_at_hook("nmap")
+                    else:
+                        self.host_secrets = set()
+                        self.refused(self.run_deploy(), "operator-secrets-required")
+                    change()
+                    self.next_run()
+                    self.now, self.host_secrets = w.NOW + timedelta(days=7) - timedelta(hours=hours), {"github-token", "openai-api-key"}
+                    start = len(self.log)
+                    self.ok(self.run_deploy())
+                    self.assertEqual(self.totals()[0], deliveries)
+                    if deliveries == 2:
+                        renewed = self.at("command", "sfctl", "set-backup-credential", start=start)
+                        self.assertLess(renewed, self.at("command", "backup.sh", start=start))
+                        self.assertIn("sas-201-1.json", self.records)
+
+    def test_the_sas_receipt_records_the_signed_end(self):
+        self.ok(self.run_deploy())
+        signed = w.azure.sas_expiry(self.plaintexts[0].decode().splitlines()[1].split("?", 1)[1])
+        receipt = self.records["sas-200-1.json"]
+        self.assertEqual(receipt["expires_at"], signed.isoformat())
+        self.assertLess(signed, datetime.fromisoformat(receipt["minted_at"]) + timedelta(days=7))
+
+    def after_the_tag(self):
+        return {
+            "the readback": lambda: self.dies_in("tag_readback"),
+            "the manifest": lambda: self.dies_in("emit_manifest"),
+            "the last record": lambda: self.dies_in("write_record", lambda target, kind, *args: kind == "install-complete")}
+
+    def test_a_stop_after_the_tag_finishes_on_the_next_run(self):
+        for name in self.after_the_tag():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.after_the_tag()[name]()
+                self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+                self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+                before, tags = self.totals(), len(self.protocol_writes())
+                self.next_run()
+                self.power, self.services_stopped = "deallocated", True  # the daily shutdown
+                self.stdout = ""
+                start = len(self.log)
+                self.ok(self.run_deploy())
+                self.assert_installed()
+                self.assertEqual((self.totals(), len(self.protocol_writes())), (before, tags))
+                order = [self.at("command", "sfctl", "start-services", start=start), self.at("nmap", start=start),
+                         self.at("write", "install-complete-" + w.NEW_GUID + ".json", start=start)]
+                self.assertEqual(order, sorted(order), self.log)
+                self.assertEqual((len(self.manifests()), self.power), (1, "running"))
+                self.assertIn("installation complete", self.stdout)
+                self.assertIn("it applies no merged configuration change", self.stdout)
+
+    def test_a_merged_handoff_needs_only_the_record(self):
+        for finalize in (False, True):
+            for name in self.after_the_tag():
+                with self.subTest(name, finalize=finalize):
+                    self.fresh()
+                    self.first_install_world()
+                    self.after_the_tag()[name]()
+                    self.next_run()
+                    self.entries = {caller: w.NEW for caller in self.entries}
+                    self.inputs["finalize_handoff"] = finalize
+                    self.power, self.stdout = "deallocated", ""
+                    start = len(self.log)
+                    self.ok(self.run_deploy())
+                    self.assert_installed()
+                    self.assertEqual((self.manifests(), self.power), ([], "deallocated"))
+                    self.assertIn("mode: " + ("finalize" if finalize else "reapply"), self.stdout)
+                    applied = self.index(lambda e: e[:2] == ("apply", "host"), start)
+                    self.assertEqual(applied == -1, finalize, self.log)  # a merged host change is applied
+
+    def test_finalize_never_hides_a_missing_handoff(self):
+        self.after_the_tag()["the manifest"]()
+        self.next_run()
+        self.inputs["finalize_handoff"] = True
+        self.refused(self.run_deploy(), "handoff-unresolved")
+        self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+
+    def test_finishing_renews_a_sas_that_ends_soon(self):
+        for hours, deliveries in ((73, 1), (-1, 2)):
+            with self.subTest(hours=hours):
+                self.fresh()
+                self.first_install_world()
+                self.dies_in("emit_manifest")
+                self.next_run()
+                self.now = w.NOW + timedelta(days=7) - timedelta(hours=hours)
+                self.ok(self.run_deploy())
+                self.assert_installed()
+                self.assertEqual((self.totals()[0], "sas-201-1.json" in self.records), (deliveries, deliveries == 2))
+                if deliveries == 2:
+                    delivery = [e for e in self.log if e[0] == "command" and e[1][:2] == ("sfctl", "set-backup-credential")][-1]
+                    self.assertTrue(delivery[2]["canary"])
+
+    def test_only_an_interrupted_first_install_is_finished(self):
+        def record(kind, **value):
+            self.records[kind + ".json"] = value
+
+        def other_release():
+            for phase in deploy.PHASES:
+                self.records[self.phase(phase)]["sha"] = w.OLD
+        cases = {
+            "upgraded before": lambda: record("a" * 32, reason="pre-upgrade"),
+            "an upgrade journal": lambda: self.kit.update({"last-op": w.journal("rolled-back", candidate=w.OTHER, previous=w.NEW)}),
+            "a restore journal": lambda: self.kit.update({"last-op": {"operation": "restore", "phase": "complete"}}),
+            "restore evidence": lambda: self.kit.update({"last-restore": {"backup_id": "1" * 32}}),
+            "fenced for a move": lambda: record("move-fence-150-1"),
+            "re-authorized": lambda: record("reauthorize-" + w.NEW_GUID),
+            "another release": other_release,
+            "a phase of another VM only": lambda: record("install-phase-" + w.GUID + "-joined", **self.records.pop(self.phase("joined"))),
+            "no install receipt": lambda: self.records.pop("install-" + w.NEW_GUID + ".json"),
+            "recovery tags": lambda: self.tags.update({"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)}),
+            "finished": lambda: record("install-complete-" + w.NEW_GUID, sha=w.NEW),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.dies_in("emit_manifest")
+                self.next_run()
+                change()
+                before = "install-complete-" + w.NEW_GUID + ".json" in self.records
+                self.stdout = ""
+                self.run_deploy()
+                self.assertNotIn("first install: finishing", self.stdout)
+                self.assertNotIn("installation complete", self.stdout)
+                self.assertEqual("install-complete-" + w.NEW_GUID + ".json" in self.records, before)
+
+    def test_finishing_refuses_an_unhealthy_or_changed_host(self):
+        for name, change, reason in (("unhealthy", lambda: self.health.update(healthy=False), "deploy-failed"),
+                                     ("tags changed", lambda: self.hooks.update(nmap=lambda: self.tags.update({"sf-approved-sha": w.OTHER})),
+                                      "tags-changed")):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.dies_in("emit_manifest")
+                self.next_run()
+                change()
+                self.refused(self.run_deploy(), reason)
+                self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+                self.assertEqual(self.manifests(), [])
+
+    def test_a_joined_host_stays_on(self):
+        self.host_secrets = set()
+        self.refused(self.run_deploy(), "operator-secrets-required")
+        for run, secrets in (("201", set()), ("202", {"github-token", "openai-api-key"})):
+            with self.subTest(secrets=bool(secrets)):
+                self.next_run(run)
+                self.power, self.host_secrets = "deallocated", secrets  # the daily shutdown
+                start = len(self.log)
+                error = self.run_deploy()
+                self.ok(error) if secrets else self.refused(error, "operator-secrets-required")
+                self.at("start", start=start)
+                self.absent("deallocate")
+                self.assertEqual(self.power, "running")
+        self.assert_installed()
+        with self.subTest("before the join the power state is restored"):
+            self.fresh()
+            self.first_install_world()
+            self.dies_at_phase("pinned")
+            self.next_run()
+            self.power, self.prepared = "deallocated", False
+            self.refused(self.run_deploy(), "deploy-failed")
+            self.at("deallocate")
+            self.assertEqual(self.power, "deallocated")
+
+    def test_a_joined_host_stays_on_whatever_stops_the_run(self):
+        def settings_refused():
+            self.configure_result = (1, "")
+
+        def sas_refused():
+            self.now += timedelta(days=5)  # the last SAS is due
+            self.delivery_exit = 1
+        # Until configure-install answers, only the joined record shows that the host joined.
+        for name, record, stop, reason in (
+                ("the pin", True, lambda: setattr(self, "pin_modes", ["unproven"]), "recipient-unproven"),
+                ("the settings", True, settings_refused, "install-settings-refused"),
+                ("a new SAS", True, sas_refused, "credential-delivery-failed"),
+                ("a new SAS", False, sas_refused, "credential-delivery-failed")):
+            with self.subTest(name, record=record):
+                self.fresh()
+                self.first_install_world()
+                if record:
+                    self.host_secrets = set()
+                    self.refused(self.run_deploy(), "operator-secrets-required")
+                else:
+                    self.dies_at_phase("joined")
+                self.next_run()
+                self.power = "deallocated"  # the daily shutdown
+                stop()
+                self.refused(self.run_deploy(), reason)
+                self.at("start")
+                self.absent("deallocate")
+                self.assertEqual(self.power, "running")
+        with self.subTest("the settings, right after a join in this run"):
+            self.fresh()
+            self.first_install_world()
+            self.dies_at_phase("pinned")
+            self.next_run()
+            self.power = "deallocated"
+            self.hooks["joined"] = settings_refused
+            self.refused(self.run_deploy(), "install-settings-refused")
+            self.absent("deallocate")
+            self.assertEqual(self.power, "running")
+
+    def test_configure_install_refusals(self):
+        good = {"hostname": None, "missing": []}
+        for name, code, stdout in (
+                ("exit 1", 1, json.dumps(good)), ("no output", 0, ""), ("not JSON", 0, "done\n"), ("two lines", 0, (json.dumps(good) + "\n") * 2),
+                ("extra key", 0, json.dumps(dict(good, extra=1))), ("missing key", 0, json.dumps({"missing": []})),
+                ("unknown secret", 0, json.dumps(dict(good, missing=["other"]))), ("secrets not a list", 0, json.dumps(dict(good, missing="github-token"))),
+                ("another domain", 0, json.dumps(dict(good, hostname="example.example.com"))),
+                ("shell text in the name", 0, json.dumps(dict(good, hostname=self.HOST + ";id"))), ("name not text", 0, json.dumps(dict(good, hostname=1)))):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.configure_result = (code, stdout)
+                error = self.run_deploy()
+                self.refused(error, "install-settings-refused")
+                # The host's own message stays there, so the refusal names every cause that the operator can fix.
+                for cause in ("sfctl secret set prompt", "timezone name", "HTTPS certificates", "tag:pcpilot", "sfctl recover"):
+                    self.assertIn(cause, str(error))
+                self.assertEqual(self.alert_kinds(), ["deploy-failed"])
+                self.assertEqual(self.totals(), (0, 0, 0, 1, 0))
+                self.absent("sas")
+                self.absent("encrypt")
+                self.configure_result = None
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assert_installed()
+
+    def test_an_inconclusive_tailnet_status_mints_no_second_key(self):
+        self.dies_at_hook("joined")
+        self.assertNotIn(self.phase("joined"), self.records)
+        self.next_run()
+        self.configure_result = (1, "")  # what the kit answers when tailscaled says neither joined nor logged out
+        self.refused(self.run_deploy(), "install-settings-refused")
+        self.assertEqual(self.totals()[1:3], (1, 1))
+        self.configure_result = None
+        self.next_run("202")
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals()[1:3], (1, 1))
+
+    def test_unknown_tailnet_name_stops_before_bootstrap(self):
+        self.tailnet_name = None
+        self.refused(self.run_deploy(), "tailnet-hostname-unknown")
+        self.assertEqual((self.alert_kinds(), self.power), (["deploy-failed"], "running"))
+        self.absent("command", "bash")
+        self.tailnet_name = self.HOST
+        self.next_run()
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals(), (1, 1, 1, 3, 1))
+
+    def test_settings_refuse_before_any_change(self):
+        cases = {
+            "instance-setting-missing: fixture_repository": (
+                lambda: self.values.pop("fixture_repository"), lambda: self.values.update(fixture_repository="owner/fixture-repository"),
+                lambda: self.values.update(fixture_repository="example-org"), lambda: self.values.update(fixture_repository=1)),
+            "instance-setting-missing: hermes_model": (
+                lambda: self.values.pop("hermes_model"), lambda: self.values.update(hermes_model="a model"),
+                lambda: self.values.update(hermes_model=None)),
+            "instance-setting-missing: apps": (
+                lambda: self.host_values.update(apps=[]), lambda: self.host_values.update(apps=["other"]),
+                lambda: self.host_values.update(apps=None), lambda: self.host_values.update(apps="hermes")),
+            "instance-setting-missing: shutdown_time": (lambda: self.host_values.update(shutdown_time="23:00"),
+                                                        lambda: self.host_values.update(shutdown_time=2300)),
+            "instance-setting-missing: timezone": (lambda: self.host_values.update(timezone="Europe/../UTC"),
+                                                   lambda: self.host_values.update(timezone=None)),
+            "refused: schedule-mismatch: ": (
+                lambda: self.host_values.update(shutdown_time="2200"), lambda: self.host_values.pop("shutdown_time"),
+                lambda: self.host_values.update(timezone="Europe/London"), lambda: (self.values.update(timezone="Europe/London"),
+                                                                                    self.host_values.pop("timezone"))),
+        }
+        for path in ("fresh", "resume"):
+            for text, changes in cases.items():
+                for number, change in enumerate(changes):
+                    with self.subTest(text, path=path, number=number):
+                        self.fresh()
+                        self.first_install_world()
+                        if path == "resume":
+                            self.dies_at_phase("pinned")
+                            self.next_run()
+                            self.log.clear()
+                        self.alerts.clear()
+                        change()
+                        self.assertTrue(str(self.run_deploy()).startswith(text), self.stdout)
+                        self.assert_untouched()
+                        self.absent("plan")
+                        self.assertEqual(self.alerts, {})
+
+    def test_an_installed_host_needs_no_install_settings(self):
+        # A host installed before these keys existed: nothing writes its settings again.
+        def rollback():
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        for name, change in (("upgrade", lambda: None), ("rollback", rollback)):
+            with self.subTest(name):
+                self.fresh()
+                for key in ("fixture_repository", "hermes_model"):
+                    del self.values[key]
+                self.host_values.update(shutdown_time="2200", timezone="Europe/London")
+                change()
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", name)
+                self.absent("command", "sfctl", "configure-install")
+
+    def test_settings_defaults_are_terraforms(self):
+        self.host_values = {"vm_size": "Standard_B2as_v2"}
+        self.values["shutdown_time"] = "2200"
+        self.ok(self.run_deploy())
+        self.assertEqual({key: self.install_settings[key] for key in ("--timezone", "--shutdown-time", "--apps")},
+                         {"--timezone": "UTC", "--shutdown-time": "22:00", "--apps": "paperclip,hermes"})
+        text = (TOOLS.parent / "terraform/stacks/host/variables.tf").read_text()
+        for name, default in (("apps", '["paperclip", "hermes"]'), ("shutdown_time", '"2200"'), ("timezone", '"UTC"')):
+            with self.subTest(name):
+                block = text.split('variable "' + name + '" {', 1)[1].split("\n}", 1)[0]
+                self.assertTrue(block.rstrip().endswith("= " + default), block)
+
+    def test_backup_receipt_needs_this_vms_joined_record(self):
+        for name, phase, resumes in (("joined", self.phase("joined"), True), ("only delivered", self.phase("delivered"), False),
+                                     ("another VM's joined", "install-phase-" + w.GUID + "-joined.json", False)):
+            with self.subTest(name):
+                self.fresh()
+                self.first_install_world()
+                self.vm_present, self.vm = True, dict(self.vm, vmId=w.NEW_GUID)
+                self.records.update({"render-100-1.json": {}, "a" * 32 + ".json": {}, phase: {"sha": w.NEW}})
+                job = deploy.Job(w.TARGET, "ph-deploy.yml")
+                if resumes:
+                    self.assertEqual(deploy.select_path(job, self.current_vm(), self.directory)[0], "resume")
+                else:
+                    with self.assertRaises(context.WorkflowError) as caught:
+                        deploy.select_path(job, self.current_vm(), self.directory)
+                    self.assertEqual(caught.exception.reason, "restore-required")
+
+    def test_a_new_vm_reuses_nothing_of_the_old_one(self):
+        self.dies_in("join_receipt")
+        self.assertIn(self.phase("delivered"), self.records)
+        # An approved destroy of the host that never held data.
+        self.records["destroy-auth-150-1.json"] = self.records["destroy-150-1.json"] = {"uninitialized": {"vm_guid": w.NEW_GUID}}
+        self.vm_present, self.in_state, self.tags = False, False, {}
+        self.disks.clear()
+        self.new_run()
+        self.now += timedelta(minutes=5)
+        self.ok(self.run_deploy())
+        self.assertNotEqual(self.vm["vmId"], w.NEW_GUID)
+        self.assert_installed()
+        self.assertEqual(self.totals(), (2, 1, 1, 3, 1))
+        self.assertEqual(self.records["sas-201-1.json"]["vm_guid"], self.vm["vmId"])
+
+
+class StartServicesTests(DeployTestCase):
+    """A deploy path starts what a pre-stop backup stopped, after its refusals: Docker keeps those containers stopped after a boot."""
+
+    def setUp(self):
+        super().setUp()
+        self.power = "deallocated"
+
+    def test_stopped_services_run_before_the_upgrade(self):
+        self.services_stopped = True
+        self.ok(self.run_deploy())
+        order = [self.at("start"), self.at("command", "sfctl", "health"), self.at("command", "sfctl", "start-services"),
+                 self.at("command", "backup.sh"), self.at("command", "sfctl", "upgrade")]
+        self.assertEqual(order, sorted(order), self.log)
+        self.assertNotIn("host services:", self.stdout)
+
+    def test_every_deploy_path_that_reads_health_starts_them(self):
+        def finalize():
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.entries = {caller: w.NEW for caller in self.entries}
+            self.inputs["finalize_handoff"] = True
+
+        def finished_rollback():
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.tags.update({"sf-approved-sha": w.OLD, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+
+        def resume():
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        for change in (finalize, finished_rollback, resume):
+            with self.subTest(change.__name__):
+                self.fresh()
+                self.power, self.services_stopped = "deallocated", True
+                change()
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", "start-services")
+
+    def test_a_refused_run_starts_nothing(self):
+        self.services_stopped = True
+        self.entries["ph-power.yml"] = w.OLD
+        self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        self.inputs["finalize_handoff"] = True
+        self.kit["last-op"] = w.journal("complete", candidate=w.NEW, previous=w.OLD)
+        self.refused(self.run_deploy(), "handoff-unresolved")
+        # Only the clean-up starts them, for the pre-stop backup that stops them again.
+        order = [self.at("start"), self.at("command", "sfctl", "start-services"),
+                 self.at("command", "backup.sh", "--reason", "pre-stop"), self.at("deallocate")]
+        self.assertEqual(order, sorted(order), self.log)
+        self.assertEqual(self.commands().count(("sfctl", "start-services")), 1)
+        self.assertIn("backup-200-1-" + self.kit["last-backup"]["backup_id"] + ".json", self.records)
+        self.assertTrue(self.records["stop-200-1.json"]["initialized"])
+
+    def test_a_stop_after_the_boot_is_repaired_by_the_next_run(self):
+        self.services_stopped = True
+        self.interrupt_on("status")  # after azure.start, before the services start
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        self.assertEqual((self.power, self.services_stopped), ("running", True))
+        self.new_run()
+        self.ok(self.run_deploy())
+        self.assertLess(self.at("command", "sfctl", "start-services"), self.at("command", "backup.sh"))
+
+    def test_a_failing_start_never_keeps_the_vm_on(self):
+        self.services_stopped, self.start_exit, self.start_stderr = True, 1, "ops-alert: fixture\n"
+        with mock.patch.object(deploy.alerts, "from_kit_stderr", side_effect=RuntimeError("fixture")), \
+                self.assertRaises(RuntimeError):
+            self.run_deploy()
+        self.assertEqual(self.power, "deallocated")
+
+    def test_an_older_or_refusing_kit_never_blocks(self):
+        def finished_rollback():
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.tags.update({"sf-approved-sha": w.OLD, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+        for code, text in ((2, "the installed kit has no start-services command"), (1, "not started; the kit refused")):
+            for name, change in (("upgrade", lambda: None), ("finished rollback", finished_rollback)):
+                with self.subTest(name, code=code):
+                    self.fresh()
+                    self.power, self.start_exit = "deallocated", code
+                    change()
+                    self.ok(self.run_deploy())
+                    self.at("command", "sfctl", "start-services")
+                    self.assertIn("host services: " + text, self.stdout)
+                    self.assertEqual(self.alert_kinds().count("deploy-failed"), 0)
+
+    def test_a_host_that_does_not_answer_never_blocks(self):
+        self.failing.add("start-services-transport")
+        self.ok(self.run_deploy())
+        self.assertIn("host services: not started; the host did not answer", self.stdout)
+        self.at("command", "sfctl", "upgrade")
+        self.assertNotIn("deploy-failed", self.alert_kinds())
+
+    def test_the_kits_alert_is_raised(self):
+        self.start_exit, self.start_stderr = 1, "ops-alert: fixture\n"
+        self.ok(self.run_deploy())
+        self.at("alert", "rollback-failed", "kit")
+
+    def test_recovery_mode_starts_nothing(self):
+        self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+        self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        self.ok(self.run_deploy())
+        self.at("start")
+        self.at("command", "sfctl", "rollback")
+        self.absent("command", "sfctl", "start-services")
+
+
 class ReauthorizeTests(DeployTestCase):
     """Issue 83 P-T (brief 6.7, acceptance D.14): re-authorizing a restored VM behind deploy.REAUTHORIZE_RESTORED."""
 
@@ -1684,6 +2359,20 @@ class ReauthorizeTests(DeployTestCase):
             self.restored_world()
             self.assertEqual(deploy.select_path(deploy.Job(w.TARGET, "ph-deploy.yml"), self.current_vm(), self.directory)[0],
                              "reauthorize")
+
+    def test_stopped_services_run_before_the_backup(self):
+        for messaging_off in (False, True):  # True: restored without unfence, and the kit's start-services refuses
+            with self.subTest(messaging_off=messaging_off):
+                self.fresh()
+                self.restored_world()
+                self.power, self.services_stopped, self.messaging_off = "deallocated", True, messaging_off
+                self.ok(self.run_deploy())
+                self.assertLess(self.at("command", "sfctl", "start-services"), self.at("command", "backup.sh"))
+                self.assertEqual(("sfctl", "messaging", "off") in self.commands(), messaging_off)
+
+    def test_the_kits_messaging_refusal_is_recognised(self):
+        kit = (ROOT / "hosting/paperclip-hermes/kit/kit-control.py").read_text(encoding="utf-8")
+        self.assertIn("r.fail('" + deploy.MESSAGING_OFF, kit)
 
     def test_happy_paths(self):
         for kit in (w.NEW, w.OLD):
@@ -2158,13 +2847,13 @@ class HandoffStateTests(DeployTestCase):
 
                 def flaky():
                     calls.append(1)
-                    if len(calls) == 2:  # host_guard's read passes; finalize's read is unreadable
+                    if len(calls) == 3:  # host_guard's and start_services' reads pass; finalize's is unreadable
                         self.failing.add(mode)
                     else:
                         self.failing.discard(mode)
                 self.hooks["status"] = flaky
                 self.refused(self.run_deploy(), "finalize-unverified")
-                self.assertEqual(len(calls), 2)
+                self.assertEqual(len(calls), 3)
                 self.absent("resolve")
                 self.absent("command", "sfctl", "complete-upgrade")
                 self.assertNotIn("finalize_handoff: complete", self.stdout)
@@ -2317,7 +3006,7 @@ class HandoffStateTests(DeployTestCase):
     def test_new_reasons_open_deploy_failed_alerts(self):
         # Issue 83 (critic correction 1): Job.fail alerts only mapped reasons; the key is job.sha for ph-deploy.
         for reason in ("rollback-handoff-pending", "handoff-finalized", "tailnet-policy-unverified", "tailnet-join-receipt-unavailable",
-                       "reauthorize-release-mismatch"):
+                       "reauthorize-release-mismatch", "install-settings-refused", "tailnet-hostname-unknown"):
             with self.subTest(reason=reason):
                 self.fresh()
                 self.assertEqual(deploy.ALERTS[reason], "deploy-failed")

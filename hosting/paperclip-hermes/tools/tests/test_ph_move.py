@@ -844,6 +844,22 @@ class FenceTests(MoveTestCase):
                 self.assertNotIn("FENCE MANIFEST", self.stdout)
                 self.assertEqual(self.power, power)
 
+    def test_fence_starts_a_stopped_source_for_its_final_backup(self):
+        self.ready_fence()
+        self.power, self.services_stopped = "deallocated", True
+        self.assertIsNone(self.run_phase("fence"), self.stdout)
+        self.assert_order(self.command_index("sfctl", "health"), self.command_index("sfctl", "messaging", "off"),
+                          self.command_index("backup.sh", "--reason", "pre-stop"))
+        self.assertNotIn(("sfctl", "start-services"), self.commands())  # it would start the source with messaging on
+
+    def test_a_refused_fence_does_not_start_the_stopped_source(self):
+        self.ready_fence()
+        self.power, self.services_stopped = "deallocated", True
+        self.failing.add("messaging")
+        self.assertIn("fence-failed", str(self.run_phase("fence")))
+        self.assertNotIn(("sfctl", "start-services"), self.commands())
+        self.assertEqual((self.power, self.services_stopped), ("deallocated", True))
+
     def test_fence_order_and_manifest(self):
         self.ready_fence()
         self.assertIsNone(self.run_phase("fence"), self.stdout)
@@ -1581,6 +1597,13 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertIn("SF_HANDOFF_MANIFEST=", self.stdout)
         self.assertIn("journal completion for a move destination is owned by the cutover wiring of the flag-flip follow-up", self.stdout)
         self.assertIn("next: dispatch ph-move phase=release-source from_target=primary to_target=demo", self.stdout)
+
+    def test_authorize_starts_a_stopped_destination_for_its_backup(self):
+        self.ready_authorize()
+        self.power, self.services_stopped, self.messaging_off = "deallocated", True, True  # off since the restore
+        self.assertIsNone(self.run_phase("authorize"), self.stdout)
+        self.assert_order(self.command_index("sfctl", "start-services"), self.command_index("sfctl", "messaging", "off"),
+                          self.command_index("backup.sh", "--reason", "pre-upgrade"))
 
     def test_authorize_refuses_when_pre_upgrade_backup_fails(self):
         self.ready_authorize()

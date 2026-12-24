@@ -76,10 +76,12 @@ it, dispatch `ph-deploy` again instead.
 
 This works only for an install that stopped **before the join**: no run printed
 `join-tailnet policy receipt written`. From then on the host can be reached and used, so it may hold
-data and the destroy refuses `backup-receipt-required`. The same holds if somebody started or
+data and the destroy refuses `backup-receipt-required`. An install at the planned stop
+`operator-secrets-required` has already joined: set the secrets and finish it
+([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)), then destroy it normally. The same holds if somebody started or
 restored the kit by hand on the host, even if that failed: never do that before the join. In that case finish the install at its own
 release, then use the normal destroy, which takes a final backup. If it cannot finish, stop and
-report.
+report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you-wait).
 
 1. Dispatch the destroy exactly as in [Destroy the host](#destroy-the-host) step 2, without
    `backup_receipt`, and approve it.
@@ -111,6 +113,20 @@ report.
 
 > **Report back:** the run URL, the `destroy authorized:` line and every `NOTICE` or `refused:`
 > line.
+
+## Turn a joined host off while you wait
+
+Use this for a first install that has joined and cannot be finished yet, for example because it needs a
+fix. No workflow can remove such a host. Azure turns it off at `shutdown_time` every day, but each
+`ph-deploy` run turns it on again and leaves it on. To stop paying for compute at once:
+
+```sh
+az vm deallocate --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
+```
+
+The disks and the public IP address still cost money. When you can go on, dispatch `ph-deploy` as in
+[B2](first-deploy.md#b2-dispatch-and-approve): it starts the VM again. Do not do this before the join:
+remove that host instead, as above.
 
 ## After an unprotected-disk notice
 

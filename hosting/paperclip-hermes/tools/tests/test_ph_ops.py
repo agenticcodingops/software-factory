@@ -19,8 +19,8 @@ import uuid
 
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
-from support import Fixture, NOW, RECIPIENT, RESOURCE, stanza
-from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref
+from support import Fixture, fixture_sas, NOW, RECIPIENT, RESOURCE, stanza
+from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref, timeguard
 import workflow_policy as policy
 
 VAULT_SUB = str(uuid.UUID(int=10))
@@ -146,7 +146,7 @@ class OpsTests(Fixture, unittest.TestCase):
                 if expires is not None:
                     self.records=[("sas-99-1.json",dict(target="primary", vm_guid=self.vm["vmId"], recipient_fp=envelope.fingerprint(RECIPIENT), minted_at=self.now.isoformat(), vm_id=RESOURCE,
                         expires_at=(self.now+timedelta(hours=expires)).isoformat() if type(expires)==int else expires))]
-                with mock.patch.object(azure,"user_delegation_sas",return_value="fixture-sas") as mint:
+                with mock.patch.object(azure,"user_delegation_sas",side_effect=fixture_sas) as mint:
                     self.run_ops()
                     self.assertEqual(mint.called,due)
                     if due:
@@ -154,11 +154,13 @@ class OpsTests(Fixture, unittest.TestCase):
                         self.assertEqual(kw["permissions"],"cw")
                         self.assertLessEqual(kw["expires"]-kw["now"],timedelta(days=7))
                         self.assertIsInstance(self.commands()[0][2]["protected"],envelope.Ciphertext)
-                        self.assertEqual(self.plain[0], ("BACKUP_AGE_RECIPIENT="+RECIPIENT+"\nBACKUP_CONTAINER_SAS_URL=https://examplebackups.blob.core.windows.net/backups?fixture-sas\n").encode())
+                        self.assertEqual(self.plain[0], ("BACKUP_AGE_RECIPIENT="+RECIPIENT+"\nBACKUP_CONTAINER_SAS_URL=https://examplebackups.blob.core.windows.net/backups?"+fixture_sas(expires=kw["expires"])+"\n").encode())
                         self.assertNotIn("fixture-sas",repr(self.log))
                         self.assertTrue(self.commands()[0][2]["canary"])
                         sas=[data for name,data in self.writes if name.rsplit("/",1)[-1].startswith("sas-")]
                         self.assertEqual([(d.get("writer"),d.get("canary")) for d in sas], [("ph-ops",True)])
+                        # The receipt holds the signed end, not the later time that was asked for.
+                        self.assertEqual(timeguard.instant(sas[0]["expires_at"]), kw["expires"]-timedelta(minutes=5))
         self.records=[];self.log.clear()
         with mock.patch.object(envelope,"check_recipient",side_effect=envelope.RecipientMismatch):
             self.run_ops()

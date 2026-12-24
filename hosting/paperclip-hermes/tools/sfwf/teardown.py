@@ -240,6 +240,7 @@ def final_backup(job, vm):
     run, attempt = job.stamp()
     op = run + "-" + attempt
     deploy.refresh_maintenance(job)
+    deploy.start_services(job, vm)  # the kit backs up a whole running stack only
     try:
         result = deploy._run(t, "sf-backup-final", ["backup.sh", "--reason", "final", "--stop-operation-id", op,
                                                     "--target", t, "--vm-id", vm["id"]])

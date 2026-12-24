@@ -31,7 +31,6 @@ lets deploy.cleanup reach it: job.power is cleared right after deploy.prepare.
 Interfaces and live assumptions:
 https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
 https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas
-https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas
 https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-show
 https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list (metadata only with --include m)
 https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (version-id)
