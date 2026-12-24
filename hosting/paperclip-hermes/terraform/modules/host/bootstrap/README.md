@@ -11,7 +11,8 @@ There is no configuration file or repository input: the fixed source is
 The template also creates the local account `admin`, because Tailscale SSH signs in to an
 existing account and the tailnet policy allows the operator only that name. It has a
 locked password, no SSH key and passwordless sudo, so the check-mode Tailscale SSH rule
-is the way in. `default` stays first in `users`: it is the Azure provisioning account
+is the way in. Its primary group is `admin`, which Ubuntu cloud images already contain;
+without that setting `useradd` fails and cloud-init reports an error. `default` stays first in `users`: it is the Azure provisioning account
 `sfadmin`. An existing VM keeps its recorded custom data, so it never gains `admin` this way.
 This has not run on Azure yet. After the first join, confirm over Tailscale SSH that
 `sudo passwd -S admin` reports `L` and that `~admin/.ssh/authorized_keys` does not exist.

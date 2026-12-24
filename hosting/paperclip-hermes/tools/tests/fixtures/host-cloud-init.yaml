@@ -1,10 +1,13 @@
 #cloud-config
 # Tailscale SSH signs the operator in as the existing local account `admin`.
 # `default` keeps the Azure provisioning account and must stay first.
+# Ubuntu cloud images already have a group `admin`, so useradd fails unless it is given that group.
 users:
   - default
   - name: admin
     gecos: Tailscale SSH operator
+    primary_group: admin
+    groups: [admin]
     shell: /bin/bash
     lock_passwd: true
     sudo: 'ALL=(ALL) NOPASSWD:ALL'

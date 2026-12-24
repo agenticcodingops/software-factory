@@ -46,8 +46,13 @@ class CloudInitTemplateTests(unittest.TestCase):
     def test_admin_account_matches_the_tailnet_ssh_policy(self):
         # Exact entry: any password or key field added later must fail here.
         self.assertEqual(self.config['users'], ['default', {
-            'name': 'admin', 'gecos': 'Tailscale SSH operator', 'shell': '/bin/bash',
+            'name': 'admin', 'gecos': 'Tailscale SSH operator',
+            # Ubuntu cloud images ship a group `admin`: without primary_group, useradd exits 9 and
+            # cloud-init reports an error. `groups` makes cloud-init create it if an image lacks it.
+            'primary_group': 'admin', 'groups': ['admin'], 'shell': '/bin/bash',
             'lock_passwd': True, 'sudo': 'ALL=(ALL) NOPASSWD:ALL'}])
+        # A top-level group entry makes cloud-init warn that it exists, which the agent reads as an error.
+        self.assertNotIn('groups', self.config)
         self.assertEqual(yaml.safe_load(FIXTURE.read_text())['users'], self.config['users'])
         tailnet = (BASE / 'terraform/modules/tailnet/main.tf').read_text()
         self.assertEqual(re.findall(r'dst = \["tag:pcpilot"\], (?:users|check) = \[([^]]*)\]', tailnet), ['"admin"'] * 2)
