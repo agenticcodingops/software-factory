@@ -57,6 +57,7 @@ OTHER_IDENTITY = "AGE-SECRET" + "-KEY-1" + "X" * 58
 BACKUP_RECIPIENT = "age1" + "z" * 58
 BACKUP_FP = envelope.fingerprint(BACKUP_RECIPIENT)
 EPHEMERAL = "age1" + "e" * 58
+NODE = {"tailnet_node_id": "nodeExample", "dns_name": "example.example.ts.net"}
 VERSION_URI = "https://examplevault.vault.azure.net/secrets/age-" + BACKUP_FP + "/" + "f" * 32
 HEADER = b"age-encryption.org/v1\n"
 PLAINTEXT = b"fixture backup archive\n"
@@ -126,11 +127,14 @@ class RestoreWorld(w.DeployWorld):
         self.join_path, self.real_join = None, False
         self.staged, self.stage_after, self.stage_fp, self.polls, self.decoys = {}, None, BACKUP_FP, 0, {}
         self.ephemeral_exit, self.ephemeral_out, self.restore_exit = 0, EPHEMERAL + "\n", 0
+        self.recover_exit, self.node_stdout = 0, json.dumps(NODE) + "\n"
         self.messaging, self.runs = None, {}
         self.blob_props = {"metadata": {"kit_commit": w.OLD, "recipient_fp": BACKUP_FP, "target": TARGET, "backup_id": BACKUP_ID},
                            "versionId": VERSION_ID, "properties": {"contentLength": len(CIPHERTEXT)}}
         self.ciphertext = CIPHERTEXT
         self.vault_value = IDENTITY
+        self.abort_exit = 0
+        self.check_exit, self.volumes_exist = 0, True  # sfctl restore-check
         self.age_keys = {BACKUP_FP: {"recipient": BACKUP_RECIPIENT, "version_uri": VERSION_URI, "enabled": True, "operation": "init"}}
         self.deliveries = []
         self.deliver_path = DELIVERED
@@ -171,14 +175,14 @@ class RestoreWorld(w.DeployWorld):
     def absent(self):
         """The VM is lost or parked: only the data disk remains."""
         self.vm_present, self.in_state, self.tags, self.power = False, False, {}, None
-        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None, "restore-activate": True}
         self.agent_current, self.data_disk = None, "formatted"
 
     def interrupted(self, tag):
         """A VM the interrupted rebuild created: same resource ID, new vmId, recent timeCreated."""
         self.vm = {"id": w.vm_id(), "vmId": w.NEW_GUID, "timeCreated": (NOW - timedelta(hours=1)).isoformat(), "name": "example"}
         self.vm_custom_data = CONTRACT_CUSTOM
-        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None, "restore-activate": True}
         self.agent_current, self.data_disk = None, "mounted-existing"
         self.tags = {"ABSENT": {}, "STALE": {"sf-delivery-recipient": w.OTHER_RECIPIENT + ";vm=" + w.GUID},
                      "CURRENT": {"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.NEW_GUID}}[tag]
@@ -264,6 +268,17 @@ class RestoreWorld(w.DeployWorld):
             if self.staged_edit:
                 return self.result(0, self.staged_edit(line))
             return self.result(0, json.dumps(line) + "\n")
+        if argv == ["sfctl", "recover"]:
+            self.hook("recover")
+            if not self.recover_exit:
+                self.kit["service-op"] = dict(self.kit["service-op"], phase="complete")
+                self.kit["last-op"], self.kit["last-restore"] = {"operation": "restore", "phase": "failed"}, None
+            return self.result(self.recover_exit)
+        if argv == ["sfctl", "restore-abort"]:
+            self.hook("restore-abort")
+            return self.result(self.abort_exit)
+        if argv == ["sfctl", "restore-check"]:
+            return self.result(self.check_exit, json.dumps({"restored": self.volumes_exist}) + "\n")
         if argv[:2] == ["sfctl", "restore-key-ephemeral"]:
             self.hook("ephemeral")
             return self.result(self.ephemeral_exit, self.ephemeral_out)
@@ -275,7 +290,8 @@ class RestoreWorld(w.DeployWorld):
             # PR15 (issue 99): a kit whose status has the last-restore key records the evidence flags it was given.
             if "--backup-id" in argv and "last-restore" in self.kit:
                 self.kit["last-restore"] = {"protocol": 1, "backup_id": option(argv, "--backup-id"), "blob": option(argv, "--blob"),
-                                            "vm_id": option(argv, "--vm-id"), "completed_at": self.now.isoformat()}
+                                            "vm_id": option(argv, "--vm-id"), "activated": "--activate" in argv,
+                                            "completed_at": self.now.isoformat()}
                 if self.evidence_edit:
                     self.evidence_edit(self.kit["last-restore"])
             return self.result(0)

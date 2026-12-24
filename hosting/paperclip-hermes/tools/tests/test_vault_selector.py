@@ -363,7 +363,7 @@ class CallSiteTests(unittest.TestCase):
         for label in ("ops.write_receipt", "ops.read_receipts", "ops.remint", "deploy.deliver", "deploy.write_record",
                       "deploy.record_names", "deploy.download", "teardown.blob_sha256", "teardown.verify_blob", "selftest.sas",
                       "selftest.test2", "selftest.test3", "backupcheck.check", "backupcheck.blob_check", "backupcheck.header",
-                      "receipts._write", "restore.metadata", "restore.reencrypt_on_runner", "restore.staged_entry", "restore._restore",
+                      "receipts._write", "restore.metadata", "restore.reencrypt_on_runner", "restore.staged_entry", "restore._restore_staged",
                       "move._fence"):
             with self.subTest(required=label):
                 self.assertIn(label, covered)

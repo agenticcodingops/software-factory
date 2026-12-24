@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import stat
 import sys
 import tempfile
 import urllib.request
@@ -333,23 +334,9 @@ def require_resolved_upgrade_for_startup():
 
 def recover_service_operation():
     path = STATE / 'service-op.json'
-    if not path.exists():
+    record = r.interrupted_operation(path)
+    if record is None:
         return False
-    record = json.loads(r.read_private(path))
-    if record.get('phase') == 'complete':
-        return False
-    if (record.get('protocol') != 1 or record.get('operation') not in ('backup', 'restore')
-            or record.get('phase') != 'running'
-            or not isinstance(record.get('run_id'), str) or not re.fullmatch(r'[a-f0-9]{32}', record['run_id'])
-            or record.get('kit_commit') != r.kit_commit()
-            or not isinstance(record.get('project'), str)
-            or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', record['project'])):
-        r.fail('Invalid interrupted service operation identity')
-    stage_value = record.get('stage')
-    if stage_value is not None and (not isinstance(stage_value, str)
-            or not Path(stage_value).is_absolute()
-            or not Path(stage_value).name.startswith('paperclip-hermes-recovery-')):
-        r.fail('Invalid interrupted staging identity')
     if record['operation'] == 'backup':
         if (record.get('kit_path') != str(KIT.resolve())
                 or not isinstance(record.get('previous_running'), list)
@@ -381,20 +368,9 @@ def recover_service_operation():
             raise
         r.restart_services(compose, record['previous_running'])
     else:
-        # An interrupted off-site restore is abandoned, never replayed. Only
-        # containers carrying this restore's generation label can be removed.
-        ids = r.run(['docker', 'container', 'ls', '--all', '--quiet', '--filter',
-                     'label=com.docker.compose.project=' + record['project'], '--filter',
-                     'label=org.software-factory.recovery-run=' + record['run_id']]).split()
-        if ids:
-            r.run(['docker', 'container', 'stop', '--time', '90', *ids])
-            r.run(['docker', 'container', 'rm', '--volumes', *ids])
-        if stage_value is not None and Path(stage_value).exists():
-            r.private_directory(Path(stage_value))
-            shutil.rmtree(stage_value)
+        r.recover_restore(record)
+        return True
     r.atomic_json(path, {**record, 'phase': 'complete'})
-    if record['operation'] == 'restore':
-        print('Interrupted restore fenced; inspect retained volumes and use a fresh project to restore again.')
     return True
 
 
@@ -696,10 +672,12 @@ def join_tailnet(receipt):
         path = Path(directory) / 'join.key'
         atomic_secret(path, key.encode())
         r.run(['tailscale', 'up', '--auth-key=file:' + str(path), '--ssh', '--advertise-tags=tag:pcpilot'])
-    services = r.Compose(KIT, 'paperclip-hermes').services()
-    if 'paperclip' in services:
+    # The selected profiles, not the Compose model: a host prepared for a restore has no compose.env yet. Then both
+    # apps get a route, and one that is not restored has nothing behind it.
+    profiles = r.Compose(KIT, 'paperclip-hermes').profiles
+    if 'paperclip' in profiles:
         r.run(['tailscale', 'serve', '--bg', '--https=443', 'http://127.0.0.1:3100'])
-    if 'hermes' in services:
+    if 'hermes' in profiles:
         r.run(['tailscale', 'serve', '--bg', '--https=9443', 'http://127.0.0.1:9119'])
     # Issue 83 P-F: a receipt is single use. A failed join leaves it for the
     # rerun; a successful one consumes it, so a later join needs a new receipt.
@@ -792,6 +770,52 @@ def remove_point(path):
             entry.unlink()
     r.sync_directory(path)
     shutil.rmtree(path)
+
+
+def restore_abort():
+    # Issue 123: a restore that was cut off leaves its one-use key next to the archive that key decrypts.
+    # Runs under the operation lock, so no restore is using them, and an interrupted one is never replayed with them.
+    # Safe to repeat.
+    (r.LOCK_DIR / 'restore.key').unlink(missing_ok=True)
+    if r.STAGED_DIR.exists():
+        r.private_directory(r.STAGED_DIR)
+        for path in r.STAGED_DIR.iterdir():
+            if not stat.S_ISREG(path.lstat().st_mode):
+                r.fail('Unexpected entry in the staged restore directory')
+            path.unlink()
+        r.sync_directory(r.STAGED_DIR)
+    path = STATE / 'service-op.json'
+    record = json.loads(r.read_private(path)) if path.exists() else {}
+    if record.get('phase') == 'complete' and record.get('installed_kit') == str(KIT.resolve()):
+        r.remove_activation_copies(record.get('target'))
+    print(json.dumps({'restore': 'discarded'}, separators=(',', ':')))
+
+
+def restore_check():
+    # Read-only. ph-restore asks before it continues after an import: starting services without the restored volumes
+    # would create empty ones.
+    path = STATE / 'last-restore.json'
+    record = json.loads(r.read_private(path)) if path.exists() else {}
+    recorded = record.get('volumes_sha256')
+    restored = record.get('activated') is True and recorded is not None and recorded == r.volumes_digest(r.PROJECT)
+    print(json.dumps({'restored': restored}, separators=(',', ':')))
+
+
+def restore_clear():
+    # The operator deleted the restored project: its records must not refuse the next restore, or stand for its data.
+    # Safe to repeat; after a crash between the two steps, the record that is left still refuses.
+    r.require_no_service_operation()
+    path = STATE / 'last-op.json'
+    last = json.loads(r.read_private(path)) if path.exists() else {}
+    if last.get('operation') == 'upgrade' and last.get('phase') not in RESOLVED_PHASES:
+        r.fail('Recover the interrupted upgrade before clearing a restore')
+    if r.project_exists(r.PROJECT):
+        r.fail('The project ' + r.PROJECT + ' still has containers, volumes or networks; nothing was cleared')
+    r.drop_restore_evidence()
+    if last.get('operation') == 'restore':
+        path.unlink()
+        r.sync_directory(STATE)
+    print(json.dumps({'restore': 'cleared'}, separators=(',', ':')))
 
 
 def prune_rollback_points(record):
@@ -943,6 +967,9 @@ def main():
     sub.add_parser('delivery-recipient')
     sub.add_parser('tailnet-node')
     sub.add_parser('restore-key-ephemeral')
+    sub.add_parser('restore-abort')
+    sub.add_parser('restore-check')
+    sub.add_parser('restore-clear')
     cmd = sub.add_parser('set-hostname')
     cmd.add_argument('hostname')
     cmd = sub.add_parser('messaging')
@@ -976,6 +1003,8 @@ def main():
             except (OSError, r.RecoveryError):
                 matches = False
             result['github-token'] = {'expires_at': receipt.get('expires_at') if matches else None}
+        # Issue 127: the workflow checks this key before it asks this kit for restore.sh --activate and restore-abort.
+        result['restore-activate'] = True
         print(json.dumps(result))
         return 0
     # Every mutation shares the operation lock. recover-locked is internal:
@@ -1034,6 +1063,12 @@ def main():
         elif args.command == 'delivery-recipient':
             r.private_file(HOST / 'delivery.key')
             print(r.run(['age-keygen', '-y', HOST / 'delivery.key']).strip())
+        elif args.command == 'restore-abort':
+            restore_abort()
+        elif args.command == 'restore-check':
+            restore_check()
+        elif args.command == 'restore-clear':
+            restore_clear()
         elif args.command == 'restore-key-ephemeral':
             directory = Path('/run/paperclip-hermes')
             directory.mkdir(mode=0o700, exist_ok=True)

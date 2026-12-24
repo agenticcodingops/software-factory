@@ -1,6 +1,7 @@
 """Managed Run Command with contract-driven agent and exact kit argv allowlists."""
 
 import base64
+from contextlib import contextmanager
 from dataclasses import dataclass
 import json
 import logging
@@ -17,14 +18,27 @@ NAME = r"[a-z0-9][a-z0-9-]{0,30}"
 OP_ID = r"[A-Za-z0-9_-]{1,255}"
 # Issue 83 P-S: the agent-verified checkout of the workflow SHA, which may differ from the activated kit.
 VERSIONED_SFCTL = r"/opt/software-factory/kit-[0-9a-f]{40}/hosting/paperclip-hermes/kit/sfctl"
-# PR15 (issue 99): restore.sh's evidence flags. The blob is restore.BLOB's move and ph-restore shape (copied: restore
-# imports this module); a ph-vault-move migrated blob never matches, and ph-vault-move never sends the flags.
-RESTORE_BLOB = r"backups/paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age"
+# PR15 (issue 99): restore.sh's evidence flags. The blob is restore.BLOB's or vaultmove.MIGRATED's shape (copied: both
+# import this module).
+RESTORE_BLOB = r"backups/(?:paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar|migrated/[0-9a-f]{64})\.age"
 RESTORE_EVIDENCE = ("--backup-id", "--blob", "--vm-id")
+# Issue 58: while set, the seconds a host command may run, from the seconds it asks for (limited()).
+_LIMIT = None
 
 
 class RunCommandTransportError(RuntimeError):
     pass
+
+
+@contextmanager
+def limited(limit):
+    """Every host command inside the block runs for at most limit(<the seconds it asks for>) seconds."""
+    global _LIMIT
+    previous, _LIMIT = _LIMIT, limit
+    try:
+        yield
+    finally:
+        _LIMIT = previous
 
 
 def contract():
@@ -99,7 +113,7 @@ def validate(argv, mode="normal", *, canary=False):
         if mode == "recovery" and command not in ("status", "health", "set-backup-credential", "rollback", "recover"):
             raise ValueError("command refused in recovery")
         if command in ("status", "health", "tailnet-node", "configure-host", "start-services", "set-backup-credential",
-                       "restore-key-ephemeral"):
+                       "restore-key-ephemeral", "restore-abort", "restore-check"):
             if len(args) != 1 or mode == "recovery" and command == "set-backup-credential" and not canary:
                 raise ValueError("exact argv or recovery canary required")
         elif command == "upgrade":
@@ -152,15 +166,15 @@ def validate(argv, mode="normal", *, canary=False):
     if argv[0] in ("restore.sh", KIT + "/restore.sh") and mode == "normal":
         flags = _flags(argv[1:], {"--fenced": None, "--archive": SAFE_PATH, "--identity": SAFE_PATH, "--target": SAFE_PATH,
             "--project": r"[A-Za-z0-9_-]{1,63}", "--hostname": r"[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net",
-            "--work-dir": SAFE_PATH, "--verify-only": None, "--staged": None,
+            "--work-dir": SAFE_PATH, "--verify-only": None, "--staged": None, "--activate": None,
             "--backup-id": r"[0-9a-f]{32}", "--blob": RESTORE_BLOB, "--vm-id": ARM_VM},
             ("--fenced", "--archive", "--identity", "--target"))
         # PR15 (issue 99): the restore evidence flags go together or not at all (kit last-restore.json).
         if len({key in flags for key in RESTORE_EVIDENCE}) != 1:
             raise ValueError("restore evidence flags go together")
         # A verify-only restore imports nothing, so it never carries restore evidence.
-        if "--verify-only" in flags and "--backup-id" in flags:
-            raise ValueError("restore evidence needs a real restore")
+        if "--verify-only" in flags and ("--backup-id" in flags or "--activate" in flags):
+            raise ValueError("restore evidence and activation need a real restore")
         return [KIT + "/restore.sh", *argv[1:]], 7200, "kit"
     raise ValueError("command refused")
 
@@ -182,6 +196,8 @@ class RunCommand:
                    or kind == "kit" and command[0].endswith("/sfctl") and command[1] == "fetch-staged")
         if (protected is not None) != accepts:
             raise ValueError("ciphertext required only for delivery commands")
+        if _LIMIT is not None:
+            timeout = _LIMIT(timeout)
         from . import azure, config
         host = config.host(self.target)
         vm = azure.vm_show(self.target)

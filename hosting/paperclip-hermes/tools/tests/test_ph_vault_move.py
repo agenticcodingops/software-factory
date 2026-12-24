@@ -281,7 +281,7 @@ class FenceTests(VaultMoveTestCase):
 
     def test_fence_refuses_uninitialized_host(self):
         self.power = "deallocated"
-        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None, "restore-activate": True}
         self.refused(self.fence(), "host-uninitialized")
         self.assert_no_mint()
         self.assertFalse([c for c in self.commands() if c[0] == "backup.sh"])
@@ -869,14 +869,13 @@ class VerifyTests(VaultMoveTestCase):
         self.assertEqual(set(manifest), vaultmove.VERIFY_KEYS)
         self.assertTrue(vaultmove.verify_manifest_valid(TARGET, manifest, v.DESTINATION, v.migration_map()["entries"]))
 
-    def test_vault_move_verify_capable_kit_sends_no_evidence_flags(self):
-        """PR15 (issue 99): the evidence flags never reach a MIGRATED-blob restore, even on a kit that records them."""
+    def test_vault_move_verify_records_the_migrated_backup(self):
         self.kit["last-restore"] = None
         self.assertIsNone(self.verify(), self.stdout)
         argv = [c for c in self.commands() if c[0] == "restore.sh"]
         self.assertEqual(len(argv), 1, self.log)
-        self.assertFalse({"--backup-id", "--blob", "--vm-id"} & set(argv[0]), argv)
-        self.assertIsNone(self.kit["last-restore"])
+        self.assertEqual(argv[0][-4:], ("--blob", v.MIGRATED, "--vm-id", self.vm["id"]))
+        self.assertEqual(self.kit["last-restore"]["blob"], v.MIGRATED)
         self.assertIn("VERIFY MANIFEST config/receipts/vault-move-verify-" + TARGET + ".json", self.stdout)
 
     def test_verify_refusals(self):

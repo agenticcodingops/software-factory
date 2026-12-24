@@ -1494,6 +1494,7 @@ class RestoreEvidenceTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.state = Path(directory.name) / 'state'
+        self.check = MagicMock()
 
     def main(self, argv, *, failure=None):
         operation = MagicMock(side_effect=recovery.RecoveryError(failure) if failure else None)
@@ -1503,7 +1504,8 @@ class RestoreEvidenceTests(unittest.TestCase):
         os.umask(previous)
         self.addCleanup(os.umask, previous)
         with patch.object(recovery, 'STATE_DIR', self.state), patch.object(recovery, 'locked', contextlib.nullcontext), \
-             patch.object(recovery, name, operation), patch.object(recovery.signal, 'signal'):
+             patch.object(recovery, name, operation), patch.object(recovery, 'check_restore', self.check), \
+             patch.object(recovery.signal, 'signal'):
             if failure:
                 with self.assertRaisesRegex(recovery.RecoveryError, failure):
                     recovery.main(argv)
@@ -1524,7 +1526,7 @@ class RestoreEvidenceTests(unittest.TestCase):
         last, evidence = self.read('last-op.json'), self.read('last-restore.json')
         self.assertEqual((last['operation'], last['phase']), ('restore', 'complete'))
         self.assertEqual(set(last), {'protocol', 'operation', 'phase', 'started_at', 'completed_at'})
-        self.assertEqual(evidence, {'protocol': 1, **EVIDENCE, 'completed_at': last['completed_at']})
+        self.assertEqual(evidence, {'protocol': 1, **EVIDENCE, 'activated': False, 'completed_at': last['completed_at']})
         self.assertRegex(evidence['completed_at'], recovery.UTC_TIME)
         self.assertEqual((self.state / 'last-restore.json').stat().st_mode & 0o777, 0o600)
 
@@ -1543,12 +1545,16 @@ class RestoreEvidenceTests(unittest.TestCase):
                 operation = self.main(RESTORE_ARGV + flags, failure='Restore evidence needs')
                 operation.assert_not_called()
                 self.assertFalse(self.state.exists())
-        for flag, value in (('--backup-id', 'A' * 32), ('--backup-id', '1' * 31), ('--blob', 'backups/migrated/' + 'a' * 64 + '.age'),
+        for flag, value in (('--backup-id', 'A' * 32), ('--backup-id', '1' * 31), ('--blob', 'backups/' + 'a' * 64 + '.age'),
+                            ('--blob', 'backups/migrated/' + 'a' * 63 + '.age'),
                             ('--blob', EVIDENCE['blob'] + '.x'), ('--vm-id', 'local'), ('--vm-id', EVIDENCE['vm_id'] + '/x/y')):
             with self.subTest(invalid=flag), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 recovery.parser().parse_args(RESTORE_ARGV + [flag, value])
         args = recovery.parser().parse_args(RESTORE_ARGV + EVIDENCE_ARGV)
         self.assertEqual(recovery.restore_evidence(args), EVIDENCE)
+        migrated = 'backups/migrated/' + 'a' * 64 + '.age'  # ph-vault-move verify
+        args = recovery.parser().parse_args(RESTORE_ARGV + [*EVIDENCE_ARGV[:3], migrated, *EVIDENCE_ARGV[4:]])
+        self.assertEqual(recovery.restore_evidence(args), {**EVIDENCE, 'blob': migrated})
 
     def test_verify_only_with_evidence_fails_before_work(self):
         previous = {'protocol': 1, **EVIDENCE, 'completed_at': '2026-11-01T00:00:00+00:00'}
@@ -1576,6 +1582,18 @@ class RestoreEvidenceTests(unittest.TestCase):
                   failure='restore failed')
         self.assertEqual(self.read('last-op.json')['phase'], 'failed')
         self.assertEqual(self.read('last-restore.json'), previous)
+
+    def test_a_refused_repeat_keeps_the_proof_of_the_restore_this_host_holds(self):
+        self.main(RESTORE_ARGV + EVIDENCE_ARGV)
+        proof = self.read('last-op.json'), self.read('last-restore.json')
+        self.check.side_effect = recovery.RecoveryError('fresh Compose project')
+        operation = self.main(RESTORE_ARGV + EVIDENCE_ARGV, failure='fresh Compose project')
+        operation.assert_not_called()
+        self.assertEqual((self.read('last-op.json'), self.read('last-restore.json')), proof)
+        self.check.side_effect = None
+        for failure in (None, 'verification failed'):
+            self.main(RESTORE_ARGV + ['--verify-only'], failure=failure)
+            self.assertEqual((self.read('last-op.json'), self.read('last-restore.json')), proof)
 
     def test_backup_never_touches_last_restore(self):
         self.main(['backup'])

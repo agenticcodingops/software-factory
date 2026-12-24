@@ -3,5 +3,7 @@
 !.env.example
 # Includes the root-only Compose environment and runtime secret sources.
 .secrets/
+# The new and the previous copy while restore.sh --activate switches .secrets.
+.secrets-*/
 data/
 *.backup

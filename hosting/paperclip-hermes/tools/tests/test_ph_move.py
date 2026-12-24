@@ -816,7 +816,7 @@ class FenceTests(MoveTestCase):
     def test_fence_refuses_uninitialized_source(self):
         self.ready_fence()
         self.power = "deallocated"
-        self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+        self.kit = {"last-op": None, "last-backup": None, "service-op": None, "restore-activate": True}
         error = self.run_phase("fence")
         self.refused(error, "host-uninitialized")
         self.assertNotIn("sas", self.names())
@@ -1801,7 +1801,7 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.use_delivery()
         self.stage_after = 1
         self.blob_props["metadata"]["target"] = "primary"
-        self.kit["last-restore"] = None
+        self.kit.update({"last-restore": None, "restore-activate": True})
         self.assertIsNone(self.run_phase("restore_phase"), self.stdout)
         states.append(runcmd.host_initialized(self.kit, self.vm["id"], self.vm["timeCreated"]))
         before = (dict(self.tags), dict(self.vm))

@@ -414,8 +414,31 @@ restore) sets maintenance, starts a deallocated VM, reads the backup blob's
 metadata, re-checks the pin, checks out the backup's `kit_commit`, generates an
 ephemeral key, stages the re-encrypted backup under the instance's custody,
 encrypts a 1 h read SAS to the pinned recipient only, runs
-`restore.sh --fenced`, and checks health with messaging off. Messaging comes on
-only with `unfence=true` and a healthy host.
+`restore.sh --fenced` with the host's own tailnet name (`sfctl tailnet-node`;
+`restore-hostname-unknown` when the host does not report one), and checks health
+with messaging off. Messaging comes on only with `unfence=true` and a healthy host.
+
+Dispatch the same `phase=restore` again after any failure. What it does depends on
+what the host records:
+
+- The host already holds this backup (`last-restore.json` names the backup, blob and VM, and
+  says that the restore was activated), and `sfctl restore-check` confirms that its volumes
+  still exist: only the steps after the import run (messaging, health, the `restore-pending`
+  alert).
+- The host holds another restored backup, one without a record, one restored by hand without
+  `--activate`, or a record whose volumes are gone: `host-restored`, before anything on the
+  host changes. Clear the host (kit README, "Clear a restore", which ends with
+  `sfctl restore-clear`) and dispatch again.
+- A restore was cut off: the run fences it with `sfctl recover`. Cut off before its
+  import, the restore then runs normally. Cut off during it, the run refuses
+  `restore-unresolved`: clear the host (kit README, "Clear a restore") and dispatch again.
+- A restore or backup is still running: `restore-unresolved`. Wait for it.
+
+The run deletes the one-use key and the staged archive after every failure, also when it
+lost contact with `restore.sh`. A NOTICE line says when it could not; the next restore
+does it first. No host command outlives the maintenance deadline: it is renewed before a
+command that could need more, and each command stops 10 minutes before it (so
+`restore.sh` has at most 110 minutes).
 
 A rebuild creates a VM only when none exists or resumes a VM its own
 interrupted run created: the merged plan-guard refuses a VM replacement even
@@ -683,9 +706,9 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
 - Restore evidence (issue 99). A move restore refuses
   `restore-evidence-unsupported` before the ephemeral key when the backup's kit
   has no `last-restore` status key, passes `restore.sh --backup-id --blob --vm-id`
-  (runcmd allows the three together, with the move blob shape only), and refuses
+  (runcmd allows the three together only), and refuses
   `restore-failed` unless the kit's `last-restore.json` names them. ph-restore and
-  ph-vault-move never send the flags. Authorize refuses `move-restore-unproven`
+  ph-vault-move send the flags too when the backup's kit has the key. Authorize refuses `move-restore-unproven`
   on every non-drill path (proof `restore` or `backup`, the re-emission of a
   published SHA, and the final pass) unless the record names the fence backup on
   this VM after its creation. The fence refuses `restore-evidence-unsupported`

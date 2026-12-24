@@ -331,6 +331,55 @@ def test_cross_version_restore(installation):
     assert (rollback_kit / '.secrets/compose.env').read_bytes() == (root / 'restored/.secrets/compose.env').read_bytes()
 
 
+def test_activated_restore_runs_from_the_installed_kit(installation):
+    # Issue 127: the workflow's path. The host was prepared with its own generated secrets before the restore.
+    root,old,candidate,previous,candidate_sha,c,compose=installation
+    r=c.r
+    identity=root/'activate-key'
+    run('age-keygen','-o',identity)
+    identity.chmod(0o600)
+    recipient=run('age-keygen','-y',identity)
+    uploads=root/'activate-uploads';uploads.mkdir(mode=0o700)
+    backup_args=r.parser().parse_args(['backup','--local-dir',str(uploads),'--recipient',recipient,'--work-dir',str(root)])
+    backup_args._track_service_operation=True
+    r.backup(backup_args)
+    archive=next(uploads.glob('*.age'))
+    compose('stop','--timeout','90')
+    kit=root/'prepared-kit'
+    run('git','clone','--no-hardlinks',old,kit)
+    control=load(kit)
+    (kit/'.secrets').mkdir(mode=0o700)
+    for source in (old/'.secrets').iterdir():
+        data=source.read_bytes()
+        if source.name=='postgres-password':
+            data=secrets.token_hex(32).encode()
+        control.atomic_secret(kit/'.secrets'/source.name,data)
+    args=control.r.parser().parse_args(['restore','--fenced','--archive',str(archive),'--identity',str(identity),'--target',
+        str(root/'activated'),'--project','sf-e2e-restored','--work-dir',str(root),'--activate'])
+    args._track_service_operation=True
+    # The fixture's own stack holds the managed project name, so this restore's project stands in for it.
+    with patch.object(control.r,'STATE_DIR',root/'state'):
+        with pytest.raises(control.r.RecoveryError,match='only the managed project'):
+            control.r.restore(args)
+        with patch.object(control.r,'PROJECT','sf-e2e-restored'):
+            control.r.restore(args)
+    assert not any((root/'activated').iterdir())
+    # The copies of the switch are gone and the kit is unmodified, so sfctl can upgrade it.
+    assert not list(kit.glob('.secrets-*'))
+    assert control.r.kit_modified() is False
+    assert (kit/'.secrets/postgres-password').read_bytes()==(old/'.secrets/postgres-password').read_bytes()
+    assert 'KIT_MESSAGING_OFF=1' in (kit/'.secrets/compose.env').read_text()
+    live=control.r.Compose(kit,'sf-e2e-restored')
+    assert sentinel(live)=='previous'
+    # What sfctl messaging, backups and upgrades do next: recreate the services from the installed kit.
+    live('up','-d','--force-recreate','--wait','--wait-timeout','300')
+    assert sentinel(live)=='previous'
+    # sfctl restore-check recognizes the restored volumes after that.
+    assert args._activated=={'activated':True,'volumes_sha256':control.r.volumes_digest('sf-e2e-restored')}
+    assert args._activated['volumes_sha256']
+    assert all(row['Health']=='healthy' for row in container_status(live))
+
+
 def test_paperclip_tini_forwards_sigterm(installation):
     root,old,candidate,previous,candidate_sha,c,compose=installation
     container = compose.container('paperclip')
