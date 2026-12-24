@@ -816,6 +816,7 @@ def restore_clear():
         r.fail('Recover the interrupted upgrade before clearing a restore')
     if r.project_exists(r.PROJECT):
         r.fail('The project ' + r.PROJECT + ' still has containers, volumes or networks; nothing was cleared')
+    r.remove_activation_copies()
     r.drop_restore_evidence()
     if last.get('operation') == 'restore':
         path.unlink()
@@ -993,7 +994,9 @@ def main():
         result = {}
         # last-restore (the restore evidence) is always a key, null when absent: its presence marks a kit that records it.
         # The same holds for join-started (issue 133).
-        for name in ('last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started'):
+        # service-op comes first. A recovery that runs meanwhile marks last-op failed before it closes the journal, so a
+        # closed journal here never goes with the result of a restore that was undone.
+        for name in ('service-op', 'last-op', 'last-backup', 'github-token', 'last-restore', 'join-started'):
             path = STATE / (name + '.json')
             result[name] = json.loads(r.read_private(path)) if path.exists() else None
         # Teardown treats any Docker volume as application data, also when the stack was started by hand and left no

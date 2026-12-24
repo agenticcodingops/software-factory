@@ -1639,6 +1639,9 @@ def restore(args):
             unpack_bundle(stage / 'bundle.tar', stage)
             print('Verified recovery bundle hashes and manifest')
         return
+    # No restore is unresolved here, so these are leftovers. Every restore removes them first: this one may reuse the
+    # recorded target, and a later cleanup must not find its files there.
+    remove_activation_copies()
     target = restore_target(args.target)
     compose = Compose(target, args.project)
     work_dir = args.work_dir.resolve()
@@ -1650,8 +1653,6 @@ def restore(args):
         hold_signals()
         empty_target(target)
         raise
-    if activate:
-        remove_activation_copies()  # no restore is unresolved here, so these are leftovers
     with staging(work_dir) as stage:
         try:
             # Before the first plaintext: after a crash, the journal names the target and stage that recovery removes.

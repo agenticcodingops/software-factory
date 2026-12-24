@@ -2688,7 +2688,7 @@ class ActivatedHost:
         for name in ('compose.env', 'postgres-password'):
             r.write_private(destination / '.secrets' / name, b'restored', 0o600)
 
-    def restore(self):
+    def restore(self, activate=True):
         for path in (self.key, self.archive):
             path.write_text('one use')
             path.chmod(0o600)
@@ -2700,7 +2700,7 @@ class ActivatedHost:
                        atomic_json=self.step(r.atomic_json), write_private=self.step(r.write_private),
                        empty_target=self.step(r.empty_target), remove_tree=self.step(r.remove_tree),
                        restored_settings=lambda text, hostname: text, drop_restore_evidence=self.step(r.drop_restore_evidence))
-        argv = ['restore', '--fenced', '--staged', '--activate', '--archive', str(self.archive), '--identity', str(self.key),
+        argv = ['restore', '--fenced', '--staged', *(['--activate'] if activate else []), '--archive', str(self.archive), '--identity', str(self.key),
                 '--target', str(self.target), '--work-dir', str(self.root / 'work'), '--backup-id', '1' * 32,
                 '--blob', self.BLOB, '--vm-id', self.VM]
         try:
@@ -2711,7 +2711,8 @@ class ActivatedHost:
             os.umask(umask)
 
     def sfctl(self, command):
-        with patch.multiple(r, STATE_DIR=self.state, run=self.run, locked=contextlib.nullcontext), patch.object(c, 'STATE', self.state), \
+        with patch.multiple(r, KIT=self.kit, STATE_DIR=self.state, STAGED_DIR=self.root / 'staged', LOCK_DIR=self.root, run=self.run,
+                            locked=contextlib.nullcontext), patch.object(c, 'STATE', self.state), \
              patch.object(sys, 'argv', ['sfctl', command]), patch.object(r.signal, 'signal'), \
              contextlib.redirect_stdout(io.StringIO()) as output:
             assert c.main() == 0
@@ -2940,6 +2941,24 @@ def test_restore_abort_refuses_an_invalid_cleanup_record(tmp_path, record):
     assert (c.STATE / 'restore-cleanup.json').exists()
 
 
+@pytest.mark.parametrize('cleared', [True, False])
+def test_a_cut_off_cleanup_never_deletes_the_files_of_a_later_restore(activated_host, cleared):
+    host = activated_host('host')
+    with patch.object(r, 'drop_cleanup_record', side_effect=OSError('power lost')):
+        host.restore()  # the target is empty again, and the record still names it
+    assert host.read('restore-cleanup')['target'] == str(host.target)
+    for name in ('container', 'volume', 'network'):
+        (host.root / 'docker' / name).unlink()
+    if cleared:
+        host.sfctl('restore-clear')
+        assert not host.read('restore-cleanup')
+    host.restore(activate=False)  # this project runs from the target
+    files = sorted(host.target.rglob('*'))
+    assert host.target / '.secrets/postgres-password' in files
+    assert host.sfctl('restore-abort') == {'restore': 'discarded'}
+    assert sorted(host.target.rglob('*')) == files
+
+
 def test_restore_check_does_not_trust_a_restore_whose_journal_is_open(activated_host):
     host = activated_host('host')
     host.restore()
@@ -3032,6 +3051,28 @@ def test_status_reports_docker_volumes(tmp_path, capsys, answer, expected):
         assert c.main() == 0
     assert run.call_args.args[0] == ['timeout', '30', 'docker', 'volume', 'ls', '--quiet']
     assert json.loads(capsys.readouterr().out)['docker-volumes'] is expected
+
+
+def test_status_never_pairs_a_closed_journal_with_a_restore_that_recovery_undid(tmp_path, capsys):
+    state, read, seen = tmp_path / 'state', r.read_private, []
+
+    def write(result, journal):
+        for name, phase in (('last-op', result), ('service-op', journal)):
+            r.atomic_json(state / (name + '.json'), {'protocol': 1, 'operation': 'restore', 'phase': phase})
+
+    def recovery_ends_after_the_first_read(path):
+        content = read(path)
+        if not seen:
+            write('failed', 'complete')
+        seen.append(path)
+        return content
+
+    write('complete', 'running')
+    with patch.object(c, 'STATE', state), patch.object(r.signal, 'signal'), patch.object(sys, 'argv', ['sfctl', 'status']), \
+         patch.object(r, 'run', return_value=''), patch.object(r, 'read_private', recovery_ends_after_the_first_read):
+        assert c.main() == 0
+    status = json.loads(capsys.readouterr().out)
+    assert (status['last-op']['phase'], status['service-op']['phase']) == ('failed', 'running')
 
 
 def test_status_reports_last_restore_key(tmp_path, capsys):
