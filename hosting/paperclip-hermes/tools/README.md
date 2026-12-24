@@ -129,6 +129,27 @@ when a waiting job resolves to the blocked target (`monitor.resolved`: a `target
 `ph-move all run`, it only reports the run in the Status issue.
 The monitor runs every 15 minutes and on dispatch instead of on `workflow_run` (PR6 deviation P-E):
 the trusted-context table accepts only schedule, dispatch and push for it.
+Its queue count holds only runs of the ops and production files that take a host group, and it reads
+jobs only for those. A pending run of such a file whose target is unknown counts for every target.
+It uses one run listing per pass to find what is already covered, and always lists the runs again
+just before a dispatch. A cancelled `ph-power` stop without a session is requested again until a
+later stop succeeds, at most 3 failed attempts, unless a later start succeeded for the target;
+`ph-ops` and `ph-cost-guard` runs that failed are not retried.
+
+Squat detection covers every workflow, not only the `ph-*` callers, because a concurrency group is
+repository-wide and any workflow can name an `sf-host-*` group. So a PR that adds or edits another
+workflow gets a red advisory ph-plan and a `group-squat-suspect` alert, and so does an active run of
+such a workflow from a branch. This is by design: review the file, then close the alert.
+
+ph-plan reads `mode`, `hardening_applied`, `tailnet_operator_login`, `non_operator_login` and
+`isolation_destinations` from the trusted base, also on a pull request. A PR that changes one of them
+does not show the effect in its tailnet plan; the first plan after the merge does. The policy text and
+`config/tailnet/import.json` do come from the PR head. A missing or malformed host file on the base
+leaves that host unplanned with a `no base values` line; the other stacks are still planned.
+
+ph-tailnet-import writes the live policy and the tailnet settings unredacted to its job summary, so
+that you can copy them into the two files. It assumes a private instance repository: in a public one,
+anyone could read them.
 
 `templates/instance/optional/claude.yml` repeats the pinned `uses:` lines of this repository's
 `.github/workflows/claude.yml`; `test_instance_fixture.py` ties them, so a Renovate bump of the root
@@ -1075,9 +1096,9 @@ permissions refuse non-ops logins in carve-out mode. PR6 latch jobs must retain
 rule r's exact contents-read/statuses-write permissions and use gate-latch; the
 monitor must never interpret its latched=false as permission to log in. PR6 must
 report exit 2 as an evidence/runner error, reserving latch-write-failed for exit 1.
-`sf-approve.py` verifies mechanical bumps, the exact source/pin's newest successful
+`sf-approve.py --repo OWNER/REPO --pr NUMBER` verifies mechanical bumps, the exact source/pin's newest successful
 completed run, gate job and verdict, files/uses context, current head and live
-refuses_login immediately before machine approval; dry-run is default. A green
+refuses_login immediately before machine approval; dry-run is default, `--apply` approves. A green
 gate from before a latch is stale. The merger refreshes ops evidence before
 merging; after an ops handoff or other ops evidence change, start a fresh
 pull_request event (close and reopen the PR, or push), because a re-run keeps

@@ -30,6 +30,8 @@ EXPECTED.update({"ph-deploy.yml": frozenset({"host", "deploy"}),
                  **{name: frozenset() for name in ("ph-backup-verify.yml", "ph-plan.yml", "ph-tailnet-import.yml", "ph-host-monitor.yml")}})
 OPS = frozenset({"ph-ops.yml", "ph-power.yml", "ph-cost-guard.yml"})
 PRODUCTION = frozenset({"ph-deploy.yml", "ph-restore.yml", "ph-move.yml", "ph-vault-move.yml", "ph-teardown.yml", "ph-rotate-age.yml", "ph-selftest.yml"})
+# Only these files hold a host group; the jobs of any other run are never read.
+HOSTED = OPS | PRODUCTION
 ACTIVE = frozenset({"queued", "pending", "waiting", "in_progress"})
 PENDING = frozenset({"queued", "pending", "waiting"})
 JOB = re.compile(r"^(target-[a-z0-9-]+|run) / ([a-z-]+)$")
@@ -38,6 +40,8 @@ JOB = re.compile(r"^(target-[a-z0-9-]+|run) / ([a-z-]+)$")
 # session fails the pattern does not parse, so it never counts as coverage.
 NAME = re.compile(r"^(ph-[a-z-]+) ([a-z0-9-]+) (start|stop|run)(?: session-([1-9][0-9]{0,19}))?$")
 MAX_STOP_ATTEMPTS = 3
+# The monitor holds its concurrency group while it waits for its own latch job.
+LATCH_WAITS = 4
 EVENTS = ("schedule", "workflow_dispatch", "push")
 
 
@@ -122,6 +126,8 @@ class Monitor:
         self.current = now()
         self.cancelled_ids = set()
         self.power_session = False
+        self.read_as = {}
+        self.covered, self.overflowed = set(), set()
 
     def failed(self, label):
         self.failures.append(label)
@@ -198,14 +204,19 @@ class Monitor:
         path = f"/repos/{self.instance}/actions/runs/{run_id}/jobs?filter=latest"
         return gate.pages(path, gate.rest_get, key="jobs")
 
+    def jobs_of(self, run):
+        if run["id"] not in self.jobs:
+            self.jobs[run["id"]] = self.read_jobs(run["id"])
+            self.read_as[run["id"]] = (run.get("status"), run.get("run_attempt"))
+        return self.jobs[run["id"]]
+
     def inventory(self):
         self.runs = self.list_runs()
         for run in self.runs:
-            if dynamic(run):
+            if dynamic(run) or filename(run) not in HOSTED:
                 continue
             try:
-                jobs = self.read_jobs(run["id"])
-                self.jobs[run["id"]] = jobs
+                jobs = self.jobs_of(run)
                 expected = expected_jobs(run, jobs)
                 if (self.tree is not None and run.get("path") in self.tree and expected
                         and run.get("head_branch") == self.default
@@ -223,17 +234,16 @@ class Monitor:
         return set().union(*(mapped(run, job, self.targets) for job in jobs)) if jobs else set(self.targets)
 
     def pending(self, target, runs):
-        return sum(r.get("status") in PENDING and not dynamic(r) and target in self.targets_of(r, self.jobs.get(r["id"], [])) for r in runs)
+        return sum(r.get("status") in PENDING and not dynamic(r) and filename(r) in HOSTED and target in self.targets_of(r, self.jobs.get(r["id"], [])) for r in runs)
 
     def equivalent(self, runs, basename, target, after, action=None):
+        """True when a later run covers the operation; a completed stop only if it succeeded for target."""
         for run in runs:
             if dynamic(run) or filename(run) != basename or run.get("head_branch") != self.default or run.get("event") not in EVENTS:
                 continue
             if instant(run["created_at"]) <= after:
                 continue
-            jobs = self.read_jobs(run["id"])
-            self.jobs[run["id"]] = jobs
-            expected = expected_jobs(run, jobs)
+            expected = expected_jobs(run, self.jobs_of(run))
             name = run_name(run)
             # A scheduled all-target caller covers every target even when the
             # jobs response has not yet exposed all its target jobs. Cancelled
@@ -241,44 +251,82 @@ class Monitor:
             covers_all = name and name[1] in ("all", "push")
             if not expected or not covers_all and target not in self.targets_of(run, expected):
                 continue
-            if action is None or name and name[2] == action:
+            if action is None:
+                return True
+            if not name or name[2] != action:
+                continue
+            mine = [j for j in expected if target in mapped(run, j, self.targets)]
+            if run.get("status") != "completed" or mine and all(j.get("conclusion") == "success" for j in mine):
                 return True
         return False
 
     def fresh_runs(self):
         # Re-read immediately before every dispatch. Job concurrency serializes
         # monitors; only the Actions runs list provides cross-run deduplication.
+        # The jobs of a completed attempt no longer change, so they are kept.
         fresh = self.list_runs()
         for observed in fresh:
-            if observed.get("status") in PENDING and not dynamic(observed):
-                self.jobs[observed["id"]] = self.read_jobs(observed["id"])
+            if observed.get("status") != "completed" or self.read_as.get(observed["id"]) != ("completed", observed.get("run_attempt")):
+                self.jobs.pop(observed["id"], None)
+            if observed.get("status") in PENDING and not dynamic(observed) and filename(observed) in HOSTED:
+                self.jobs_of(observed)
         return fresh
 
-    def dispatch(self, basename, target, after, action=None):
-        fresh = self.fresh_runs()
-        if self.equivalent(fresh, basename, target, after, action):
-            return
+    def dispatch(self, basename, target, cancelled):
+        """Request one operation again unless a later run covers every cancelled run of it."""
+        action = "stop" if basename == "ph-power.yml" else None
+        created = sorted(instant(value) for value in cancelled)
+        if action:
+            # A start requested after the cancelled stop wins; its own session has a scheduled stop.
+            starts = [instant(r["created_at"]) for r in self.runs if self.started(r, target)]
+            created = [value for value in created if not starts or value > max(starts)]
+        # The listing of this pass can show that nothing is due; only a fresh one may lead to a write.
+        for fresh in (False, True):
+            runs = self.fresh_runs() if fresh else self.runs
+            after = next((value for value in created if not self.equivalent(runs, basename, target, value, action)), None)
+            if after is None:
+                self.covered.add(target)
+                self.notify("stop-outstanding", target, basename, "", resolve=True)
+                return
+            attempts = sum(outcome == "failed" and counted for _, outcome, counted in self.stop_runs(runs, target, None, after)) if action else 0
+            if attempts >= MAX_STOP_ATTEMPTS:
+                self.lines.append(f"{target}: cancelled stop {basename} failed {attempts} times; no dispatch")
+                self.notify("stop-outstanding", target, basename, f"the retry of a cancelled stop failed {attempts} times; ph-ops backstop remains")
+                return
         self.lines.append(f"{target}: outstanding stop {basename}")
-        self.notify("stop-outstanding", target, basename, "No later equivalent run: " + basename)
         inputs = {"target": target}
-        if basename == "ph-power.yml":
-            inputs["action"] = "stop"
-        self.send(basename, target, inputs, fresh)
+        if action:
+            inputs["action"] = action
+        sent = False
+        try:
+            sent = self.send(basename, target, inputs, runs)
+        finally:
+            self.notify("stop-outstanding", target, basename, "No later equivalent run: " + basename, resolve=sent)
 
     def send(self, basename, target, inputs, fresh):
+        """Dispatch and return True, or return False when the queue is full or this monitor only reports."""
         if self.pending(target, fresh) >= 100:
+            self.overflowed.add(target)
             self.notify("queue-overflow", target, "queue", "100 pending runs; stop remains outstanding")
             self.lines.append(target + ": queue overflow; stop outstanding")
-            return
+            return False
         if not self.write_enabled:
-            return
+            return False
         # https://docs.github.com/en/rest/actions/workflows#create-a-workflow-dispatch-event
         path = f"/repos/{self.instance}/actions/workflows/{basename}/dispatches"
         context.github(path, "POST", {"ref": self.default, "inputs": inputs})
         self.lines.append(f"{target}: dispatched {basename} stop" + (" session-" + inputs["session"] if "session" in inputs else ""))
+        self.covered.add(target)
+        return True
+
+    def queue_alerts(self):
+        # Stop kinds and sessions share one queue alert per target, so it closes
+        # only when no request of this pass met a full queue.
+        for target in sorted(self.covered - self.overflowed):
+            self.notify("queue-overflow", target, "queue", "", resolve=True)
 
     def stop_runs(self, runs, target, session, after):
-        """Accepted ph-power stop runs bound to one session, with their outcome.
+        """Accepted ph-power stop runs bound to one session (None: to no session), with their outcome.
 
         A run is bound when its title names the session, or when it names no
         session and was created after the start (an operator or legacy stop).
@@ -296,9 +344,7 @@ class Monitor:
                 continue
             if name[3] is None and instant(run["created_at"]) <= after:
                 continue
-            jobs = self.read_jobs(run["id"])
-            self.jobs[run["id"]] = jobs
-            expected = expected_jobs(run, jobs)
+            expected = expected_jobs(run, self.jobs_of(run))
             if name[1] not in ("all", "push") and expected and target not in self.targets_of(run, expected):
                 continue
             mine = [j for j in expected if target in mapped(run, j, self.targets)]
@@ -321,23 +367,26 @@ class Monitor:
     def stop_session(self, target, start, since):
         """Stop one start's session; only failures after since, the newest start, use its attempts."""
         session = str(start["id"])
-        fresh = self.fresh_runs()
-        bound = self.stop_runs(fresh, target, session, instant(start["created_at"]))
         key = "session-" + session
-        active = [run for run, outcome, _ in bound if outcome == "active"]
-        verified = [run for run, outcome, _ in bound if outcome == "verified"]
-        attempts = sum(outcome == "failed" and counted and instant(run["created_at"]) > since for run, outcome, counted in bound)
-        if verified:
-            self.lines.append(f"{target}: session-{session} stop verified run-{verified[0]['id']}")
-            self.notify("stop-outstanding", target, key, "", resolve=True)
-            return
-        if active:
-            self.lines.append(f"{target}: session-{session} stop in flight run-{active[0]['id']}")
-            return
-        if attempts >= MAX_STOP_ATTEMPTS:
-            self.lines.append(f"{target}: session-{session} stop failed {attempts} times; no dispatch")
-            self.notify("stop-outstanding", target, key, f"automatic stop for session {session} failed {attempts} times; ph-ops backstop remains")
-            return
+        for fresh in (False, True):  # as in dispatch
+            runs = self.fresh_runs() if fresh else self.runs
+            bound = self.stop_runs(runs, target, session, instant(start["created_at"]))
+            active = [run for run, outcome, _ in bound if outcome == "active"]
+            verified = [run for run, outcome, _ in bound if outcome == "verified"]
+            attempts = sum(outcome == "failed" and counted and instant(run["created_at"]) > since for run, outcome, counted in bound)
+            if verified:
+                self.covered.add(target)
+                self.lines.append(f"{target}: session-{session} stop verified run-{verified[0]['id']}")
+                self.notify("stop-outstanding", target, key, "", resolve=True)
+                return
+            if active:
+                self.covered.add(target)
+                self.lines.append(f"{target}: session-{session} stop in flight run-{active[0]['id']}")
+                return
+            if attempts >= MAX_STOP_ATTEMPTS:
+                self.lines.append(f"{target}: session-{session} stop failed {attempts} times; no dispatch")
+                self.notify("stop-outstanding", target, key, f"automatic stop for session {session} failed {attempts} times; ph-ops backstop remains")
+                return
         self.lines.append(f"{target}: outstanding stop session-{session}, attempt {attempts + 1} of {MAX_STOP_ATTEMPTS}")
         # A stop job that failed only a duty (pre-stop backup, tag refresh, backup
         # window) still deallocated; its retry reports "already deallocated",
@@ -349,7 +398,7 @@ class Monitor:
             inputs["session"] = session
         else:
             self.lines.append(target + ": ph-power caller predates session binding; run bootstrap again to restage its header")
-        self.send("ph-power.yml", target, inputs, fresh)
+        self.send("ph-power.yml", target, inputs, runs)
 
     def cancellations(self):
         for run in self.runs:
@@ -366,6 +415,7 @@ class Monitor:
                 self.lines.append(f"{target}: cancelled run-{run['id']} requested {operation}")
 
     def redispatch(self):
+        outstanding = {}
         for run in self.runs:
             basename = filename(run)
             jobs = self.accepted.get(run["id"], [])
@@ -378,18 +428,28 @@ class Monitor:
             cancelled = [job for job in jobs if job.get("conclusion") == "cancelled"]
             if not cancelled:
                 continue
-            for target in sorted(self.targets_of(run, cancelled)):
-                self.duty("redispatch " + target, lambda: self.dispatch(basename, target, instant(run["created_at"]), "stop" if basename == "ph-power.yml" else None))
+            for target in self.targets_of(run, cancelled):
+                outstanding.setdefault((target, basename), []).append(run.get("created_at"))
+        for (target, basename), created in sorted(outstanding.items()):
+            self.duty("redispatch " + target, lambda: self.dispatch(basename, target, created))
 
     def scheduled(self):
         for target in self.targets:
             self.duty("scheduled stop " + target, lambda: self.scheduled_target(target))
 
+    def started(self, run, target):
+        """True for a ph-power start whose host job succeeded for this very target."""
+        name = run_name(run)
+        if filename(run) != "ph-power.yml" or not name or name[2] != "start" or name[1] not in (target, "all"):
+            return False
+        # A start of all targets fails as a run when one target fails, and stays
+        # active until the last one ends, so there only the job of target counts.
+        if name[1] != "all" and (run.get("status") != "completed" or run.get("conclusion") != "success"):
+            return False
+        return any(j.get("conclusion") == "success" and resolved(run, j, self.targets) == target for j in self.accepted.get(run["id"], []))
+
     def scheduled_target(self, target):
-        starts = [r for r in self.runs if r["id"] in self.accepted and filename(r) == "ph-power.yml"
-                  and run_name(r) and run_name(r)[1:3] == (target, "start")
-                  and r.get("status") == "completed" and r.get("conclusion") == "success"
-                  and any(j.get("conclusion") == "success" and target in mapped(r, j, self.targets) for j in self.accepted[r["id"]])]
+        starts = [r for r in self.runs if self.started(r, target)]
         if not starts:
             return
         starts.sort(key=lambda r: instant(r["run_started_at"]))
@@ -529,7 +589,7 @@ class Monitor:
         # https://docs.github.com/en/rest/commits/statuses
         try:
             latch = None
-            for attempt in range(21):
+            for attempt in range(LATCH_WAITS + 1):
                 jobs = self.read_jobs(int(os.environ["GITHUB_RUN_ID"]))
                 matches = [j for j in jobs if re.fullmatch(r"(?:(?:run|target-[a-z0-9-]+) / )?latch", j.get("name", ""))]
                 if len(matches) != 1:
@@ -537,7 +597,7 @@ class Monitor:
                 latch = matches[0]
                 if latch.get("status") == "completed":
                     break
-                if attempt < 20:
+                if attempt < LATCH_WAITS:
                     self.sleep(30)
             statuses = gate.latch_statuses(self.instance, clearance["anchor"], gate.rest_get)
             if latch and latch.get("status") == "completed" and latch.get("conclusion") == "failure" and not statuses:
@@ -556,9 +616,10 @@ class Monitor:
         self.duty("cancellation alerts", self.cancellations)
         self.duty("stop reconciliation", self.redispatch)
         self.duty("scheduled stop", self.scheduled)
+        self.duty("queue alerts", self.queue_alerts)
         self.duty("approval reaper", self.reaper)
         self.duty("integrity", self.integrity)
-        status.update("ph-host-monitor.yml", "all", plan.redact("\n".join(self.lines)))
+        self.duty("status update", lambda: status.update("ph-host-monitor.yml", "all", plan.redact("\n".join(self.lines))))
         if self.failures:
             raise context.WorkflowError("monitor-incomplete", ", ".join(self.failures))
 
