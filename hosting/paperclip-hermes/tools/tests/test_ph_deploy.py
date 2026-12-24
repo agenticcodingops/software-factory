@@ -639,6 +639,22 @@ class UpgradeTests(DeployTestCase):
             self.refused(self.run_deploy(), "recovery-expired")
             self.assertEqual(self.protocol_writes(), [])
             self.absent("sas")
+        until = {"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)}
+        for name, tags, way_out in (
+                ("before any tag", {}, "sfctl rollback"),
+                ("between the two tag writes", until, "at the recovery SHA " + w.OLD),
+                ("after publication", dict(until, **{"sf-approved-sha": w.NEW}), "at the recovery SHA " + w.OLD)):
+            with self.subTest("the candidate is unhealthy: " + name):
+                self.fresh()
+                self.pending(**tags)
+                self.health.update(healthy=False)
+                error = self.run_deploy()
+                self.refused(error, "deploy-failed")
+                self.assertIn(way_out, str(error))
+                self.assertIn("mode: resume", self.stdout)
+                self.assertEqual(self.protocol_writes(), [])
+                self.assertEqual(self.manifests(), [])
+                self.at("alert", "deploy-failed", w.NEW)
         with self.subTest("journal awaiting handoff for another candidate"):
             self.fresh()
             self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=w.OLD)

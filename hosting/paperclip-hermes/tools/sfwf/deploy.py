@@ -1182,6 +1182,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         check_health(job, failed=bool(result.exit_code))
     elif mode == "reapply":
         check_health(job)
+    elif not healthy(runcmd.health(t)):  # resume: the run that upgraded the host may have stopped before its check
+        # Only with the recovery tags does a run at the recovery SHA roll back (decide).
+        raise refused("deploy-failed", "the upgraded host is not healthy, so this version is not approved; " + (
+            "dispatch ph-deploy again, or roll back with ph-deploy at the recovery SHA " + rs if rs else
+            "dispatch ph-deploy again, or go back by hand: run on the host: sudo " + runcmd.KIT + "/sfctl rollback"))
     job.line(port_scan(public_ip(t, vm)))
     if mode == "reapply":
         if (not any(key in tags for key in azure.RECOVERY_TAGS) and all(value == sha for value in entries.values())
