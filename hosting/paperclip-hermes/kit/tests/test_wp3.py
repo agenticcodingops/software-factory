@@ -229,6 +229,61 @@ def test_dump_failure_restores_old_stack_and_prevents_archives(tmp_path):
     assert not (tmp_path/'rollback').exists()
 
 
+class StubbornStack(Stack):
+    """compose stop returns success, but the service keeps running for the given number of stops (issue 168)."""
+    def __init__(self, root, service, stops):
+        super().__init__(root)
+        self.service, self.stops = service, stops
+
+    def container(self, service):
+        return 'fixture-' + service
+
+    def __call__(self, *args, **kwargs):
+        if 'pg_dump' in args:
+            assert self.running == {'postgres'}
+        result = super().__call__(*args, **kwargs)
+        if args[0] == 'stop' and self.service in args and self.stops:
+            self.stops -= 1
+            self.running.add(self.service)
+        return result
+
+
+@pytest.mark.parametrize('service', ['paperclip', 'postgres'])
+def test_rollback_point_stops_a_service_that_survived_the_first_stop(tmp_path, capsys, service):
+    stack = StubbornStack(tmp_path, service, 1)
+    with patch.object(c, 'volume_map', side_effect=lambda *args: stack.inventory), \
+         patch.object(r, 'running_details', return_value='Status=running'):
+        record = c.rollback_point('create', tmp_path/'rollback', stack)
+    assert not stack.running
+    assert 'database.dump' in record['files']
+    assert 'NOTICE ' + service + ' still runs after stop 1 of 2: Status=running' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize('service', ['paperclip', 'postgres'])
+def test_rollback_point_never_reads_beside_a_running_service(tmp_path, service):
+    stack = StubbornStack(tmp_path, service, 2)
+    with patch.object(c, 'volume_map') as volumes, pytest.raises(r.RecoveryError, match='after two stops: ' + service):
+        c.rollback_point('create', tmp_path/'rollback', stack)
+    volumes.assert_not_called()
+    assert any('pg_dump' in args for args in stack.calls) == (service == 'postgres')
+    assert stack.running == set(stack.installed)
+    assert not (tmp_path/'rollback').exists()
+
+
+def test_stop_services_without_a_name_never_stops_the_whole_project(tmp_path):
+    stack = Stack(tmp_path)
+    r.stop_services(stack, [])
+    assert stack.calls == [] and stack.running == set(stack.installed)
+
+
+def test_running_details_never_fail(tmp_path):
+    stack = StubbornStack(tmp_path, 'caddy', 0)
+    with patch.object(r, 'run', return_value='{"Status": "running", "Restarting": false, "StartedAt": "a", "Error": "private"}'):
+        assert r.running_details(stack, 'caddy') == 'Status=running Restarting=False StartedAt=a FinishedAt=None'
+    with patch.object(r, 'run', side_effect=r.RecoveryError('gone')):
+        assert r.running_details(stack, 'caddy') == 'state unavailable'
+
+
 def test_dump_restart_failure_alerts(tmp_path, capsys):
     stack = Stack(tmp_path)
     stack.fail_dump = stack.fail_restart = True

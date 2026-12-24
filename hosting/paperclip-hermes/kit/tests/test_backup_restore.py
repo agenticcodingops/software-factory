@@ -1648,23 +1648,35 @@ class PreStopRetakeTests(unittest.TestCase):
             with self.subTest(journal=journal):
                 self.retake('8-1', allowed=False, reason='final', journal=journal)
 
-    def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False, reason='pre-stop'):
+    def test_a_backup_stops_a_writer_that_survived_the_first_stop(self):
+        with contextlib.redirect_stderr(io.StringIO()) as output:
+            self.retake('7-1', allowed=True, survivor=['paperclip'])
+        self.assertIn('NOTICE paperclip still runs after stop 1 of 2', output.getvalue())
+
+    def test_a_backup_never_reads_beside_a_running_writer(self):
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaisesRegex(recovery.RecoveryError, 'after two stops: paperclip'):
+            self.retake('7-1', allowed=True, survivor=['paperclip'] * 2)
+
+    def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False, reason='pre-stop', survivor=()):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             upload, work, volume = root / 'upload', root / 'work', root / 'volume'
             for path in (upload, work, volume):
                 path.mkdir()
             running = {'postgres', *recovery.SERVICES}
-            calls = []
+            calls, survivors = [], list(survivor)
             def compose(*args, **kwargs):
                 calls.append(args)
                 if args[:3] == ('ps', '--services', '--status'):
                     return '\n'.join(sorted(running))
                 if args[0] == 'stop':
                     running.difference_update(args[3:])
+                    if survivors:
+                        running.add(survivors.pop())
                 elif args[0] == 'up':
                     running.update(service for service in args if service in recovery.SERVICES)
                 elif args[0] == 'exec' and 'pg_dump' in args:
+                    self.assertEqual(running, {'postgres'})
                     kwargs['output'].write(b'fixture dump')
                 return ''
             fake = MagicMock(side_effect=compose)
