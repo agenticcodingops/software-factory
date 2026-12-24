@@ -220,6 +220,17 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(self.findings_for("azapi_resource", actions=["delete"], before=other), [])
         self.assertEqual(self.findings_for("azapi_resource", actions=["forget"], before=other), [])
 
+    def test_protected_provider_resource_types(self):
+        # Mutation testing changes no code outside functions, so a type that left PROTECTED would not show there.
+        for typ in ("azurerm_subscription", "azurerm_resource_group", "azurerm_managed_disk", "azurerm_storage_account",
+                    "azurerm_storage_container", "azurerm_storage_blob", "azurerm_key_vault", "azurerm_key_vault_secret", "tailscale_acl"):
+            with self.subTest(resource_type=typ):
+                for actions in (["delete"], ["delete", "create"]):
+                    self.assertEqual(self.findings_for(typ, override=True, actions=actions, before={}, after={}),
+                                     ["fixture: protected resource delete/replace"])
+                self.assertEqual(self.findings_for(typ, override=True, actions=["forget"], before={}),
+                                 ["fixture: protected resource removed from Terraform ownership"])
+
     def test_findings_use_resource_type_when_address_is_missing(self):
         resource = {"type": "azurerm_managed_disk", "change": {"actions": ["delete"]}}
         self.assertEqual(plan.guard({"resource_changes": [resource]}), ["azurerm_managed_disk: protected resource delete/replace"])
