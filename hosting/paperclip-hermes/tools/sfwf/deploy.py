@@ -144,6 +144,7 @@ class Job:
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
         self.unused_disk = None  # set by select_path (issue 137)
+        self.keep_stopped = False  # set by the ph-move fence: restore_power must not start the source's services
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
         self.policy_sha256, self.applied_policy_sha256 = None, None
@@ -243,7 +244,8 @@ def restore_power(job):
     backed = None
     if job.proof is not None and not job.transport_failed:
         try:
-            start_services(job, vm)  # the kit backs up a whole running stack only
+            if not job.keep_stopped:
+                start_services(job, vm)  # the kit backs up a whole running stack only
         except Exception:
             job.line("host services: start failed")  # the VM must still be stopped
         try:
@@ -1668,7 +1670,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
             raise refused("deploy-failed", "fetch --prepare-only did not prepare")
         write_phase(job, guid, "fetched")
     # Before the SAS and the join key exist: a host that refuses its settings gets neither. In every run, because the
-    # settings on main can change between two runs; bootstrap.sh below applies them and turns the backup timer on again.
+    # settings on main can change between two runs; bootstrap.sh below applies them.
     host = configure_install(job, vm, settings)
     if "delivered" not in done or sas_due(t, vm, names):
         facts = deliver(job, vm, canary=False)
@@ -1713,11 +1715,12 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
     start_services(job, vm)
     check_health(job)
     job.line(port_scan(public_ip(t, vm)))
+    # In every run: a backup of an earlier run may hold older settings.
+    result_backup = _run(t, "sf-backup-first", ["backup.sh", "--reason", FIRST_BACKUP_REASON, "--target", t, "--vm-id", vm["id"]])
+    if result_backup.exit_code:
+        raise refused("deploy-failed", "first backup failed")
+    job.proof = "backup"
     if "backed-up" not in done:
-        result_backup = _run(t, "sf-backup-first", ["backup.sh", "--reason", FIRST_BACKUP_REASON, "--target", t, "--vm-id", vm["id"]])
-        if result_backup.exit_code:
-            raise refused("deploy-failed", "first backup failed")
-        job.proof = "backup"
         write_phase(job, guid, "backed-up")
     tags = azure.vm_tags(t)
     if "sf-approved-sha" in tags or any(key in tags for key in ("sf-recovery-sha", "sf-recovery-until")):

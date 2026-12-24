@@ -1016,6 +1016,7 @@ def _fence(job):
         raise deploy.refused("restore-evidence-unsupported", FENCE_EVIDENCE)
     # Step 4: stop the application writers; cleanup deallocates a VM this job started. Messaging off also starts what a
     # pre-stop backup stopped, which the final backup needs. Never start-services: the source would send messages again.
+    job.keep_stopped = True
     if deploy._run(f, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code:
         raise deploy.refused("fence-failed", "messaging off failed")
     job.line("messaging: off")

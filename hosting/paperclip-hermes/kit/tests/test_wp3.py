@@ -3212,8 +3212,7 @@ def test_configure_install_writes_the_settings_and_is_repeatable(fresh_host):
     assert c.settings() == {'KIT_MESSAGING_OFF': '1', 'COMPOSE_PROFILES': 'paperclip,hermes',
                             'FIXTURE_REPOSITORY': 'example/fixture', 'HERMES_MODEL': 'example-model'}
     assert ['timedatectl', 'set-timezone', 'Europe/London'] in commands
-    assert ['systemctl', 'disable', '--now', 'paperclip-hermes-backup.timer'] in commands
-    assert not any(command[:2] == ['tailscale', 'serve'] or 'enable' in command for command in commands)
+    assert not any(command[:2] == ['tailscale', 'serve'] for command in commands)
     assert '22:15:00 Europe/London' in (c.UNITS / 'paperclip-hermes-backup.timer').read_text()
     files = install_files()
     assert {mode for _, mode in files.values()} == {0o600}
@@ -3228,14 +3227,15 @@ def test_configure_install_refuses_while_a_backup_waits_for_recovery(fresh_host,
     assert not (c.HOST / 'config.json').exists()
 
 
-def test_configure_install_keeps_the_backup_timer_off(fresh_host):
-    # After the join the storage token is on the host already, but the applications do not run before bootstrap.sh.
+def test_configure_install_never_switches_the_backup_timer(fresh_host):
+    # Before bootstrap.sh the timer is off and the applications do not run, also when the storage token is on the host.
+    # After it the timer is on, and a resumed run that stops early must leave it on.
     fresh_host()
     c.atomic_secret(c.HOST / 'backup.env', b'BACKUP_ENV=fixture\n')
     with patch.object(r, 'backup_settings'):
         _, commands = fresh_host(JOINED)
-    assert ['systemctl', 'disable', '--now', 'paperclip-hermes-backup.timer'] in commands
-    assert not any('enable' in command for command in commands)
+    assert ['systemctl', 'daemon-reload'] in commands
+    assert not any('enable' in command or 'disable' in command for command in commands)
 
 
 def test_configure_install_reports_missing_secrets_by_name_only(fresh_host):

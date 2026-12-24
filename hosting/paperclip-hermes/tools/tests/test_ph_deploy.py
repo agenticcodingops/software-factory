@@ -1790,11 +1790,12 @@ class InstallStateTests(DeployTestCase):
                 self.assertEqual((self.created, self.power), (1, "running"))
 
     def test_a_resumed_run_applies_the_settings_that_changed_on_main(self):
-        for phase in ("initialized", "backed-up"):
-            with self.subTest(phase):
+        for name, stop in (("initialized", lambda: self.dies_at_phase("initialized")),
+                           ("the backup, before the tag", lambda: self.dies_in("set_protocol_tags", owner=deploy.azure))):
+            with self.subTest(name):
                 self.fresh()
                 self.first_install_world()
-                self.dies_at_phase(phase)
+                stop()
                 self.assertEqual(self.install_settings["--hermes-model"], "example-model")
                 self.values["hermes_model"] = "newer-model"
                 start = len(self.log)
@@ -1802,7 +1803,7 @@ class InstallStateTests(DeployTestCase):
                 self.ok(self.run_deploy())
                 self.assertEqual(self.install_settings["--hermes-model"], "newer-model")
                 order = [self.at("command", "sfctl", "configure-install", start=start), self.at("command", "bash", start=start),
-                         self.at("nmap", start=start)]
+                         self.at("nmap", start=start), self.at("command", "backup.sh", "--reason", "nightly", start=start)]
                 self.assertEqual(order, sorted(order), self.log)
 
     def test_resume_after_the_join_records_the_node_without_a_key(self):

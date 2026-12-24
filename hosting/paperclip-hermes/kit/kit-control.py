@@ -988,7 +988,7 @@ def prepare_config():
     atomic_secret(KIT / '.secrets/compose.env', ''.join(f'{k}={v}\n' for k, v in values.items()).encode())
 
 
-def configure_host(prepare_only=False):
+def configure_host(prepare_only=False, keep_timer=False):
     config = json.loads((HOST / 'config.json').read_text()) if (HOST / 'config.json').exists() else {}
     zone = config.get('timezone', 'Etc/UTC')
     if not re.fullmatch(r'[A-Za-z0-9_+/-]+', zone) or '..' in zone:
@@ -1007,6 +1007,8 @@ def configure_host(prepare_only=False):
         destination.write_text(text)
         destination.chmod(0o644)
     r.run(['systemctl', 'daemon-reload'])
+    if keep_timer:
+        return
     if not prepare_only and (HOST / 'backup.env').exists():
         r.backup_settings(HOST / 'backup.env', KIT)
         r.run(['systemctl', 'enable', '--now', 'paperclip-hermes-backup.timer'])
@@ -1028,8 +1030,9 @@ def configure_install(args):
     atomic_secret(HOST / 'config.json', json.dumps(config, separators=(',', ':')).encode() + b'\n')
     update_settings(COMPOSE_PROFILES=values['apps'], FIXTURE_REPOSITORY=values['fixture_repository'],
                     HERMES_MODEL=values['hermes_model'])
-    # Proves the time zone. The backup timer stays off until bootstrap.sh.
-    configure_host(prepare_only=True)
+    # Proves the time zone. bootstrap.sh turns the backup timer on; on a host where it already did, the timer stays on,
+    # because this run can still stop before it reaches bootstrap.sh.
+    configure_host(keep_timer=True)
     found = joined_node()
     if found:
         serve_routes(r.Compose(KIT, 'paperclip-hermes').profiles)

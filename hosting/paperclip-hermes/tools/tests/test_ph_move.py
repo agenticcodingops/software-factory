@@ -852,6 +852,14 @@ class FenceTests(MoveTestCase):
                           self.command_index("backup.sh", "--reason", "pre-stop"))
         self.assertNotIn(("sfctl", "start-services"), self.commands())  # it would start the source with messaging on
 
+    def test_a_refused_fence_does_not_start_the_stopped_source(self):
+        self.ready_fence()
+        self.power, self.services_stopped = "deallocated", True
+        self.failing.add("messaging")
+        self.assertIn("fence-failed", str(self.run_phase("fence")))
+        self.assertNotIn(("sfctl", "start-services"), self.commands())
+        self.assertEqual((self.power, self.services_stopped), ("deallocated", True))
+
     def test_fence_order_and_manifest(self):
         self.ready_fence()
         self.assertIsNone(self.run_phase("fence"), self.stdout)

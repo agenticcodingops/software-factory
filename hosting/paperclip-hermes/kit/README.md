@@ -359,7 +359,7 @@ Other commands:
   repeating both is safe. It refuses while a backup or restore that was cut off waits for `sfctl recover`.
   All flags are required, and `--apps` is `paperclip`, `hermes` or `paperclip,hermes`. It writes
   `/etc/paperclip-hermes/config.json` and `COMPOSE_PROFILES`, `FIXTURE_REPOSITORY` and `HERMES_MODEL` in
-  `compose.env`, sets the time zone and leaves the backup timer off. When the host runs as a tailnet node
+  `compose.env`, sets the time zone and leaves the backup timer as it is. When the host runs as a tailnet node
   with `tag:pcpilot`, it also sets the Serve routes and `TAILSCALE_HOSTNAME`. It takes no secret. It prints
   one JSON line, `{"hostname":<MagicDNS name or null>,"missing":[<names>]}`, with the names of the secrets
   that the operator still has to set: `github-token`, and `openai-api-key` when Hermes is selected. A

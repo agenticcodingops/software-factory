@@ -499,8 +499,8 @@ Azure: `instance-setting-missing: <key>` for an absent or malformed value, `sche
 and `hermes_model` are read from `config/instance.tfvars.json` only. The run waits up to 45 checks, one a
 minute, for a new host before `retry-later`. After the fetch, `sfctl configure-install` writes the
 settings (`install-settings-refused` when the host does not accept them), before a SAS or a join key
-exists. Every resumed run before the approval tag repeats it, and `bootstrap.sh` after it, so that the host gets the
-settings that are on `main` now. A resumed run delivers a new SAS unless the newest valid `sas-*` receipt of this VM, by the
+exists. Every resumed run before the approval tag repeats it, then `bootstrap.sh` and the first backup, so that
+the host and its backup have the settings that are on `main` now. A resumed run delivers a new SAS unless the newest valid `sas-*` receipt of this VM, by the
 checks of `ph-ops`, lasts more than 72 hours. It mints no second join key for a host that already runs in
 the tailnet, and stops with `install-settings-refused` when Tailscale reports neither that nor a
 logged-out host. After the join the run
