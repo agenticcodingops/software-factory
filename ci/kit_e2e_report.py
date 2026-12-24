@@ -24,7 +24,8 @@ WARM_UP = 5
 WINDOW = 3
 # The most that each number may grow, in MiB. PostgreSQL keeps up to 80 MiB of recycled WAL files by default:
 # https://www.postgresql.org/docs/17/runtime-config-wal.html#GUC-MIN-WAL-SIZE
-BOUNDS = {"volumes": 128, "layers": 32, "logs": 10, "state": 1, "memory": 256}
+# A local run of 11 cycles grew by 0.1 MiB or less in all but memory, where single samples differed by about 190 MiB.
+BOUNDS = {"volumes": 128, "layers": 8, "logs": 10, "state": 1, "memory": 256}
 
 
 def number(value):
