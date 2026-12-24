@@ -70,10 +70,11 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
 
 1. On GitHub, create a fine-grained token with the same repository and the same permissions as the
    normal worker token, and a custom expiry about 3 days from now.
-2. Install it on the host. The prompt does not show what you paste:
+2. Install it on the host. The prompt does not show what you paste. Keep `-t` after the host name:
+   `tailscale ssh` rejects an option before it.
 
    ```sh
-   tailscale ssh -t admin@<host-dns-name> sudo /opt/software-factory/current/sfctl secret set github-token
+   tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl secret set github-token
    ```
 
    **If you see** `Another host operation is running`, wait a few minutes and repeat.

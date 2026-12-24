@@ -317,7 +317,7 @@ separately, then repeat containment checks after an upgrade or reboot.
 Tailscale SSH check mode:
 
 ```sh
-tailscale ssh -t admin@host sudo /opt/software-factory/current/sfctl secret set openai-api-key
+tailscale ssh admin@host -t sudo /opt/software-factory/current/sfctl secret set openai-api-key
 pm-cli read key | tailscale ssh admin@host sudo /opt/software-factory/current/sfctl secret set openai-api-key --stdin
 ```
 
