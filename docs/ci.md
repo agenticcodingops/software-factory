@@ -345,3 +345,50 @@ Review the [ruleset payloads and apply/readback procedure](../hosting/paperclip-
 Only the public payload is ready for operator application. The instance and org templates remain
 disabled until the trusted, release-pinned merge gate exists. WP5 supplies
 `sf-bootstrap.sh rulesets [--apply]`; WP1 does not modify repository or organization settings.
+
+### Require green checks before a merge
+
+Until this rule is on, GitHub lets anyone with write access merge a pull request whose tests failed.
+The rule below asks for one thing: the `checks` status from GitHub Actions must be green. It asks for no
+human approval, so a person who works alone, or an agent, can still merge.
+
+It is not one of the managed [ruleset payloads](../hosting/paperclip-hermes/rulesets/README.md).
+`public-repo.json` there is stricter: it also needs an approving review of a second person. It requires
+`checks` too, so remove this rule when you apply that one.
+
+An administrator of the repository runs this once, in a Linux, macOS or WSL shell:
+
+```bash
+gh api --method POST repos/agenticcodingops/software-factory/rulesets --input - --jq '.id' <<'JSON'
+{
+  "name": "software-factory-checks",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [{"context": "checks", "integration_id": 15368}]
+      }
+    }
+  ]
+}
+JSON
+```
+
+It prints the number of the new rule. Check that the rule is active; this must print `checks`:
+
+```bash
+gh api repos/agenticcodingops/software-factory/rules/branches/main \
+  --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
+```
+
+Nobody can bypass the rule, administrators included. If it ever blocks a repair, turn it off and on again under
+**Settings > Rules > Rulesets > software-factory-checks**, or delete it with the number from the first command:
+`gh api --method DELETE repos/agenticcodingops/software-factory/rulesets/<number>`.
+
+The rule does not ask that a branch is up to date with `main` first. Two pull requests that are green alone can
+therefore fail together. CI runs again on `main` after each merge and shows that.
