@@ -3284,6 +3284,64 @@ class HandoffStateTests(DeployTestCase):
             self.assertEqual(self.manifests(), [])
             self.absent("alert", "owner-trust-step")
 
+    def test_a_rollback_whose_kit_part_ran_is_repeated(self):
+        def finished(entries=None, **kwargs):
+            self.rollback_world(entries=entries, **kwargs)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.rollback_exit = 1  # the kit refuses a second rollback
+        with self.subTest("the first run stopped the VM after an unhealthy answer"):
+            self.rollback_world()
+            self.power = "deallocated"
+            self.hooks["rollback"] = lambda: self.health.update(healthy=False)
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.assertEqual((self.power, self.services_stopped, self.tags["sf-approved-sha"]), ("deallocated", True, w.NEW))
+            self.log.clear()
+            self.new_run()
+            self.health.update(healthy=True)
+            self.rollback_exit = 1
+            self.ok(self.run_deploy())
+            self.absent("command", "sfctl", "rollback")
+            write = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+            start = self.at("command", "sfctl", "start-services")
+            order = [start, self.at("command", "sfctl", "health", start=start), write, self.at("untag")]
+            self.assertEqual(order, sorted(order), self.log)
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertIn("rollback: complete", self.stdout)
+        with self.subTest("handoff already merged"):
+            self.fresh()
+            finished(entries=w.NEW)
+            self.refused(self.run_deploy(), "rollback-handoff-pending")
+            self.absent("command", "sfctl", "rollback")
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertEqual(len(self.manifests()), 1)
+        with self.subTest("still unhealthy"):
+            self.fresh()
+            finished()
+            self.health.update(healthy=False)
+            error = self.run_deploy()
+            self.refused(error, "rollback-failed")
+            self.assertIn("sfctl health, then dispatch ph-deploy again", str(error))
+            self.assertEqual(self.protocol_writes(), [])
+            self.at("alert", "rollback-failed", w.OLD)
+        with self.subTest("the recovery tag changes before the write"):
+            self.fresh()
+            finished()
+            self.hooks["health"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER}) if self.names().count("command") > 3 else None
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("after the window"):
+            self.fresh()
+            finished(hours=-1)
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("the journal names another candidate"):
+            self.fresh()
+            finished()
+            self.kit["last-op"]["candidate_sha"] = w.OTHER
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.at("command", "sfctl", "rollback")
+            self.assertEqual(self.protocol_writes(), [])
+
     def test_rollback_alert_names_the_saved_manifest_not_the_run(self):
         self.rollback_world(entries=w.NEW)
         self.refused(self.run_deploy(), "rollback-handoff-pending")

@@ -283,7 +283,7 @@ def prepare(job, vm):
         azure.start(t)
 
 
-def start_services(job, vm, *, fenced=False):
+def start_services(job, vm, *, fenced=False, rolled_back=False):
     """Start what the last pre-stop backup stopped, as ph-power does (ops.start_services); the kit decides.
 
     Docker keeps those containers stopped after a boot. A running VM is asked too: an earlier run may have started it and
@@ -292,9 +292,11 @@ def start_services(job, vm, *, fenced=False):
 
     fenced: a restored host may have messaging off, and the kit then refuses. `messaging off` starts the whole stack and
     keeps it off. Never for a fenced ph-move source, which must not run beside its destination.
+
+    rolled_back: the kit rollback of an earlier run is done, so no sfctl rollback follows that would start them.
     """
     t, tags = job.target, vm["tags"]
-    if job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
+    if not rolled_back and job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
         return  # recovery mode (opscheck.decide): sfctl rollback starts the services
     try:
         if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) is None:
@@ -1378,11 +1380,20 @@ def rollback(job, opts, vm, entries, source, tag, last):
         # Recovery authority is needed; an expired deadline refuses before sfctl rollback.
         live_recovery_until(tags, rs=sha)
     if tags.get("sf-approved-sha") != sha or on_candidate:
-        result = _run(t, "sf-rollback", ["sfctl", "rollback"])
-        alerts.from_kit_stderr(t, result.stderr, key=sha)
-        health = runcmd.health(t)
-        if result.exit_code or not healthy(health):
-            raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
+        if rolled_back_to(last, sha) and last.get("candidate_sha") == tags.get("sf-approved-sha"):
+            # An earlier run, or sfctl rollback typed on the host, did the kit part but not the tag write. The kit
+            # refuses a second rollback (kit-control.py read_operation), so only prove that the host is healthy.
+            job.line("rollback: the kit rollback already ran; checking the host")
+            start_services(job, vm, rolled_back=True)
+            if not healthy(runcmd.health(t)):
+                raise refused("rollback-failed", "the kit is rolled back but the host is not healthy; to see why, run on the "
+                              "host: sudo " + runcmd.KIT + "/sfctl health, then dispatch ph-deploy again")
+        else:
+            result = _run(t, "sf-rollback", ["sfctl", "rollback"])
+            alerts.from_kit_stderr(t, result.stderr, key=sha)
+            health = runcmd.health(t)
+            if result.exit_code or not healthy(health):
+                raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
         tags = azure.vm_tags(t)
         if tags.get("sf-recovery-sha") != sha or caller_entries(t, source) != entries:
             raise refused("tags-changed", "state changed before the approved-tag restore")

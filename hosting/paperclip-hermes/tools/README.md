@@ -606,7 +606,7 @@ earlier run may have stopped before this step: ph-deploy, the final backup of ph
 authorize phases of ph-move. A run that deallocates the VM again with a pre-stop backup, for example
 ph-rotate-age, ph-vault-move or a refused ph-deploy, runs it right before that backup. ph-restore
 `phase=rebuild` leaves the containers as they are. Recovery mode does not need the command, because
-`sfctl rollback` starts the services. A kit without that command, a kit that refuses, or a host that does
+`sfctl rollback` starts the services; only a repeated rollback whose kit part already ran uses it. A kit without that command, a kit that refuses, or a host that does
 not answer this command only gets a line in the log. On a restored host whose messaging is off, where the
 kit refuses, the re-authorization and the authorize phase run `sfctl messaging off` instead, which starts the
 whole stack and keeps messaging off.
