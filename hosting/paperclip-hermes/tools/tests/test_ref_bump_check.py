@@ -575,7 +575,7 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
         for node in ast.walk(ast.parse((TOOLS / "ref-bump-check.py").read_text())):
             if isinstance(node, ast.Constant) and isinstance(node.value, str): self.assertNotIn(node.value.upper(), ("POST", "PATCH", "PUT", "DELETE"))
         self.reset_files(); self.add_file("ph-ops.yml"); self.ops_check.return_value = False
-        for pattern in ("**", "/.github/**", "*.yml", ".github/[ab]", ".github/**/x"):
+        for pattern in ("**", "/.github/**", "/*.json", "*.yml", ".github/[ab]", ".github/**/x"):
             with self.subTest(pattern=pattern):
                 self.put(BASE, ".github/CODEOWNERS", ".github/** @owner\n" + pattern + " @owner\n")
                 self.reviews = []; self.approve(); self.assertEqual(self.verdict().kind, "blocked")

@@ -234,7 +234,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    unless the reviewer that `init` recorded is exactly the operator. bootstrap.json keeps
    `solo_operator: true` and the receipt keeps the account ID, so later runs need no flag
    while both agree. If they differ, `--apply` refuses until you give one of the two flags,
-   because a pull request can change bootstrap.json without a CODEOWNER approval;
+   so that a change to one file alone never turns the bypass on;
    `--check` takes no such flag and adds a `solo-operator` line that must match.
    `--no-solo-operator --apply` removes the bypass and both records. When `init` records
    other reviewers it prints a NOTICE to do that, and does not refuse: the PR that adds

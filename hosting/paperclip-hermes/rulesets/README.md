@@ -90,7 +90,7 @@ list. Bootstrap adds one actor when it renders the body:
 
 The choice is `solo_operator` in `bootstrap.json` and, as the account ID, in the receipt.
 `--check` reports drift if the bypass, either record or the account differs. `--apply` without a flag
-refuses if the two records differ: a pull request can change `bootstrap.json` without a CODEOWNER. GitHub returns
+refuses if the two records differ, so a change to one file alone never turns the bypass on. GitHub returns
 `bypass_actors` only to a caller with write access to the ruleset, so no workflow can check this: the
 operator runs `rulesets --check`. No live run has proved the `User` actor yet: the REST page and the
 changelog document it, but GitHub's "Creating rulesets" page still lists only roles, teams and apps.

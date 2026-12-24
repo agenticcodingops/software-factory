@@ -54,8 +54,8 @@ Choose one of these two ways:
     reviewer as `--machine-user`.
 - **If you work alone.** `<reviewer-login>` is exactly `<operator-login>`, and in A11 you add
   `--solo-operator`. You can then merge pull requests in the instance repository without an approval.
-  Nobody else can: a change to `.github/` or `config/` by `<machine-user>` or any other account still
-  needs your approval.
+  Nobody else can: a change to `.github/`, `config/`, `bootstrap.json` or `renovate.json` by
+  `<machine-user>` or any other account still needs your approval.
 
 **What you give up if you work alone.** With `--solo-operator` you can merge your own pull request
 without a second person. So a mistake, or somebody who controls your GitHub login, can change the

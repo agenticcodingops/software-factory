@@ -306,7 +306,8 @@ def codeowners_text(owners, mode):
     # https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners
     if mode not in ("carve-out", "operator-only"):
         raise ValueError("invalid CODEOWNERS mode")
-    return (f".github/** {owners}\nconfig/** {owners}\n" + gate.CARVE_OUT_LINE
+    # The two root files hold the recorded reviewer, source and release, and the preset that Renovate runs.
+    return (f".github/** {owners}\nconfig/** {owners}\n/bootstrap.json {owners}\n/renovate.json {owners}\n" + gate.CARVE_OUT_LINE
             + ("" if mode == "carve-out" else " " + owners) + "\n")
 
 
@@ -2472,7 +2473,7 @@ class Bootstrap:
             solo_id = self.gh(f"users/{self.cfg('operator_login')}").get("id")
             require(gate.positive(solo_id), "Operator account ID is unresolved")
         if external and not self.a.check and self.a.solo_operator is None:
-            # A pull request can change bootstrap.json without a CODEOWNER, so that record alone never turns the bypass on.
+            # One record alone never turns the bypass on or off, whoever changed it.
             require((self.load("config/receipts/rulesets.json", {}) or {}).get("solo_operator") == solo_id,
                     "bootstrap.json and config/receipts/rulesets.json record different solo operator choices: "
                     "find out why, then add --solo-operator or --no-solo-operator")
@@ -2555,7 +2556,7 @@ class Bootstrap:
                 statuses.append((template, status))
             planned.append((template, endpoint, body, existing, rule_id))
         if self.a.check:
-            # CODEOWNERS covers the receipt in config/ but not bootstrap.json, so both must hold the same choice.
+            # Both records must hold the same choice.
             recorded = (self.load("config/receipts/rulesets.json") or {}).get("solo_operator")
             if recorded is not None or solo:
                 statuses.append(("solo-operator", "match" if recorded == solo_id else "drift"))

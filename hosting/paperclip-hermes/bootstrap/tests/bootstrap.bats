@@ -3572,7 +3572,7 @@ import base64,json,os,sys
 from pathlib import Path
 d=json.loads(Path(os.environ['FAKE_DB']).read_text()); branch=d['branches'][d['pulls'][-1]['head']]
 text=base64.b64decode(branch['.github/CODEOWNERS']).decode()
-assert text=='.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml'+('' if sys.argv[1]=='carve-out' else ' @first')+'\n', text
+assert text=='.github/** @first\nconfig/** @first\n/bootstrap.json @first\n/renovate.json @first\n.github/workflows/ph-*.yml'+('' if sys.argv[1]=='carve-out' else ' @first')+'\n', text
 assert '.github/CODEOWNERS' not in d['files']
 PY
 }
@@ -3758,7 +3758,7 @@ if s=='shadow': d['env_variables']={'production':[{'name':'SF_MERGE_GATE_CLEARAN
 if s=='latch': d['statuses']={'a'*40:[{'context':'sf/merge-gate-latch'}]}
 if s=='operator-only':
  d['branch_rules']=[]
- d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml @first\n').decode()
+ d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n/bootstrap.json @first\n/renovate.json @first\n.github/workflows/ph-*.yml @first\n').decode()
 p.write_text(json.dumps(d))
 PY
     run carveout_boot --apply
@@ -3910,7 +3910,7 @@ PY
 import base64,json,os,sys
 from pathlib import Path
 p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); d['variables']={}
-if sys.argv[1]=='operator-only': d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml @first\n').decode()
+if sys.argv[1]=='operator-only': d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n/bootstrap.json @first\n/renovate.json @first\n.github/workflows/ph-*.yml @first\n').decode()
 p.write_text(json.dumps(d))
 PY
     fi

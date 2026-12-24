@@ -144,9 +144,12 @@ def _owners(text, path):
             continue
         fields = line.split()
         pattern = fields[0]
-        if not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)+(?:\*\*|[A-Za-z0-9_.*-]+)", pattern):
+        root_file = re.fullmatch(r"/([A-Za-z0-9_.-]+)", pattern)
+        if not root_file and not re.fullmatch(r"(?:[A-Za-z0-9_.-]+/)+(?:\*\*|[A-Za-z0-9_.*-]+)", pattern):
             raise ValueError("unsupported CODEOWNERS pattern")
-        if pattern.endswith("/**"):
+        if root_file:
+            regex = re.escape(root_file[1])
+        elif pattern.endswith("/**"):
             regex = re.escape(pattern[:-2]) + ".*"
         else:
             # The directory may include nested literal segments.
