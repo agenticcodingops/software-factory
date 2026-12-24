@@ -10,7 +10,8 @@ import shlex
 
 from . import context, envelope, timeguard
 
-KIT = "/opt/software-factory/current/hosting/paperclip-hermes/kit"
+# `current` links to the kit directory inside the active kit-<sha> checkout, not to the checkout root.
+KIT = "/opt/software-factory/current"
 ARM_VM = r"(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]+/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]+)"
 SAFE_PATH = r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+"
 NAME = r"[a-z0-9][a-z0-9-]{0,30}"
