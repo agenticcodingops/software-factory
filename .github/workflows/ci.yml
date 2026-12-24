@@ -10,8 +10,9 @@ on:
 
 permissions: {}
 
+# Runs on main and manual runs are evidence for one commit, so a later push must not cancel them.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'schedule-' || '' }}${{ github.ref }}
+  group: ci-${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:

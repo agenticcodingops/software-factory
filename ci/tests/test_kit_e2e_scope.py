@@ -98,6 +98,10 @@ class KitE2eScopeTests(unittest.TestCase):
             "KIT_E2E_RESULT": "${{ needs.kit-e2e.result }}",
             "KIT_E2E_REQUIRED": "${{ needs.kit-e2e-scope.outputs.required }}",
         })
+        # A later push must not cancel a run on main or a manual run: only that run has the commit's suite result.
+        self.assertEqual(workflow["concurrency"]["group"],
+                         "ci-${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
+                         " && github.run_id || github.ref }}")
         # YAML 1.1 reads the key "on" as true.
         for trigger in workflow[True].values():
             if isinstance(trigger, dict):
