@@ -2610,7 +2610,7 @@ class Bootstrap:
             progress("NOT APPLIED by rulesets (operator applies by hand, see rulesets/README.md): " + ", ".join(unmanaged))
         # The merge mode and the merge gate trust the IDs in the receipt, so a recreated ruleset is no match. No receipt
         # yet means nothing to compare; an unreadable one matches nothing.
-        recorded = None
+        recorded = receipt = None
         if self.a.check:
             try:
                 receipt = self.load("config/receipts/rulesets.json")
@@ -2685,10 +2685,10 @@ class Bootstrap:
                 statuses.append((template, status))
             planned.append((template, endpoint, body, existing, rule_id))
         if self.a.check:
-            # Both records must hold the same choice.
-            recorded = (self.load("config/receipts/rulesets.json") or {}).get("solo_operator")
-            if recorded is not None or solo:
-                statuses.append(("solo-operator", "match" if recorded == solo_id else "drift"))
+            # Both records must hold the same choice. An unreadable receipt holds none.
+            choice = receipt.get("solo_operator") if isinstance(receipt, dict) else None
+            if choice is not None or solo:
+                statuses.append(("solo-operator", "match" if choice == solo_id else "drift"))
             for template, status in statuses:
                 progress(f"{template}: {status}")
             advice = ""

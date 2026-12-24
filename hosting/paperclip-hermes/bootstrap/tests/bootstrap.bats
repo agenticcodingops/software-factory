@@ -3074,7 +3074,7 @@ PY
   cp "$FAKE_DB" "$BATS_TEST_TMPDIR/applied"
   cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
   cp "$SF_INSTANCE_DIR/config/receipts/rulesets.json" "$BATS_TEST_TMPDIR/receipt-before"
-  for scenario in match drift disabled unreadable unreadable-full hundred skipped recreated receipt-lacks receipt-invalid receipt-text no-receipt; do
+  for scenario in match drift disabled unreadable unreadable-full hundred skipped recreated receipt-lacks receipt-invalid receipt-text receipt-list no-receipt; do
     cp "$BATS_TEST_TMPDIR/applied" "$FAKE_DB"
     cp "$BATS_TEST_TMPDIR/config-before" "$SF_INSTANCE_DIR/bootstrap.json"
     cp "$BATS_TEST_TMPDIR/receipt-before" "$SF_INSTANCE_DIR/config/receipts/rulesets.json"
@@ -3092,7 +3092,7 @@ p.write_text(json.dumps(d))
 rp=Path(os.environ['SF_INSTANCE_DIR'])/'config/receipts/rulesets.json'; r=json.loads(rp.read_text())
 if scenario=='receipt-lacks': r['rulesets'].pop('instance-repo')
 if scenario=='receipt-invalid': r['rulesets']['instance-repo']=0
-if scenario.startswith('receipt-'): rp.write_text('not JSON' if scenario=='receipt-text' else json.dumps(r))
+if scenario.startswith('receipt-'): rp.write_text({'receipt-text':'not JSON','receipt-list':'[]'}.get(scenario) or json.dumps(r))
 if scenario=='no-receipt': rp.unlink()
 if scenario=='skipped':
  p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; c=json.loads(p.read_text()); c.pop('release_team'); p.write_text(json.dumps(c))
@@ -3116,7 +3116,7 @@ PY
         hundred) [[ "$output" == *'NOTICE instance-repo is unreadable: Ruleset listing needs pagination: repos/sample/instance/rulesets'* && "$output" == *'instance-repo: unreadable'* ]] ;;
         skipped) [[ "$output" == *'public-release-tags: skipped'* && "$output" == *'did not match all five payloads; pass --release-team SLUG to check public-release-tags'* ]] ;;
         recreated|receipt-lacks) [[ "$output" == *'instance-repo: receipt-id-mismatch'* && "$output" == *'public-repo: match'* && "$output" == *'rerun rulesets --apply to record the live ruleset IDs'* ]] ;;
-        receipt-invalid|receipt-text) [ "$(printf '%s\n' "$output" | grep -c ': receipt-id-mismatch$')" -eq 5 ] ;;
+        receipt-invalid|receipt-text|receipt-list) [ "$(printf '%s\n' "$output" | grep -c ': receipt-id-mismatch$')" -eq 5 ] ;;
       esac
     fi
     refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY|github.com user' "$CALLS"
