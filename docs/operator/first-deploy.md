@@ -34,7 +34,9 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
    approve within 60 minutes (the default `approval_hold_minutes`).
 4. Confirm that you have the GitHub token, and the OpenAI key if you install Hermes, from
    [Application accounts](first-install.md#application-accounts), and that `fixture_repository` and
-   `hermes_model` are in `config/instance.tfvars.json` on `main`.
+   `hermes_model` are in `config/instance.tfvars.json` on `main`. If an organization must approve the
+   GitHub token, wait for the approval. Once run 1 has joined the host, you can only finish the install,
+   at the same release: no workflow can remove the host or move it to another release before that.
 5. On your computer in the tailnet, run `tailscale status`. It must list this computer with
    `<tailnet-login>`.
 
@@ -98,11 +100,20 @@ stop opens no alert issue. If the run stopped with another reason, go to
    appears. Paste the value and press Enter. **The prompt shows nothing while you paste.** Never add
    the value to the command itself.
 
-   Expected: each command ends without a message. If it prints an error, nothing was stored: run it
-   again. For `github-token` the host asks GitHub when the token expires, and refuses a token that
-   GitHub rejects or that has no expiry. Nothing checks the OpenAI key here. If you stored a wrong value, run the same command again.
+   Expected: each command ends without a message. If it prints an error, nothing was stored: fix the
+   cause and run it again. For `github-token` the host asks GitHub when the token expires:
 
-2. Dispatch the same workflow again and approve it as in [B2](#b2-dispatch-and-approve). It must again
+   - `GitHub rejected this token`: the value is wrong, incomplete or revoked. Copy the whole token
+     again, or create a new one.
+   - `The host cannot reach api.github.com` or `GitHub answered with HTTP status ...`: the token may be
+     fine. Try again later.
+   - `GitHub token has no real expiration header`: create a token with an expiry.
+
+   Nothing checks the OpenAI key here. If you stored a wrong value, run the same command again.
+
+2. Wait until both commands have ended. An open `Secret:` prompt blocks the host, and run 2 then stops
+   with `install-settings-refused`.
+3. Dispatch the same workflow again and approve it as in [B2](#b2-dispatch-and-approve). It must again
    be more than 150 minutes before `shutdown_time`:
 
    ```sh
@@ -147,7 +158,9 @@ Resuming needs the same release. If the fix is in a later release:
   the later release as below, then dispatch again.
 - **The VM exists**: remove the stopped host first:
   [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). This works
-  only before the join. A host at the planned stop has joined: finish it at its own release.
+  only before the join. A host at the planned stop has joined: finish it at its own release. If that
+  release cannot finish it, stop and report, and
+  [turn the host off while you wait](teardown.md#turn-a-joined-host-off-while-you-wait).
 - **Only a disk exists**: Azure refused the VM after the data disk was created, for example for
   quota or capacity. Fix the cause, then dispatch the same command again. The run prints
   `first install: continuing after a host apply that created no VM`, and uses the empty disk. It
@@ -163,11 +176,16 @@ not enough: Azure and Tailscale trust only the exact release you authorized, so 
 refused. From then on, `<release-tag>` and `<release-sha>` mean the later release in every step,
 B6 included.
 
+**A fix that you merge can start a run by itself.** A merge that changes only
+`config/host-<target>.tfvars.json` starts a `ph-deploy` run for `<target>`: approve that run and do not
+dispatch another one. After any other configuration merge, the run that it starts stops with
+`default-target-missing`: close its alert issue, then dispatch by hand.
+
 | Reason | What to do |
 | --- | --- |
 | `operator-secrets-required` | expected at the end of run 1: do [B3a](#b3a-set-the-two-secrets-and-start-run-2). If you see it again, the log shows the secret that is still missing |
-| `schedule-mismatch` | make `shutdown_time` and `timezone` the same in `config/instance.tfvars.json` and `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Nothing in Azure changed for this reason |
-| `install-settings-refused` | the host did not accept its settings. The usual cause is an old `timezone` name that Ubuntu does not know ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request and dispatch again. If the name is right, dispatch again once, then report it |
+| `schedule-mismatch` | make `shutdown_time` and `timezone` the same in `config/instance.tfvars.json` and `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Nothing in Azure changed for this reason. If your merge changes only the host file, it starts the next run itself (see above) |
+| `install-settings-refused` | the host did not accept its settings. Check three causes. A `Secret:` prompt is still open on the host: finish it or press Ctrl+C. Ubuntu does not know an old `timezone` name ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request; if that changes only the host file, it starts the next run itself (see above). After the join, HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. Then dispatch again once. If it fails again, report it |
 | `tailnet-hostname-unknown` | the host does not report a running tailnet node with `tag:pcpilot`. Look for it on the Machines page of the Tailscale admin console, report what you see, and dispatch again |
 | `read-watermark-missing` | an earlier run stopped while it pinned the host, and Azure's Activity Log did not show this run's reads within 20 minutes. Nothing was delivered to the host. Leave the host as it is and report it |
 | `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
@@ -230,7 +248,8 @@ in the kit README, from its step 2.
 
 **If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
 Azure turns it off every day at `shutdown_time`. `ph-power`, which starts and stops it, works only
-after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Until then, start it yourself:
+after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
+do this: use the `ph-power` command at the end of B6.
 
 ```sh
 az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
@@ -297,7 +316,26 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    `--apply`; it opens a PR that another account must approve (see the bootstrap README,
    "Deploy handoff", step 3).
 
-From now on `ph-ops` runs on schedule for this target, including its nightly stop.
+From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.
+
+**When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
+most about two hours later. The instance template sets 8 hours, and 14 is the maximum. Azure still
+turns it off at `shutdown_time`, if that comes first. So a host that you started in the morning can
+stop in the afternoon, while you are still on B7. You can change `daily_run_hours` in
+`config/instance.tfvars.json`; for `shutdown_time`, see
+[A12](first-install.md#a12-commit-the-instance-configuration).
+
+**Start the host again** with `ph-power`, and wait until the run is green:
+
+```sh
+gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
+gh run list --repo <org>/<instance-repo> --workflow ph-power.yml --limit 1
+gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
+```
+
+From now on, do not use `az vm start`. The workflows stop the apps for a backup before they stop the VM,
+and Docker does not start them again with the VM; `ph-power` does. If the VM runs but no page opens, run
+the same command: it also works on a running VM.
 
 ## B7. Finalize
 

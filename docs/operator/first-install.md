@@ -85,7 +85,10 @@ Write these down before you start. Every command uses these placeholders.
 5. **A computer in that tailnet**, signed in as `<tailnet-login>`. Only this login may reach the host,
    and you need it halfway through the first install and for every sign-in. It can be the machine that
    you use for the bootstrap. Install the Tailscale client on it and run `sudo tailscale up`.
-   Expected: `tailscale status` lists the computer with your login.
+   Expected: `tailscale status` lists the computer with your login. The computer also needs an OpenSSH
+   client (`ssh`), because `tailscale ssh` starts it. On a Mac, install the **Standalone** Tailscale
+   client from [pkgs.tailscale.com](https://pkgs.tailscale.com): the App Store build has no
+   `tailscale ssh`.
 
 ### Application accounts
 
@@ -123,7 +126,8 @@ Use a Linux machine for the bootstrap (the bootstrap uses Linux file locking). I
 | Terraform | 1.17.2 exactly | trust stack |
 | age (`age`, `age-keygen`) | current | backup key |
 | curl, git, sha256sum, perl, jq | any current | checks in this guide |
-| Tailscale client | current | SSH to the host after the join, on your computer in the tailnet |
+| Tailscale client (on a Mac, not the App Store build) | current | SSH to the host after the join, on your computer in the tailnet |
+| OpenSSH client (`ssh`, `ssh-keygen`) | any current | `tailscale ssh` starts `ssh`, on the same computer; `ssh-keygen` makes the key in A12 |
 
 Then sign in:
 
@@ -770,6 +774,10 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    }
    ```
 
+   - `ssh_public_key`: Azure requires one for the VM's administrator. Create a key pair with
+     `ssh-keygen -t ed25519 -f ~/.ssh/sf-<target>` and paste the one line of `~/.ssh/sf-<target>.pub`.
+     Never paste the other file, the private key. This guide does not use the key again: you reach the
+     host over Tailscale SSH.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
      `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.
@@ -861,7 +869,8 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 - A merge that changes **only** `config/targets/<target>.json` and/or
   `config/host-<target>.tfvars.json` names `<target>` itself, so it starts a production deploy of
   `<target>` even with `default_target` unset. It waits for `production` approval: reject it
-  unless you meant it. Every merge in this guide also changes another file, so none does this.
+  unless you meant it. In this guide only a fix from
+  [B4](first-deploy.md#b4-when-the-run-stops) can do this, when it changes nothing but the host file.
 
 ### A13. Tailnet baseline and hardening
 
