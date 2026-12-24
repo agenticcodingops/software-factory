@@ -18,8 +18,9 @@ export PATH="/tmp/software-factory-bin:$PATH"
 bash ci/check.sh
 ```
 
-The same entry point runs in CI on every push and PR, including fork PRs, with read-only
-repository access and no secrets. It checks line endings and JSON, immutable action refs with
+The same entry point runs in CI on every PR, including fork PRs, and on every push to `main`, with
+read-only repository access and no secrets. A branch without a PR has no CI run; start one by hand with
+`gh workflow run ci.yml --ref <branch>`. It checks line endings and JSON, immutable action refs with
 version comments, job permissions, [the deny-list](../deny-list/README.md) and its planted-value tests,
 the kit's unit tests, actionlint (including both existing Claude workflows), zizmor, gitleaks,
 Markdown, every shell script, Bats, Terraform formatting, TFLint, Checkov, the strict Renovate validator,
@@ -90,7 +91,10 @@ plan for secret resources, private key material and network/storage controls. Th
 Without organization required workflows, retain `merge_mode: operator-only`: the operator
 merges every caller change. Ops credentials require owner-authorized exact workflow identities; environment-only
 federation is unavailable. Live token-exchange and controller acceptance still block deployment release.
-The `kit-e2e` workflow exercises container upgrade rollback and cross-version restore.
+The `kit-e2e` job exercises container upgrade rollback and cross-version restore. It is part of the
+required `checks` status on `main`, in the merge queue, on dispatch and on every pull request, except
+one that changes only `docs/` or top-level Markdown files ([policy](../ci/kit_e2e_scope.py)). The
+weekly scheduled CI run runs it too.
 Azure and GitHub settings checks require later packages and operator infrastructure.
 Install Docker Compose v2.33.1 or later for the unit-test profile matrix (no daemon needed).
 The kit unit tests use sudo when needed to exercise root-only ownership protections.

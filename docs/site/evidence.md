@@ -98,7 +98,7 @@ On Python 3.11, `python -m unittest discover` over an empty directory prints "Ra
 ## Scheduled jobs
 
 - `Renovate Paperclip index` ran on schedule three times, all successful: [46164180561](https://github.com/agenticcodingops/software-factory/actions/runs/46164180561) (2026-11-28), [46283551743](https://github.com/agenticcodingops/software-factory/actions/runs/46283551743) (2026-11-29), and a third run on 2026-11-30 at 20:20:32 UTC.
-- `kit-e2e` has a weekly schedule, Monday 04:25 ([kit-e2e.yml](../../.github/workflows/kit-e2e.yml)). A scheduled run on 2026-11-30 at 15:56:02 UTC succeeded.
+- `kit-e2e` has a weekly schedule as a job of CI, Monday 06:17 ([ci.yml](../../.github/workflows/ci.yml)). When it was a separate workflow, a scheduled run on 2026-11-30 at 15:56:02 UTC succeeded.
 
 ## Pinned upstream versions
 

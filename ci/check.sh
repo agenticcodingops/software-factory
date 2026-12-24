@@ -6,6 +6,9 @@ export PYTHONDONTWRITEBYTECODE=1
 if [[ ${1:-} == --vulnerability-scope && $# == 1 ]]; then
   exec python3 -m ci.vulnerability_scope
 fi
+if [[ ${1:-} == --kit-e2e-scope && $# == 1 ]]; then
+  exec python3 -m ci.kit_e2e_scope
+fi
 if [[ ${1:-} == --vulnerabilities && $# == 1 ]]; then
   python3 -m unittest discover -s ci/tests -v
   exec python3 -m ci.scan_vulnerabilities
@@ -21,7 +24,7 @@ if [[ ${1:-} == --repository && $# == 1 ]]; then
 elif [[ ${1:-} == --bootstrap-tests && $# == 1 ]]; then
   exec bats hosting/paperclip-hermes/bootstrap/tests
 elif (( $# != 0 )); then
-  echo 'Usage: bash ci/check.sh [--repository|--bootstrap-tests|--vulnerabilities|--vulnerability-scope|--mutation]' >&2
+  echo 'Usage: bash ci/check.sh [--repository|--bootstrap-tests|--vulnerabilities|--vulnerability-scope|--kit-e2e-scope|--mutation]' >&2
   exit 2
 fi
 

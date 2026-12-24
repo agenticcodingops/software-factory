@@ -2,7 +2,10 @@ name: CI
 
 on:
   pull_request:
+  # Only main: a push run of a branch or merge-queue ref skips the kit suite and the vulnerability scan, yet it
+  # would report the same `checks` status on the same commit as the run that requires them.
   push:
+    branches: [main]
   merge_group:
   workflow_dispatch:
   schedule:
@@ -10,8 +13,9 @@ on:
 
 permissions: {}
 
+# Runs on main and manual runs are evidence for one commit, so a later push must not cancel them.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'schedule-' || '' }}${{ github.ref }}
+  group: ci-${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && github.run_id || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -141,6 +145,48 @@ jobs:
       - name: Scan dependencies and images
         run: bash ci/check.sh --vulnerabilities
 
+  kit-e2e-scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+      run: ${{ steps.scope.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11.18'
+      - name: Select kit end-to-end policy
+        id: scope
+        run: bash ci/check.sh --kit-e2e-scope
+
+  kit-e2e:
+    needs: [kit-e2e-scope]
+    if: ${{ needs.kit-e2e-scope.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y age
+          python3 -m pip install -r ci/requirements.txt
+      - name: Exercise upgrade rollback, dump failure and cross-version restore
+        run: sudo env "PATH=$PATH" bash ci/kit-e2e.sh
+
   journal-compat:
     name: Journal compatibility with the previous release
     runs-on: ubuntu-24.04
@@ -165,7 +211,7 @@ jobs:
 
   checks:
     name: checks
-    needs: [repository, bootstrap-tests, vulnerability-scope, vulnerabilities, journal-compat]
+    needs: [repository, bootstrap-tests, vulnerability-scope, vulnerabilities, journal-compat, kit-e2e-scope, kit-e2e]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -178,6 +224,13 @@ jobs:
       - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
         with:
           python-version: '3.11.18'
+      - name: Require the kit end-to-end suite
+        env:
+          KIT_E2E_CHECK_RESULTS: '1'
+          KIT_E2E_SCOPE_RESULT: ${{ needs.kit-e2e-scope.result }}
+          KIT_E2E_RESULT: ${{ needs.kit-e2e.result }}
+          KIT_E2E_REQUIRED: ${{ needs.kit-e2e-scope.outputs.required }}
+        run: bash ci/check.sh --kit-e2e-scope
       - name: Require the repository checks and vulnerability scans
         env:
           REPOSITORY_RESULT: ${{ needs.repository.result }}

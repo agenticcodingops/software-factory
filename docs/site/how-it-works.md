@@ -4,7 +4,7 @@
 
 ## Current flow
 
-The kit is the Build stage. `bash ci/check.sh` is the Test stage and includes the mock Terraform plans: `ci/check-terraform.sh` runs `terraform test`, and `check-mock-plans.py` inspects that output. `kit-e2e` is a separate Test workflow. It does not feed those plans. The Azure stacks are a Platform pilot and are tested only offline. A live deploy is not evidenced here. `ph-deploy`'s deploy job names the `production` environment. ADR 0001 proposes that an operator approves that environment before a production apply. This repository has not run that approval. The arrows below group those stages. They are not job dependencies.
+The kit is the Build stage. `bash ci/check.sh` is the Test stage and includes the mock Terraform plans: `ci/check-terraform.sh` runs `terraform test`, and `check-mock-plans.py` inspects that output. `kit-e2e` is a separate Test job in the same CI workflow, and `checks` requires it unless a pull request changes only prose. It does not feed those plans. The Azure stacks are a Platform pilot and are tested only offline. A live deploy is not evidenced here. `ph-deploy`'s deploy job names the `production` environment. ADR 0001 proposes that an operator approves that environment before a production apply. This repository has not run that approval. The arrows below group those stages. They are not job dependencies.
 
 ```mermaid
 flowchart LR
@@ -14,7 +14,7 @@ flowchart LR
   azure --> approve["Deploy: production environment on ph-deploy, approval proposed in ADR 0001"]
 ```
 
-Sources: [README status](../../README.md#status), [kit image pins](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins), [CI](../ci.md#local-checks), [kit-e2e workflow](../../.github/workflows/kit-e2e.yml), [mock-plan inspector](../../hosting/paperclip-hermes/tools/check-mock-plans.py), [ph-deploy production environment](../../.github/workflows/ph-deploy.yml), [ADR 0001](../adr/0001-azure-deployment.md).
+Sources: [README status](../../README.md#status), [kit image pins](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins), [CI](../ci.md#local-checks), [kit-e2e job](../../.github/workflows/ci.yml), [mock-plan inspector](../../hosting/paperclip-hermes/tools/check-mock-plans.py), [ph-deploy production environment](../../.github/workflows/ph-deploy.yml), [ADR 0001](../adr/0001-azure-deployment.md).
 
 As of 2026-11-30 21:00 UTC. Components were checked against `main` at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577).
 
