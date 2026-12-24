@@ -349,6 +349,16 @@ def test_github_expiry_recorded_from_real_header(tmp_path):
     assert (tmp_path/'.secrets/github-token').read_text().strip()==token
 
 
+@pytest.mark.parametrize('header,stored', [('2027-01-02 03:04:05 +0000', '2027-01-02 03:04:05 UTC'),
+                                           ('2027-01-02 03:04:05 -0700', '2027-01-02 10:04:05 UTC')])
+def test_github_expiry_with_an_offset_is_stored_as_utc(tmp_path, header, stored):
+    response = MagicMock(); response.__enter__.return_value.headers = {'github-authentication-token-expiration': header}
+    with patch.object(c, 'KIT', tmp_path), patch.object(c.urllib.request, 'urlopen', return_value=response), \
+         patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(secrets.token_hex(32).encode()))):
+        c.secret_set('github-token', True)
+    assert json.loads((c.STATE / 'github-token.json').read_text())['expires_at'] == stored
+
+
 def test_health_is_one_json_line_under_4kb_even_unhealthy(tmp_path,capsys):
     with patch.object(c.r, 'Compose', side_effect=r.RecoveryError('Docker unavailable')),patch.object(c,'probe',return_value=None):
         assert not c.health()
@@ -1267,7 +1277,8 @@ def test_empty_restart_inventory_does_not_start_entire_project():
     compose.assert_not_called()
 
 
-@pytest.mark.parametrize('expiry', ['not a date', '2099-99-01 00:00:00 UTC', '2000-01-01 00:00:00 UTC'])
+@pytest.mark.parametrize('expiry', ['not a date', '2099-99-01 00:00:00 UTC', '2000-01-01 00:00:00 UTC',
+                                    '2099-01-01 00:00:00', '2099-01-01 00:00:00 PST', '2026-11-30 13:00:00 +0200'])
 def test_invalid_github_expiry_preserves_token_and_receipt(tmp_path, expiry):
     response = MagicMock(); response.__enter__.return_value.headers = {'github-authentication-token-expiration': expiry}
     with patch.object(c, 'KIT', tmp_path), patch.object(c, 'STATE', tmp_path / 'state'):
@@ -2418,6 +2429,18 @@ def test_join_works_on_a_prepared_host_without_compose_settings(tmp_path):
     assert served == [['--https=443', 'http://127.0.0.1:3100'], ['--https=9443', 'http://127.0.0.1:9119']]
 
 
+def test_join_refuses_a_bad_app_selection_before_it_joins(tmp_path):
+    receipt_command()
+    path = r.LOCK_DIR / 'join-policy.json'
+    with patch.object(c, 'KIT', tmp_path), patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
+         patch.object(r, 'run', return_value='') as run:
+        c.update_settings(COMPOSE_PROFILES='paperclip,other')
+        with pytest.raises(r.RecoveryError, match='Select paperclip, hermes or both'):
+            c.join_tailnet(path)
+    assert not any(call.args[0][0] == 'tailscale' for call in run.call_args_list)
+    assert path.exists() and not (c.STATE / 'join-started.json').exists()
+
+
 # Issue 83 P-U: after a successful join the host reports its tailnet node, best effort.
 def join_with_status(status, capsys):
     receipt_command()
@@ -3121,3 +3144,162 @@ def test_status_reports_last_restore_key(tmp_path, capsys):
     assert first['restore-activate'] is True
     assert first['last-restore'] is None
     assert second['last-restore'] == record
+
+
+# sfctl configure-install: the settings of a first install, written before bootstrap.sh.
+INSTALL = {'--target': 'demo', '--vm-id': '/subscriptions/' + str(uuid.UUID(int=1)) + '/resourceGroups/rg-demo/providers/'
+           'Microsoft.Compute/virtualMachines/demo', '--timezone': 'Europe/London', '--shutdown-time': '23:00',
+           '--apps': 'paperclip,hermes', '--fixture-repository': 'example/fixture', '--hermes-model': 'example-model'}
+JOINED = {'BackendState': 'Running', 'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'demo.example.ts.net.', 'Tags': ['tag:pcpilot']}}
+
+
+@pytest.fixture
+def fresh_host(tmp_path, monkeypatch, capsys):
+    """A fetched kit on a new host. Returns a function that runs configure-install: (its JSON output, the commands)."""
+    kit = tmp_path / 'kit'
+    shutil.copytree(KIT, kit, ignore=shutil.ignore_patterns('.secrets'))
+    (tmp_path / 'units').mkdir()
+    monkeypatch.setattr(c, 'KIT', kit)
+    monkeypatch.setattr(c, 'UNITS', tmp_path / 'units')
+
+    def configure(status=None, **changes):
+        options = {**INSTALL, **{'--' + name.replace('_', '-'): value for name, value in changes.items()}}
+        def run(args, **kwargs):
+            if args[0] == 'tailscale' and args[1] == 'status':
+                if status is None:
+                    raise r.RecoveryError('Command failed: tailscale (exit 1)')
+                return json.dumps(status)
+            return ''
+        capsys.readouterr()
+        with patch.object(sys, 'argv', ['sfctl', 'configure-install', *(item for pair in options.items() for item in pair)]), \
+             patch.object(r.signal, 'signal'), patch.object(r, 'run', side_effect=run) as commands:
+            assert c.main() == 0
+        lines = capsys.readouterr().out.splitlines()
+        assert len(lines) == 1
+        return json.loads(lines[0]), [[str(arg) for arg in call.args[0]] for call in commands.call_args_list]
+    return configure
+
+
+def install_files():
+    return {path: (path.read_bytes(), path.stat().st_mode & 0o777) for path in (c.HOST / 'config.json', c.KIT / '.secrets/compose.env')}
+
+
+def test_configure_install_writes_the_settings_and_is_repeatable(fresh_host):
+    c.update_settings(KIT_MESSAGING_OFF='1', HERMES_MODEL='old-model')
+    result, commands = fresh_host()
+    assert result == {'hostname': None, 'missing': ['github-token', 'openai-api-key']}
+    assert json.loads((c.HOST / 'config.json').read_text()) == {
+        'target': 'demo', 'vm_id': INSTALL['--vm-id'], 'timezone': 'Europe/London', 'shutdown_time': '23:00'}
+    assert c.settings() == {'KIT_MESSAGING_OFF': '1', 'COMPOSE_PROFILES': 'paperclip,hermes',
+                            'FIXTURE_REPOSITORY': 'example/fixture', 'HERMES_MODEL': 'example-model'}
+    assert ['timedatectl', 'set-timezone', 'Europe/London'] in commands
+    assert ['systemctl', 'disable', '--now', 'paperclip-hermes-backup.timer'] in commands
+    assert not any(command[:2] == ['tailscale', 'serve'] or 'enable' in command for command in commands)
+    assert '22:15:00 Europe/London' in (c.UNITS / 'paperclip-hermes-backup.timer').read_text()
+    files = install_files()
+    assert {mode for _, mode in files.values()} == {0o600}
+    assert fresh_host() == (result, commands)
+    assert install_files() == files
+
+
+def test_configure_install_reports_missing_secrets_by_name_only(fresh_host):
+    values = {name: secrets.token_hex(32) for name in ('github-token', 'openai-api-key')}
+    for name, value in values.items():
+        c.atomic_secret(c.KIT / '.secrets' / name, value.encode() + b'\n')
+    result, _ = fresh_host()
+    assert result['missing'] == []
+    assert not any(value in repr(result) for value in values.values())
+    os.chmod(c.KIT / '.secrets/github-token', 0o644)
+    c.atomic_secret(c.KIT / '.secrets/openai-api-key', b'')
+    assert fresh_host()[0]['missing'] == ['github-token', 'openai-api-key']
+    assert fresh_host(apps='paperclip')[0]['missing'] == ['github-token']
+
+
+@pytest.mark.parametrize('apps,ports', [('paperclip', ['443']), ('hermes', ['9443']), ('paperclip,hermes', ['443', '9443'])])
+def test_configure_install_on_a_joined_host(fresh_host, apps, ports):
+    receipt_command()
+    result, commands = fresh_host(JOINED, apps=apps)
+    assert result['hostname'] == 'demo.example.ts.net'
+    assert c.settings()['TAILSCALE_HOSTNAME'] == 'demo.example.ts.net'
+    assert [command[3] for command in commands if command[:2] == ['tailscale', 'serve']] == ['--https=' + port for port in ports]
+    assert not (r.LOCK_DIR / 'join-policy.json').exists()
+
+
+@pytest.mark.parametrize('change', [
+    {'BackendState': 'NeedsLogin'}, {'BackendState': None}, {'Self': {**JOINED['Self'], 'Tags': ['tag:other']}},
+    {'Self': {**JOINED['Self'], 'Tags': None}}, {'Self': {**JOINED['Self'], 'Tags': 'tag:pcpilot'}},
+    {'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'demo.example.ts.net.'}},
+    {'Self': {**JOINED['Self'], 'DNSName': 'demo.example.com.'}}, {'Self': {**JOINED['Self'], 'DNSName': ''}}])
+def test_configure_install_stores_no_name_of_an_unproven_node(fresh_host, change):
+    receipt_command()
+    result, commands = fresh_host({**JOINED, **change})
+    assert result['hostname'] is None
+    assert 'TAILSCALE_HOSTNAME' not in c.settings()
+    assert not any(command[:2] == ['tailscale', 'serve'] for command in commands)
+    assert (r.LOCK_DIR / 'join-policy.json').exists()
+
+
+def test_configure_install_completes_what_bootstrap_validates(fresh_host, monkeypatch):
+    # The real validate_env, on the files that configure-install, prepare-config and the operator's two secrets leave.
+    spec = importlib.util.spec_from_file_location('install_host_config', KIT / 'host-config.py')
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    monkeypatch.chdir(c.KIT)
+    fresh_host(JOINED)
+    c.prepare_config()
+    for name in ('github-token', 'openai-api-key'):
+        with pytest.raises((SystemExit, FileNotFoundError)):
+            host.validate_env()
+        c.atomic_secret(c.KIT / '.secrets' / name, secrets.token_hex(32).encode() + b'\n')
+    host.validate_env()
+    assert fresh_host(JOINED)[0]['missing'] == []
+    host.validate_env()
+
+
+def test_backup_without_arguments_reads_the_configured_identity(fresh_host, monkeypatch):
+    fresh_host()
+    monkeypatch.setattr(r, 'BACKUP_ENV_FILE', c.HOST / 'backup.env')
+    args = SimpleNamespace(local_dir=None, recipient=None, env_file=c.HOST / 'backup.env', canary=True)
+    with patch.object(r, 'backup_settings', return_value=('recipient', 'container')), patch.object(r, 'canary') as canary:
+        r.data_backup(args)
+    canary.assert_called_once_with(args, 'recipient', 'container')
+    assert (args.target, args.vm_id) == ('demo', INSTALL['--vm-id'])
+
+
+@pytest.mark.parametrize('option,value', [
+    ('target', 'Demo'), ('target', ''), ('vm_id', 'demo'), ('vm_id', INSTALL['--vm-id'] + '/x'), ('vm_id', INSTALL['--vm-id'] + 'x' * 512),
+    ('timezone', '../etc/passwd'), ('timezone', 'Europe/London '), ('shutdown_time', '24:00'), ('shutdown_time', '2300'),
+    ('apps', 'hermes,paperclip'), ('apps', ''), ('fixture_repository', 'owner/fixture-repository'),
+    ('fixture_repository', 'example/..'), ('fixture_repository', 'example'), ('hermes_model', 'a model'),
+    ('hermes_model', '$MODEL'), ('hermes_model', 'model\nTAILSCALE_HOSTNAME=x'), ('hermes_model', "'model'")])
+def test_configure_install_refuses_before_it_writes(fresh_host, option, value):
+    with pytest.raises(r.RecoveryError, match='Invalid --' + option.replace('_', '-')):
+        fresh_host(**{option: value})
+    assert not c.HOST.exists() and not (c.KIT / '.secrets').exists() and not any(c.UNITS.iterdir())
+
+
+# Ubuntu's own timers can hold the apt locks when bootstrap.sh runs on a new host.
+def run_apt_get(tmp_path, stub):
+    text = (KIT / 'bootstrap.sh').read_text()
+    function = re.search(r'(?ms)^apt_get\(\) \{\n.*?^\}\n', text).group()
+    assert 'apt-get' not in re.sub('(?m)^#.*', '', text.replace(function, ''))
+    (tmp_path / 'apt-get').write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> calls\n' + stub)
+    (tmp_path / 'sleep').write_text('#!/bin/sh\n')
+    for name in ('apt-get', 'sleep'):
+        (tmp_path / name).chmod(0o755)
+    result = subprocess.run(['bash', '-euc', function + 'apt_get update\necho after'], cwd=tmp_path, capture_output=True, text=True,
+                            env={**os.environ, 'PATH': str(tmp_path) + ':' + os.environ['PATH']})
+    return result, (tmp_path / 'calls').read_text().splitlines()
+
+
+def test_bootstrap_waits_for_the_apt_locks(tmp_path):
+    result, calls = run_apt_get(tmp_path, '[ "$(wc -l < calls)" -ge 3 ] && exit 0\n'
+                                'echo "E: Could not get lock /var/lib/apt/lists/lock. It is held by process 1 (apt-get)" >&2\nexit 100\n')
+    assert (result.returncode, result.stdout, result.stderr) == (0, 'after\n', '')
+    assert calls == ['-o DPkg::Lock::Timeout=600 update'] * 3
+
+
+def test_bootstrap_does_not_repeat_another_apt_failure(tmp_path):
+    result, calls = run_apt_get(tmp_path, 'echo "E: Unable to fetch some archives" >&2\nexit 100\n')
+    assert (result.returncode, result.stdout, result.stderr) == (100, '', 'E: Unable to fetch some archives\n')
+    assert len(calls) == 1

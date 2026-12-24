@@ -49,10 +49,26 @@ install_changed() {
     return 1
 }
 
+# Ubuntu's own timers can hold the apt locks on a new host. The option waits only for the dpkg locks, so retry while the
+# package lists or the download directory are locked.
+apt_get() {
+    local errors status deadline=$((SECONDS + 600))
+    errors=$(mktemp)
+    while :; do
+        status=0
+        LC_ALL=C apt-get -o DPkg::Lock::Timeout=600 "$@" 2>"$errors" || status=$?
+        if [[ $status == 0 ]] || ! grep -q 'Could not get lock' "$errors" || ((SECONDS >= deadline)); then break; fi
+        sleep 10
+    done
+    cat -- "$errors" >&2
+    rm -f -- "$errors"
+    return "$status"
+}
+
 # Install the firewall hook BEFORE the package can auto-start the daemon.
 if ! command -v iptables >/dev/null || ! command -v rsync >/dev/null || ! command -v curl >/dev/null || ! command -v ssh-keygen >/dev/null || ! command -v gpg >/dev/null; then
-    apt-get update
-    apt-get install -y ca-certificates curl iptables rsync openssh-client gnupg age
+    apt_get update
+    apt_get install -y ca-certificates curl iptables rsync openssh-client gnupg age
 fi
 restart=no
 reload=no
@@ -132,10 +148,10 @@ for package in "${packages[@]}"; do
     if [[ $(dpkg-query -W -f='${Status}' "$package" 2>/dev/null || true) != 'install ok installed' ]]; then missing=yes; fi
 done
 if [[ $missing == yes ]]; then
-    apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold install -y "${packages[@]}"
+    apt_get update
+    DEBIAN_FRONTEND=noninteractive apt_get -o Dpkg::Options::=--force-confold install -y "${packages[@]}"
 elif [[ $repository_changed == yes ]]; then
-    apt-get update
+    apt_get update
 fi
 if [[ $restart == yes ]]; then
     systemctl restart containerd.service
@@ -147,7 +163,7 @@ systemctl enable --now containerd.service docker.service >/dev/null
 
 install -d -m 0700 -o root -g root /etc/paperclip-hermes
 if [[ ! -f /etc/paperclip-hermes/delivery.key ]]; then
-    command -v age-keygen >/dev/null || { apt-get update; apt-get install -y age; }
+    command -v age-keygen >/dev/null || { apt_get update; apt_get install -y age; }
     age-keygen -o /etc/paperclip-hermes/delivery.key
     chmod 0600 /etc/paperclip-hermes/delivery.key
 fi
@@ -162,8 +178,8 @@ fi
 if [[ $prepare_only == yes ]]; then
     # restore.sh decrypts the transferred ciphertext with age (Ubuntu universe).
     if ! command -v age >/dev/null; then
-        apt-get update
-        apt-get install -y age
+        apt_get update
+        apt_get install -y age
     fi
     install -d -m 0700 -o root -g root .secrets
     if [[ ! -f .secrets/bootstrap-mount ]]; then printf '%s\n' "$mount" > .secrets/bootstrap-mount; fi
