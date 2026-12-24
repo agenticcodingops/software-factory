@@ -171,6 +171,17 @@ class GuardTests(DeployTestCase):
                 change()
                 self.refused(self.run_deploy(), reason)
                 self.assert_untouched()
+        # Issue 169: a missing or unusable setting is not a shutdown that is near.
+        for key, value in (("timezone", None), ("timezone", "Europe/Lodnon"), ("timezone", ""), ("timezone", "../UTC"),
+                           ("shutdown_time", None), ("shutdown_time", "24:00")):
+            with self.subTest(key=key, value=value):
+                self.fresh()
+                self.values.pop(key, None)
+                self.host_values.pop(key, None)  # ops.setting falls back to the host settings
+                if value is not None:
+                    self.values[key] = value
+                self.refused(self.run_deploy(), "shutdown-settings")
+                self.assert_untouched()
         plans = {
             "delete without override_replace": (self.delete_plan, False),
             "replace without override_replace": (lambda: self.delete_plan(("delete", "create")), False),
