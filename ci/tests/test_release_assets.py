@@ -70,13 +70,15 @@ class GateTests(unittest.TestCase):
                 self.refused("is " + status, [ci_run(status=status, conclusion=None)])
 
     def test_unrelated_runs_do_not_count(self):
-        for changes in ({"head_sha": "b" * 40}, {"event": "pull_request"}, {"event": "schedule"},
+        for changes in ({"head_sha": "b" * 40}, {"event": "pull_request"},
                         {"head_repository": {"full_name": "fork/repo"}}):
             with self.subTest(changes=changes):
                 self.refused("is missing", [ci_run(**changes)])
 
     def test_newest_run_wins(self):
         self.refused("is failure", [ci_run(10), ci_run(12, conclusion="failure"), ci_run(11)])
+        self.refused("is failure", [ci_run(10), ci_run(12, conclusion="failure", event="schedule")])
+        self.assertEqual(self.gate([ci_run(10, conclusion="failure"), ci_run(12, event="schedule")]), SHA)
 
     def test_waits_for_a_running_ci(self):
         running = [ci_run(status="in_progress", conclusion=None)]

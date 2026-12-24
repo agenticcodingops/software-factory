@@ -60,12 +60,13 @@ def newest_main_run(repo, sha):
     """Return the newest CI run of this commit on main, or None.
 
     A release commit also has a CI run for its tag. That run does not require the
-    vulnerability scan or the kit end-to-end suite, so it must never count.
+    vulnerability scan or the kit end-to-end suite, so it must never count. The weekly run
+    does both, and a failure there can be a vulnerability published after the push run passed.
     """
     route = f"repos/{repo}/actions/workflows/{WORKFLOW}/runs?head_sha={sha}&branch=main&per_page=100"
     runs = [run for run in gh_json(route)["workflow_runs"]
             if run["head_sha"] == sha and run["head_branch"] == "main"
-            and run["event"] in ("push", "workflow_dispatch")
+            and run["event"] in ("push", "workflow_dispatch", "schedule")
             and run["head_repository"]["full_name"] == repo]
     return max(runs, key=lambda run: run["id"], default=None)
 

@@ -125,7 +125,8 @@ The release workflow then finds the draft through the releases list (drafts are 
 token with push access, here `GITHUB_TOKEN` with `contents: write`) and runs the
 [release gate](../ci/release_assets.py). The newest CI run **on `main`** for the tagged commit must
 succeed, and so must its `checks` and `kit-e2e` jobs. The gate waits up to 60 minutes for a run that
-has not finished. A newer run that failed or was cancelled replaces an older green one. The CI run for the
+has not finished. A newer run that failed or was cancelled, the weekly one
+included, replaces an older green one. The CI run for the
 tag itself never counts, because it does not require the vulnerability scan or `kit-e2e`; v0.9.0 was
 published while its `main` run was red. If the gate refuses, re-run CI for that commit until it is
 green, then run `gh workflow run release.yml -f tag=<tag>`. The gate refuses a draft whose commit is
