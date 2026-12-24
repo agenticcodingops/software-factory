@@ -24,6 +24,7 @@ import subprocess
 import sys
 import time
 import tempfile
+import termios
 import uuid
 import urllib.parse
 import zipfile
@@ -105,6 +106,23 @@ def progress(*args, **kwargs):
 def child_environment(adapter=False):
     allowed = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ"} if adapter else CHILD_ENV
     return {k: v for k, v in os.environ.items() if k in allowed}
+
+
+@contextlib.contextmanager
+def terminal_restored():
+    """An adapter that a signal ends while it asks for a passphrase leaves the terminal without echo."""
+    try:
+        terminal = open("/dev/tty", "rb", buffering=0)
+    except OSError:
+        yield  # No terminal, as in CI.
+        return
+    with terminal:
+        saved = termios.tcgetattr(terminal)
+        try:
+            yield
+        finally:
+            with contextlib.suppress(termios.error):
+                termios.tcsetattr(terminal, termios.TCSADRAIN, saved)
 
 
 class Refusal(Exception):
@@ -2350,9 +2368,60 @@ class Bootstrap:
                 self.age_recipient(readback["value"].encode()) == expected, "Key Vault secret readback/recipient mismatch")
         return result["id"]
 
+    @staticmethod
+    def adapter_args(option, command):
+        args = shlex.split(command)
+        require(args and shutil.which(args[0]), f"{option}: the program does not exist or is not executable; give its absolute path")
+        return args
+
+    def adapter(self, option, command, **options):
+        """Run --escrow-cmd or --key-cmd. The adapter reports to the terminal itself; its stderr stays withheld."""
+        args = self.adapter_args(option, command)
+        try:
+            with terminal_restored():
+                return self.run(*args, raw=True, env=child_environment(adapter=True), **options)
+        except Refusal as error:
+            if self.interrupted:
+                raise
+            raise Refusal(f"The {option} command failed; if it wrote a reason, it is on the terminal above (its error output is withheld, it may contain secrets)") from error
+
+    @staticmethod
+    def pending_age_help(fingerprint):
+        return (f"config/age-pending.json records an unfinished backup key, fingerprint {fingerprint}, that nothing uses yet. "
+                "If the key was stored, run the same command again and add --key-cmd with a command that prints it. "
+                "If it was not stored, or you are not sure, run age-key --discard-pending --apply, which removes that file, and then start again")
+
+    def age_discard(self):
+        """Give up an unfinished key. age_key publishes a key only after it is in age-keys.json, so check that, the
+        instance configuration and the live variables: no backup can then have been encrypted to the key."""
+        require(not (self.a.escrow_cmd or self.a.key_cmd or self.a.rotate), "--discard-pending takes no other age-key option")
+        pending = self.load("config/age-pending.json", {})
+        require(pending, "There is no unfinished backup key: config/age-pending.json does not exist")
+        recipient, fingerprint = pending.get("recipient"), pending.get("fingerprint")
+        variables = self.load("config/instance.tfvars.json", {})
+        live = self.gh(f"repos/{self.repo()}/actions/variables?per_page=100")
+        require(live.get("total_count", 0) < 100, "Variable inventory needs pagination")
+        require(pending.get("status") == "escrow" and recipient and fingerprint == digest(recipient.encode())
+                and fingerprint not in self.load("config/age-keys.json", {})
+                and fingerprint != variables.get("age_fingerprint") and recipient != variables.get("age_recipient")
+                and not any(v.get("value") in (recipient, fingerprint) for v in live.get("variables", [])),
+                "This backup key is already recorded or published, so it must not be discarded; run the age-key command again to finish")
+        progress(("Discarding" if self.a.apply else "DRY-RUN: would discard") + " the unfinished backup key, fingerprint " + fingerprint)
+        if pending.get("custody") == "vault":
+            progress("NOTICE Key Vault may hold an unused secret age-" + fingerprint)
+        if self.a.apply:
+            (self.home / "config/age-pending.json").unlink()
+
     def age_key(self):
+        if self.a.discard_pending:
+            self.age_discard()
+            return
         custody = self.a.custody or self.load("config/instance.tfvars.json", {}).get("custody", "operator")
         require(self.a.escrow_cmd, "--escrow-cmd required: private keys must never be printed")
+        # Before a key exists: a mistyped path must not leave an unfinished key behind.
+        self.adapter_args("--escrow-cmd", self.a.escrow_cmd)
+        if self.a.key_cmd:
+            self.adapter_args("--key-cmd", self.a.key_cmd)
         variables = self.load("config/instance.tfvars.json", {})
         pending = self.load("config/age-pending.json", {})
         keys = self.load("config/age-keys.json", {})
@@ -2365,7 +2434,7 @@ class Bootstrap:
                 self.save("config/age-pending.json", pending)
         resuming = pending and pending.get("status") == "escrow"
         if pending and pending.get("status") != "publish":
-            require(self.a.key_cmd, "Pending age escrow: retrieve the recorded fingerprint using --key-cmd to resume the same key; no new key was generated")
+            require(self.a.key_cmd, "No new key was generated: " + self.pending_age_help(pending["fingerprint"]))
             custody = pending["custody"]
         if not resuming and (pending or (variables.get("age_recipient") and not self.a.rotate)):
             recipient = pending.get("recipient", variables.get("age_recipient"))
@@ -2394,8 +2463,7 @@ class Bootstrap:
             if vault:
                 self.az("keyvault", "secret", "set", "--vault-name", vault["key_vault_name"], "--file", "/dev/stdin", change=True)
             return
-        key = (self.run(*shlex.split(self.a.key_cmd), raw=True, env=child_environment(adapter=True)) if resuming else
-               self.age_generate())
+        key = self.adapter("--key-cmd", self.a.key_cmd) if resuming else self.age_generate()
         recipient = self.age_recipient(key)
         fingerprint = digest(recipient.encode())
         require(not resuming or (pending["recipient"] == recipient and pending["fingerprint"] == fingerprint), "Recovered escrow key differs from pending fingerprint")
@@ -2404,8 +2472,11 @@ class Bootstrap:
         self.save("config/age-pending.json", {"status": "escrow", "recipient": recipient, "fingerprint": fingerprint, "custody": custody, "rotate": rotate, "operation": operation})
         # The escrow adapter must store stdin and return ONLY the public recipient
         # after retrieving/deriving it. This provides readback without disclosure.
-        returned = self.run(*shlex.split(self.a.escrow_cmd), data=key, raw=True, change=True, env=child_environment(adapter=True))
-        require(returned.decode().strip() == recipient, "Escrow readback must return the stored key's public recipient")
+        try:
+            returned = self.adapter("--escrow-cmd", self.a.escrow_cmd, data=key, change=True)
+            require(returned.decode("ascii", "replace").strip() == recipient, "Escrow readback must return the stored key's public recipient")
+        except Refusal as error:
+            raise Refusal(f"{error}. {self.pending_age_help(fingerprint)}") from error
         uri = self.key_write(vault, key, fingerprint, recipient) if vault else None
         keys = self.load("config/age-keys.json", {})
         keys[fingerprint] = {"recipient": recipient, "version_uri": uri, "enabled": True, "operation": operation}
@@ -2904,7 +2975,7 @@ class Bootstrap:
         if not self.a.apply:
             progress("DRY-RUN: ciphertext download | age decrypt with key pipe | age encrypt to ephemeral | restore-staging upload; verify ciphertext hash")
             return
-        key = self.run(*shlex.split(self.a.key_cmd), raw=True, env=child_environment(adapter=True))
+        key = self.adapter("--key-cmd", self.a.key_cmd)
         require(self.age_recipient(key) == keys[fp]["recipient"], "Historical key recipient mismatch")
         token = self.blob_token(self.cfg("subscription"))
         encrypted = self.blob(self.cfg("backup_account"), "backups", source, token, version=self.a.version)
@@ -3642,6 +3713,8 @@ def parser():
     p.add_argument("--phase", choices=["prepare", "state", "barrier", "backups", "keys"])
     for name in ("accept-vault-risk", "remove-target", "rotate", "token-stdin", "print-subject", "revoke", "close-pilot", "check", "external-source"):
         p.add_argument("--" + name, action="store_true")
+    p.add_argument("--discard-pending", action="store_true",
+                   help="age-key mode: remove config/age-pending.json after a failed attempt; refused once the key is recorded or published")
     p.add_argument("--solo-operator", action=argparse.BooleanOptionalAction, default=None,
                    help="rulesets mode, with --external-source: let the operator, as the only reviewer, merge pull requests in the instance repository without an approval; recorded until --no-solo-operator")
     p.add_argument("--attempts", type=int, default=6)
@@ -3654,6 +3727,7 @@ def main():
     require(args.mode or args.print_subject or args.revoke, "Select a mode")
     require(args.drill is None or args.mode == "target", "--drill applies to target mode only")
     require(not args.external_source or args.mode == "rulesets", "--external-source applies to rulesets mode only")
+    require(not args.discard_pending or args.mode == "age-key", "--discard-pending applies to age-key mode only")
     require(args.solo_operator is None or args.mode == "rulesets", "--solo-operator applies to rulesets mode only")
     require(args.attempts >= 1 and 0 <= args.retry_delay <= 30, "Invalid retry bounds")
     app = Bootstrap(args)
