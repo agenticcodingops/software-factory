@@ -17,6 +17,7 @@ from datetime import date, datetime, timezone
 import functools
 import json
 from pathlib import Path
+import posixpath
 import re
 import subprocess
 import sys
@@ -34,7 +35,10 @@ EVIDENCE = (*_T2, *PATH_EVIDENCE)
 EXCLUDABLE = ("zero-test-guard", "red-green", "diff-mutation")
 # T3 whatever the map says: the map, this checker, and the names of files that hold agent rules or owners.
 # A map cannot name such a file before it exists, because a glob that matches nothing is an error.
-ALWAYS_T3 = (DEFAULT_MAP, "risk-map/**", ".github/actions/risk-map/**", "**/AGENTS.md", "**/CLAUDE.md", "**/CODEOWNERS")
+# Write these in lower case: macOS and Windows ignore the case of a name, so an agent there also reads agents.md.
+# https://code.claude.com/docs/en/memory and https://learn.chatgpt.com/docs/agent-configuration/agents-md
+ALWAYS_T3 = (DEFAULT_MAP, "risk-map/**", ".github/actions/risk-map/**", "**/codeowners", "**/agents.md",
+             "**/agents.override.md", "**/claude.md", "**/claude.local.md", "**/.claude/**")
 
 # Per object: the required and the optional keys. risk-map.schema.json says the same, and a test compares them.
 KEYS = {
@@ -222,7 +226,7 @@ def classify(risk_map, paths, map_path=DEFAULT_MAP):
             raise ValueError(f"not a path from the repository root: {path!r}")
         found = [(number, rule) for number, rule in enumerate(risk_map["rules"], 1) if matches_any(rule["paths"], path)]
         dependency = matches_any(risk_map.get("dependency_files", []), path)
-        always = path == map_path or matches_any(ALWAYS_T3, path)
+        always = path == map_path or matches_any(ALWAYS_T3, path.lower())
         tiers = [rule["tier"] for _, rule in found] or ["T3"]
         if dependency:
             # ADR 0002, Decision 1, rule 7: a dependency update is T2 unless CI proves that it is a patch.
@@ -265,12 +269,20 @@ def report(result):
     return "\n".join(lines)
 
 
+def suggestion(path, map_path):
+    """Say what to add for a path with no rule. JSON strings, ready to paste, with ? for what a glob cannot hold."""
+    literal = re.sub(r"^!|[*\[\]{}\\]", "?", path)
+    folder = literal.rpartition("/")[0]
+    globs = json.dumps(literal) + (f" or {json.dumps(folder + '/*')}" if folder else "")
+    return f'NO RULE {shown(path)}: add {globs} to "paths" of the rule with the right tier in {map_path}'
+
+
 def check_map(risk_map, tracked):
     """Return the globs that match no tracked file, and the tracked files that no rule matches."""
     globs = [(f"{kind} {number}", pattern) for kind in ("rule", "exclusion", "waiver")
              for number, entry in enumerate(risk_map.get(kind + "s", []), 1) for pattern in entry["paths"]]
     globs += [("dependency_files", pattern) for pattern in risk_map.get("dependency_files", [])]
-    dead = [f"{where}: {pattern} matches no tracked file" for where, pattern in globs
+    dead = [f"{where}: {pattern} matches no tracked file: remove or correct it" for where, pattern in globs
             if not any(matches(pattern, path) for path in tracked)]
     rules = [pattern for rule in risk_map["rules"] for pattern in rule["paths"]]
     return dead, [path for path in tracked if not matches_any(rules, path)]
@@ -282,8 +294,10 @@ def _git(*arguments):
 
 def _split(data):
     # A path can hold any byte except NUL. surrogateescape keeps one that is not UTF-8.
-    separator = "\0" if b"\0" in data else "\n"
-    return [path for path in data.decode("utf-8", "surrogateescape").split(separator) if path]
+    text = data.decode("utf-8", "surrogateescape")
+    # A list that Windows wrote ends its lines with CR LF. The CR would stop the rule of the file from matching.
+    paths = text.split("\0") if "\0" in text else [line.removesuffix("\r") for line in text.split("\n")]
+    return [path for path in paths if path]
 
 
 def main(argv=None, today=None):
@@ -305,6 +319,8 @@ def main(argv=None, today=None):
     if options.require_full_cover and not options.check_map or options.json and options.check_map:
         parser.error("--require-full-cover needs --check-map, and --json does not work with it")
     today = today or datetime.now(timezone.utc).date()
+    # git accepts ./map.json but lists map.json, and the map must be known as a changed path.
+    options.map = posixpath.normpath(options.map)
     try:
         if commits:
             base, head = (_git("rev-parse", "--verify", "--end-of-options", revision + "^{commit}").decode().strip()
@@ -319,7 +335,7 @@ def main(argv=None, today=None):
         if options.check_map:
             tracked = _split(_git("ls-files", "-z"))
             dead, uncovered = check_map(risk_map, tracked)
-            for line in [*dead, *(f"NO RULE {shown(path)}" for path in uncovered)]:
+            for line in [*dead, *(suggestion(path, options.map) for path in uncovered)]:
                 print(line)
             print(f"{len(tracked) - len(uncovered)} of {len(tracked)} tracked files have a rule; {len(dead)} dead globs")
             return int(bool(dead or not tracked or options.require_full_cover and uncovered))

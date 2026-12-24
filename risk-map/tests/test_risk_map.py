@@ -115,9 +115,10 @@ class ClassifyTests(unittest.TestCase):
         everything = valid()
         everything["rules"] = [{"paths": ["**"], "tier": "T0"}]
         paths = ["risk-map.json", "risk-map/risk_map.py", "docs/CLAUDE.md", "AGENTS.md", ".github/CODEOWNERS",
-                 "config/map.json"]
-        result = checker.classify(everything, [*paths, "docs/a.md"], "config/map.json")
-        self.assertEqual(tiers(result), {**dict.fromkeys(paths, "T3"), "docs/a.md": "T0"})
+                 "config/map.json", "docs/agents.md", "docs/Claude.md", "docs/AGENTS.override.md", "CLAUDE.local.md",
+                 "docs/.claude/rules/merge.md"]
+        result = checker.classify(everything, [*paths, "docs/a.md", "docs/claude-notes.md"], "config/map.json")
+        self.assertEqual(tiers(result), {**dict.fromkeys(paths, "T3"), "docs/a.md": "T0", "docs/claude-notes.md": "T0"})
 
     def test_bad_change_lists(self):
         with self.assertRaisesRegex(ValueError, "no changed paths"):
@@ -273,6 +274,26 @@ class GitTests(unittest.TestCase):
         self.commit({"src/auth/login.py": "y"})
         self.assertEqual(tiers(self.classify()), {"src/auth/login.py": "T0"})
 
+    def test_another_spelling_of_the_map_path(self):
+        lowest = json.dumps(changed(lambda m: m["rules"].__setitem__(slice(None), [{"paths": ["**"], "tier": "T0"}])))
+        self.commit({"config/map.json": lowest})
+        self.commit({"config/map.json": lowest + "\n"})
+        for name in ("config/map.json", "./config/map.json", "docs/../config/map.json"):
+            with self.subTest(name=name):
+                status, out, err = run("--map", name, "--base", "HEAD^1", "--head", "HEAD", "--json")
+                self.assertEqual((status, err), (0, ""))
+                self.assertEqual(tiers(json.loads(out)), {"config/map.json": "T3"})
+
+    def test_mode_change_and_link_count(self):
+        self.git("update-index", "--chmod=+x", "src/a.py")
+        self.git("commit", "-qm", "test")
+        self.assertEqual(tiers(self.classify()), {"src/a.py": "T2"})
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input="../docs/a.md", check=True,
+                              capture_output=True, text=True).stdout.strip()
+        self.git("update-index", "--cacheinfo", f"120000,{blob},src/b.py")
+        self.git("commit", "-qm", "test")
+        self.assertEqual(tiers(self.classify()), {"src/b.py": "T2"})
+
     def test_ignored_submodule_still_counts(self):
         self.commit({".gitmodules": '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n'})
         self.git("update-index", "--add", "--cacheinfo", "160000," + "1" * 40 + ",lib")
@@ -298,7 +319,9 @@ class GitTests(unittest.TestCase):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_text("x", encoding="utf-8")
         status, out = check()
-        self.assertEqual((status, out), (0, "NO RULE risk-map.json\n9 of 10 tracked files have a rule; 0 dead globs\n"))
+        self.assertEqual((status, out), (0, (
+            'NO RULE risk-map.json: add "risk-map.json" to "paths" of the rule with the right tier in risk-map.json\n'
+            "9 of 10 tracked files have a rule; 0 dead globs\n")))
         self.assertEqual(check("--require-full-cover")[0], 1)
         for name, line in (("tests/a.py", "rule 2: tests/** matches"), ("src/a.sh", "exclusion 1: src/**/*.sh matches"),
                            ("src/old/a.py", "waiver 1: src/old/** matches"),
@@ -307,11 +330,32 @@ class GitTests(unittest.TestCase):
                 (self.root / name).unlink()
                 status, out = check()
                 self.assertEqual(status, 1)
-                self.assertIn(line + " no tracked file", out)
+                self.assertIn(line + " no tracked file: remove or correct it", out)
                 (self.root / name).write_text("x", encoding="utf-8")
 
 
 class CommandTests(unittest.TestCase):
+    def test_what_to_add_for_a_path_with_no_rule(self):
+        self.assertEqual(checker.suggestion("img/new/a.png", "risk-map.json"), (
+            'NO RULE img/new/a.png: add "img/new/a.png" or "img/new/*" to "paths" of the rule with the right tier in risk-map.json'))
+        for path in ("!a", "b/[id].tsx", "c/{x}*\\d", "d/**", "e e/\n\u00e9", "f/\udcff", '-g/"h"', ".i/j"):
+            with self.subTest(path=path):
+                text = checker.suggestion(path, "risk-map.json")
+                self.assertNotIn("\n", text)
+                globs = [json.loads(glob) for glob in re.findall(r'"(?:[^"\\]|\\.)*"', text.split(": add ", 1)[1])]
+                self.assertEqual(globs.pop(), "paths")
+                self.assertEqual(len(globs), 1 + ("/" in path))
+                for glob in globs:
+                    checker._glob(glob, "rule 1")
+                    self.assertTrue(checker.matches(glob, path))
+
+    def test_paths_file_from_windows(self):
+        with tempfile.TemporaryDirectory() as directory:
+            paths = Path(directory) / "paths"
+            paths.write_bytes(b"docs/a.md\r\ndocs/build.py\r\n")
+            status, out, _ = run("--map", FIXTURES / "valid.json", "--paths-file", paths, "--json")
+            self.assertEqual((status, tiers(json.loads(out))), (0, {"docs/a.md": "T0", "docs/build.py": "T2"}))
+
     def test_json_shape(self):
         with tempfile.TemporaryDirectory() as directory:
             for separator in ("\0", "\n"):
@@ -359,7 +403,9 @@ class RepositoryTests(unittest.TestCase):
                  "risk-map/README.md", "hosting/paperclip-hermes/rulesets/public-repo.json", "docs/adr/0002-new.md",
                  "hosting/paperclip-hermes/terraform/README.md", "hosting/paperclip-hermes/bootstrap/bootstrap.py",
                  tools + "plan-guard.py", tools + "deny-list.py", tools + "policy-lint.py", tools + "ref-bump-check.py",
-                 tools + "sfwf/deploy.py", tools + "tests/test_deny_list.py", "templates/instance/AGENTS.md",
+                 tools + "sfwf/deploy.py", tools + "tests/test_deny_list.py", tools + "tests/test_repository_checks.py",
+                 "hosting/paperclip-hermes/kit/bootstrap.sh", "hosting/paperclip-hermes/kit/container/paperclip-entrypoint.sh",
+                 "templates/instance/AGENTS.md",
                  "hosting/paperclip-hermes/kit/restore.sh", "version.txt", "a-new-folder/file"]
         lower = {"README.md": "T0", "docs/operator/first-install.md": "T0", "hosting/paperclip-hermes/kit/health.sh": "T2",
                  "package-lock.json": "T2", tools + "tests/test_opscheck.py": "T1"}

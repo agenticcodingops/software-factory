@@ -48,7 +48,9 @@ These are errors: `./` or `/` at the start, `/` at the end, `..`, a leading `!`,
 - **A path that no rule matches is T3**, and is reported as `NO RULE`. It owes everything that T3 owes: no exclusion or
   waiver counts for it.
 - Exclusions and waivers never lower a tier. An evidence id is still owed while one path of the change owes it.
-- These paths are T3 whatever the map says: the map, `risk-map/**`, and every `AGENTS.md`, `CLAUDE.md` and `CODEOWNERS`.
+- These paths are T3 whatever the map says: the map, `risk-map/**`, `.github/actions/risk-map/**`, every `.claude` folder,
+  and every `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md`, `CLAUDE.local.md` and `CODEOWNERS`. For these names, upper
+  and lower case do not differ.
 - A deleted file counts, and so do both names of a renamed file. A change with no paths is an error, not T0.
 
 ## Commands
@@ -64,7 +66,8 @@ python3 risk-map/risk_map.py --check-map --require-full-cover   # compare the ma
 - With `--base`, the map comes from the base commit. A change that edits the map is classed by the old map. The
   repository must therefore merge its map before it can use this command.
 - With `--paths-file` and `--check-map`, the map comes from the working tree. `--map` names another map.
-- `--check-map` fails when a glob matches no tracked file. With `--require-full-cover` it also fails when a file has no rule.
+- `--check-map` fails when a glob matches no tracked file. With `--require-full-cover` it also fails when a file has no
+  rule. It prints a line for each problem, and says what to add or remove.
 
 | Exit status | Meaning |
 | --- | --- |
@@ -119,6 +122,13 @@ risk-map:
 
 ## Change the map of this repository
 
-CI runs `--check-map --require-full-cover`, so a new file outside every rule fails `Repository checks`. Add its folder to
-the rule that fits. Do not add a rule for `**`: it would give every unknown path a tier, and nothing would be `NO RULE`.
-Remove a glob together with the last file it matches.
+CI runs `--check-map --require-full-cover`, so a new file outside every rule fails `Repository checks`. The log prints the
+path or glob to add, for example:
+
+```text
+NO RULE docs/images/a.png: add "docs/images/a.png" or "docs/images/*" to "paths" of the rule with the right tier in risk-map.json
+```
+
+Take the tier from [ADR 0002](../docs/adr/0002-change-risk-tiers.md). A new file inside a folder that has a rule needs no
+change here, but check that the tier of the folder fits it. Do not add a rule for `**`: it would give every unknown path
+a tier, and nothing would be `NO RULE`. Remove a glob together with the last file it matches.

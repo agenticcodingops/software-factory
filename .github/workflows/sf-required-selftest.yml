@@ -36,7 +36,8 @@ jobs:
       - run: echo 'This job runs on every event.'
 
   sometimes:
-    # Skipped on a pull request that has a rule in risk-map.json for every path. Runs on every other event.
+    # Skipped on a pull request that has a rule in risk-map.json for every path, and that changes no symbolic link and
+    # not this file. Runs on every other event.
     needs: [scope]
     if: ${{ !cancelled() && !contains(needs.scope.outputs.skip, '"sometimes"') }}
     runs-on: ubuntu-24.04

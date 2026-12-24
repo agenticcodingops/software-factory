@@ -53,6 +53,7 @@ jobs:
 
 - **Pin the full commit SHA**, for the workflow and for the action.
 - **Keep `if: ${{ always() }}`** on the calling job. Without it, GitHub skips the check when a job before it fails.
+- **Give a scope every path that can affect the job.** Include the local workflows, actions and scripts that the job uses.
 - **Use a job-level `if:` to skip a suite.** Do not use `on.<event>.paths` or `paths-ignore`: a workflow that does not
   start reports nothing.
 - **Required status:** GitHub names the status `<calling job> / <job in the called workflow>`, which is
@@ -76,14 +77,19 @@ Globs work as in the [risk map](../../risk-map/README.md#globs).
 | `failure`, `cancelled`, or anything else | Fail, also when the scope does not match |
 
 - On every event except `pull_request`, every suite applies.
-- Every suite also applies when the changed files cannot be listed, or when the base branch has a
-  [risk-map.json](../../risk-map/README.md) that has no rule for a changed file, or that cannot be read
-  ([ADR 0002](../../docs/adr/0002-change-risk-tiers.md), item a).
+- Every suite also applies when:
+  - the changed files cannot be listed;
+  - the change edits the calling workflow file, which holds the steps of the jobs and their scopes;
+  - the change touches a symbolic link or a submodule, because it can also change files that no path names;
+  - the base branch has a [risk-map.json](../../risk-map/README.md) that has no rule for a changed file, or that cannot
+    be read ([ADR 0002](../../docs/adr/0002-change-risk-tiers.md), item a).
 - A deleted file counts, and so do both names of a renamed file.
 - The check also fails when:
   - `needs` or `expected` is empty, or the two sets differ;
   - `scopes` or `exempt` names a job that does not exist;
   - a job of the calling workflow is in neither `expected` nor `exempt`;
+  - an expected job sets `continue-on-error` to anything but `false`: GitHub reports `success` for such a job when it
+    fails. An exempt job can set it;
   - no job, more than one job, or a job from another repository's copy uses `sf-required.yml`;
   - the calling workflow file cannot be read for certain. It accepts the usual block style. Under `jobs:`, it refuses
     flow mappings, anchors, aliases, merge keys and quoted keys, with `cannot verify job list` and the line number.
@@ -109,10 +115,12 @@ never pass.
 
 ## Limits
 
-- On a pull request, GitHub runs the calling workflow as the change has it. A change can edit the call, the scopes or the
-  exempt list. A reviewer must look at such a change. This is why workflow files are T3 in ADR 0002.
+- On a pull request, GitHub runs the calling workflow as the change has it. A change can edit the call, the scopes, the
+  exempt list or the steps of a job. Every suite then applies, but a reviewer must still look at such a change. This is
+  why workflow files are T3 in ADR 0002.
 - The check knows only the jobs of its own workflow file. Call it once for each workflow, and require each status.
-- It sees the result of a job, not what the job ran. A job that runs no tests can still succeed.
+- It sees the result of a job, not what the job ran. A job that runs no tests can still succeed, and so can
+  a job with a failed step that sets `continue-on-error`.
 
 ## Tests
 

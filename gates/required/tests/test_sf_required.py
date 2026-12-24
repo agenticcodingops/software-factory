@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -190,6 +191,25 @@ class JudgeTests(RepositoryCase):
             with self.subTest(message=message):
                 self.refused(message, **change)
 
+    def test_planted_job_that_hides_its_failure(self):
+        # GitHub reports "success" for such a job when it fails.
+        workflow = Path(".github/workflows/ci.yml")
+        for value, message in (("true", "FAIL e2e sets continue-on-error"), ("${{ matrix.new }}", "FAIL e2e sets continue-on-error"),
+                               ("", "FAIL e2e sets continue-on-error"), ("false # strict", None)):
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as directory:
+                caller = Path(directory) / "caller"
+                shutil.copytree(self.caller, caller)
+                (caller / workflow).write_text(CALLER.replace("  e2e:\n", f"  e2e:\n    continue-on-error: {value}\n"),
+                                               encoding="utf-8")
+                if message:
+                    self.refused(message, caller=caller)
+                else:
+                    self.accepted("e2e: success", caller=caller)
+                # The check does not judge an exempt job, so that one may fail.
+                two = {job: result for job, result in results().items() if job != "e2e"}
+                self.accepted("e2e: exempt", caller=caller, SF_NEEDS=two, SF_EXPECTED=["lint", "unit"], SF_SCOPES={},
+                              SF_EXEMPT={"e2e": "It only reports."})
+
     def test_planted_calling_workflow_that_cannot_be_read(self):
         for reference in ("example/other/.github/workflows/ci.yml@refs/heads/main",
                           "example/caller/.github/workflows/none.yml@refs/heads/main",
@@ -230,6 +250,22 @@ class RiskMapTests(RepositoryCase):
             cls.write({"risk-map.json": text})
             cls.git("merge", "-q", "--no-ff", "-m", "merge", "change")
             cls.merges[name] = cls.git("rev-parse", "HEAD").strip()
+        # Pull requests that change the calling workflow, a symbolic link to a folder, and only a file mode.
+        blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=cls.caller, input="../other", check=True,
+                              capture_output=True, text=True).stdout.strip()
+        workflow = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=cls.caller, input=CALLER + "# changed\n",
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        for name, entry in {"workflow": f"100644,{workflow},.github/workflows/ci.yml", "link": f"120000,{blob},lib/shared",
+                            "mode": None}.items():
+            cls.git("checkout", "-q", "-f", "-B", name, "main^1")
+            if entry:
+                cls.git("update-index", "--add", "--cacheinfo", entry)
+            else:
+                cls.git("update-index", "--chmod=+x", "old.py")
+            cls.git("commit", "-qm", "test")
+            cls.git("checkout", "-q", "-f", "-B", "base", "main^1")
+            cls.git("merge", "-q", "--no-ff", "-m", "merge", name)
+            cls.merges[name] = cls.git("rev-parse", "HEAD").strip()
         # A pull request that adds a submodule and tells git to ignore changes in it.
         cls.git("checkout", "-q", "-B", "submodule", "main^1")
         cls.write({".gitmodules": '[submodule "lib"]\n\tpath = lib\n\turl = ./lib\n\tignore = all\n'})
@@ -243,8 +279,27 @@ class RiskMapTests(RepositoryCase):
         self.accepted("e2e: not applicable", SF_NEEDS=results(e2e="skipped"), GITHUB_SHA=self.merges["full"])
 
     def test_planted_submodule_that_git_ignores(self):
-        self.refused("e2e: FAIL skipped but applicable", SF_NEEDS=results(e2e="skipped"), GITHUB_SHA=self.merges["submodule"],
-                     SF_SCOPES={"e2e": {"paths": ["lib"], "reason": "no library changed"}})
+        # The second glob names files in the submodule. No path of the change can match it.
+        for glob in ("lib", "lib/**/*.py"):
+            with self.subTest(glob=glob):
+                self.refused("e2e: FAIL skipped but applicable", SF_NEEDS=results(e2e="skipped"),
+                             GITHUB_SHA=self.merges["submodule"],
+                             SF_SCOPES={"e2e": {"paths": [glob], "reason": "no library changed"}})
+
+    def test_planted_symbolic_link_to_a_folder(self):
+        self.refused("Every suite applies: lib/shared is a symbolic link or a submodule", SF_NEEDS=results(e2e="skipped"),
+                     GITHUB_SHA=self.merges["link"], SF_SCOPES={"e2e": {"paths": ["lib/**/*.py"], "reason": "no library changed"}})
+
+    def test_planted_change_of_the_calling_workflow(self):
+        change = {"GITHUB_SHA": self.merges["workflow"]}
+        self.refused("Every suite applies: .github/workflows/ci.yml calls this check and has changed",
+                     SF_NEEDS=results(e2e="skipped"), **change)
+        self.assertEqual(self.run_gate("scope", **change)[1]["GITHUB_OUTPUT"], "skip=[]\n")
+
+    def test_change_of_a_file_mode_counts(self):
+        change = {"SF_NEEDS": results(e2e="skipped"), "GITHUB_SHA": self.merges["mode"]}
+        self.accepted("e2e: not applicable", **change)
+        self.refused("e2e: FAIL skipped but applicable", SF_SCOPES={"e2e": {"paths": ["old.py"], "reason": "no"}}, **change)
 
     def test_planted_path_with_no_rule(self):
         self.refused("Every suite applies: risk-map.json has no rule for main.tf", SF_NEEDS=results(e2e="skipped"),
@@ -260,14 +315,14 @@ class CallerWorkflowTests(unittest.TestCase):
             with self.subTest(file=file.name):
                 text = file.read_text(encoding="utf-8")
                 expected = {job: value.get("uses") for job, value in yaml.safe_load(text)["jobs"].items()}
-                self.assertEqual(gate.caller_jobs(text), expected)
-                self.assertEqual(gate.caller_jobs(text.replace("\n", "\r\n")), expected)
+                self.assertEqual(gate.caller_jobs(text), (expected, []))
+                self.assertEqual(gate.caller_jobs(text.replace("\n", "\r\n")), (expected, []))
 
     def test_plain_styles(self):
         text = ("---\n# jobs:\n'on':\n- push\njobs: # all of them\n    a: # first\n        uses: 'x/y/.github/workflows/z.yml@v1' # z\n"
                 "\n    b_2:\n        steps:\n        -\n            run: |\n                \tjobs:\n                  c:\n"
                 "        name: B\nenv:\n  jobs:\n    d: 1\n")
-        self.assertEqual(gate.caller_jobs(text), {"a": "x/y/.github/workflows/z.yml@v1", "b_2": None})
+        self.assertEqual(gate.caller_jobs(text), ({"a": "x/y/.github/workflows/z.yml@v1", "b_2": None}, []))
 
     def test_planted_styles_that_could_hide_a_job(self):
         job = "    runs-on: x\n"

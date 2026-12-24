@@ -151,7 +151,7 @@ covered code, and say so in the pull request.
 ### Risk map
 
 [risk-map.json](../risk-map.json) gives every tracked file a risk tier. CI fails when a file has no rule or a rule matches
-no file. When you add a folder, add it to the rule that fits: see
+no file, and the log says what to add or remove. A new file in a folder that has a rule needs no change. See
 [Change the map of this repository](../risk-map/README.md#change-the-map-of-this-repository). The tier of a change is not
 part of a required status yet.
 

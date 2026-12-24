@@ -85,16 +85,20 @@
     {
       "paths": [
         "hosting/paperclip-hermes/kit/block-metadata.sh",
+        "hosting/paperclip-hermes/kit/bootstrap.sh",
+        "hosting/paperclip-hermes/kit/host-config.py",
         "hosting/paperclip-hermes/kit/join-tailnet.sh",
         "hosting/paperclip-hermes/kit/tailscale-policy.hujson",
         "hosting/paperclip-hermes/kit/container/*credential*",
+        "hosting/paperclip-hermes/kit/container/*entrypoint.sh",
         "hosting/paperclip-hermes/kit/container/*secrets*",
         "hosting/paperclip-hermes/kit/container/*subscription*",
         "hosting/paperclip-hermes/kit/container/gh.sh",
+        "hosting/paperclip-hermes/kit/container/gitconfig",
         "hosting/paperclip-hermes/kit/container/sshd_config"
       ],
       "tier": "T3",
-      "note": "Network access, sign-in and secrets on the host."
+      "note": "Host setup, network access, sign-in and secrets."
     },
     {
       "paths": [
@@ -168,8 +172,10 @@
         "hosting/paperclip-hermes/tools/tests/test_*guard*.py",
         "hosting/paperclip-hermes/tools/tests/test_*gate*.py",
         "hosting/paperclip-hermes/tools/tests/test_*lint*.py",
+        "hosting/paperclip-hermes/tools/tests/test_actions_policies.py",
         "hosting/paperclip-hermes/tools/tests/test_deny_list.py",
         "hosting/paperclip-hermes/tools/tests/test_ref_bump_check.py",
+        "hosting/paperclip-hermes/tools/tests/test_repository_checks.py",
         "hosting/paperclip-hermes/tools/tests/test_workflow_policy.py"
       ],
       "tier": "T3",

@@ -94,7 +94,7 @@ def applies(scope, paths):
 
 
 def caller_jobs(text):
-    """Return {job id: its "uses" value or None} of a workflow file.
+    """Return {job id: its "uses" value or None} of a workflow file, and the jobs that set continue-on-error.
 
     This reads only the plain block style that workflows use, without a YAML library. It raises Problem on
     anything else, because a job that it cannot see would be a job that nothing requires.
@@ -106,7 +106,7 @@ def caller_jobs(text):
     if re.search("[\r\x85\u2028\u2029]", text):
         raise Problem("cannot verify job list: unusual line break")
     # "section" is the top-level key that the current line belongs to.
-    jobs, section, job, job_indent, key_indent = {}, None, None, None, None
+    jobs, tolerant, section, job, job_indent, key_indent = {}, [], None, None, None, None
     for number, line in enumerate(text.split("\n"), 1):
         content = line.lstrip(" ")
         if not content.strip() or content.startswith("#"):
@@ -149,9 +149,11 @@ def caller_jobs(text):
                 if not value or jobs[job] is not None:
                     raise unclear(number, "not one plain uses value")
                 jobs[job] = value[2]
+            if key[1] == "continue-on-error" and not re.fullmatch(r"false\s*(?:\s#.*)?", key[2] or ""):
+                tolerant.append(job)
     if not jobs:
         raise Problem("cannot verify job list: no jobs found")
-    return jobs
+    return jobs, tolerant
 
 
 def aggregate(jobs, workflow_repository, repository):
@@ -166,7 +168,7 @@ def aggregate(jobs, workflow_repository, repository):
     return users[0]
 
 
-def judge(needs, expected, scopes, exempt, jobs, own_job, paths):
+def judge(needs, expected, scopes, exempt, jobs, tolerant, own_job, paths):
     """Return the report lines and whether the check passes. Paths is None unless a pull request's change is known."""
     problems = []
 
@@ -184,6 +186,8 @@ def judge(needs, expected, scopes, exempt, jobs, own_job, paths):
     compare(exempt, jobs, "exempt names {}, which is not a job of the calling workflow")
     compare([job for job in exempt if job in expected], (), "{} is both expected and exempt")
     compare(jobs, {*expected, *exempt, own_job}, "job {} is in neither expected nor exempt")
+    # A job that needs such a job sees "success" when it fails: https://github.com/orgs/community/discussions/45546
+    compare([job for job in tolerant if job in expected], (), "{} sets continue-on-error, so its failure would look like success")
 
     lines, counts = [], {"passed": 0, "not applicable": 0, "failed": 0}
     for job in needs:
@@ -222,11 +226,22 @@ def changed_paths(caller):
         if len(parents) != 2:
             raise ValueError("GITHUB_SHA is not a merge commit")
         # Keep deleted files and both sides of a rename. A change can edit .gitmodules, so do not let its
-        # "ignore" setting hide a submodule: https://git-scm.com/docs/git-diff
-        data = git("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", parents[0], merge, "--")
-        paths = [path for path in data.decode("utf-8", "surrogateescape").split("\0") if path]
+        # "ignore" setting hide a submodule. Each entry is ":old-mode new-mode ...", NUL, path, NUL:
+        # https://git-scm.com/docs/git-diff#_raw_output_format
+        data = git("diff", "--no-renames", "--ignore-submodules=none", "--raw", "-z", parents[0], merge, "--")
+        fields = data.decode("utf-8", "surrogateescape").split("\0")
+        changes = dict(zip(fields[1::2], fields[::2]))
+        paths = list(changes)
         if not paths:
             raise ValueError("the change is empty")
+        for path, modes in changes.items():
+            # The files behind a symbolic link or a submodule change too, and no path here names them.
+            if re.search(r"\b(120000|160000)\b", modes[:14]):
+                raise ValueError(f"{shown(path)} is a symbolic link or a submodule")
+        # It holds the steps of the suites and their scopes, so no scope can say what a change to it affects.
+        workflow = caller_path()
+        if workflow in paths:
+            raise ValueError(f"{shown(workflow)} calls this check and has changed")
         # ADR 0002, item a: a path with no rule makes every suite apply. The map comes from the base branch.
         if git("ls-tree", "--name-only", parents[0], "--", RISK_MAP):
             rules = json.loads(git("show", f"{parents[0]}:{RISK_MAP}"))["rules"]
@@ -240,7 +255,7 @@ def changed_paths(caller):
         return None
 
 
-def caller_workflow(caller):
+def caller_path():
     # In a called workflow this variable still names the calling workflow:
     # https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations#github-context
     reference = os.environ["GITHUB_WORKFLOW_REF"]
@@ -248,8 +263,12 @@ def caller_workflow(caller):
     path = reference.removeprefix(prefix).split("@", 1)[0]
     if not reference.startswith(prefix) or not re.fullmatch(r"\.github/workflows/[\w. -]+\.ya?ml", path):
         raise Problem(f"cannot verify job list: unexpected calling workflow {reference!r}")
+    return path
+
+
+def caller_workflow(caller):
     try:
-        return (caller / path).read_bytes().decode("utf-8")
+        return (caller / caller_path()).read_bytes().decode("utf-8")
     except (OSError, UnicodeDecodeError) as error:
         raise Problem(f"cannot verify job list: {error}") from None
 
@@ -264,9 +283,9 @@ def run_judge(caller):
         exempt = read_json("exempt", os.environ.get("SF_EXEMPT") or "{}", dict)
         for job, reason in exempt.items():
             _check_reason("exempt", job, reason)
-        jobs = caller_jobs(caller_workflow(caller))
+        jobs, tolerant = caller_jobs(caller_workflow(caller))
         own_job = aggregate(jobs, os.environ["SF_WORKFLOW_REPOSITORY"], os.environ["GITHUB_REPOSITORY"])
-        lines, passed = judge(needs, expected, scopes, exempt, jobs, own_job, changed_paths(caller))
+        lines, passed = judge(needs, expected, scopes, exempt, jobs, tolerant, own_job, changed_paths(caller))
     except Problem as problem:
         lines, passed = [f"FAIL {shown(str(problem))}"], False
     lines.append(f"sf-required: {'pass' if passed else 'FAIL'}")
