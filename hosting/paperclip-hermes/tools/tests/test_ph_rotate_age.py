@@ -74,7 +74,7 @@ class RotateAgeTestCase(World, unittest.TestCase):
         self.assert_untouched()
 
     def test_rotation_sequence(self):
-        self.power = "deallocated"
+        self.power, self.services_stopped = "deallocated", True  # the daily state
         self.assertIsNone(self.rotate(), self.log)
         first = "age-rotation-" + FINGERPRINT + "-200-1.json"
 
@@ -88,10 +88,10 @@ class RotateAgeTestCase(World, unittest.TestCase):
                  at("sas", "cw", "mint"), at("command", "sf-host-agent", "recipient"), at("check_recipient"),
                  at("encrypt", "sas"), at("command", "sfctl", "set-backup-credential"), at("write", first, "mint")]
         lapse = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1], order[-1])
-        order += [lapse, at("command", "backup.sh", "--reason", "pre-stop", start=lapse), at("deallocate")]
+        order += [lapse, at("command", "sfctl", "start-services"), at("command", "backup.sh", "--reason", "pre-stop", start=lapse), at("deallocate")]
         self.assertEqual(order, sorted(order), self.log)
         self.assertNotIn(-1, order)
-        self.assertNotIn(("sfctl", "start-services"), self.commands())  # the canary needs no application
+        self.assertIn("power restored: deallocated after a correlated pre-stop backup", self.stdout)
         delivery = self.log[at("command", "sfctl", "set-backup-credential")]
         self.assertEqual(delivery[2], {"protected": True, "canary": True, "name": "sf-set-backup-credential"})
         receipt = self.records[first]

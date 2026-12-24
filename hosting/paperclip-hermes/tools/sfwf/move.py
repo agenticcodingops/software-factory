@@ -1153,7 +1153,7 @@ def _authorize(job):
             and last.get("candidate_sha") == sha)
     if not done and last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
         raise deploy.refused("previous-upgrade-unresolved", "the destination's last upgrade is unresolved")
-    deploy.start_services(job, vm)
+    deploy.start_services(job, vm, fenced=True)
     if done:
         job.line("upgrade to the source release already awaiting handoff")
         deploy.check_health(job)

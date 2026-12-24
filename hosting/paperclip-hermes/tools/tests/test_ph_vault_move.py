@@ -263,7 +263,7 @@ class FenceTests(VaultMoveTestCase):
         self.assertNotIn("stop-", " ".join(self.writes()))
 
     def test_fence_deallocated_vm_restored_with_destination_backup(self):
-        self.power = "deallocated"
+        self.power, self.services_stopped = "deallocated", True  # the daily state
         self.assertIsNone(self.fence(), self.stdout)
         start = self.at("start")
         delivery = self.at("command", "sfctl", "set-backup-credential")
@@ -280,7 +280,7 @@ class FenceTests(VaultMoveTestCase):
         self.assertEqual(set(self.accounts()), {v.DESTINATION}, self.log)
         self.assertTrue(self.records[self.fence_name()]["power_restored"])
         self.assertEqual(self.power, "deallocated")
-        self.assertNotIn(("sfctl", "start-services"), self.commands())  # the canary needs no application
+        self.assertLess(delivery, self.at("command", "sfctl", "start-services"))  # for the backup; the canary needs no application
 
     def test_fence_refuses_uninitialized_host(self):
         self.power = "deallocated"

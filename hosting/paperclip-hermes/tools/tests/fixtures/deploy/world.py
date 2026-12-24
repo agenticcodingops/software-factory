@@ -184,7 +184,7 @@ class DeployWorld:
         self.tailnet_name = "example.example.ts.net"  # what the joined node reports; None: no usable status
         self.configure_result = None  # a canned (exit code, stdout) of sfctl configure-install
         self.start_exit, self.start_stderr = 0, ""
-        self.services_stopped = False  # a pre-stop backup left the containers so
+        self.services_stopped, self.messaging_off = False, False  # a pre-stop backup left the containers stopped
         self.new_host()
         self.created = 0
         self.patch_world()
@@ -554,6 +554,8 @@ class DeployWorld:
         if argv == ["sfctl", "start-services"]:
             if "start-services-transport" in self.failing:
                 raise runcmd.RunCommandTransportError("fixture")
+            if self.messaging_off and self.services_stopped:  # kit-control.py start_services
+                return self.result(1, "", "Messaging is off (restore or move fence); the services stay stopped\n")
             self.services_stopped = self.services_stopped and self.start_exit != 0
             return self.result(self.start_exit, "", self.start_stderr)
         if head == "sf-host-agent":
@@ -606,6 +608,10 @@ class DeployWorld:
                 record["stop_operation_id"] = argv[argv.index("--stop-operation-id") + 1]
             self.kit["last-backup"] = record
             self.records[record["backup_id"] + ".json"] = copy.deepcopy(record)
+            self.services_stopped = "pre-stop" in argv
+            return self.result(0)
+        if argv == ["sfctl", "messaging", "off"]:  # update_settings, then compose up of the whole stack
+            self.messaging_off, self.services_stopped = True, False
             return self.result(0)
         if argv[:2] == ["sfctl", "join-receipt"]:
             # Issue 83 P-F: the kit writes /run/paperclip-hermes/join-policy.json and prints one JSON line.

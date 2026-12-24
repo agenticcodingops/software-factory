@@ -2189,15 +2189,32 @@ class StartServicesTests(DeployTestCase):
         self.entries["ph-power.yml"] = w.OLD
         self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
         self.inputs["finalize_handoff"] = True
+        self.kit["last-op"] = w.journal("complete", candidate=w.NEW, previous=w.OLD)
         self.refused(self.run_deploy(), "handoff-unresolved")
-        self.at("start")
-        self.absent("command", "sfctl", "start-services")
-        self.assertTrue(self.services_stopped)
+        # Only the clean-up starts them, for the pre-stop backup that stops them again.
+        order = [self.at("start"), self.at("command", "sfctl", "start-services"),
+                 self.at("command", "backup.sh", "--reason", "pre-stop"), self.at("deallocate")]
+        self.assertEqual(order, sorted(order), self.log)
+        self.assertEqual(self.commands().count(("sfctl", "start-services")), 1)
+        self.assertIn("backup-200-1-" + self.kit["last-backup"]["backup_id"] + ".json", self.records)
+        self.assertTrue(self.records["stop-200-1.json"]["initialized"])
 
-    def test_a_running_vm_starts_nothing(self):
-        self.power = "running"
+    def test_a_stop_after_the_boot_is_repaired_by_the_next_run(self):
+        self.services_stopped = True
+        self.interrupt_on("status")  # after azure.start, before the services start
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        self.assertEqual((self.power, self.services_stopped), ("running", True))
+        self.new_run()
         self.ok(self.run_deploy())
-        self.absent("command", "sfctl", "start-services")
+        self.assertLess(self.at("command", "sfctl", "start-services"), self.at("command", "backup.sh"))
+
+    def test_a_failing_start_never_keeps_the_vm_on(self):
+        self.services_stopped, self.start_exit, self.start_stderr = True, 1, "ops-alert: fixture\n"
+        with mock.patch.object(deploy.alerts, "from_kit_stderr", side_effect=RuntimeError("fixture")), \
+                self.assertRaises(RuntimeError):
+            self.run_deploy()
+        self.assertEqual(self.power, "deallocated")
 
     def test_an_older_or_refusing_kit_never_blocks(self):
         def finished_rollback():
@@ -2287,10 +2304,18 @@ class ReauthorizeTests(DeployTestCase):
                              "reauthorize")
 
     def test_stopped_services_run_before_the_backup(self):
-        self.restored_world()
-        self.power, self.services_stopped = "deallocated", True
-        self.ok(self.run_deploy())
-        self.assertLess(self.at("command", "sfctl", "start-services"), self.at("command", "backup.sh"))
+        for messaging_off in (False, True):  # True: restored without unfence, and the kit's start-services refuses
+            with self.subTest(messaging_off=messaging_off):
+                self.fresh()
+                self.restored_world()
+                self.power, self.services_stopped, self.messaging_off = "deallocated", True, messaging_off
+                self.ok(self.run_deploy())
+                self.assertLess(self.at("command", "sfctl", "start-services"), self.at("command", "backup.sh"))
+                self.assertEqual(("sfctl", "messaging", "off") in self.commands(), messaging_off)
+
+    def test_the_kits_messaging_refusal_is_recognised(self):
+        kit = (ROOT / "hosting/paperclip-hermes/kit/kit-control.py").read_text(encoding="utf-8")
+        self.assertIn("r.fail('" + deploy.MESSAGING_OFF, kit)
 
     def test_happy_paths(self):
         for kit in (w.NEW, w.OLD):

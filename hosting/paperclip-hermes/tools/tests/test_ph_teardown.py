@@ -180,6 +180,16 @@ class ParkTests(TeardownTestCase):
                 self.assertNotIn("stop-outstanding", self.alert_kinds())
                 self.assertNotIn(("deallocate",), self.log)
 
+    def test_a_second_park_starts_the_services_on_a_running_vm(self):
+        self.power, self.services_stopped = "deallocated", True
+        self.failing.add("start-services-transport")
+        self.assertEqual(self.reason(self.run_teardown()), "final-backup-failed")
+        self.assertEqual((self.power, self.services_stopped), ("running", True))
+        self.failing.clear()
+        with mock.patch.dict(os.environ, GITHUB_RUN_ID="201"):
+            self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertFalse(self.vm_present)
+
     def test_park_skips_backup_when_uninitialized(self):
         uninitialized = {"last-op": None, "last-backup": None, "service-op": None}
         for name in ("well-formed status, no backup since timeCreated", "status fails, agent current null"):

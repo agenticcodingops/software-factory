@@ -1591,9 +1591,10 @@ class RestoreAuthorizeTests(MoveTestCase):
 
     def test_authorize_starts_a_stopped_destination_for_its_backup(self):
         self.ready_authorize()
-        self.power, self.services_stopped = "deallocated", True
+        self.power, self.services_stopped, self.messaging_off = "deallocated", True, True  # off since the restore
         self.assertIsNone(self.run_phase("authorize"), self.stdout)
-        self.assert_order(self.command_index("sfctl", "start-services"), self.command_index("backup.sh", "--reason", "pre-upgrade"))
+        self.assert_order(self.command_index("sfctl", "start-services"), self.command_index("sfctl", "messaging", "off"),
+                          self.command_index("backup.sh", "--reason", "pre-upgrade"))
 
     def test_authorize_refuses_when_pre_upgrade_backup_fails(self):
         self.ready_authorize()

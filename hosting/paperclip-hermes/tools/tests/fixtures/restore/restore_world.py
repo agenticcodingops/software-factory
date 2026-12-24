@@ -297,6 +297,7 @@ class RestoreWorld(w.DeployWorld):
             return self.result(0)
         if argv[:2] == ["sfctl", "messaging"]:
             self.messaging = argv[2]
+            self.messaging_off, self.services_stopped = argv[2] == "off", False
             return self.result(0)
         return super().host_command(argv, protected)
 

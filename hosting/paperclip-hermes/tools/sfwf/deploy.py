@@ -80,6 +80,7 @@ JOIN_RECEIPT_JOBS = frozenset(azure.PIN_JOBS)
 # Issue 83 P-T: reviewed module constant, False in this release. True makes main's four ops caller entries the source of
 # approval for writing sf-approved-sha on a restored VM (an operator decision; the restore.py text follows it too).
 REAUTHORIZE_RESTORED = False
+MESSAGING_OFF = "Messaging is off"  # the kit's refusal in kit-control.py start_services
 POLICY_UNVERIFIED = "the tailnet policy read back from Tailscale does not match the linted policy on main; re-run the approved workflow (resumable)"
 
 
@@ -142,7 +143,6 @@ class Job:
         self.lines, self.maintenance, self.cancelled = [], False, False
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
-        self.booted = False  # prepare started the VM: Docker keeps stopped what a pre-stop backup stopped
         self.unused_disk = None  # set by select_path (issue 137)
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
@@ -243,6 +243,10 @@ def restore_power(job):
     backed = None
     if job.proof is not None and not job.transport_failed:
         try:
+            start_services(job, vm)  # the kit backs up a whole running stack only
+        except Exception:
+            job.line("host services: start failed")  # the VM must still be stopped
+        try:
             result = runcmd.RunCommand(t, "sf-backup-pre-stop").run(
                 ["backup.sh", "--reason", "pre-stop", "--stop-operation-id", op, "--target", t, "--vm-id", vm["id"]])
             record = (runcmd.kit_status(t) or {}).get("last-backup", {}) if result.exit_code == 0 else {}
@@ -275,25 +279,27 @@ def prepare(job, vm):
     job.maintenance = True
     if job.power in ("deallocated", "stopped"):
         azure.start(t)
-        job.booted = True
 
 
-def start_services(job, vm):
+def start_services(job, vm, *, fenced=False):
     """Start what the last pre-stop backup stopped, as ph-power does (ops.start_services); the kit decides.
 
-    Only after prepare started the VM: Docker keeps those containers stopped after a boot. Nothing here refuses: a kit
-    without the command, one that keeps its services stopped, or a host that does not answer must not block a deploy or a
-    rollback. What follows decides.
+    Docker keeps those containers stopped after a boot. A running VM is asked too: an earlier run may have started it and
+    stopped before this step. Nothing here refuses: a kit without the command, one that keeps its services stopped, or a
+    host that does not answer must not block a deploy or a rollback. What follows decides.
+
+    fenced: a restored host may have messaging off, and the kit then refuses. `messaging off` starts the whole stack and
+    keeps it off. Never for a fenced ph-move source, which must not run beside its destination.
     """
     t, tags = job.target, vm["tags"]
-    if not job.booted:
-        return
     if job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
         return  # recovery mode (opscheck.decide): sfctl rollback starts the services
     try:
         if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) is None:
             return
         result = _run(t, "sf-start-services", ["sfctl", "start-services"])
+        if fenced and result.exit_code == 1 and MESSAGING_OFF in result.stderr:
+            result = _run(t, "sf-messaging-off", ["sfctl", "messaging", "off"])
     except runcmd.RunCommandTransportError:
         job.line("host services: not started; the host did not answer")
         return
@@ -1789,7 +1795,7 @@ def reauthorize(job, opts, vm, names, source, tag):
     if current is None:
         raise refused("deploy-failed", "the agent reports no active kit")
     job.line("re-authorize: callers, recipient and restored host verified")
-    start_services(job, vm)
+    start_services(job, vm, fenced=True)
     if not own:
         facts = deliver(job, vm, canary=False)
         sas_receipt(job, vm, facts)
