@@ -1,6 +1,8 @@
 .env
 .env.*
 !.env.example
+# Python writes this beside the kit scripts; a kit that is its own repository must still count as unmodified.
+__pycache__/
 # Includes the root-only Compose environment and runtime secret sources.
 .secrets/
 # The new and the previous copy while restore.sh --activate switches .secrets.
