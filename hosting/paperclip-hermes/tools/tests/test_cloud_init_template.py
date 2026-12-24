@@ -43,6 +43,15 @@ class CloudInitTemplateTests(unittest.TestCase):
                                  'content': '${agent_gz_b64}', 'owner': 'root:root', 'permissions': '0755'})
         self.assertTrue(self.agent.startswith(b'#!/usr/bin/python3 -I\n'))
 
+    def test_admin_account_matches_the_tailnet_ssh_policy(self):
+        # Exact entry: any password or key field added later must fail here.
+        self.assertEqual(self.config['users'], ['default', {
+            'name': 'admin', 'gecos': 'Tailscale SSH operator', 'shell': '/bin/bash',
+            'lock_passwd': True, 'sudo': 'ALL=(ALL) NOPASSWD:ALL'}])
+        self.assertEqual(yaml.safe_load(FIXTURE.read_text())['users'], self.config['users'])
+        tailnet = (BASE / 'terraform/modules/tailnet/main.tf').read_text()
+        self.assertEqual(re.findall(r'dst = \["tag:pcpilot"\], (?:users|check) = \[([^]]*)\]', tailnet), ['"admin"'] * 2)
+
     def test_delivery_key_created_only_when_absent(self):
         script, = self.config['runcmd']
         for command in ('install -d -m 0700 -o root -g root /etc/paperclip-hermes',

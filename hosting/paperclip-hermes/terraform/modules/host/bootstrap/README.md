@@ -8,6 +8,14 @@ There is no configuration file or repository input: the fixed source is
 `https://github.com/agenticcodingops/software-factory.git`, shared with
 `kit-control.py`. Changing either constant requires reviewing both fetch paths.
 
+The template also creates the local account `admin`, because Tailscale SSH signs in to an
+existing account and the tailnet policy allows the operator only that name. It has a
+locked password, no SSH key and passwordless sudo, so the check-mode Tailscale SSH rule
+is the way in. `default` stays first in `users`: it is the Azure provisioning account
+`sfadmin`. An existing VM keeps its recorded custom data, so it never gains `admin` this way.
+This has not run on Azure yet. After the first join, confirm over Tailscale SSH that
+`sudo passwd -S admin` reports `L` and that `~admin/.ssh/authorized_keys` does not exist.
+
 ## Machine contract
 
 [contract.json](contract.json) records the agent file's SHA-256, argv shapes,

@@ -1,4 +1,13 @@
 #cloud-config
+# Tailscale SSH signs the operator in as the existing local account `admin`.
+# `default` keeps the Azure provisioning account and must stay first.
+users:
+  - default
+  - name: admin
+    gecos: Tailscale SSH operator
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: 'ALL=(ALL) NOPASSWD:ALL'
 package_update: true
 packages:
   - [age, 1.1.1-1ubuntu0.24.04.3]

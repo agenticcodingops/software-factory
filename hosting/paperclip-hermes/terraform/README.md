@@ -7,8 +7,8 @@ agent live under `modules/host/bootstrap`, and the approved deployment and self-
 (`ph-deploy`, `ph-selftest`) exist; the trusted ops controller belongs to a later work package.
 Bootstrap custom data comes from the step-3 deployment receipt's bytes for an existing VM; a new
 VM plans with null custom data and `bootstrap_render_for_new_vm` true.
-It must create the interactive `admin` account; Azure reserves that provisioning username,
-so the VM's provisioning account is `sfadmin`.
+That custom data creates the interactive `admin` account the tailnet SSH policy names; Azure
+reserves that provisioning username, so the VM's provisioning account is `sfadmin`.
 
 | Stack | Ownership | Authentication |
 | --- | --- | --- |
