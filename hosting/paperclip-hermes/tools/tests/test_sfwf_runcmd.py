@@ -1,5 +1,6 @@
 """Managed run-command resource lifetime, command boundaries and host evidence."""
 
+import ast
 import base64
 from datetime import datetime, timezone
 import importlib.machinery
@@ -377,6 +378,71 @@ else:
                 self.assertNotIn("--protected-parameters", create)
                 script = create[create.index("--script") + 1]
                 self.assertTrue(script.endswith('cd "$KIT"\nexec ' + runcmd.shlex.join([runcmd.KIT + "/sfctl", *args]) + "\n"), script)
+
+    CONFIGURE = ["configure-install", "--target", "demo", "--vm-id", RESOURCE, "--timezone", "Europe/London", "--shutdown-time", "22:00",
+                 "--apps", "paperclip,hermes", "--fixture-repository", "example-org/fixture.repo", "--hermes-model", "example-model-1"]
+
+    def configure(self, **changes):
+        """The configure-install argv with some values changed: configure(vm_id=...)."""
+        args = list(self.CONFIGURE)
+        for name, value in changes.items():
+            args[args.index("--" + name.replace("_", "-")) + 1] = value
+        return args
+
+    def test_configure_install_allowlist(self):
+        accepted = [self.CONFIGURE, *(self.configure(apps=apps) for apps in ("paperclip", "hermes", "paperclip,hermes")),
+                    *(self.configure(timezone=zone) for zone in ("UTC", "Etc/GMT+5", "America/Argentina/Buenos_Aires")),
+                    self.configure(shutdown_time="00:00"), self.configure(shutdown_time="23:59")]
+        for args in accepted:
+            for head in ("sfctl", runcmd.KIT + "/sfctl"):
+                with self.subTest(head=head, args=args):
+                    self.assertEqual(runcmd.validate([head, *args]), ([runcmd.KIT + "/sfctl", *args], 7200, "kit"))
+                    for canary in (False, True):
+                        with self.assertRaises(ValueError):
+                            runcmd.validate([head, *args], "recovery", canary=canary)
+        base = self.CONFIGURE
+        bad = {"target": ("Demo", "", "demo\n"), "vm_id": (guid(1), RESOURCE + "/extensions/x", RESOURCE + " x"),
+               "timezone": ("../UTC", "Europe/../UTC", "/UTC", "Europe/", "UTC UTC", "UTC\n", "a/b/c/d", ""),
+               "shutdown_time": ("24:00", "2200", "22:60", "9:00", "22:00\n"),
+               "apps": ("hermes,paperclip", "paperclip,paperclip", "other", "paperclip ", ""),
+               "fixture_repository": ("owner/fixture-repository", "example-org/.", "example-org/..", "example-org", "/repo", "example-org/a/b",
+                                      "-org/repo", "example-org/a b", "example-org/$x", "example-org/repo\n"),
+               "hermes_model": ("", "-model", "a b", "a'b", 'a"b', "$HOME", "`id`", "a;b", "model\n", "m" * 129)}
+        refused = [base[:1], base[:13], base[:14], base + ["--extra"], base + ["--apps", "hermes"], base[:1] + base[3:5] + base[1:3] + base[5:],
+                   base[:9] + base[7:9] + base[11:], ["configure-install", *(f"{k}={v}" for k, v in zip(base[1::2], base[2::2]))],
+                   ["secret", "set", "github-token"], ["secret", "set", "github-token", "--stdin"],
+                   *(self.configure(**{name: value}) for name, values in bad.items() for value in values)]
+        for args in refused:
+            with self.subTest(refused=args), self.assertRaises(ValueError):
+                runcmd.validate(["sfctl", *args])
+
+    def test_configure_install_only_for_this_target_and_vm(self):
+        ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
+        command = runcmd.RunCommand("demo", "sf-fixture")
+        base = self.CONFIGURE
+        for args, options in ((base, {"protected": ciphertext}), (self.configure(target="other"), {})):
+            with self.subTest(args=args, options=options), self.assertRaises(ValueError):
+                command.run(["sfctl", *args], **options)
+        azure.vm_show.assert_not_called()  # refused before any Azure call
+        with self.assertRaises(ValueError):
+            command.run(["sfctl", *self.configure(vm_id=RESOURCE + "-2")])
+        self.assertEqual(self.calls(), [])
+        self.assertEqual(command.run(["sfctl", *base]).exit_code, 0)
+        create = self.calls()[0]
+        self.assertNotIn("--protected-parameters", create)
+        script = create[create.index("--script") + 1]
+        self.assertTrue(script.endswith('cd "$KIT"\nexec ' + runcmd.shlex.join([runcmd.KIT + "/sfctl", *base]) + "\n"), script)
+
+    def test_configure_install_checks_equal_the_kits(self):
+        tree = ast.parse((TOOLS.parent / "kit/kit-control.py").read_text())
+        kit = next(ast.literal_eval(node.value) for node in tree.body
+                   if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "INSTALL_SETTINGS")
+        ours = {flag[2:].replace("-", "_"): pattern for flag, pattern in runcmd.INSTALL_SETTINGS.items()}
+        self.assertEqual(list(kit), list(ours))
+        # The kit's VM ID is narrower: its backup refuses parentheses in the resource group name.
+        self.assertRegex(RESOURCE, "^" + kit.pop("vm_id") + "$")
+        del ours["vm_id"]
+        self.assertEqual(kit, ours)
 
     def test_issue83_fetch_staged_allowlist(self):
         sha, digest = "b" * 40, "d" * 64

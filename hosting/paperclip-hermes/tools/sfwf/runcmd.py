@@ -23,6 +23,14 @@ VERSIONED_SFCTL = r"/opt/software-factory/kit-[0-9a-f]{40}/hosting/paperclip-her
 # import this module).
 RESTORE_BLOB = r"backups/(?:paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar|migrated/[0-9a-f]{64})\.age"
 RESTORE_EVIDENCE = ("--backup-id", "--blob", "--vm-id")
+# The flags of sfctl configure-install in their only order. The kit repeats these checks (kit-control.py INSTALL_SETTINGS).
+INSTALL_SETTINGS = {
+    "--target": NAME, "--vm-id": ARM_VM,
+    "--timezone": r"[A-Za-z][A-Za-z0-9_+-]{0,31}(?:/[A-Za-z0-9_+-]{1,32}){0,2}",
+    "--shutdown-time": r"(?:[01][0-9]|2[0-3]):[0-5][0-9]",
+    "--apps": r"paperclip|hermes|paperclip,hermes",
+    "--fixture-repository": r"(?!owner/fixture-repository$)[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}",
+    "--hermes-model": r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"}
 # Issue 58: while set, the seconds a host command may run, from the seconds it asks for (limited()).
 _LIMIT = None
 
@@ -137,6 +145,11 @@ def validate(argv, mode="normal", *, canary=False):
             if len(args) != 7 or tuple(args[1::2]) != keys:
                 raise ValueError("invalid join-receipt argv")
             _flags(args[1:], {"--policy-sha256": r"[0-9a-f]{64}", "--applied-policy-sha256": r"[0-9a-f]{64}", "--run-id": OP_ID}, keys)
+        elif command == "configure-install":
+            # The settings of a first install: exact flag order, no secret. RunCommand.run also ties it to this VM.
+            if len(args) != 15 or tuple(args[1::2]) != tuple(INSTALL_SETTINGS):
+                raise ValueError("invalid configure-install argv")
+            _flags(args[1:], INSTALL_SETTINGS, INSTALL_SETTINGS)
         elif command in ("rollback", "recover"):
             if args != [command]:
                 _flags(args[1:], {"--point": SAFE_PATH}, ("--point",))
@@ -197,6 +210,9 @@ class RunCommand:
                    or kind == "kit" and command[0].endswith("/sfctl") and command[1] == "fetch-staged")
         if (protected is not None) != accepts:
             raise ValueError("ciphertext required only for delivery commands")
+        install = command[1:2] == ["configure-install"]
+        if install and command[3] != self.target:
+            raise ValueError("configure-install names another target")
         if _LIMIT is not None:
             timeout = _LIMIT(timeout)
         from . import azure, config
@@ -204,6 +220,8 @@ class RunCommand:
         vm = azure.vm_show(self.target)
         if vm is None:
             raise RunCommandTransportError("VM absent")
+        if install and command[5] != vm["id"]:
+            raise ValueError("configure-install names another VM")
         common = ["--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"],
                   "--vm-name", vm["id"].rsplit("/", 1)[1], "--name", self.name]
         script = "set -eu\n"
