@@ -103,6 +103,8 @@ class KitE2eScopeTests(unittest.TestCase):
                          "ci-${{ (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')"
                          " && github.run_id || github.ref }}")
         # YAML 1.1 reads the key "on" as true.
+        # A branch push run would report a green `checks` on a pull request's head without running the suite.
+        self.assertEqual(workflow[True]["push"], {"branches": ["main"]})
         for trigger in workflow[True].values():
             if isinstance(trigger, dict):
                 self.assertFalse({"paths", "paths-ignore"} & set(trigger))

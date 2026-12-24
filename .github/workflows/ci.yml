@@ -2,7 +2,10 @@ name: CI
 
 on:
   pull_request:
+  # Only main: a push run of a branch or merge-queue ref skips the kit suite and the vulnerability scan, yet it
+  # would report the same `checks` status on the same commit as the run that requires them.
   push:
+    branches: [main]
   merge_group:
   workflow_dispatch:
   schedule:

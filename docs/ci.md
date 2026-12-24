@@ -18,8 +18,9 @@ export PATH="/tmp/software-factory-bin:$PATH"
 bash ci/check.sh
 ```
 
-The same entry point runs in CI on every push and PR, including fork PRs, with read-only
-repository access and no secrets. It checks line endings and JSON, immutable action refs with
+The same entry point runs in CI on every PR, including fork PRs, and on every push to `main`, with
+read-only repository access and no secrets. A branch without a PR has no CI run; start one by hand with
+`gh workflow run ci.yml --ref <branch>`. It checks line endings and JSON, immutable action refs with
 version comments, job permissions, [the deny-list](../deny-list/README.md) and its planted-value tests,
 the kit's unit tests, actionlint (including both existing Claude workflows), zizmor, gitleaks,
 Markdown, every shell script, Bats, Terraform formatting, TFLint, Checkov, the strict Renovate validator,
