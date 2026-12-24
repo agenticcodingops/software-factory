@@ -607,19 +607,24 @@ class PlanTests(ReadonlyTestCase):
                  ("other trigger", good.replace("on: workflow_dispatch", "on: pull_request"), "ahead", False),
                  ("other repository", good.replace(callers.SOURCE, "example-org/example-instance"), "ahead", False),
                  ("other workflow", good.replace("ph-plan.yml", "claude.yml"), "ahead", False)]
-        self.event_name("pull_request")
+        job_context = json.loads(os.environ["SF_JOB_CONTEXT"])
         for label, text, compare, accepted in cases:
-            for default in (None, "name: old\n"):
-                with self.subTest(case=label, default=default):
-                    self.reset()
-                    self.compare_status = compare
-                    self.files[BASE].pop(squat.PROBE, None)
-                    if default:self.put(BASE, squat.PROBE, default)
-                    self.put(HEAD, squat.PROBE, text)
-                    self.added()
-                    self.assertEqual(self.run_cli(), 0 if accepted else 1, self.error)
-                    self.assertEqual(bool(self.alerts_of("group-squat-suspect")), not accepted)
-        self.assertFalse(squat.staged(".github/workflows/other.yml", good.encode(), None, json.loads(os.environ["SF_JOB_CONTEXT"]), gate.rest_get))
+            with self.subTest(case=label):
+                self.compare_status = compare
+                self.assertEqual(squat.staged(squat.PROBE, text.encode(), None, job_context, gate.rest_get), accepted)
+                self.assertEqual(squat.staged(squat.PROBE, text.encode(), b"name: old\n", job_context, gate.rest_get), accepted)
+        self.assertFalse(squat.staged(".github/workflows/other.yml", good.encode(), None, job_context, gate.rest_get))
+        # The same through ph-plan, on a base without a target, so that nothing is planned.
+        self.files[BASE].pop("config/targets/a.json")
+        self.put(BASE, "config/instance.tfvars.json", {})
+        self.event_name("pull_request")
+        for text, accepted in ((good, True), (good + "    concurrency: sf-host-a\n", False)):
+            with self.subTest(accepted=accepted):
+                self.reset()
+                self.put(HEAD, squat.PROBE, text)
+                self.pr_files = [dict(filename=squat.PROBE, status="added")]
+                self.assertEqual(self.run_cli(), 0 if accepted else 1, self.error)
+                self.assertEqual(bool(self.alerts_of("group-squat-suspect")), not accepted)
 
     def test_no_target_is_green_only_before_the_first_one(self):
         """Steps A3 to A12: nothing to plan is no failure. A lost targets mapping still is one."""

@@ -338,8 +338,11 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
 6. Wait for the next `ph-host-monitor` run, at most about 15 minutes, and open the `Status` issue of the
    instance repository.
 
-   Expected: `write mode: active` in the `ph-host-monitor` part. Until now it said
-   `main has no ops callers yet`. From now on a red `ph-host-monitor` run is a real problem: read its log.
+   Expected: a line `write mode: active`. Until now it was
+   `write mode: report-only; main has no ops callers yet`. From now on a red
+   `ph-host-monitor` run is a real problem: read its log. With a fork as `<source-repo>` this does not
+   work: the monitor stays `report-only` and its runs are red from now on
+   ([Forks](../../templates/instance/README.md#forks)).
 
 From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.
 

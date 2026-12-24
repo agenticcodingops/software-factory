@@ -485,7 +485,6 @@ class BootstrapSecurityTests(unittest.TestCase):
         from sfwf import callers, squat
         sha = 'a' * 40
         root = Path(__file__).resolve().parents[4] / '.github/workflows'
-        self.app.a.apply = False
         self.app.config.update(source_repo=callers.SOURCE, release_sha=sha)
         def gh(path, method='GET', body=None, **kwargs):
             if path.endswith('/git/ref/heads/main'):
@@ -498,6 +497,7 @@ class BootstrapSecurityTests(unittest.TestCase):
         for identity, files in b.allowlist()['identities'].items():
             refs[identity] = {'R' + str(n): f'{callers.SOURCE}/.github/workflows/{file}@{sha}' for n, file in enumerate(sorted(files))}
         self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
+        self.app.a.apply = False
         job = {'workflow_repository': callers.SOURCE, 'workflow_sha': sha}
         for initial in (True, False):
             with self.subTest(initial=initial), patch.object(self.app, 'gh', side_effect=gh), patch.object(self.app, 'publish_files'), \

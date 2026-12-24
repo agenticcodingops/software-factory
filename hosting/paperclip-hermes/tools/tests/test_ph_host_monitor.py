@@ -991,7 +991,8 @@ class HostMonitorTests(ReadonlyTestCase):
                 if kept:self.files[BASE][".github/workflows/" + kept] = saved[kept]
                 self.assertEqual(self.run_monitor(), 1)
                 self.assertIn("caller ph-power.yml: evidence unavailable", self.status_text)
-                self.assertTrue(self.alerts_of("monitor-report-only"))
+                # The caller that is left names this release, so the monitor may still write.
+                self.assertEqual(bool(self.alerts_of("monitor-report-only")), kept is None)
 
     def test_settings_validation_and_independent_duties(self):
         self.add_run(1, state="pending")
