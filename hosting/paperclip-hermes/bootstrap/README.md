@@ -74,8 +74,9 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    approval, to be rejected unless intended. With a public fork as `--source-repo`, a new
    host installs and fetches its kit from that fork. Four parts still fail closed there:
    the merge gate, the monitor's write gate, the caller parser and the Renovate
-   instance preset recognise only this repository, so bumps need CODEOWNERs and the
-   monitor only reports. Merge it with the required reviews, then rerun the same
+   instance preset recognise only this repository, so bumps need CODEOWNERs, the
+   monitor only reports, and `rulesets` needs `--external-source` (without it, a
+   notice says so): the merge gate would refuse every pull request. Merge it with the required reviews, then rerun the same
    command; bootstrap never writes files directly to main, and only
    `rulesets --solo-operator` adds a bypass actor. Once rulesets are active, another
    listed CODEOWNER must approve the operator's PR; configure enough reviewers for that

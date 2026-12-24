@@ -395,11 +395,12 @@ def source_remote():
     """The repository to fetch the kit from. A kit installed by hand has no file and uses upstream."""
     try:
         descriptor = os.open(SOURCE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        stream = os.fdopen(descriptor, 'rb')  # refuses a directory
     except FileNotFoundError:
         return 'https://github.com/agenticcodingops/software-factory.git'
     except OSError:
         r.fail(f'{SOURCE_FILE} cannot be read safely')
-    with os.fdopen(descriptor, 'rb') as stream:
+    with stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             r.fail(f'{SOURCE_FILE} must be a root-owned file that others cannot write')
@@ -485,6 +486,7 @@ def upgrade(sha, run_id, lock_fd):
         r.fail('Require a full candidate kit commit SHA')
     if not re.fullmatch(r'[A-Za-z0-9_-]{1,255}', run_id):
         r.fail('Invalid operation ID')
+    source_remote()  # refuse a bad source file here: the fetch comes only after the stack has stopped
     point = ROLLBACK_ROOT / run_id
     # Retained snapshots belong to earlier operations, even after rollback.
     # Check before replacing the journal; include dangling symlinks.

@@ -210,5 +210,10 @@ fork, which must be public and publish its own releases. A host keeps the reposi
 workflow of another repository refuses it with `source-mismatch`.
 
 The merge gate, the monitor's write gate, the caller parser and the Renovate instance preset still
-recognise only agenticcodingops/software-factory. An instance on a fork therefore gets CODEOWNER-only bumps and a monitor that only reports: it fails
-closed.
+recognise only agenticcodingops/software-factory, and fail closed on a fork:
+
+- Run bootstrap `rulesets` with `--external-source`, also when you own the fork. Without it, the merge gate
+  is a required check that refuses every pull request of the instance, and nobody can bypass it.
+- The Renovate rules for the pinned release do not apply. Every bump needs a CODEOWNER approval, and `ph-plan`
+  reports it as `group-squat-suspect` and fails; the rulesets do not require `ph-plan`.
+- The monitor only reports.

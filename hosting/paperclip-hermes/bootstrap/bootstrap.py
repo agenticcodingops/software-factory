@@ -2568,6 +2568,9 @@ class Bootstrap:
             require(team is None, "--external-source manages no source-side rulesets, so it takes no release team")
             require(not set((self.load("config/receipts/rulesets.json", {}) or {}).get("rulesets", {})) - {"instance-repo"},
                     "This instance already manages source-side rulesets; --external-source would drop them from its receipt")
+        elif source != gate.SOURCE:
+            progress(f"NOTICE the merge gate accepts only {gate.SOURCE}: with {source} as its source it refuses every pull request "
+                     "of the instance, and nobody can bypass it; use --external-source")
         require(self.a.solo_operator is None or not self.a.check, "--check verifies the recorded choice; leave out --solo-operator")
         solo = self.config.get("solo_operator") is True if self.a.solo_operator is None else self.a.solo_operator
         if solo:
