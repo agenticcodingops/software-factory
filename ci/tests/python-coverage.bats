@@ -47,8 +47,8 @@ PY
 
 @test 'CI runs both Python suites under coverage before combining their data' {
   script=$(sed '/^[[:space:]]*#/d; :join; /\\$/ { N; s/\\\n/ /; b join; }' "$BATS_TEST_DIRNAME/../check.sh")
-  [[ "$script" == *'python3 -m coverage run --branch --data-file="$coverage_file" '*' -m unittest discover -s hosting/paperclip-hermes/tools/tests -v'* ]]
-  [[ "$script" == *'kit_tests=("$kit_python" -m coverage run --branch --data-file="$coverage_file"'*'-m pytest -q -p no:cacheprovider hosting/paperclip-hermes/kit/tests)'* ]]
+  [[ "$script" == *'python3 -m coverage run --branch --data-file="$coverage_file" '*' -m ci.count_tests tools discover -s hosting/paperclip-hermes/tools/tests -v'* ]]
+  [[ "$script" == *'kit_tests=("$kit_python" -m coverage run --branch --data-file="$coverage_file"'*'-m pytest -q -p no:cacheprovider --junitxml="$reports/kit.xml" hosting/paperclip-hermes/kit/tests)'* ]]
   [[ "$script" == *'"${kit_tests[@]}"'*'python3 -m coverage combine --data-file="$coverage_file"'* ]]
 }
 

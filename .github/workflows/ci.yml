@@ -212,7 +212,7 @@ jobs:
       - name: Read new upgrade journals with the previous release's kit
         env:
           SF_REQUIRE_TAGS: '1'
-        run: python3 -m unittest discover -s hosting/paperclip-hermes/tools/tests -p test_journal_compat.py -v
+        run: python3 -m ci.count_tests journal-compat discover -s hosting/paperclip-hermes/tools/tests -p test_journal_compat.py -v
 
   checks:
     name: checks

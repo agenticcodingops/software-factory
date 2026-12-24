@@ -350,7 +350,7 @@ class JournalCompatTestCase(unittest.TestCase):
         self.assertIn("fetch-depth: 0", job)
         self.assertIn("run: git fetch --tags --force origin", job)
         self.assertIn("SF_REQUIRE_TAGS: '1'", job)
-        self.assertIn("python3 -m unittest discover -s hosting/paperclip-hermes/tools/tests -p test_journal_compat.py -v", job)
+        self.assertIn("python3 -m ci.count_tests journal-compat discover -s hosting/paperclip-hermes/tools/tests -p test_journal_compat.py -v", job)
         checks = "\n".join(jobs["checks"])
         needs = re.search(r"\n    needs: \[([^\]]*)\]", "\n" + checks)
         self.assertIsNotNone(needs)

@@ -10,19 +10,29 @@ if [[ ${1:-} == --kit-e2e-scope && $# == 1 ]]; then
   exec python3 -m ci.kit_e2e_scope
 fi
 if [[ ${1:-} == --vulnerabilities && $# == 1 ]]; then
-  python3 -m unittest discover -s ci/tests -v
+  python3 -m ci.count_tests ci-tests discover -s ci/tests -v
   exec python3 -m ci.scan_vulnerabilities
 fi
 if [[ ${1:-} == --mutation && $# == 1 ]]; then
   exec python3 ci/check-mutation.py
 fi
+
+reports=$(mktemp -d)
+trap 'rm -rf -- "$reports"' EXIT
+# ci/count_tests.py fails a suite that ran too few tests. Its rules are in ci/test-counts.json.
+bats_suite() {
+  bats --tap "$2" | tee "$reports/$1.tap"
+  python3 -m ci.count_tests "$1" "$reports/$1.tap"
+}
+
 # CI runs the repository checks and the bootstrap Bats suite as two parallel jobs (#101).
 # With no argument, both run here, one after the other.
 mode=all
 if [[ ${1:-} == --repository && $# == 1 ]]; then
   mode=repository
 elif [[ ${1:-} == --bootstrap-tests && $# == 1 ]]; then
-  exec bats hosting/paperclip-hermes/bootstrap/tests
+  bats_suite bats-bootstrap hosting/paperclip-hermes/bootstrap/tests
+  exit
 elif (( $# != 0 )); then
   echo 'Usage: bash ci/check.sh [--repository|--bootstrap-tests|--vulnerabilities|--vulnerability-scope|--kit-e2e-scope|--mutation]' >&2
   exit 2
@@ -31,19 +41,19 @@ fi
 python3 ci/check-tree.py
 python3 hosting/paperclip-hermes/tools/check-workflows.py
 python3 hosting/paperclip-hermes/tools/deny-list.py
-python3 -m unittest discover -s ci/tests -v
+python3 -m ci.count_tests ci-tests discover -s ci/tests -v
 
-coverage_data=$(mktemp -d)
-trap 'rm -rf -- "$coverage_data"' EXIT
+coverage_data="$reports/coverage"
+mkdir "$coverage_data"
 coverage_file="$coverage_data/.coverage"
 python3 -m coverage run --branch --data-file="$coverage_file" \
-  -m unittest discover -s hosting/paperclip-hermes/tools/tests -v
+  -m ci.count_tests tools discover -s hosting/paperclip-hermes/tools/tests -v
 
 # The kit tests exercise root-only ownership and symlink protections.
 kit_python=$(command -v python3)
 kit_path="${kit_python%/*}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 kit_tests=("$kit_python" -m coverage run --branch --data-file="$coverage_file"
-  -m pytest -q -p no:cacheprovider hosting/paperclip-hermes/kit/tests)
+  -m pytest -q -p no:cacheprovider --junitxml="$reports/kit.xml" hosting/paperclip-hermes/kit/tests)
 if [[ $(id -u) == 0 ]]; then
   "${kit_tests[@]}"
 else
@@ -51,8 +61,9 @@ else
   sudo -- env "PATH=$kit_path" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" \
     "SF_HYPOTHESIS_EXAMPLES=${SF_HYPOTHESIS_EXAMPLES:-}" "${kit_tests[@]}"
   # Coverage data files are private to the UID that wrote them.
-  sudo chown -- "$(id -u):$(id -g)" "$coverage_file".*
+  sudo chown -- "$(id -u):$(id -g)" "$coverage_file".* "$reports/kit.xml"
 fi
+python3 -m ci.count_tests kit "$reports/kit.xml"
 python3 -m coverage combine --data-file="$coverage_file"
 python3 -m coverage json --data-file="$coverage_file" --quiet -o - | jq -r '
   def row($file):
@@ -72,9 +83,9 @@ npm run lint:markdown
 mapfile -d '' scripts < <(git ls-files -z --cached --others --exclude-standard -- '*.sh' '*.bats' 'hosting/paperclip-hermes/kit/sfctl' | sort -zu)
 shellcheck "${scripts[@]}"
 shellcheck hosting/paperclip-hermes/bootstrap/sf
-bats ci/tests
+bats_suite bats-ci ci/tests
 if [[ $mode == all ]]; then
-  bats hosting/paperclip-hermes/bootstrap/tests
+  bats_suite bats-bootstrap hosting/paperclip-hermes/bootstrap/tests
 fi
 bash ci/check-terraform.sh
 

@@ -93,7 +93,7 @@ All 11 `Release` runs on `main` failed, from [45846021571](https://github.com/ag
 
 ### A measured gap in test discovery
 
-On Python 3.11, `python -m unittest discover` over an empty directory prints "Ran 0 tests" and "OK" and exits 0 ([issue 27](https://github.com/agenticcodingops/software-factory/issues/27); [adversarial review, Method](../research/factory-adoption-review.md#method)). CI pins Python 3.11. Issue 27 is open.
+On Python 3.11, `python -m unittest discover` over an empty directory prints "Ran 0 tests" and "OK" and exits 0 ([issue 27](https://github.com/agenticcodingops/software-factory/issues/27); [adversarial review, Method](../research/factory-adoption-review.md#method)). CI pins Python 3.11. CI now fails a suite that runs no tests ([test counts](../ci.md#test-counts)).
 
 ## Scheduled jobs
 

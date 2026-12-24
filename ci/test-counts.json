@@ -1,0 +1,20 @@
+{
+  "ci-tests": {"floor": 80, "must_run": []},
+  "tools": {"floor": 1367, "must_run": []},
+  "journal-compat": {
+    "floor": 6,
+    "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]
+  },
+  "kit": {
+    "floor": 617,
+    "must_run": [
+      "hosting.paperclip-hermes.kit.tests.test_backup_restore.RootPathTests",
+      "hosting.paperclip-hermes.kit.tests.test_backup_restore.SasTests.test_settings_refuse_a_link_to_a_valid_private_file",
+      "hosting.paperclip-hermes.kit.tests.test_backup_restore.SasTests.test_private_input_refuses_world_read_and_symlinks",
+      "hosting.paperclip-hermes.kit.tests.test_runtime_scripts.HermesTests.test_bot_names_runs_hermes_as_its_own_user"
+    ]
+  },
+  "bats-ci": {"floor": 14, "must_run": []},
+  "bats-bootstrap": {"floor": 185, "must_run": []},
+  "renovate": {"floor": 105, "must_run": []}
+}

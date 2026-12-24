@@ -112,6 +112,25 @@ and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated
 The score counts killed mutants against all generated mutants, including equivalent survivors.
 See the [plan guard mutation notes](../ci/plan-guard-mutation.md) for the equivalent mutants.
 
+### Test counts
+
+A suite that runs no tests can still pass: before Python 3.12, `unittest` exits 0 when it finds none.
+So CI runs each test suite through [ci/count_tests.py](../ci/count_tests.py), which prints a line such as
+`kit: 553 ran, 0 skipped (floor 553)`. It fails the run when a suite:
+
+- ran no tests,
+- ran fewer tests than its `floor`, where a skipped test does not count, or
+- skipped or no longer has a test on its `must_run` list.
+
+The rules are in [ci/test-counts.json](../ci/test-counts.json). A new test needs no change there. If you
+remove tests and the count falls below the floor, lower the floor in the same pull request, so that a
+reviewer sees it. Raise the floors from time to time, with the counts from the CI log. A `must_run` entry
+is a test id, or a class or module whose tests must all run. It holds tests that a wrong setup would skip,
+such as the kit tests that need root.
+
+The script reads JUnit XML and TAP reports, and runs `unittest` itself. It does not cover the Terraform
+tests, the `kit-e2e` job, the archive test of the release workflow or `ci/renovate/check.cjs`.
+
 ## Releases and protection
 
 Use conventional commits such as `feat(ci): add checks` and `fix(deps): update a provider`.
