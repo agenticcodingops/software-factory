@@ -1021,6 +1021,9 @@ def configure_install(args):
     for name, pattern in INSTALL_SETTINGS.items():
         if not re.fullmatch(pattern, values[name]):
             r.fail('Invalid --' + name.replace('_', '-'))
+    # bootstrap.sh follows and starts the applications: 'sfctl recover' needs the containers of a backup that was cut off.
+    if r.interrupted_operation(STATE / 'service-op.json') is not None:
+        r.fail('A backup or restore was cut off; run sfctl recover first')
     config = {name: values[name] for name in ('target', 'vm_id', 'timezone', 'shutdown_time')}
     atomic_secret(HOST / 'config.json', json.dumps(config, separators=(',', ':')).encode() + b'\n')
     update_settings(COMPOSE_PROFILES=values['apps'], FIXTURE_REPOSITORY=values['fixture_repository'],

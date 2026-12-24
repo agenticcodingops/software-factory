@@ -355,7 +355,8 @@ Other commands:
   `No claim URL available`: claim it in the browser (see "Private HTTPS and operator sign-in").
 - `configure-install --target <name> --vm-id <ARM ID> --timezone <IANA> --shutdown-time <HH:MM> --apps <apps>
   --fixture-repository <owner/name> --hermes-model <name>`: the settings of a first install. `ph-deploy`
-  runs it before the join, again after the join and at the start of a resumed run; repeating it is safe.
+  runs it before the join, again after the join and at the start of a resumed run, and then `bootstrap.sh`;
+  repeating both is safe. It refuses while a backup or restore that was cut off waits for `sfctl recover`.
   All flags are required, and `--apps` is `paperclip`, `hermes` or `paperclip,hermes`. It writes
   `/etc/paperclip-hermes/config.json` and `COMPOSE_PROFILES`, `FIXTURE_REPOSITORY` and `HERMES_MODEL` in
   `compose.env`, sets the time zone and leaves the backup timer off. When the host runs as a tailnet node

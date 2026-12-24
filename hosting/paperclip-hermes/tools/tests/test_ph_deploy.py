@@ -1773,9 +1773,9 @@ class InstallStateTests(DeployTestCase):
             "tailscale up done, before the record": (lambda: self.dies_at_phase("joined"), (1, 1, 1, 2, 1)),
             "joined, before the hostname is stored": (lambda: self.dies_in("record_tailnet_node"), (1, 1, 1, 2, 1)),
             "inside bootstrap.sh": (lambda: self.dies_at_hook("bootstrap"), (1, 1, 1, 3, 2)),
-            "initialized, and a nightly backup ran": (nightly_ran, (1, 1, 1, 2, 1)),
-            "the first backup, before its record": (lambda: self.dies_at_phase("backed-up"), (1, 1, 1, 2, 1)),
-            "backed-up, before the tag": (lambda: self.dies_in("set_protocol_tags", owner=deploy.azure), (1, 1, 1, 2, 1)),
+            "initialized, and a nightly backup ran": (nightly_ran, (1, 1, 1, 3, 2)),
+            "the first backup, before its record": (lambda: self.dies_at_phase("backed-up"), (1, 1, 1, 3, 2)),
+            "backed-up, before the tag": (lambda: self.dies_in("set_protocol_tags", owner=deploy.azure), (1, 1, 1, 3, 2)),
         }
         for name, (stop, expected) in cases.items():
             with self.subTest(name):
@@ -1788,6 +1788,22 @@ class InstallStateTests(DeployTestCase):
                 self.assert_installed()
                 self.assertEqual(self.totals(), expected)
                 self.assertEqual((self.created, self.power), (1, "running"))
+
+    def test_a_resumed_run_applies_the_settings_that_changed_on_main(self):
+        for phase in ("initialized", "backed-up"):
+            with self.subTest(phase):
+                self.fresh()
+                self.first_install_world()
+                self.dies_at_phase(phase)
+                self.assertEqual(self.install_settings["--hermes-model"], "example-model")
+                self.values["hermes_model"] = "newer-model"
+                start = len(self.log)
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assertEqual(self.install_settings["--hermes-model"], "newer-model")
+                order = [self.at("command", "sfctl", "configure-install", start=start), self.at("command", "bash", start=start),
+                         self.at("nmap", start=start)]
+                self.assertEqual(order, sorted(order), self.log)
 
     def test_resume_after_the_join_records_the_node_without_a_key(self):
         self.dies_at_hook("joined")
@@ -1887,7 +1903,7 @@ class InstallStateTests(DeployTestCase):
                 self.assertEqual(order, sorted(order), self.log)
                 self.assertEqual((len(self.manifests()), self.power), (1, "running"))
                 self.assertIn("installation complete", self.stdout)
-                self.assertIn("a merged configuration change needs another dispatch after the handoff", self.stdout)
+                self.assertIn("it applies no merged configuration change", self.stdout)
 
     def test_a_merged_handoff_needs_only_the_record(self):
         for finalize in (False, True):
@@ -2056,7 +2072,7 @@ class InstallStateTests(DeployTestCase):
                 error = self.run_deploy()
                 self.refused(error, "install-settings-refused")
                 # The host's own message stays there, so the refusal names every cause that the operator can fix.
-                for cause in ("sfctl secret set prompt", "timezone name", "HTTPS certificates", "tag:pcpilot"):
+                for cause in ("sfctl secret set prompt", "timezone name", "HTTPS certificates", "tag:pcpilot", "sfctl recover"):
                     self.assertIn(cause, str(error))
                 self.assertEqual(self.alert_kinds(), ["deploy-failed"])
                 self.assertEqual(self.totals(), (0, 0, 0, 1, 0))

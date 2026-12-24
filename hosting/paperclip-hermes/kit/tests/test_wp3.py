@@ -3221,6 +3221,13 @@ def test_configure_install_writes_the_settings_and_is_repeatable(fresh_host):
     assert install_files() == files
 
 
+def test_configure_install_refuses_while_a_backup_waits_for_recovery(fresh_host, monkeypatch, capsys):
+    monkeypatch.setattr(c.r, 'interrupted_operation', lambda path: {'operation': 'backup'} if path == c.STATE / 'service-op.json' else None)
+    with pytest.raises(r.RecoveryError, match='sfctl recover'):
+        fresh_host()
+    assert not (c.HOST / 'config.json').exists()
+
+
 def test_configure_install_keeps_the_backup_timer_off(fresh_host):
     # After the join the storage token is on the host already, but the applications do not run before bootstrap.sh.
     fresh_host()

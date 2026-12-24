@@ -1577,6 +1577,7 @@ def configure_install(job, vm, settings):
             or line["hostname"] is not None and not (isinstance(line["hostname"], str) and re.fullmatch(TAILNET_DNS_NAME, line["hostname"]))
             or not isinstance(line["missing"], list) or any(name not in SECRETS for name in line["missing"])):
         raise refused("install-settings-refused", "the host did not accept its settings; close any open sfctl secret set prompt, "
+                      "run sfctl recover on the host if sfctl status shows a backup that was cut off, "
                       "check that Ubuntu knows the timezone name, that HTTPS certificates are on in the tailnet and that a "
                       "joined host shows as connected with tag:pcpilot in the Tailscale admin console, then re-run the "
                       "approved deployment")
@@ -1666,8 +1667,9 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         if fetched.get("prepared") is not True:
             raise refused("deploy-failed", "fetch --prepare-only did not prepare")
         write_phase(job, guid, "fetched")
-    # Before the SAS and the join key exist: a host that refuses its settings gets neither.
-    host = configure_install(job, vm, settings) if not {"joined", "initialized"} <= done else None
+    # Before the SAS and the join key exist: a host that refuses its settings gets neither. In every run, because the
+    # settings on main can change between two runs; bootstrap.sh below applies them and turns the backup timer on again.
+    host = configure_install(job, vm, settings)
     if "delivered" not in done or sas_due(t, vm, names):
         facts = deliver(job, vm, canary=False)
         sas_receipt(job, vm, facts)
@@ -1700,13 +1702,13 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         write_phase(job, guid, "joined")  # the joined checkpoint never waits on the best-effort node record
         record_tailnet_node(job, vm, result_join)
         host = configure_install(job, vm, settings)  # stores the tailnet name
+    require_operator_input(job, host)
+    refresh_maintenance(job)
+    result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
+    if result_init.exit_code:
+        raise refused("deploy-failed", "kit bootstrap failed; to see the error, run on the host: sudo bash " + runcmd.KIT
+                      + "/bootstrap.sh --non-interactive /data")
     if "initialized" not in done:
-        require_operator_input(job, host)
-        refresh_maintenance(job)
-        result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
-        if result_init.exit_code:
-            raise refused("deploy-failed", "kit bootstrap failed; to see the error, run on the host: sudo bash " + runcmd.KIT
-                          + "/bootstrap.sh --non-interactive /data")
         write_phase(job, guid, "initialized")
     start_services(job, vm)
     check_health(job)
@@ -1757,8 +1759,7 @@ def interrupted_install(job, vm, names, status_value, proof):
 def finish_install(job, vm, names, source, tag):
     """Repeat the last checks and steps of an interrupted first install; every step is safe to repeat."""
     t, sha = job.target, job.sha
-    job.line("first install: finishing after its approval tag; a merged configuration change needs another "
-             "dispatch after the handoff")
+    job.line("first install: finishing after its approval tag; it applies no merged configuration change")
     job.power = "running"  # as first_install: ph-power cannot start this host before the handoff
     start_services(job, vm)
     if sas_due(t, vm, names):

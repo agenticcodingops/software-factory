@@ -499,7 +499,8 @@ Azure: `instance-setting-missing: <key>` for an absent or malformed value, `sche
 and `hermes_model` are read from `config/instance.tfvars.json` only. The run waits up to 45 checks, one a
 minute, for a new host before `retry-later`. After the fetch, `sfctl configure-install` writes the
 settings (`install-settings-refused` when the host does not accept them), before a SAS or a join key
-exists. A resumed run delivers a new SAS unless the newest valid `sas-*` receipt of this VM, by the
+exists. Every resumed run before the approval tag repeats it, and `bootstrap.sh` after it, so that the host gets the
+settings that are on `main` now. A resumed run delivers a new SAS unless the newest valid `sas-*` receipt of this VM, by the
 checks of `ph-ops`, lasts more than 72 hours. It mints no second join key for a host that already runs in
 the tailnet, and stops with `install-settings-refused` when Tailscale reports neither that nor a
 logged-out host. After the join the run
@@ -513,7 +514,7 @@ daily shutdown, because the operator needs the host and `ph-power` refuses it un
 The last three steps of a first install are the `sf-approved-sha` tag, the handoff manifest and the
 `install-complete-*` record. A run that stops between them is finished by the next one
 (`deploy.interrupted_install`): it checks health, ports and tags again, renews a SAS that ends within 72
-hours and writes no tag. It applies no stack. When all four caller entries already name this release, the
+hours and writes no tag. It applies no stack and no host setting. When all four caller entries already name this release, the
 handoff is merged: the run writes only the missing record and goes on as a re-apply or a finalize. This holds only
 while every phase record names this VM and this release, the record is absent, and nothing shows an upgrade,
 a restore, a re-authorization or a move fence.

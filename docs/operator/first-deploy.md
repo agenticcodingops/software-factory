@@ -156,8 +156,10 @@ after the join it prints only the first `tailnet policy verified` line.
 This also holds when run 2 stops after it wrote `sf-approved-sha` but before `installation complete`:
 dispatch again before you start B6. The new run prints a line that starts with
 `first install: finishing after its approval tag`, checks the health and the ports again and prints the
-last lines of B3a. It applies no configuration change that you merged in the meantime: dispatch once more
-after B6 for that. It also does not check the GitHub token. If the token expires soon,
+last lines of B3a. It applies no configuration change that you merged in the meantime. After B6, dispatch
+once more for a change to the Azure resources, and see
+[Change a host setting later](#change-a-host-setting-later) for a change to a host setting. The run also
+does not check the GitHub token. If the token expires soon,
 [renew it](#renew-the-github-token) after B6.
 
 Resuming needs the same release. If the fix is in a later release:
@@ -194,7 +196,7 @@ dispatch another one. After any other configuration merge, the run that it start
 | --- | --- |
 | `operator-secrets-required` | expected at the end of run 1: do [B3a](#b3a-set-the-two-secrets-and-start-run-2). If you see it again, the log shows the secret that is still missing |
 | `schedule-mismatch` | make `shutdown_time` and `timezone` the same in `config/instance.tfvars.json` and `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Nothing in Azure changed for this reason. If your merge changes only the host file, it starts the next run itself (see above) |
-| `install-settings-refused` | the host did not accept its settings. Check four causes. A `Secret:` prompt is still open on the host: finish it or press Ctrl+C. Ubuntu does not know an old `timezone` name ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request; if that changes only the host file, it starts the next run itself (see above). After the join, HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. After the join, Tailscale on the host does not run as a connected node with `tag:pcpilot`: look for the host on the Machines page, and approve it there if it waits for approval. The run then stops, so that it never makes a second join key. Then dispatch again once. If it fails again, report it |
+| `install-settings-refused` | the host did not accept its settings. Check five causes. A `Secret:` prompt is still open on the host: finish it or press Ctrl+C. A backup on the host was cut off: `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl status` shows `service-op` with `"phase": "running"` while no backup runs; run the same command with `recover` in place of `status`. Ubuntu does not know an old `timezone` name ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request; if that changes only the host file, it starts the next run itself (see above). After the join, HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. After the join, Tailscale on the host does not run as a connected node with `tag:pcpilot`: look for the host on the Machines page, and approve it there if it waits for approval. The run then stops, so that it never makes a second join key. Then dispatch again once. If it fails again, report it |
 | `tailnet-hostname-unknown` | the host joined earlier, but Tailscale on it is logged out now. Look for it on the Machines page of the Tailscale admin console and dispatch again once. If it fails again, report what you see |
 | `read-watermark-missing` | an earlier run stopped while it pinned the host, and Azure's Activity Log did not show this run's reads within 20 minutes. Nothing was delivered to the host. Leave the host as it is and report it |
 | `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
@@ -353,6 +355,27 @@ the same command: it also works on a running VM.
 Continue with [live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback): its
 first step is the finalize of this install.
 
+## Change a host setting later
+
+Until run 2 has written `sf-approved-sha`, each dispatch gives the host the settings that are on `main`.
+Do not change `apps` once the applications have started: the health check then refuses the host.
+After that, no workflow changes these settings on the host: `timezone`, `shutdown_time`,
+`fixture_repository` and `hermes_model`. To change one after B6:
+
+1. Change it in the configuration on `main`, so that both places agree. For `timezone` and
+   `shutdown_time`, see [A12](first-install.md#a12-commit-the-instance-configuration) and stop here: it
+   names the host file and the command.
+2. For the other two, open a shell on the host with `tailscale ssh admin@<host-dns-name>`. Edit
+   `FIXTURE_REPOSITORY` or `HERMES_MODEL` with
+   `sudo nano /opt/software-factory/current/.secrets/compose.env`. Write no quotes and no spaces.
+3. Apply it. This restarts the applications that use the setting:
+
+   ```sh
+   sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data
+   ```
+
+   Expected: the last line starts with `Stack started.`
+
 ## Renew the GitHub token
 
 The token of `<machine-user>` expires after 30 days. From 7 days before that, `ph-ops` keeps an issue
@@ -373,7 +396,7 @@ the host and in Paperclip, and you must replace both before you delete the old o
 4. The running apps keep the old token until they restart. Do step 7 of
    [D1](alert-drills.md#d1-worker-token-close-to-expiry): a `ph-power` start, and the check that the
    containers restarted.
-5. Check that the new token can push. With Paperclip, let a coding run push a branch to
-   `<fixture-repository>`. If you installed only Hermes, ask Hermes to push a branch there. Do not go on
-   until the push works.
+5. Check that the new token can push from every app you installed. With Paperclip, let a coding run push a
+   branch to `<fixture-repository>`: this tests the copy in Paperclip. With Hermes, ask Hermes to push a
+   branch there: this tests the copy on the host. Do not go on until each push works.
 6. Only then delete the old token on GitHub. The next `ph-ops` run closes the issue.
