@@ -1866,6 +1866,45 @@ class InstallStateTests(DeployTestCase):
             self.at("deallocate")
             self.assertEqual(self.power, "deallocated")
 
+    def test_a_joined_host_stays_on_whatever_stops_the_run(self):
+        def settings_refused():
+            self.configure_result = (1, "")
+
+        def sas_refused():
+            self.now += timedelta(days=5)  # the last SAS is due
+            self.delivery_exit = 1
+        # Until configure-install answers, only the joined record shows that the host joined.
+        for name, record, stop, reason in (
+                ("the pin", True, lambda: setattr(self, "pin_modes", ["unproven"]), "recipient-unproven"),
+                ("the settings", True, settings_refused, "install-settings-refused"),
+                ("a new SAS", True, sas_refused, "credential-delivery-failed"),
+                ("a new SAS", False, sas_refused, "credential-delivery-failed")):
+            with self.subTest(name, record=record):
+                self.fresh()
+                self.first_install_world()
+                if record:
+                    self.host_secrets = set()
+                    self.refused(self.run_deploy(), "operator-secrets-required")
+                else:
+                    self.dies_at_phase("joined")
+                self.next_run()
+                self.power = "deallocated"  # the daily shutdown
+                stop()
+                self.refused(self.run_deploy(), reason)
+                self.at("start")
+                self.absent("deallocate")
+                self.assertEqual(self.power, "running")
+        with self.subTest("the settings, right after a join in this run"):
+            self.fresh()
+            self.first_install_world()
+            self.dies_at_phase("pinned")
+            self.next_run()
+            self.power = "deallocated"
+            self.hooks["joined"] = settings_refused
+            self.refused(self.run_deploy(), "install-settings-refused")
+            self.absent("deallocate")
+            self.assertEqual(self.power, "running")
+
     def test_configure_install_refusals(self):
         good = {"hostname": None, "missing": []}
         for name, code, stdout in (
@@ -1878,7 +1917,11 @@ class InstallStateTests(DeployTestCase):
                 self.fresh()
                 self.first_install_world()
                 self.configure_result = (code, stdout)
-                self.refused(self.run_deploy(), "install-settings-refused")
+                error = self.run_deploy()
+                self.refused(error, "install-settings-refused")
+                # The host's own message stays there, so the refusal names every cause that the operator can fix.
+                for cause in ("sfctl secret set prompt", "timezone name", "HTTPS certificates"):
+                    self.assertIn(cause, str(error))
                 self.assertEqual(self.alert_kinds(), ["deploy-failed"])
                 self.assertEqual(self.totals(), (0, 0, 0, 1, 0))
                 self.absent("sas")
@@ -1935,6 +1978,22 @@ class InstallStateTests(DeployTestCase):
                         self.assert_untouched()
                         self.absent("plan")
                         self.assertEqual(self.alerts, {})
+
+    def test_an_installed_host_needs_no_install_settings(self):
+        # A host installed before these keys existed: nothing writes its settings again.
+        def rollback():
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        for name, change in (("upgrade", lambda: None), ("rollback", rollback)):
+            with self.subTest(name):
+                self.fresh()
+                for key in ("fixture_repository", "hermes_model"):
+                    del self.values[key]
+                self.host_values.update(shutdown_time="2200", timezone="Europe/London")
+                change()
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", name)
+                self.absent("command", "sfctl", "configure-install")
 
     def test_settings_defaults_are_terraforms(self):
         self.host_values = {"vm_size": "Standard_B2as_v2"}
@@ -2015,6 +2074,18 @@ class StartServicesTests(DeployTestCase):
                     self.at("command", "sfctl", "start-services")
                     self.assertIn("host services: " + text, self.stdout)
                     self.assertEqual(self.alert_kinds().count("deploy-failed"), 0)
+
+    def test_a_host_that_does_not_answer_never_blocks(self):
+        self.failing.add("start-services-transport")
+        self.ok(self.run_deploy())
+        self.assertIn("host services: not started; the host did not answer", self.stdout)
+        self.at("command", "sfctl", "upgrade")
+        self.assertNotIn("deploy-failed", self.alert_kinds())
+
+    def test_the_kits_alert_is_raised(self):
+        self.start_exit, self.start_stderr = 1, "ops-alert: fixture\n"
+        self.ok(self.run_deploy())
+        self.at("alert", "rollback-failed", "kit")
 
     def test_recovery_mode_starts_nothing(self):
         self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")

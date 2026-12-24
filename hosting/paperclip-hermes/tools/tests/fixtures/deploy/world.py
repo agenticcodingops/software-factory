@@ -178,7 +178,8 @@ class DeployWorld:
         self.host_secrets = {"github-token", "openai-api-key"}
         self.tailnet_name = "example.example.ts.net"  # what the joined node reports; None: no usable status
         self.configure_result = None  # a canned (exit code, stdout) of sfctl configure-install
-        self.start_exit, self.services_stopped = 0, False  # services_stopped: a pre-stop backup left the containers so
+        self.start_exit, self.start_stderr = 0, ""
+        self.services_stopped = False  # a pre-stop backup left the containers so
         self.new_host()
         self.created = 0
         self.patch_world()
@@ -546,8 +547,10 @@ class DeployWorld:
             self.hook("health")
             return self.result(0, json.dumps({"healthy": False} if self.services_stopped else self.health) + "\n")
         if argv == ["sfctl", "start-services"]:
+            if "start-services-transport" in self.failing:
+                raise runcmd.RunCommandTransportError("fixture")
             self.services_stopped = self.services_stopped and self.start_exit != 0
-            return self.result(self.start_exit)
+            return self.result(self.start_exit, "", self.start_stderr)
         if head == "sf-host-agent":
             self.hook("agent-" + argv[1])
             if not self.agent_present:

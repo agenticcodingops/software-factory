@@ -277,15 +277,19 @@ def prepare(job, vm):
 def start_services(job, vm):
     """Start what the last pre-stop backup stopped, as ph-power does (ops.start_services); the kit decides.
 
-    Docker keeps those containers stopped after a boot. Nothing here refuses: a kit without the command, or one that
-    keeps its services stopped, must not block a deploy or a rollback, and the later health check still decides.
+    Docker keeps those containers stopped after a boot. Nothing here refuses: a kit without the command, one that keeps
+    its services stopped, or a host that does not answer must not block a deploy or a rollback. What follows decides.
     """
     t, tags = job.target, vm["tags"]
     if job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
         return  # recovery mode (opscheck.decide): sfctl rollback starts the services
-    if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) is None:
+    try:
+        if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) is None:
+            return
+        result = _run(t, "sf-start-services", ["sfctl", "start-services"])
+    except runcmd.RunCommandTransportError:
+        job.line("host services: not started; the host did not answer")
         return
-    result = _run(t, "sf-start-services", ["sfctl", "start-services"])
     alerts.from_kit_stderr(t, result.stderr)
     if result.exit_code == 2:  # argparse: an unknown command, refused before the kit does anything
         job.line("host services: the installed kit has no start-services command")
@@ -1546,8 +1550,11 @@ def configure_install(job, vm, settings):
     if (line is None or set(line) != {"hostname", "missing"}
             or line["hostname"] is not None and not (isinstance(line["hostname"], str) and re.fullmatch(TAILNET_DNS_NAME, line["hostname"]))
             or not isinstance(line["missing"], list) or any(name not in SECRETS for name in line["missing"])):
-        raise refused("install-settings-refused", "the host did not accept its settings; check that Ubuntu knows the timezone "
-                      "name, then re-run the approved deployment")
+        raise refused("install-settings-refused", "the host did not accept its settings; close any open sfctl secret set prompt, "
+                      "check that Ubuntu knows the timezone name and that HTTPS certificates are on in the tailnet, then re-run "
+                      "the approved deployment")
+    if line["hostname"] is not None:
+        job.power = "running"  # joined: it stays on (first_install)
     return line
 
 
@@ -1585,6 +1592,10 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         raise refused("invalid-input", "first install requires stacks=tailnet,host")
     if vm is not None:
         prepare(job, vm)
+        if "install-phase-" + vm["vmId"] + "-joined.json" in names:
+            # The operator needs a joined host on, and ph-power refuses it until it is approved: whatever stops this run,
+            # leave it on until the daily shutdown, also when this run started it.
+            job.power = "running"
     pre = vm
     job.line("first install: " + path + "; VM " + ("absent" if pre is None else "present"))
     apply_tailnet(job, first_install=True)
@@ -1659,12 +1670,10 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")
+        job.power = "running"
         write_phase(job, guid, "joined")  # the joined checkpoint never waits on the best-effort node record
         record_tailnet_node(job, vm, result_join)
         host = configure_install(job, vm, settings)  # stores the tailnet name
-    # The operator needs the joined host on, and ph-power refuses it until it is approved: leave it on until the daily
-    # shutdown, also when this run started it.
-    job.power = "running"
     if "initialized" not in done:
         require_operator_input(job, host)
         refresh_maintenance(job)

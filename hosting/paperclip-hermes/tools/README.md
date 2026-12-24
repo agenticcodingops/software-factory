@@ -503,14 +503,15 @@ exists. A resumed run delivers a new SAS only when no `sas-*` receipt of this VM
 hours, and mints no second join key for a host that already runs in the tailnet. After the join the run
 stops with `operator-secrets-required` while a secret is missing: it prints one `sfctl secret set` command
 per missing secret and the dispatch command, raises no alert and leaves the VM on. The next approved run
-finishes the install. `tailnet-hostname-unknown` means that the host reports no running node with
+finishes the install. From the join on, a first install that stops for any reason leaves the VM on until the
+daily shutdown, because the operator needs the host and `ph-power` refuses it until it is approved. `tailnet-hostname-unknown` means that the host reports no running node with
 `tag:pcpilot`. The two refusals `install-settings-refused` and `tailnet-hostname-unknown` open
 `deploy-failed`.
 
 When ph-deploy, or another workflow that uses `deploy.prepare`, starts a deallocated VM that is
 initialized, it also runs `sfctl start-services`, because Docker keeps the containers stopped after a
 pre-stop backup. It does not do this in recovery mode, where `sfctl rollback` starts the services. A kit
-without that command, or one that refuses, only gets a line in the log.
+without that command, a kit that refuses, or a host that does not answer this command only gets a line in the log.
 
 A rebuilt or restored VM gets no `configure-install`, so its `/etc/paperclip-hermes/config.json` lacks
 `target` and the new `vm_id`, and its unattended backups refuse. That must be solved before
