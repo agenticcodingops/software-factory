@@ -77,18 +77,19 @@ def resolve(kind, target, key, text="Resolved by the workflow's authoritative st
                "body": marker + "\n" + _safe_text(text) if index == 0 else DUPLICATE, "labels": ["ops-alert"]})
 
 
-def resolve_superseded(kind, target, prefix, keep, text="Resolved: a later session superseded this one."):
-    """Close every open alert of kind and target whose key is prefix<digits>, except keep.
+def resolve_superseded(kind, target, prefix, *keep, text="Resolved: a later session superseded this one."):
+    """Close every open alert of kind and target whose key is prefix<digits>, except the keep keys.
 
     One issue listing serves all keys, so the caller need not know which
     earlier keys ever opened an alert.
     """
-    _marker(kind, target, keep)
+    for key in keep:
+        _marker(kind, target, key)
     pattern = re.compile(re.escape(f"<!-- sf-alert kind={kind} target={target} key={prefix}") + r"([1-9][0-9]{0,19}) -->")
     for issue in _issues():
         line = (issue.get("body") or "").split("\n", 1)[0]
         match = pattern.fullmatch(line)
-        if (match and prefix + match[1] != keep and issue.get("state") == "open"
+        if (match and prefix + match[1] not in keep and issue.get("state") == "open"
                 and issue.get("user", {}).get("login") == "github-actions[bot]"):
             _patch(issue["number"], {"state": "closed", "title": kind + ": " + target,
                    "body": line + "\n" + _safe_text(text), "labels": ["ops-alert"]})

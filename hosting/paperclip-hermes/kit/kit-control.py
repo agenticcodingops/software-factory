@@ -532,6 +532,32 @@ def upgrade(sha, run_id, lock_fd):
         r.fail('Candidate failed health; previous kit and data restored')
 
 
+def start_services():
+    # Docker does not start an 'unless-stopped' container after a reboot when
+    # 'compose stop' stopped it, and a successful pre-stop backup leaves the
+    # writers stopped that way. Start only what that backup stopped: a final
+    # backup, a restore or an operator's own stop stays as it is. One backup
+    # allows one start, so a service stopped by hand afterwards stays stopped.
+    compose = r.Compose(KIT, 'paperclip-hermes')
+    proof = r.pre_stop_services(compose)
+    used = STATE / 'services-started.json'
+    if set(compose('ps', '--services', '--status', 'running').split()) >= set(compose.services()):
+        if proof is not None:
+            r.atomic_json(used, proof[0])
+        print('All services already run')
+        return
+    if proof is None or used.exists() and json.loads(r.read_private(used)) == proof[0]:
+        print('No pre-stop backup stopped these services; nothing started')
+        return
+    require_resolved_upgrade_for_startup()
+    if 'KIT_MESSAGING_OFF' in settings():
+        # Also the state a ph-move fence leaves: its source must not run beside the destination.
+        r.fail('Messaging is off (restore or move fence); the services stay stopped')
+    r.restart_services(compose, proof[1])
+    r.atomic_json(used, proof[0])
+    print('Started the services that the last pre-stop backup stopped')
+
+
 def probe(command):
     try:
         return r.run(command).strip()
@@ -911,6 +937,7 @@ def main():
     cmd.add_argument('action', choices=['set'])
     cmd.add_argument('name')
     cmd.add_argument('--stdin', action='store_true')
+    sub.add_parser('start-services')
     sub.add_parser('claim-url')
     sub.add_parser('set-backup-credential')
     sub.add_parser('delivery-recipient')
@@ -1023,6 +1050,8 @@ def main():
             require_resolved_upgrade_for_startup()
             update_settings(KIT_MESSAGING_OFF='1' if args.mode == 'off' else None)
             r.Compose(KIT, 'paperclip-hermes')('up', '-d', '--wait')
+        elif args.command == 'start-services':
+            start_services()
         elif args.command == 'claim-url':
             text = r.Compose(KIT, 'paperclip-hermes')('logs', '--no-color', 'paperclip')
             urls = re.findall(r'https?://[^\s]+/[^\s]*claim[^\s]*', text)

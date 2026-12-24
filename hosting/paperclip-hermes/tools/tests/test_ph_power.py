@@ -1,5 +1,6 @@
 """Power event policy, one SHA decision, ordering and shared safe stop."""
 
+import contextlib
 from datetime import timedelta
 import json
 import os
@@ -35,6 +36,7 @@ class PowerTests(Fixture, unittest.TestCase):
         return ("stop-"+op+".json", dict(target="primary", vm_id=RESOURCE, stop_operation_id=op, initialized=True, stopped_at=stopped.isoformat()))
 
     def test_start_order(self):
+        self.power_state="deallocated"
         real_decide=opscheck.decide;real_host=ops.host_state;real_remint=ops.remint
         def decide(*a,**k):self.log.append(("decide",));return real_decide(*a,**k)
         def host(*a,**k):self.log.append(("host_state",));return real_host(*a,**k)
@@ -42,15 +44,107 @@ class PowerTests(Fixture, unittest.TestCase):
         with mock.patch.object(opscheck,"decide",side_effect=decide) as decision, mock.patch.object(ops,"host_state",side_effect=host),mock.patch.object(ops,"remint",side_effect=remint),mock.patch.object(ops,"host_initialized",wraps=ops.host_initialized) as initialized:
             self.power();decision.assert_called_once();self.assertTrue(initialized.called)
         names=[v[0] for v in self.log if v[0] not in ("resolve","alert")]
-        expected=["vm_show","decide","start","power_state","write","power_state","kit_status","health","host_state","remint"]
+        expected=["vm_show","decide","power_state","start","power_state","write","power_state","kit_status","health","host_state","construct","command","remint"]
         self.assertEqual(names[:len(expected)],expected)
         commands=self.commands()
-        self.assertEqual(commands[0][1],["sfctl","set-backup-credential"])
-        self.assertEqual(commands[1][1],["backup.sh","--reason","nightly","--target","primary","--vm-id",RESOURCE])
+        self.assertEqual(commands[0][1],["sfctl","start-services"])
+        self.assertEqual(commands[1][1],["sfctl","set-backup-credential"])
+        self.assertEqual(commands[2][1],["backup.sh","--reason","nightly","--target","primary","--vm-id",RESOURCE])
         self.assertEqual(names[-2:], ["health","status"])
         started=next(v for n,v in self.writes if "/start-" in n)
         self.assertEqual(started["vm_id"],RESOURCE)
         self.assertEqual(ops.timeguard.instant(started["stop_due_at"])-ops.timeguard.instant(started["started_at"]),timedelta(hours=12))
+
+    def test_start_of_a_running_vm_keeps_its_runtime_clock(self):
+        started = self.now - timedelta(hours=9)
+        old = self.start_receipt("80-1", started, started + timedelta(hours=10))
+        ended = self.start_receipt("70-1", started - timedelta(hours=9), started + timedelta(hours=1))
+        stopped = self.stop_receipt("75-1", started - timedelta(hours=1))
+        arm = self.now - timedelta(hours=3)
+        # The receipt repeats the running session's clock, also when ARM shows a later restart outside ph-power.
+        cases = (("session receipt", [ended, stopped, old], arm, (started, started + timedelta(hours=10))),
+                 ("session receipt, no ARM time", [ended, stopped, old], None, (started, started + timedelta(hours=10))),
+                 ("ARM start only", [ended, stopped], arm, (arm, arm + timedelta(hours=12))),
+                 ("no clock evidence", [ended, stopped], None, None))
+        for name, records, observed, clock in cases:
+            unavailable = context.WorkflowError("azure-error")
+            with self.subTest(name), mock.patch.object(azure, "start_time", side_effect=[observed] * 9 if observed else unavailable):
+                self.writes.clear()
+                self.power_state, self.records = "running", list(records)
+                begun = ops.timeguard.instant(self.now)
+                self.power()
+                receipt, = [value for blob, value in self.writes if "/start-" in blob]
+                begin, due = (ops.timeguard.instant(receipt[key]) for key in ("started_at", "stop_due_at"))
+                if clock is None:
+                    self.assertGreaterEqual(begin, begun)
+                    self.assertEqual(due - begin, timedelta(hours=12))
+                else:
+                    self.assertEqual((begin, due), tuple(ops.timeguard.instant(value) for value in clock))
+                    self.assertIn("its runtime clock is unchanged", self.status_text())
+
+    def test_start_with_unknown_power_state_keeps_the_open_session(self):
+        begin, due = self.now - timedelta(hours=11, minutes=50), self.now + timedelta(minutes=10)
+        for case in ("open session", "session ended", "power state absent"):
+            with self.subTest(case):
+                self.writes.clear();self.log.clear()
+                self.records = [self.start_receipt("90-1", begin, due)]
+                if case == "session ended":
+                    self.records.append(self.stop_receipt("95-1", self.now - timedelta(hours=1)))
+                first = [None] if case == "power state absent" else [RuntimeError()]
+                with (mock.patch.object(azure, "power_state", side_effect=first + ["running"] * 9),
+                      mock.patch.object(azure, "start_time", side_effect=context.WorkflowError("invalid-state"))):
+                    self.assertIsNotNone(self.power())
+                receipt, = [value for blob, value in self.writes if "/start-" in blob]
+                clock = tuple(ops.timeguard.instant(receipt[key]) for key in ("started_at", "stop_due_at"))
+                if case == "session ended":
+                    self.assertEqual(clock[1] - clock[0], timedelta(hours=12))
+                    self.assertGreater(clock[0], due - timedelta(hours=1))
+                else:
+                    self.assertEqual(clock, (ops.timeguard.instant(begin), ops.timeguard.instant(due)))
+                    self.assertIn("the open session's runtime clock is unchanged", self.status_text())
+
+    def test_start_with_unreadable_receipts_supersedes_no_session(self):
+        old = self.start_receipt("80-1", self.now - timedelta(hours=9), self.now + timedelta(hours=3))
+        for case, records in (("start", [("start-90-1.json", {})]), ("stop", [old, ("stop-90-1.json", {})]), ("listing", None)):
+            for before in ("running", RuntimeError()):
+                with self.subTest(case=case, before=before):
+                    self.writes.clear();self.log.clear()
+                    self.records = list(records or [])
+                    reads = mock.patch.object(ops, "read_receipts", side_effect=RuntimeError) if records is None else contextlib.nullcontext()
+                    with reads, mock.patch.object(azure, "power_state", side_effect=[before] + ["running"] * 9):
+                        self.assertIsNone(self.power())
+                    self.assertIn(("start",), self.log)
+                    self.assertFalse([blob for blob, _ in self.writes if "/start-" in blob])
+                    self.assertIn("an earlier scheduled stop stays in force", self.status_text())
+        with self.subTest("a stopped VM starts a new clock"):
+            self.writes.clear();self.log.clear()
+            self.records, self.power_state = [("start-90-1.json", {})], "deallocated"
+            self.power()
+            self.assertEqual(len([blob for blob, _ in self.writes if "/start-" in blob]), 1)
+        with self.subTest("a receipt of another VM resource"):
+            self.writes.clear();self.log.clear()
+            other = dict(old[1], vm_id=RESOURCE + "2")
+            self.records, self.power_state = [("start-90-1.json", other)], "running"
+            self.power()
+            self.assertEqual(len([blob for blob, _ in self.writes if "/start-" in blob]), 1)
+
+    def test_start_of_a_rebuilt_vm_ignores_the_earlier_vm(self):
+        # A park writes no stop receipt, and the rebuilt VM has the same ARM resource ID.
+        self.vm["timeCreated"] = (self.now - timedelta(hours=1)).isoformat()
+        self.started = self.now - timedelta(minutes=50)
+        self.kit["last-backup"]["completed_at"] = (self.now - timedelta(minutes=30)).isoformat()
+        self.records = [self.start_receipt("80-1", self.now - timedelta(hours=26), self.now - timedelta(hours=14))]
+        for observed in (self.started, None):
+            with self.subTest(observed=observed):
+                self.writes.clear()
+                begun = self.now
+                with mock.patch.object(azure, "start_time", side_effect=[observed] * 9 if observed else context.WorkflowError("invalid-state")):
+                    self.assertIsNotNone(self.power())
+                receipt, = [value for blob, value in self.writes if "/start-" in blob]
+                begin, due = (ops.timeguard.instant(receipt[key]) for key in ("started_at", "stop_due_at"))
+                self.assertEqual(due - begin, timedelta(hours=12))
+                self.assertGreaterEqual(begin, ops.timeguard.instant(observed or begun))
+                self.records = self.records[:1]
 
     def test_refuse_start_and_stop(self):
         self.sha="b"*40
@@ -67,6 +161,13 @@ class PowerTests(Fixture, unittest.TestCase):
         self.fail_command="backup.sh"
         self.assertIsNone(self.power())
         self.assertIn("backup-failed",self.status_text())
+
+    def test_failed_service_start_fails_the_run(self):
+        self.fail_command="start-services"
+        self.assertIsNone(self.power())
+        self.assertIn("host services: failed",self.status_text())
+        self.assertIn("rollback-failed",self.alert_kinds())  # the kit's ops-alert
+        self.assertEqual(self.commands()[-1][1][0],"backup.sh")
 
     def test_uninitialized_start_and_stop(self):
         self.vm["timeCreated"]=(self.now-timedelta(minutes=30)).isoformat()
@@ -92,8 +193,8 @@ class PowerTests(Fixture, unittest.TestCase):
     def test_restored_catch_up_without_canary(self):
         self.kit={"last-op":{"operation":"restore","phase":"complete","completed_at":self.now.isoformat()}}
         self.power()
-        self.assertFalse(self.commands()[0][2]["canary"])
-        self.assertEqual(self.commands()[1][1][2],"nightly")
+        self.assertFalse(self.commands()[1][2]["canary"])
+        self.assertEqual(self.commands()[2][1][2],"nightly")
 
     def test_recovery_start_is_outside_the_command_vocabulary(self):
         self.sha="b"*40
@@ -182,6 +283,29 @@ class SessionStopTests(Fixture, unittest.TestCase):
         self.assertIsNotNone(self.power())
         self.assertIn(("deallocate",),self.log)
         self.assertIn("stop: deallocated: session 100 due",self.status_text())
+
+    def test_repeated_start_leaves_both_sessions_the_original_deadline(self):
+        # Issue 58: start 200 met the VM of session 100 and repeated its clock.
+        self.started=self.now-timedelta(hours=13)
+        clock=(self.started, self.now-timedelta(hours=1))
+        for session in ("100", "200"):
+            with self.subTest(session=session):
+                self.log.clear();self.writes.clear();self.power_state="running"
+                self.records=[self.start_receipt("100-1", *clock), self.start_receipt("200-1", *clock)]
+                self.action("stop", session)
+                self.assertIsNotNone(self.power())
+                self.assertIn(("deallocate",),self.log)
+                self.assertIn(f"stop: deallocated: session {session} due",self.status_text())
+
+    def test_session_of_an_earlier_vm_is_superseded(self):
+        # Parked without a stop receipt, then rebuilt under the same ARM resource ID; no newer ph-power start yet.
+        self.vm["timeCreated"]=(self.now-timedelta(hours=1)).isoformat()
+        self.started=self.now-timedelta(minutes=50)
+        self.records=[self.start_receipt("100-1", self.now-timedelta(hours=26), self.now-timedelta(hours=14))]
+        self.action("stop", "100")
+        self.assertIsNotNone(self.power())
+        self.assertNotIn(("deallocate",),self.log)
+        self.assertIn("stop: skipped: session-superseded (100)",self.status_text())
 
     def test_session_not_due(self):
         with self.subTest("beyond the grace period"):

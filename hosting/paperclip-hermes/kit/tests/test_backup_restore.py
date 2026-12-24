@@ -1589,10 +1589,33 @@ class RestoreEvidenceTests(unittest.TestCase):
 
 
 class PreStopRetakeTests(unittest.TestCase):
-    """M-B (PR15 6.4.3): after a successful pre-stop backup the writers stay stopped, so a second pre-stop backup on the
-    same start fails within wait_stack's bounded wait (61 polls, 5 s apart) instead of hanging."""
+    """M-B (PR15 6.4.3): after a successful pre-stop backup the writers stay stopped, so another pre-stop backup on the
+    same start fails within wait_stack's bounded wait (61 polls, 5 s apart) instead of hanging. Issue 56: only the same
+    stop operation, proven by last-backup.json and service-op.json, gets a newer backup, and it never starts a writer."""
 
-    def test_second_pre_stop_backup_fails_not_hangs(self):
+    def test_same_stop_operation_reads_the_stopped_stack(self):
+        self.retake('7-1', allowed=True)
+
+    def test_failed_retake_keeps_the_writers_stopped_and_can_be_repeated(self):
+        self.retake('7-1', allowed=True, fail_first=True)
+
+    def test_same_stop_operation_with_writers_running_again_stops_them(self):
+        # After `sfctl recover` restarted them, for example: an ordinary pre-stop backup.
+        self.retake('7-1', allowed=True, restarted=True)
+
+    def test_another_stop_operation_fails_not_hangs(self):
+        self.retake('8-1', allowed=False)
+
+    def test_an_unproven_first_backup_never_starts_a_stopped_stack(self):
+        for change in ({'success': False}, {'reason': 'final'}, {'target': 'other'}, {'vm_id': 'other'}):
+            with self.subTest(change):
+                self.retake('7-1', allowed=False, change=change)
+        for journal in ({'operation': 'restore'}, {'phase': 'running'}, {'project': 'other'}, {'kit_path': '/other'},
+                        {'previous_running': ['postgres']}, {'containers': {'postgres': 'replaced'}}):
+            with self.subTest(journal=journal):
+                self.retake('7-1', allowed=False, journal=journal)
+
+    def retake(self, second, allowed, change=None, journal=None, fail_first=False, restarted=False):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             upload, work, volume = root / 'upload', root / 'work', root / 'volume'
@@ -1612,6 +1635,7 @@ class PreStopRetakeTests(unittest.TestCase):
                     kwargs['output'].write(b'fixture dump')
                 return ''
             fake = MagicMock(side_effect=compose)
+            fake.kit, fake.name = root, 'fixture'
             fake.services.return_value = ['postgres', *recovery.SERVICES]
             fake.container.side_effect = lambda service: 'fixture-' + service
             fake.mount.return_value = volume
@@ -1629,10 +1653,20 @@ class PreStopRetakeTests(unittest.TestCase):
                     kwargs['stdout'].write(b'age-encryption.org/v1\n')
                 def communicate(self):
                     return None, b''
-            def arguments():
+            def arguments(stop='7-1'):
                 return SimpleNamespace(local_dir=upload, recipient=public_key(), project='fixture', work_dir=work,
-                                       reason='pre-stop', stop_operation_id='7-1', target=None, vm_id=None, canary=False)
-            published = []
+                                       reason='pre-stop', stop_operation_id=stop, target=None, vm_id=None, canary=False,
+                                       command='backup', _track_service_operation=True)
+            operation = root / 'state/service-op.json'
+            published, outage = [], []
+            def publish(args, key, container, archive, name, record):
+                if outage:
+                    raise recovery.RecoveryError(outage.pop())
+                published.append(name)
+                (root / 'state/last-backup.json').write_text(json.dumps({
+                    'success': True, 'reason': args.reason, 'target': args.target, 'vm_id': args.vm_id,
+                    'stop_operation_id': args.stop_operation_id, **(change or {})}))
+                return {'blob': name}
             with patch.object(recovery, 'private_directory'), patch.object(recovery, 'validate_config'), \
                  patch.object(recovery, 'Compose', return_value=fake), \
                  patch.object(recovery, 'schema_state', return_value={'applied': [{'id': 1}]}), \
@@ -1643,15 +1677,38 @@ class PreStopRetakeTests(unittest.TestCase):
                  patch.object(recovery.os, 'chown', create=True), \
                  patch.object(recovery.subprocess, 'Popen', side_effect=Age), \
                  patch.object(recovery, 'STATE_DIR', root / 'state'), \
-                 patch.object(recovery, 'publish_backup', side_effect=lambda *a: published.append(a[4]) or {'blob': a[4]}), \
+                 patch.object(recovery, 'publish_backup', side_effect=publish), \
+                 patch.object(recovery, 'read_private', side_effect=lambda path: Path(path).read_text()), \
                  patch.object(recovery.time, 'sleep') as sleep, contextlib.redirect_stdout(io.StringIO()):
                 recovery.backup(arguments())
                 self.assertEqual(len(published), 1)
                 self.assertEqual(running, {'postgres'})  # the writers stay stopped after a pre-stop backup
                 sleep.assert_not_called()
                 calls.clear()
+                operation.write_text(json.dumps({**json.loads(operation.read_text()), **(journal or {})}))
+                if restarted:
+                    running.update(recovery.SERVICES)
+                if fail_first:
+                    outage.append('upload failed')
+                    with self.assertRaisesRegex(recovery.RecoveryError, 'upload failed'):
+                        recovery.backup(arguments(second))
+                    self.assertEqual(json.loads(operation.read_text())['phase'], 'complete')
+                    self.assertEqual(running, {'postgres'})
+                if allowed:
+                    recovery.backup(arguments(second))
+                    self.assertEqual(len(published), 2)
+                    self.assertEqual(running, {'postgres'})
+                    self.assertEqual([call for call in calls if call[0] == 'up'], [])  # no writer ever starts
+                    self.assertTrue(any('pg_dump' in call for call in calls))
+                    self.assertEqual(fake.hermes.call_count, 3 if fail_first else 2)
+                    # A crash of the retake recovers like one of the first backup: with every service.
+                    record = json.loads(operation.read_text())
+                    self.assertEqual((record['phase'], set(record['previous_running'])),
+                                     ('complete', {'postgres', *recovery.SERVICES}))
+                    sleep.assert_not_called()
+                    return
                 with self.assertRaisesRegex(recovery.RecoveryError, 'healthy within five minutes; not running: '):
-                    recovery.backup(arguments())
+                    recovery.backup(arguments(second))
             self.assertEqual(sleep.call_count, 60)
             self.assertEqual(len(published), 1)
             self.assertEqual([call for call in calls if call[0] in ('stop', 'up')], [])  # never started, never stopped

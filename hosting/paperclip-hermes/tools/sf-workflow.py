@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 
@@ -50,7 +51,6 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.command == "gate-latch":
-            import os
             from sfwf import context
             clearance = context.gate_clearance_text()
             parsed = gate.parse_clearance(clearance)
@@ -116,7 +116,6 @@ def main(argv=None):
             from sfwf.claims import print_claims
             print_claims()
         elif args.command == "resolve":
-            import os
             from sfwf import resolve
             if args.move:
                 from sfwf.context import WorkflowError
@@ -169,7 +168,14 @@ def main(argv=None):
             login(args.identity, args.side)
         elif args.command == "install":
             from sfwf.install import install
-            install(args.tool, args.destination)
+            try:
+                install(args.tool, args.destination)
+            except Exception:
+                # Issue 58: age only renews the backup credential. Without it that duty fails and marks the run failed,
+                # but a VM that is due to stop must still reach the stop.
+                if args.tool != "age" or os.environ.get("SF_WORKFLOW") not in ("ph-ops.yml", "ph-power.yml"):
+                    raise
+                print("::warning::age could not be installed; the backup credential cannot be renewed in this run")
         elif args.command == "push-branch":
             from sfwf.push import push_branch
             push_branch(args.branch, json.loads(args.files), refresh=args.refresh)

@@ -222,7 +222,10 @@ else:
             with self.subTest(argv=argv), self.assertRaises(ValueError):
                 runcmd.RunCommand("demo", "sf-fixture", "recovery").run(argv)
         self.assertEqual(self.calls(), [])
-        allowed = [["sfctl", "status"], ["sfctl", "health"], ["sfctl", "upgrade", "a" * 40, "--run-id", "run_1"], ["sfctl", "rollback"], ["sfctl", "recover", "--point", "/data/point"], ["sfctl", "restore-key-ephemeral"], ["sfctl", "set-hostname", "host.example.ts.net"], ["sfctl", "messaging", "off"], ["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], ["backup.sh", "--canary"], ["restore.sh", "--fenced", "--archive", "/run/archive.age", "--identity", "/run/restore.key", "--target", "/data/new"],
+        for argv, mode in ((["sfctl", "start-services"], "recovery"), (["sfctl", "start-services", "postgres"], "normal")):
+            with self.subTest(argv=argv, mode=mode), self.assertRaises(ValueError):
+                runcmd.validate(argv, mode)
+        allowed = [["sfctl", "status"], ["sfctl", "health"], ["sfctl", "start-services"], ["sfctl", "upgrade", "a" * 40, "--run-id", "run_1"], ["sfctl", "rollback"], ["sfctl", "recover", "--point", "/data/point"], ["sfctl", "restore-key-ephemeral"], ["sfctl", "set-hostname", "host.example.ts.net"], ["sfctl", "messaging", "off"], ["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], ["backup.sh", "--canary"], ["restore.sh", "--fenced", "--archive", "/run/archive.age", "--identity", "/run/restore.key", "--target", "/data/new"],
                    RESTORE + EVIDENCE]
         for argv in allowed:
             with self.subTest(argv=argv):

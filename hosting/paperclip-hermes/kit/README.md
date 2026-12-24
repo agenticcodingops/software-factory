@@ -334,6 +334,12 @@ Other commands:
 - `recover`: resume an interrupted upgrade or service operation. Backup recovery
   checks original container IDs before restarting. Interrupted off-site restores
   are fenced by their unique generation label; use a fresh project for a new restore.
+- `start-services`: starts the services that the last pre-stop backup left stopped.
+  Docker keeps them stopped after a reboot, so `ph-power start` runs this before
+  its catch-up backup. It does nothing when every service runs, or when a final
+  backup, a restore or an operator stopped them. Each pre-stop backup allows one
+  successful start, so a service that you stop by hand afterwards stays stopped. While messaging is off (after a
+  restore or a move fence) it refuses; `messaging on` starts the services.
 - `claim-url`: the Paperclip claim URL, for the operator's private terminal.
 - `delivery-recipient`: the public recipient of the host's 0600 delivery key.
 - `set-backup-credential`: envelope ciphertext on stdin; validates a replacement
@@ -917,7 +923,8 @@ has already landed.
 
 `--reason pre-stop` and `--reason final` require `--stop-operation-id`. They mark
 `pre_stop=true` and keep writers stopped after successful publication, including
-while encrypting and uploading. A failed backup restarts the old writers. The
+while encrypting and uploading. A failed backup restarts the old writers, except
+when it repeats a pre-stop backup that already stopped them. The
 workflow must persist the matching observed-stop receipt and enforce the
 15-minute window; WP3 does not perform ARM deallocation or receipt reconciliation.
 
@@ -1065,7 +1072,9 @@ and delete staged plaintext first, then restart the originally running writers;
 further signals are ignored until cleanup ends. Ordinary backups restart writers
 after capture, before encryption/upload, so upload failures leave them running.
 Successful pre-stop/final backups keep writers stopped through publication;
-a failure after stopping them restarts them with a health wait. Restarts use
+a failure after stopping them restarts them with a health wait. A repeat of the
+same pre-stop operation takes a newer backup from the stopped stack: it never
+starts a writer, and if it fails the writers stay stopped. Restarts use
 `compose up --no-recreate --no-build --pull never --wait`, which also works
 with Compose 2.38 (whose `start` command has no `--wait` option). Restore failures
 instead remove the partial project's containers as described above. Transient

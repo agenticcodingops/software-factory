@@ -296,9 +296,26 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertIn("attempt 2 of 3", body)
         self.assertIn("can still have deallocated", body)
 
-    def test_later_start_resolves_earlier_session_alerts(self):
-        # Review of issue 107: session-<S> alerts close once a later start exists,
-        # both an exhausted one and one whose start left the runs window.
+    def test_repeated_start_does_not_postpone_the_scheduled_stop(self):
+        # Issue 58: start 2 met the running VM of session 1 (daily_run_hours is 2, CLOCK 12:00).
+        self.start_run(1, "2026-12-01T09:30:00Z")
+        self.start_run(2, "2026-12-01T11:20:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+        self.assertEqual(self.alerts_of("stop-outstanding")[0]["state"], "open")
+        self.conclude(self.created_id, "success")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertEqual(self.alerts_of("stop-outstanding")[0]["state"], "closed")
+        # Start 2 can also be a new boot, so it keeps its own stop.
+        with mock.patch.object(monitor, "now", return_value=CLOCK + timedelta(hours=2)):
+            self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="2")])
+
+    def test_later_start_retries_an_exhausted_session(self):
+        # Review of issue 107: a later start gives an exhausted session new, bounded attempts,
+        # and closes the alert of a session whose start left the runs window.
         self.start_run(1, "2026-12-01T06:00:00Z")
         for number in (2, 3, 4):
             self.add_run(number, "ph-power.yml", title="ph-power a stop session-1", conclusion="failure", created="2026-12-01T09:00:00Z")
@@ -309,11 +326,18 @@ class HostMonitorTests(ReadonlyTestCase):
         monitor.alerts.open_or_update("stop-outstanding", "b", "session-7", "stop-outstanding: b", "other target")
         self.start_run(5, "2026-12-01T11:00:00Z")
         self.calls.clear()
+        for attempt in (1, 2, 3):
+            self.calls.clear()
+            self.assertEqual(self.run_monitor(), 0, self.error)
+            self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+            self.assertIn(f"attempt {attempt} of 3", self.alerts_of("stop-outstanding")[0]["body"])
+            self.conclude(self.created_id, "failure")
+        self.calls.clear()
         self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertEqual(self.writes("/dispatches"), [])
         state = {i["body"].split("\n", 1)[0]: i["state"] for i in self.alerts_of("stop-outstanding")}
         self.assertEqual(state, {
-            "<!-- sf-alert kind=stop-outstanding target=a key=session-1 -->": "closed",
+            "<!-- sf-alert kind=stop-outstanding target=a key=session-1 -->": "open",
             "<!-- sf-alert kind=stop-outstanding target=a key=session-7 -->": "closed",
             "<!-- sf-alert kind=stop-outstanding target=a key=ph-power.yml -->": "open",
             "<!-- sf-alert kind=stop-outstanding target=b key=session-7 -->": "open"})
@@ -366,6 +390,12 @@ class HostMonitorTests(ReadonlyTestCase):
         legacy = canonical("ph-power.yml").replace(callers.header("ph-power.yml"), callers.header("ph-power.yml", legacy=True))
         self.assertFalse(callers.binds_session(legacy))
         self.put(BASE, ".github/workflows/ph-power.yml", legacy)
+        # Its stop ends whatever runs, so a later start that is not due keeps it from an earlier session.
+        self.start_run(1, "2026-12-01T06:00:00Z")
+        self.start_run(2, "2026-12-01T11:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.runs.clear()
         self.start_run(1, "2026-12-01T08:00:00Z")
         self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])

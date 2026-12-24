@@ -2,9 +2,11 @@
 
 import ast
 import base64
+import contextlib
 import copy
 from datetime import timedelta
 import importlib.util
+import io
 import json
 import os
 from pathlib import Path
@@ -230,6 +232,35 @@ class OpsTests(Fixture, unittest.TestCase):
         self.run_ops()
         self.assertIn(("deallocate",),self.log)
         self.assertIn("hard cap remains active",self.status_text())
+
+    def test_intervals_accept_a_receipt_slightly_ahead_of_the_clock(self):
+        ahead = self.now + timedelta(minutes=4)
+        self.assertEqual(ops.intervals([{"started_at": ahead.isoformat()}], [], self.now), [(ahead, ahead)])
+        self.assertEqual(ops.intervals([], [], self.now, ahead.isoformat()), [(ahead, ahead)])
+
+    def test_age_install_failure_stops_only_the_workflows_that_do_not_stop_a_vm(self):
+        spec = importlib.util.spec_from_file_location("ops_cli", Path(ops.__file__).resolve().parents[1] / "sf-workflow.py")
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        from sfwf import install
+        for workflow, tool, code in (("ph-ops.yml", "age", 0), ("ph-power.yml", "age", 0), ("ph-deploy.yml", "age", 1),
+                                     ("ph-ops.yml", "terraform", 1)):
+            with (self.subTest(workflow=workflow, tool=tool), mock.patch.dict(os.environ, {"SF_WORKFLOW": workflow}),
+                  mock.patch.object(install, "install", side_effect=RuntimeError("checksum")),
+                  mock.patch.object(sys, "argv", ["sf-workflow.py", "install", tool]),
+                  contextlib.redirect_stdout(io.StringIO()) as out, contextlib.redirect_stderr(io.StringIO())):
+                self.assertEqual(cli.main(), code)
+                self.assertEqual("::warning::age could not be installed" in out.getvalue(), code == 0)
+
+    def test_an_earlier_vm_start_receipt_never_stops_a_rebuilt_vm(self):
+        self.vm["timeCreated"]=(self.now-timedelta(hours=1)).isoformat()
+        self.kit["last-backup"]["completed_at"]=(self.now-timedelta(minutes=30)).isoformat()
+        self.records=[("start-80-1.json",dict(target="primary",vm_id=RESOURCE,started_at=(self.now-timedelta(hours=26)).isoformat(),
+                                              stop_due_at=(self.now-timedelta(hours=14)).isoformat()))]
+        with mock.patch.object(azure,"start_time",side_effect=context.WorkflowError("invalid-state")):
+            self.run_ops()
+        self.assertNotIn(("deallocate",),self.log)
+        self.assertIn("uptime unavailable",self.status_text())
 
     def test_stop_due_deadline_and_boundaries(self):
         def start(started,due,op="80-1"):
