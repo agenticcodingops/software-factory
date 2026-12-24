@@ -50,6 +50,8 @@ over OIDC, with no stored cloud secrets. It also covers automated upgrades, back
 rotation, cost guards and subscription moves. The table above shows which parts have code. No part
 of that deployment has been run against a live subscription from this repository.
 
+[ADR 0002](docs/adr/0002-change-risk-tiers.md) (status: Accepted) sets out change risk tiers and the test evidence each tier needs. Its checks are only partly built; the ADR lists [what exists here](docs/adr/0002-change-risk-tiers.md#adoption-in-this-repository).
+
 ## Local checks
 
 CI runs `bash ci/check.sh` on every pull request and push to `main`, with read-only repository access and
