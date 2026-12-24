@@ -2,7 +2,7 @@
 import argparse
 import base64
 import uuid
-from contextlib import redirect_stdout, redirect_stderr
+from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import io
@@ -2096,7 +2096,7 @@ def test_complete_upgrade_prunes_nothing_without_its_own_valid_point(tmp_path, c
     assert (older / 'database.dump').exists()
     captured = capsys.readouterr()
     assert captured.out.splitlines() == ['{"journal":"complete"}']
-    assert 'ops-alert: older rollback points were not pruned' in captured.err
+    assert 'Warning: older rollback points were not pruned' in captured.err and 'ops-alert' not in captured.err
     assert json.loads((c.STATE / 'last-op.json').read_text())['phase'] == 'complete'
 
 
@@ -2105,20 +2105,28 @@ def test_complete_upgrade_survives_and_retries_a_failed_deletion(tmp_path, capsy
     root = tmp_path / 'rollback'
     older = upgrade_point(root, 'run-0', 100)
     upgrade_point(root, 'run-1', 0)
-    unlink = os.unlink
+    unlink, scandir = os.unlink, os.scandir
 
     def busy(path, *args, **kwargs):
         if Path(path).name == stuck:
             raise OSError('busy')
         return unlink(path, *args, **kwargs)
+
+    @contextmanager
+    def manifest_first(path):
+        # The worst directory order: a plain rmtree would delete the manifest before the stuck file.
+        with scandir(path) as entries:
+            yield iter(sorted(entries, key=lambda entry: entry.name != 'rollback.json'))
     with patch.object(c, 'ROLLBACK_ROOT', root):
         handoff_at(root)
-        with patch.object(os, 'unlink', busy):
+        with patch.object(os, 'unlink', busy), patch.object(os, 'scandir', manifest_first):
             assert complete_command()[0] == 0
         assert (older / 'rollback.json').exists() and (older / stuck).exists()
         captured = capsys.readouterr()
         assert captured.out.splitlines() == ['{"journal":"complete"}']
-        assert 'ops-alert: older rollback points were not pruned: OSError' in captured.err
+        assert 'Warning: older rollback points were not pruned: OSError' in captured.err
+        # ph-deploy turns an ops-alert line into a rollback-failed issue.
+        assert 'ops-alert' not in captured.err
         assert json.loads((c.STATE / 'last-op.json').read_text())['phase'] == 'complete'
         assert complete_command()[0] == 0
         assert {path.name for path in root.iterdir()} == {'run-1'}

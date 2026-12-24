@@ -770,7 +770,8 @@ def remove_point(path):
 
 def prune_rollback_points(record):
     # The completed upgrade's own point stays until the next upgrade completes.
-    # Never fails the completion; running complete-upgrade again retries.
+    # Never fails the completion; the next completed upgrade retries. No ops-alert
+    # line: ph-deploy would open a rollback-failed issue for a healthy host.
     try:
         keep = Path(record['rollback_point'])
         if keep.parent != ROLLBACK_ROOT:
@@ -792,7 +793,7 @@ def prune_rollback_points(record):
         if unproven:
             print(f'Kept {unproven} other entries in {ROLLBACK_ROOT}: not proven to belong to an older upgrade', file=sys.stderr)
     except Exception as failure:
-        print('ops-alert: older rollback points were not pruned: ' + type(failure).__name__, file=sys.stderr)
+        print('Warning: older rollback points were not pruned: ' + type(failure).__name__, file=sys.stderr)
 
 
 def complete_upgrade(sha, operation_id):

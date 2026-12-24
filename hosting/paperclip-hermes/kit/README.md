@@ -1356,8 +1356,12 @@ finalize_handoff=true` first removes the target's recovery tags, then runs
 `sfctl complete-upgrade` (issue 83 P-E), which marks the journal `complete` and
 lets backups and the next upgrade proceed. It then deletes the rollback points of
 older upgrades and keeps the one of the upgrade it completed, until the next
-upgrade completes. A failed deletion prints an `ops-alert` line, never fails the
-completion, and is retried by the same command.
+upgrade completes. A failed deletion never fails the completion and opens no
+alert issue: the command prints a `Warning:` line on the host, which `ph-deploy`
+does not show. The next completed upgrade tries again. Running `ph-deploy
+finalize_handoff=true` again does not. To try again sooner, run the same `sfctl
+complete-upgrade` command by hand, as long as `last-op` in `sfctl status` is still
+this upgrade; the next backup replaces it.
 
 It deletes a point only when the point's own `rollback.json` proves that it
 belongs to another upgrade of this project and is older than the completed
