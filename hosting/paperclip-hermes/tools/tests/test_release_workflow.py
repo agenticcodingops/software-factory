@@ -377,6 +377,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         names = {"RELEASE_TAG": "tag", "RELEASE_ID": "id", "RELEASE_SHA": "sha", "KIT_DIGEST": "kit-digest",
                  "SUM_DIGEST": "sum-digest"}
         for step in (TEST, WARN, REPEAT, PUBLISH):
+            # run_step supplies these values, so a variable that the step forgets would only fail on GitHub.
+            used = {name for name in names if re.search(r"\$\{?" + name + r"\b", step["run"])}
+            self.assertLessEqual(used, set(step["env"]))
             for name, value in step["env"].items():
                 if name in names:
                     self.assertEqual(value, "${{ needs.release.outputs." + names[name] + " }}")
@@ -416,8 +419,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
         command = re.search(r"gh attestation verify (?:.*\\\n)*.*", GUIDE)[0]
         self.assertIn('--signer-workflow "$repo/.github/workflows/release.yml"', command)
         self.assertEqual(WORKFLOW["jobs"]["release"]["if"], "github.ref == 'refs/heads/main'")
-        for flag in ('--repo "$repo"', "--source-ref refs/heads/main", '--source-digest "$sha"', "--deny-self-hosted-runners"):
+        for flag in ('--repo "$repo"', "--source-ref refs/heads/main", '--source-digest "${sha:?}"', "--deny-self-hosted-runners"):
             self.assertIn(flag, command)
+
+    def test_documented_provenance_check_needs_the_release_commit(self):
+        # gh accepts an empty --source-digest and then checks no commit at all.
+        block = next(block for block in re.findall(r"```sh\n(.*?)```", GUIDE, re.S) if "gh attestation verify" in block)
+        script = 'repo=example/repo\nkit="paperclip-hermes-kit-$tag.tar.gz"\n' + block
+        self.state.write_text("{}")
+        sha = self.git("rev-parse", "refs/tags/v1.2.3").stdout.strip()
+        with tempfile.TemporaryDirectory() as outside:
+            for where, tag, started in ((self.root, "v1.2.3", True), (self.root, "v9.9.9", False), (outside, "v1.2.3", False)):
+                with self.subTest(where=where, tag=tag):
+                    self.calls.write_text("")
+                    result = subprocess.run(["bash", "-c", script], cwd=where, env=dict(self.env, tag=tag), capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)  # the fake gh signs nothing
+                    calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+                    self.assertEqual(calls, [["attestation", "verify", f"paperclip-hermes-kit-{tag}.tar.gz", "--repo", "example/repo",
+                                              "--signer-workflow", "example/repo/.github/workflows/release.yml", "--source-ref",
+                                              "refs/heads/main", "--source-digest", sha, "--deny-self-hosted-runners"]] if started else [])
 
     def test_documented_commands_find_a_changed_or_other_archive(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")

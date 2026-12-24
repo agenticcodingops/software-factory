@@ -217,21 +217,24 @@ of this repository with its tags. Run them in that clone.
    gh release verify-asset "$tag" "$kit" --repo "$repo"
    ```
 
-   Expected: `Verification succeeded!`.
+   Expected: `Verification succeeded!`. v0.8.0 is the first immutable release with an archive, so this finds
+   nothing for older ones.
 
 3. Check who built it, and from which commit
    ([gh attestation verify](https://cli.github.com/manual/gh_attestation_verify)):
 
    ```sh
-   sha=$(git rev-parse "refs/tags/$tag^{commit}")
+   sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
    gh attestation verify "$kit" --repo "$repo" \
      --signer-workflow "$repo/.github/workflows/release.yml" \
-     --source-ref refs/heads/main --source-digest "$sha" --deny-self-hosted-runners
+     --source-ref refs/heads/main --source-digest "${sha:?}" --deny-self-hosted-runners
    ```
 
    Expected: exit code 0 and, in a terminal, `Verification succeeded!`. The command refuses a changed file,
    another workflow, another branch and another commit. `--repo` alone would accept any workflow of the
-   repository. The source ref is `refs/heads/main`, because the release workflow runs on `main`, not on the tag.
+   repository. If your clone does not have the tag, `${sha:?}` stops the command: `gh` would accept an empty
+   commit and then not check it. The source ref is `refs/heads/main`, because the release workflow runs on
+   `main`, not on the tag.
 
 4. Rebuild the content from the release commit, and compare the two hashes:
 
@@ -240,11 +243,11 @@ of this repository with its tags. Run them in that clone.
    git -C hosting/paperclip-hermes/kit archive --format=tar --prefix=paperclip-hermes-kit/ "$sha" | sha256sum
    ```
 
-   Expected: the same hash twice. This compares the tar inside the archive, because another version of the
-   compression library can give other compressed bytes for the same content.
+   Expected: the same hash twice, and no error message. This compares the tar inside the archive, because
+   another version of the compression library can give other compressed bytes for the same content.
 
 If step 3 stops with `expected SourceRepositoryDigest to be <release commit>, got <another commit>`, a later
-run finished the draft (see above). Then run step 3 without `--source-digest "$sha"`, and rely on step 4 for
+run finished the draft (see above). Then run step 3 without `--source-digest "${sha:?}"`, and rely on step 4 for
 the commit. Do not use the archive if either of them fails.
 
 Steps 3 and 4 work for releases after v0.9.0. v0.9.0 and earlier have no attestation, so step 3 finds none,
