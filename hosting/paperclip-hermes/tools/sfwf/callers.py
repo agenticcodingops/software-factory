@@ -111,3 +111,39 @@ def parse(text, caller, *, source=SOURCE):
     if not jobs:
         raise ValueError("caller jobs required")
     return jobs
+
+
+def uses_only(old_bytes, new_bytes, filename):
+    """True when every changed line is the pin of a jobs.<id>.uses key, never text inside a scalar."""
+    old, new = old_bytes.decode("ascii"), new_bytes.decode("ascii")
+    if "\r" in old + new:
+        return False
+    before, after = old.split("\n"), new.split("\n")
+    if len(before) != len(after):
+        return False
+    # A pin could be text only inside a block scalar, or inside quotes or brackets
+    # that stay open past their line. Quotes and brackets must therefore form one
+    # closed value, or sit inside a plain scalar, where YAML reads them as text.
+    block = re.compile(r"(?:^|\s)[|>][-+0-9]*\s*$")
+    closed = re.compile(r"""\s*(?:- )?(?:[\w-]+: )?(?:'[^']*'|"[^"\\]*"|\[[^][{}'"]*\]|\{\}|[\w$](?!.*:(?:\s|$)).*)\s*""")
+    for line in before + after:
+        line = re.sub(r"(?:^|\s)#.*", "", line)
+        # One space would nest a job key below another key.
+        if re.match(r" \S", line) or block.search(line) or re.search(r"""['"{}\[\]]""", line) and not closed.fullmatch(line):
+            return False
+    pattern = re.compile(r"^    uses: " + re.escape(SOURCE) + r"/\.github/workflows/"
+                         + re.escape(filename.rsplit("/", 1)[1]) + r"@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$")
+    changed = False
+    for index, (a, b) in enumerate(zip(before, after)):
+        if a == b:
+            continue
+        changed = True
+        if not pattern.fullmatch(a) or not pattern.fullmatch(b):
+            return False
+        for lines in (before, after):
+            preceding = [v for v in lines[:index] if v.strip() and not v.lstrip().startswith("#")]
+            less = next((v for v in reversed(preceding) if len(v) - len(v.lstrip(" ")) < 4), "")
+            top = next((v for v in reversed(preceding) if not v.startswith(" ")), "")
+            if not re.fullmatch(r"  [A-Za-z0-9_-]+:", less) or top != "jobs:":
+                return False
+    return changed

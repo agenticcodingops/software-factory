@@ -169,7 +169,8 @@ class GateFixture(FakeAPITestCase):
             GITHUB_SHA="f" * 40, GITHUB_REF="refs/pull/7/merge", SF_WORKFLOW="sf-merge-gate.yml", SF_JOB_KIND="hostless",
             SF_IDENTITIES="plan", GITHUB_RUN_ID="9", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="gate",
             GITHUB_SERVER_URL="https://github.com", GITHUB_OUTPUT=str(self.directory / "output"),
-            GITHUB_ENV=str(self.directory / "env"), SF_GATE_CLEARANCE=self.clearance(), SF_JOB_CONTEXT=json.dumps(self.job_context()))
+            GITHUB_ENV=str(self.directory / "env"), SF_GATE_CLEARANCE=self.clearance(), SF_GATE_SHA=PIN,
+            SF_JOB_CONTEXT=json.dumps(self.job_context()))
         patch.start()
         self.addCleanup(patch.stop)
         patch = mock.patch.object(gate, "HISTORY", gate_history.gate_runs_cover)
@@ -383,12 +384,13 @@ class GateTests(GateFixture):
         result, output, persisted = self.step(gate.GATE_SELF_RUN, SF_GATE_CLEARANCE=clearance)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(output, f"repo={callers.SOURCE}\nsha={PIN}\n")
-        lines = persisted.splitlines()
+        first, *lines = persisted.splitlines()
+        self.assertEqual(first, "SF_GATE_SHA=" + PIN)
         delimiter = lines[1].split("<<")[1]
         self.assertEqual(lines[2:-1], clearance.splitlines())
         self.assertEqual(lines[-1], delimiter)
         _, _, second = self.step(gate.GATE_SELF_RUN, SF_GATE_CLEARANCE=clearance)
-        self.assertNotEqual(second.splitlines()[1], lines[1])
+        self.assertNotEqual(second.splitlines()[2], lines[1])
         for variant in ("missing", "duplicate", "name", "branch"):
             with self.subTest(variant=variant):
                 saved = copy.deepcopy(self.rules)
@@ -681,6 +683,62 @@ class GateTests(GateFixture):
         self.assertEqual(result.returncode, 0)
         self.assertTrue(value["posted"])
         self.assertEqual(len(self.statuses[ANCHOR]), 1)
+
+    def test_latch_rule_following_a_ref_posts(self):
+        workflow = self.rules[0]["parameters"]["workflows"][0]
+        pinned = copy.deepcopy(self.rules[0])
+        for variant in ("ref-and-sha", "ref-only", "null-sha"):
+            with self.subTest(variant=variant):
+                self.statuses.clear()
+                workflow.update(ref="refs/heads/main", sha=PIN)
+                if variant == "ref-only": workflow.pop("sha")
+                if variant == "null-sha": workflow["sha"] = None
+                self.assertTrue(gate.gate_missing(INSTANCE, gate.rest_get, ref=BASE))
+                result, value = self.latch_cli()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(value, dict(window_open=True, clearance_valid=True, latched=True, posted=True))
+                self.assertEqual(len(self.statuses[ANCHOR]), 1)
+        self.statuses.clear()
+        for changes in (dict(ref=None), dict(ref=1), dict(ref=""), dict(sha="bad"), dict(repository_id=True), "source-type", "later-malformed", "beside-pinned"):
+            with self.subTest(changes=changes):
+                workflow.clear()
+                workflow.update(path=gate.GATE_PATH, repository_id=23, sha=PIN, ref="refs/heads/main")
+                rules = [copy.deepcopy(self.rules[0])]
+                if isinstance(changes, dict): rules[0]["parameters"]["workflows"][0].update(changes)
+                if changes == "source-type": rules[0]["ruleset_source_type"] = "Repository"
+                if changes == "later-malformed": rules.append(dict(type="workflows", parameters=dict(workflows={})))
+                if changes == "beside-pinned": rules.append(pinned)
+                self.overrides[f"/repos/{INSTANCE}/rules/branches/main"] = (200, rules)
+                result, value = self.latch_cli()
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(value, dict(window_open=True, clearance_valid=True, latched=True, posted=False))
+                self.assertEqual(self.statuses, {})
+
+    def test_receipt_and_clearance_share_one_rule_read(self):
+        # The receipt pins PIN and the clearance pins HEAD: no single rule can satisfy both.
+        other = copy.deepcopy(self.rules)
+        other[0]["parameters"]["workflows"][0]["sha"] = HEAD
+        reads = []
+        def get(path):
+            if "/rules/branches/" in path:
+                reads.append(path)
+                return other if len(reads) == 1 else self.rules
+            return gate.rest_get(path)
+        self.assertTrue(gate.latched(INSTANCE, self.clearance(gate_sha=HEAD), self.receipt, get, ref=BASE, history=lambda *args: True))
+        self.assertEqual(len(reads), 1)
+
+    def test_history_run_listing_pull_requests_must_name_this_one(self):
+        self.commits[".github/workflows"] = [dict(sha=COMMIT)]
+        self.associated[0]["number"] = 7
+        this, other = dict(number=7, base=dict(ref="main")), dict(number=8, base=dict(ref="main"))
+        for listed, expected in (([], False), (None, False), ([other, this], False), ([other], True),
+                                 ([dict(number=7, base=dict(ref="other"))], True), ({}, True), ([{}], True)):
+            with self.subTest(listed=listed):
+                self.runs[0]["pull_requests"] = listed
+                self.assertEqual(self.is_latched(), expected)
+        self.associated[0].pop("number")
+        self.runs[0]["pull_requests"] = [this]
+        self.assertTrue(self.is_latched())
 
     def test_malformed_blobs_and_incomplete_history_refuse(self):
         tree = f"/repos/{INSTANCE}/git/trees/{BASE}"

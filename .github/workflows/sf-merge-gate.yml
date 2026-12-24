@@ -161,6 +161,7 @@ jobs:
               with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
                   stream.write("repo=" + SOURCE + "\nsha=" + matches[0]["sha"] + "\n")
               with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+                  stream.write("SF_GATE_SHA=" + matches[0]["sha"] + "\n")
                   stream.write("SF_JOB_CONTEXT=" + json.dumps({key: job[key] for key in FIELDS}, separators=(",", ":")) + "\n")
                   clearance = os.environ["SF_GATE_CLEARANCE"]
                   delimiter = uuid.uuid4().hex

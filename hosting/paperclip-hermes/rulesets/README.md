@@ -223,14 +223,17 @@ PRs containing only verified mechanical caller bumps, `codeowner-approved` for
 other changes with CODEOWNER approval of the current head, or `blocked`.
 CODEOWNERS is read at the event base, never the PR merge commit. The last matching
 line with owners decides; teams, e-mail owners and unsupported patterns fail
-closed. After human approval, re-run the gate or close and reopen the PR;
+closed. A change to a root or `docs/` CODEOWNERS file needs an owner of
+`.github/CODEOWNERS`. After human approval, re-run the gate or close and reopen the PR;
 after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.
-The machine user approves only through `tools/sf-approve.py` (dry-run default,
+The machine user approves only through
+`tools/sf-approve.py --repo OWNER/REPO --pr NUMBER` (dry-run default, add
 `--apply` to approve). It refuses Actions and classic tokens, roles at or above
 maintain, invalid receipts/source/rules/mode, suspect or pending runs, a newest
 unsuccessful run, missing gate job, ambiguous verdicts, another head/PR/pin,
 non-mechanical files or uses contexts, shadows, latches or uncovered history.
-It rechecks head, runs, jobs and login predicate, then approves only that commit.
+It rechecks the PR's head, state and base branch, the run and its attempt, the job
+and the login predicate, then approves only that commit.
 One approval remains required.
 Approving owners must still have write, maintain or admin permission; failed
 permission reads do not count as approval. CODEOWNERS is decoded as UTF-8.
@@ -245,13 +248,14 @@ before-merge reminder; refreshing ops evidence is the merger's step, using a
 fresh pull_request event after any ops evidence change because a re-run keeps
 the original event's base SHA.
 
-Ordinary caller bumps require published, non-draft, non-prerelease version tags
+Ordinary caller bumps may change only `jobs.<id>.uses` pins and require published, non-draft, non-prerelease version tags
 that peel to the new SHA and are reachable from source main, resolved through
 `git/ref/heads/main` to an immutable comparison SHA. Caller edits are compared
 against the PR merge base; config, CODEOWNERS and handoff evidence use the event
 base SHA. Ops bumps additionally
 require every changed target's live `sf-approved-sha` and exact ops federation on
-every identity used, including the vault identity and a cross-tenant twin. Recovery
+every identity used, including the vault identity and a cross-tenant twin. The VM
+is read again after the credentials and must be the same VM with the same tag. Recovery
 tags do not qualify. An approved ops rollback can use an older version.
 
 The monitor changes alone, on one uses line, to a SHA and tag already present in
@@ -286,15 +290,18 @@ admin login, machine role, rule and shadows, and requires --confirm at a clean h
 
 A credential-free latch job appends a failure status with context
 `sf/merge-gate-latch` on that anchor only after successful reads positively show
-carve-out mode and a missing or receipt-mismatched gate. Read errors refuse this
-run without appending a permanent status. An existing latch status is reused
-without another POST. Any status with
+carve-out mode and a missing or receipt-mismatched gate, or an organization gate
+rule that follows a `ref` with no pinned gate rule beside it. An error in those reads
+refuses this run without appending a permanent status. An existing latch status is
+reused without another POST; if only that status listing fails, the job still appends,
+because the gate is already known to be missing. Any status with
 that context latches, regardless of creator or state. The
 [statuses API](https://docs.github.com/en/rest/commits/statuses) offers create and
 read operations, with no update or delete. Restoring the rule or closing or
-deleting the `merge-gate-missing` issue changes nothing. A re-pin or recreation of
-the org merge gate re-latches until gate-clear, or `rulesets --apply` refreshes
-the clearance at head after verifying carve-out CODEOWNERS, no latch at either
+deleting the `merge-gate-missing` issue changes nothing. After a re-pin or
+recreation of the org merge gate, logins refuse because the clearance names the old
+rule; that refusal alone appends no status. It ends with gate-clear, or when
+`rulesets --apply` refreshes the clearance at head after verifying carve-out CODEOWNERS, no latch at either
 anchor and complete old-pin gate_runs_cover history. An uncovered caller commit
 or unreachable anchor requires the Owner's review. Noncanonical clearance needs
 gate-clear; absent/operator-only/current clearances are untouched. Bootstrap uses
@@ -319,7 +326,7 @@ Recovery is operator-only, in this order: review and revert the listed commits; 
 Decision 11 also requires evidence for every post-anchor squash commit changing a
 ph caller or any CODEOWNERS location. Each must have one merged associated PR and
 a successful PR run referencing the cleared gate SHA, with a successful job named
-`gate`. A direct push, missing evidence, skipped job, denied read or incomplete
+`gate`. A run that lists pull requests must list that PR on the default branch. A direct push, missing evidence, skipped job, denied read or incomplete
 pagination refuses logins; more than 200 touching commits requires a fresh Owner
 anchor. Caller names include digits, uppercase, underscores and dots, including
 previous names on renames. History comes only from the anchor-to-ref comparison,
@@ -356,7 +363,8 @@ No live probe was performed in local tests.
   Public print-claims emits neither job_workflow_sha nor event_name: inspect
   referenced_workflows[].sha and the run metadata's event, or token claims, by
   hand. Self SHA comes from rules readback; federation binds the receipt-pinned
-  ref. Failed plan login sends ops bumps to a CODEOWNER.
+  ref. Failed plan login sends ops bumps to a CODEOWNER. If the gate job gets no
+  OIDC token, print-claims prints a warning and ref-bump-check still runs.
 - P7: re-running after current-head approval satisfies the ruleset; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA. Fallback: close and reopen the PR.
 - P8: [branch rules](https://docs.github.com/en/rest/repos/rules#get-rules-for-a-branch)
   include the organization workflows rule's source type, ID, path, repository ID
@@ -375,7 +383,9 @@ No live probe was performed in local tests.
   sf-approve requires event pull_request and head_sha equal to the PR head in
   both forms. Every gate run must be completed; the highest positive run ID
   decides, older failures are permitted, and every gate-named look-alike refuses
-  as suspect. Recheck the listing and jobs before approval. The
+  as suspect. A nonempty pull_requests list must name this PR and its base branch;
+  an empty or absent list is accepted. Record that list and run_attempt too: a new
+  attempt during evaluation refuses. Recheck the listing and jobs before approval. The
   [jobs API](https://docs.github.com/en/rest/actions/workflow-jobs) names the
   successful job `gate`. Decision 11 refuses until this evidence matches.
 - P16: [vars](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
@@ -504,8 +514,9 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
     `sf-bootstrap.sh gate-clear` in dry-run, review commits and latch fields,
     then `--confirm <head> --apply` at the clean reviewed head.
 11. Run live acceptance (h)'s four gate tests, P8 and P10 on a private scratch PR.
-    Use `tools/sf-approve.py --dry-run` after P2/P12/P15 and federation, then
-    `--apply` as the machine user on a gate-verified bump. Record P15's exact run
+    Use `tools/sf-approve.py --repo OWNER/REPO --pr NUMBER --dry-run` after
+    P2/P12/P15 and federation, then the same command with `--apply` instead of
+    `--dry-run` as the machine user on a gate-verified bump. Record P15's exact run
     form; if neither accepted form appears, approval refuses and a CODEOWNER
     handles ops bumps. From then on agents approve only through sf-approve.py.
     Refresh ops evidence before merging; after an ops handoff or other ops evidence change, start a fresh pull_request event (close and reopen the PR, or push), because a re-run keeps the original event's base SHA.

@@ -114,7 +114,13 @@ def main(argv=None):
             print_context()
         elif args.command == "print-claims":
             from sfwf.claims import print_claims
-            print_claims()
+            try:
+                print_claims()
+            except Exception:
+                if os.environ.get("SF_WORKFLOW") != "sf-merge-gate.yml":
+                    raise
+                # The next step still decides: CODEOWNER approval needs no OIDC token.
+                print("::warning::OIDC claims unavailable; the gate continues without them")
         elif args.command == "resolve":
             from sfwf import resolve
             if args.move:
@@ -128,11 +134,15 @@ def main(argv=None):
                 raise WorkflowError("refused", "target-required", "dispatch with a target")
             elif not args.push:
                 resolve.resolve(args.target)
-            elif args.target:
-                resolve.resolve(args.target)
             elif os.environ.get("GITHUB_EVENT_NAME") == "push":
                 import sfwf.pushresolve  # noqa: F401 - registers the push resolver at import
-                resolve.resolve(resolve.push())
+                name = resolve.push()
+                if args.target and args.target != name:
+                    from sfwf.context import WorkflowError
+                    raise WorkflowError("refused", "push-target-mismatch", "a push deploys only the target its files name")
+                resolve.resolve(name)
+            elif args.target:
+                resolve.resolve(args.target)
             else:
                 from sfwf.context import WorkflowError
                 raise WorkflowError("refused", "target-required", "dispatch with a target, or push to the default branch")

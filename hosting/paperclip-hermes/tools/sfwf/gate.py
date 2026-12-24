@@ -25,6 +25,10 @@ class GateError(ValueError):
     pass
 
 
+class AlteredGateError(GateError):
+    """A complete readback in which the organization's gate rule follows a movable ref."""
+
+
 def register_history(fn):
     global HISTORY
     HISTORY = fn
@@ -113,7 +117,7 @@ def gate_rule(instance, branch, get):
         if not isinstance(branch, str) or not branch:
             raise GateError("invalid branch")
         rules = pages(f"/repos/{instance}/rules/branches/" + urllib.parse.quote(branch, safe=""), get)
-        matches = []
+        matches, altered = [], False
         for rule in rules:
             if rule.get("type") != "workflows":
                 continue
@@ -123,14 +127,24 @@ def gate_rule(instance, branch, get):
             for workflow in workflows:
                 if workflow.get("path") != GATE_PATH:
                     continue
+                if (rule.get("ruleset_source_type") == "Organization" and isinstance(workflow.get("ref"), str) and workflow["ref"]
+                        and (workflow.get("sha") is None or valid_sha(workflow["sha"]))
+                        and positive(workflow.get("repository_id")) and positive(rule.get("ruleset_id"))):
+                    altered = True
+                    continue
                 if (rule.get("ruleset_source_type") != "Organization" or "ref" in workflow
                         or not valid_sha(workflow.get("sha")) or not positive(workflow.get("repository_id"))
                         or not positive(rule.get("ruleset_id"))):
                     raise GateError("untrusted gate rule")
                 matches.append({"ruleset_id": rule["ruleset_id"], "repository_id": workflow["repository_id"], "sha": workflow["sha"]})
-        if len(matches) > 1:
+        # A pinned rule beside the altered one still enforces the gate: refuse, but it is no evidence for a latch.
+        if altered and not matches:
+            raise AlteredGateError("gate rule follows a ref")
+        if altered or len(matches) > 1:
             raise GateError("ambiguous gate rules")
         return matches[0] if matches else None
+    except AlteredGateError:
+        raise
     except Exception:
         raise GateError("gate rules unavailable or malformed") from None
 
@@ -142,13 +156,16 @@ def self_sha(instance, branch, get):
     return rule["sha"]
 
 
+def _receipt_rule(rule, receipt):
+    return (rule is not None and rule["ruleset_id"] == receipt.get("rulesets", {}).get("org-merge-gate")
+            and rule["sha"] == receipt["gate_sha"] and rule["repository_id"] == receipt["source_repository_id"])
+
+
 def rule_active(instance, receipt, get):
     try:
         receipt = load_receipt(receipt)
         branch = get(f"/repos/{instance}")["default_branch"]
-        rule = gate_rule(instance, branch, get)
-        return (rule is not None and rule["ruleset_id"] == receipt.get("rulesets", {}).get("org-merge-gate")
-                and rule["sha"] == receipt["gate_sha"] and rule["repository_id"] == receipt["source_repository_id"])
+        return _receipt_rule(gate_rule(instance, branch, get), receipt)
     except Exception:
         return False
 
@@ -164,9 +181,10 @@ def gate_missing(instance, get, *, ref):
         return False
     receipt = read_receipt(instance, ref, get)
     branch = get(f"/repos/{instance}")["default_branch"]
-    rule = gate_rule(instance, branch, get)
-    return (rule is None or rule["ruleset_id"] != receipt.get("rulesets", {}).get("org-merge-gate")
-            or rule["sha"] != receipt["gate_sha"] or rule["repository_id"] != receipt["source_repository_id"])
+    try:
+        return not _receipt_rule(gate_rule(instance, branch, get), receipt)
+    except AlteredGateError:
+        return True
 
 
 def window_open(instance, get, *, ref):
@@ -233,7 +251,8 @@ def _latched(instance, clearance_text, receipt, get, *, ref, history, check_hist
             receipt = load_receipt(receipt)
             branch = get(f"/repos/{instance}")["default_branch"]
             rule = gate_rule(instance, branch, get)
-            if (not rule_active(instance, receipt, get) or rule is None
+            # One read: the receipt and the clearance must name the same rule.
+            if (not _receipt_rule(rule, receipt)
                     or rule["ruleset_id"] != clearance["ruleset_id"] or rule["sha"] != clearance["gate_sha"]):
                 return True
         comparison = get(f"/repos/{instance}/compare/{clearance['anchor']}...{ref}")
@@ -378,6 +397,7 @@ GATE_SELF_RUN = "python3 -I <<'PY'\n" + _INLINE + "SOURCE = " + repr(SOURCE) + "
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
         stream.write("repo=" + SOURCE + "\\nsha=" + matches[0]["sha"] + "\\n")
     with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as stream:
+        stream.write("SF_GATE_SHA=" + matches[0]["sha"] + "\\n")
         stream.write("SF_JOB_CONTEXT=" + json.dumps({key: job[key] for key in FIELDS}, separators=(",", ":")) + "\\n")
         clearance = os.environ["SF_GATE_CLEARANCE"]
         delimiter = uuid.uuid4().hex

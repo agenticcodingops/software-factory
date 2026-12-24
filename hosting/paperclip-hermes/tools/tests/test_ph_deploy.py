@@ -385,12 +385,18 @@ class PushResolutionTestCase(unittest.TestCase):
                 code, output, text = self.run_cli("resolve", "--target", "", "--push")
                 self.assertEqual((code, output), (1, ""))
                 self.assertIn("push-files-incomplete", text)
-        with self.subTest("--target with a push event resolves the given name"):
+        with self.subTest("--target with a push event must equal the pushed target"):
+            self.files("config/targets/beta.json")
+            self.assertEqual(self.run_cli("resolve", "--target", "beta", "--push"), (0, "target=beta\n", ""))
+            code, output, text = self.run_cli("resolve", "--target", "gamma", "--push")
+            self.assertEqual((code, output), (1, ""))
+            self.assertIn("push-target-mismatch", text)
+        with self.subTest("--target decides outside a push"):
+            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
             self.requests.clear()
             self.assertEqual(self.run_cli("resolve", "--target", "gamma", "--push"), (0, "target=gamma\n", ""))
             self.assertEqual(self.requests, [])
         with self.subTest("an empty target outside a push refuses"):
-            os.environ["GITHUB_EVENT_NAME"] = "workflow_dispatch"
             code, output, text = self.run_cli("resolve", "--target", "", "--push")
             self.assertEqual((code, output), (1, ""))
             self.assertIn("target-required", text)

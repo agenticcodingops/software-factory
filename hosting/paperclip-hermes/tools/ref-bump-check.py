@@ -3,6 +3,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime
+import functools
 import json
 import os
 from pathlib import Path
@@ -19,6 +20,7 @@ gate.register_history(gate_history.gate_runs_cover)
 NON_OPS = frozenset(name + ".yml" for name in "ph-plan ph-deploy ph-restore ph-move ph-vault-move ph-teardown ph-rotate-age ph-tailnet-import ph-selftest ph-host-monitor".split())
 BUMP = re.compile(r"^( *)uses: (" + re.escape(callers.SOURCE) + r"/\.github/workflows/(ph-[a-z-]+\.ya?ml))@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$")
 MONITOR_REASON = "the monitor ref becomes gate-verifiable once a target's ops handoff to this SHA has merged; use sf-handoff.py monitor --target <T> and re-run this job"
+REPIN_REASON = "the gate rule was re-pinned during this run; close and reopen the PR"
 RERUN = "after approving, re-run this job, or close and reopen the PR"
 
 
@@ -104,6 +106,8 @@ def _mechanical(file, instance, base, head, get, ops_check, *, file_count, merge
             changes.append((index, before, after))
         if not changes:
             return False
+        if basename not in callers.CALLERS and not callers.uses_only(old.encode("ascii"), new.encode("ascii"), path):
+            return False
         if basename in callers.CALLERS:
             old_jobs, new_jobs = callers.parse(old, basename, source=callers.SOURCE), callers.parse(new, basename, source=callers.SOURCE)
             if [job.target for job in old_jobs] != [job.target for job in new_jobs]:
@@ -169,7 +173,10 @@ def _approved(instance, base, head, gated_paths, number, get):
             if login not in latest or stamp > latest[login][0]:
                 latest[login] = (stamp, review["state"], review["commit_id"])
         approved = {login for login, (_, state, commit) in latest.items() if state == "APPROVED" and commit == head}
-        owners = {path: set(_owners(text, path)) for path in gated_paths}
+        # Bootstrap names no owner for the other two CODEOWNERS locations; whoever
+        # owns the effective file decides them.
+        owners = {path: set(_owners(text, ".github/CODEOWNERS" if path in ("CODEOWNERS", "docs/CODEOWNERS") else path))
+                  for path in gated_paths}
         writable = set()
         for login in approved.intersection(set().union(*owners.values())):
             try:
@@ -244,18 +251,24 @@ def ops_checker(instance, base, get):
             azure.login("plan", "target")
             root = "https://management.azure.com"
             vm_path = f"/subscriptions/{sub}/resourceGroups/{rg}/providers/Microsoft.Compute/virtualMachines"
-            vms = _arm_list(root + vm_path + "?api-version=2024-07-01", name, "target")
-            if len(vms) != 1:
-                return False
-            vm = vms[0]
-            props = vm.get("properties", vm)
-            config.guid(props["vmId"])
-            timeguard.instant(props["timeCreated"])
-            resource = vm["id"]
-            if not isinstance(resource, str) or not resource.lower().startswith(vm_path.lower() + "/") or not re.fullmatch(r"[A-Za-z0-9_.-]+", resource[len(vm_path) + 1:]):
-                return False
-            tags = vm["tags"]
-            if not isinstance(tags, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in tags.items()) or tags.get("sf-approved-sha") != new_sha:
+            def approved_vm():
+                """The vmId of the only VM, or None unless its live tag approves new_sha."""
+                vms = _arm_list(root + vm_path + "?api-version=2024-07-01", name, "target")
+                if len(vms) != 1:
+                    return None
+                vm = vms[0]
+                props = vm.get("properties", vm)
+                vm_id = config.guid(props["vmId"])
+                timeguard.instant(props["timeCreated"])
+                resource = vm["id"]
+                if not isinstance(resource, str) or not resource.lower().startswith(vm_path.lower() + "/") or not re.fullmatch(r"[A-Za-z0-9_.-]+", resource[len(vm_path) + 1:]):
+                    return None
+                tags = vm["tags"]
+                if not isinstance(tags, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in tags.items()) or tags.get("sf-approved-sha") != new_sha:
+                    return None
+                return vm_id
+            vm_id = approved_vm()
+            if vm_id is None:
                 return False
             identities = [(vault_sub, "rg-" + prefix + "-vault", "vault")]
             if tenant != vault_tenant:
@@ -270,7 +283,8 @@ def ops_checker(instance, base, get):
                            and credential["properties"].get("issuer") == "https://token.actions.githubusercontent.com"
                            and credential["properties"].get("audiences") == ["api://AzureADTokenExchange"] for credential in credentials):
                     return False
-            return True
+            # The tag and the credentials must have held together.
+            return approved_vm() == vm_id
         except Exception:
             return False
         finally:
@@ -327,7 +341,8 @@ def evaluate(event_name, event, get, *, instance, clearance_text, ops_check=None
 
 
 def main():
-    gate.register_history(gate_history.gate_runs_cover)
+    # Each ops login repeats the history scan; its commits are immutable, so one answer serves this process.
+    gate.register_history(functools.lru_cache(maxsize=None)(gate_history.gate_runs_cover))
     sha, head, number = None, None, 0
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
@@ -338,9 +353,15 @@ def main():
         if not gate.valid_sha(head):
             head = None
         instance = os.environ["GITHUB_REPOSITORY"]
-        sha = gate.self_sha(instance, event["pull_request"]["base"]["ref"], gate.rest_get)
-        verdict = evaluate(os.environ["GITHUB_EVENT_NAME"], event, gate.rest_get,
-            instance=instance, clearance_text=os.environ.get("SF_GATE_CLEARANCE", ""), ops_check=None)
+        checked_out = os.environ["SF_GATE_SHA"]
+        if not gate.valid_sha(checked_out):
+            raise ValueError("invalid checked-out SHA")
+        sha = checked_out
+        if gate.self_sha(instance, event["pull_request"]["base"]["ref"], gate.rest_get) != sha:
+            verdict = Verdict("blocked", (REPIN_REASON,))
+        else:
+            verdict = evaluate(os.environ["GITHUB_EVENT_NAME"], event, gate.rest_get,
+                instance=instance, clearance_text=os.environ.get("SF_GATE_CLEARANCE", ""), ops_check=None)
     except Exception:
         verdict = Verdict("blocked", ("gate evidence unavailable or malformed",))
     try:

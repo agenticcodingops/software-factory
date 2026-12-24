@@ -579,8 +579,9 @@ class HostMonitorTests(ReadonlyTestCase):
                 self.assertEqual(self.run_monitor(), 0, self.error)
                 self.assertTrue(self.alerts_of("merge-gate-missing"))
                 self.assertEqual(self.alerts_of("merge-gate-missing")[0]["state"], "open")
-                self.assertEqual(bool(self.alerts_of("latch-write-failed")), conclusion == "failure")
-                if conclusion in ("unreadable", "moving-ref", "status-error"):
+                # A rule on a movable ref is positive evidence, so the latch job had a status to write.
+                self.assertEqual(bool(self.alerts_of("latch-write-failed")), conclusion in ("failure", "moving-ref"))
+                if conclusion in ("unreadable", "status-error"):
                     self.assertIn("latch evidence unavailable: runner or evidence error", self.status_text)
                 if conclusion is None:self.assertEqual(self.sleep.call_count, 20)
                 self.sleep.reset_mock()

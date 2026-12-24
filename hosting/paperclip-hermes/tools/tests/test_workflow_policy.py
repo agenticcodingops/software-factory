@@ -363,7 +363,9 @@ class WorkflowPolicyTests(unittest.TestCase):
         gate_job["command"] = "print-claims"
         gate = {"name": "gate", "on": {"pull_request": {}}, "permissions": {}, "jobs": {"host": gate_job}}
         text = render(gate, openings={"host": variant})
-        self.assertEqual(self.check(text=text, name="sf-merge-gate.yml"), [])
+        # Rule t refuses this one-job gate; the registered opening itself passes.
+        found = self.check(text=text, name="sf-merge-gate.yml")
+        self.assertTrue(found and all("rule t:" in item for item in found), found)
         policy.unregister_hook("classify", job="host")
         self.assert_rule("n", text=text, name="sf-merge-gate.yml")
 

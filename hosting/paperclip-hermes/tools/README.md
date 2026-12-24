@@ -22,7 +22,8 @@ See [job context](https://docs.github.com/en/actions/reference/workflows-and-act
 [reusable workflow configuration](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations)
 and [OIDC](https://docs.github.com/en/actions/reference/security/oidc).
 `print_context` prints one `SF_JOB_CONTEXT` line; `print_claims` prints one
-`SF_OIDC_CLAIMS` line, never the bearer token.
+`SF_OIDC_CLAIMS` line, never the bearer token. In sf-merge-gate.yml a failure to get
+the claims is only a warning, so ref-bump-check still runs.
 
 The login table is identity-specific:
 
@@ -907,6 +908,10 @@ invalid workflow merely because BaseLoader normalizes scalar types.
 The generic checker refuses workflow env/defaults, job defaults/containers/services,
 step shell/working-directory and all step env except the canonical self step (or
 an exact registered gate opening). This prevents execution before the self check.
+In sf-merge-gate.yml, rule t refuses `continue-on-error`, any step `if` and any job
+`if` except the gate job's own, and the gate job must end with ref-bump-check. It
+also requires the unfiltered `pull_request` trigger, exactly the `classify` and `gate`
+jobs, and the gate job's `needs` and the classify output that its `if` reads.
 Job env is a closed set: SF_JOB_KIND, SF_IDENTITIES, SF_WORKFLOW, GITHUB_TOKEN,
 SF_TARGET, SF_NONCE and SF_RECEIPT_ACCOUNT. The target is the resolved output for
 host jobs, otherwise a literal target or inputs.target; nonce is inputs.nonce on
@@ -1022,7 +1027,10 @@ match to the post-anchor count, with the clearance anchor as merge base. History
 never traverses commits before the anchor; a fresh clearance has an empty interval.
 Receipts use payload stems, never display names.
 `gate.register_history(fn)` installs decision-11 evidence; the default None refuses
-carve-out logins. Both CLIs register `gate_history.gate_runs_cover` at startup.
+carve-out logins. Both CLIs register `gate_history.gate_runs_cover` at startup;
+ref-bump-check.py keeps its answers for the life of the process. A complete readback
+with a gate rule on a movable ref raises `AlteredGateError`, which `gate_missing`
+counts as positive evidence; other errors stay evaluation errors.
 
 `gate_history.py` and `ref-bump-check.py` sit outside sfwf because rule h forbids
 PR endpoint tokens inside the runtime. Both are standard library and GET only;
@@ -1030,6 +1038,10 @@ AST tests guard their transport. No gate decision reads an issue or comment.
 The ref checker emits one compact SF_GATE_VERDICT line and a job summary. Reviews
 must approve the event head; re-run after approval, or close and reopen the PR.
 Every PR file must qualify for a mechanical verdict, including nongated files.
+The gate's self step exports the SHA it checks out as SF_GATE_SHA; the checker blocks
+if the rule pins another SHA by then. `callers.uses_only`, shared with sf-approve.py,
+accepts only changed `jobs.<id>.uses` pins in the non-ops callers. It refuses a caller
+with a block scalar, or with quotes or brackets that it cannot read as closed on one line.
 Caller diffs use the PR merge base; config, reviews and ops handoffs use the event
 base. Source main is resolved to a branch SHA before checking release ancestry.
 CODEOWNERS is UTF-8 and approving owners need current write, maintain or admin

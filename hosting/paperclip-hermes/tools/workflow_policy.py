@@ -16,6 +16,7 @@ MONITOR_GROUP = {"group": "sf-host-monitor", "cancel-in-progress": "false"}
 GATE_CLEARANCE = "${{ vars.SF_MERGE_GATE_CLEARANCE }}"
 COST_DISPATCH_IF = "${{ !inputs.probe_only && needs.host.outputs.park == 'true' }}"
 COST_PARK_OUTPUT = {"park": "${{ steps.cost.outputs.park }}"}
+GATE_IFS = {"gate": "needs.classify.outputs.kind == 'instance'"}
 HOOKS = {}
 FORBIDDEN_PR = re.compile(r"gh\s+pr\s+create|(?:POST|post)[^\n]*/pulls|createPullRequest|create-pull-request")
 
@@ -406,6 +407,10 @@ def check(path, *, root=None, text=None):
     host_jobs = {key: job for key, job in jobs.items() if job.get("env", {}).get("SF_JOB_KIND") == "host"}
     if len(host_jobs) > 1 and (any(not _phase(job) for job in host_jobs.values()) or len({_phase(job) for job in host_jobs.values()}) != len(host_jobs)):
         fail("d", "host paths must have distinct phase conditions")
+    if workflow == "sf-merge-gate.yml" and (
+            trigger != expected or set(jobs) != {"classify", "gate"} or _needs(jobs["gate"]) != ["classify"]
+            or jobs["classify"].get("outputs") != {"kind": "${{ steps.classify.outputs.kind }}"}):
+        fail("t", "gate must run on every pull request from the classify output")
     job_nodes = _field(node, "jobs")
     for job_id, job in jobs.items():
         if not isinstance(job, dict):
@@ -519,6 +524,13 @@ def check(path, *, root=None, text=None):
             fail("r", "login jobs require statuses read")
         if id_token and permissions.get("statuses") == "write":
             fail("r", "OIDC and status write cannot coexist")
+        if workflow == "sf-merge-gate.yml":
+            from sfwf import gate
+            if (job.get("if") != GATE_IFS.get(job_id) or "continue-on-error" in job
+                    or any(key in step for step in steps for key in ("if", "continue-on-error"))):
+                fail("t", "gate jobs and steps cannot be skipped or have failures ignored")
+            if job_id == "gate" and (not steps or steps[-1] != {"run": gate.REF_BUMP_RUN}):
+                fail("t", "gate job must end with ref-bump-check")
         hooks = _hooks(root, workflow, job_id)
         if kind in ("host", "hostless", "probe"):
             job_node = _field(job_nodes, job_id)

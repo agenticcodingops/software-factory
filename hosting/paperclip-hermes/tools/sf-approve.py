@@ -14,7 +14,7 @@ import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gate_history
-from sfwf import gate
+from sfwf import callers, gate
 
 gate.register_history(gate_history.gate_runs_cover)
 LOGIN = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?"
@@ -64,16 +64,18 @@ class GhClient:
         return result.stdout if binary else json.loads(result.stdout)
 
 
-def is_gate_run(run, gate_sha, head):
+def is_gate_run(run, gate_sha, head, number, base_ref):
     """Only the exact source ref is evidence (undocumented P15 shapes)."""
     ref = f"{gate.SOURCE}/{gate.GATE_PATH}@{gate_sha}"
     entries = run.get("referenced_workflows", []) if isinstance(run, dict) else None
     return (isinstance(run, dict) and isinstance(entries, list) and run.get("event") == "pull_request"
-            and run.get("head_sha") == head and (run.get("path") == ref or any(
+            and run.get("head_sha") == head and gate_history.names_pr(run, number, base_ref)
+            and (run.get("path") == ref or any(
                 isinstance(entry, dict) and entry.get("path") == ref and entry.get("sha") == gate_sha for entry in entries)))
 
 
-def deciding_run(root, gate_sha, head, get):
+def deciding_run(root, gate_sha, head, number, base_ref, get):
+    """The newest gate run as (id, attempt); a re-run keeps the ID and raises the attempt."""
     # Every status/event matters, including queued re-runs of an existing run ID.
     # https://docs.github.com/en/rest/actions/workflow-runs
     def listing():
@@ -93,7 +95,7 @@ def deciding_run(root, gate_sha, head, get):
     runs = read(listing, "workflow run listing incomplete")
     candidates = []
     for run in runs:
-        real = read(lambda: is_gate_run(run, gate_sha, head), "suspect gate-named run on the head (P15)")
+        real = read(lambda: is_gate_run(run, gate_sha, head, number, base_ref), "suspect gate-named run on the head (P15)")
         named = [run.get("path", ""), run.get("name", "")]
         entries = run.get("referenced_workflows", [])
         require(isinstance(entries, list) and all(isinstance(e, dict) for e in entries), "workflow run listing incomplete")
@@ -104,11 +106,11 @@ def deciding_run(root, gate_sha, head, get):
             candidates.append(run)
     require(candidates, "no gate run on the head")
     require(all(r.get("status") == "completed" for r in candidates), "gate run not completed")
-    require(all(gate.positive(r.get("id")) for r in candidates)
+    require(all(gate.positive(r.get("id")) and gate.positive(r.get("run_attempt")) for r in candidates)
             and len({r["id"] for r in candidates}) == len(candidates), "workflow run listing incomplete")
     newest = max(candidates, key=lambda r: r["id"])
     require(newest.get("conclusion") == "success", "newest gate run did not succeed")
-    return newest["id"]
+    return newest["id"], newest["run_attempt"]
 
 
 def successful_job(root, run_id, get):
@@ -141,37 +143,6 @@ def verdict_payload(data):
     found = read(scan, "gate verdict unreadable")
     require(len(found) == 1, "expected exactly one SF_GATE_VERDICT")
     return json.loads(found.pop())
-
-
-def uses_only(old_bytes, new_bytes, filename):
-    old, new = old_bytes.decode("ascii"), new_bytes.decode("ascii")
-    if "\r" in old + new:
-        return False
-    before, after = old.split("\n"), new.split("\n")
-    if len(before) != len(after):
-        return False
-    block = re.compile(r":\s*[|>][-+0-9]*\s*(#.*)?$|^\s*-\s+[|>]")
-    for text in (before, after):
-        for line in text:
-            if (block.search(line) or line.count('"') % 2 or line.count("'") % 2
-                    or line.count("{") != line.count("}") or line.count("[") != line.count("]")):
-                return False
-    pattern = re.compile(r"^    uses: " + re.escape(gate.SOURCE) + r"/\.github/workflows/"
-                         + re.escape(filename.rsplit("/", 1)[1]) + r"@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$")
-    changed = False
-    for index, (a, b) in enumerate(zip(before, after)):
-        if a == b:
-            continue
-        changed = True
-        if not pattern.fullmatch(a) or not pattern.fullmatch(b):
-            return False
-        for lines in (before, after):
-            preceding = [v for v in lines[:index] if v.strip() and not v.lstrip().startswith("#")]
-            less = next((v for v in reversed(preceding) if len(v) - len(v.lstrip(" ")) < 4), "")
-            top = next((v for v in reversed(preceding) if not v.startswith(" ")), "")
-            if not re.fullmatch(r"  [A-Za-z0-9_-]+:", less) or top != "jobs:":
-                return False
-    return changed
 
 
 def no_shadow(root, get):
@@ -244,7 +215,8 @@ def approve(repo, number, *, client, environ, apply=False, out=None):
     mode = read(lambda: gate.codeowners_mode(gate.read_blob(repo, ref, ".github/CODEOWNERS", get).decode("utf-8")), "CODEOWNERS is not in carve-out mode")
     require(mode == "carve-out", "CODEOWNERS is not in carve-out mode")
     ok("mode")
-    run_id = deciding_run(root, receipt["gate_sha"], head, get)
+    decided = deciding_run(root, receipt["gate_sha"], head, number, default, get)
+    run_id = decided[0]
     ok("runs")
     successful_job(root, run_id, get)
     ok("jobs")
@@ -269,7 +241,7 @@ def approve(repo, number, *, client, environ, apply=False, out=None):
         require(gate.valid_sha(merge_base), message)
         for entry in files:
             path = entry["filename"]
-            require(uses_only(gate.read_blob(repo, merge_base, path, get), gate.read_blob(repo, head, path, get), path), message)
+            require(callers.uses_only(gate.read_blob(repo, merge_base, path, get), gate.read_blob(repo, head, path, get), path), message)
     read(uses, message)
     ok("uses")
     def login_check():
@@ -281,10 +253,8 @@ def approve(repo, number, *, client, environ, apply=False, out=None):
     login_check()
     ok("login")
     current = read(lambda: get(root + f"/pulls/{number}"), "PR head moved during evaluation")
-    require(read(lambda: valid_pr(current) and current["head"]["sha"] == head
-                 and current["base"] == pr["base"], "PR head moved during evaluation"), "PR head moved during evaluation")
-    newest = deciding_run(root, receipt["gate_sha"], head, get)
-    require(newest == run_id, "newest gate run did not succeed")
+    require(read(lambda: valid_pr(current) and current["head"]["sha"] == head, "PR head moved during evaluation"), "PR head moved during evaluation")
+    require(deciding_run(root, receipt["gate_sha"], head, number, default, get) == decided, "gate run changed during evaluation")
     successful_job(root, run_id, get)
     ok("head")
     # Close the interval occupied by the final PR/run reads as well.

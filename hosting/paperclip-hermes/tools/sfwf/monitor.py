@@ -518,8 +518,7 @@ class Monitor:
         try:
             positive = gate.gate_missing(self.instance, gate.rest_get, ref=self.head)
         except Exception:
-            # A moving-ref rule (#57) makes both evaluations fail. Own evidence
-            # unavailability takes precedence over a failed latch with no status.
+            # Own evidence unavailability takes precedence over a failed latch with no status.
             self.lines.append("latch evidence unavailable: runner or evidence error")
             return
         clearance = gate.parse_clearance(context.gate_clearance_text())

@@ -20,6 +20,7 @@ import uuid
 from test_sfwf_stdlib import TOOLS
 from test_sfwf_gate import GateFixture, INSTANCE, BASE, HEAD, ANCHOR, PIN
 from sfwf import azure, callers, claims, context, gate
+import gate_history
 
 spec = importlib.util.spec_from_file_location("ref_bump_check", TOOLS / "ref-bump-check.py")
 bump = importlib.util.module_from_spec(spec)
@@ -446,6 +447,85 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
         self.overrides[source + f"/compare/{NEW}...{PIN}"] = (200, dict(status="diverged"))
         self.needs_owner()
         self.assertTrue(any(path == source + "/git/ref/heads/main" for _, path, _, _ in self.calls))
+
+    def test_pin_outside_a_job_uses_key_needs_codeowner(self):
+        line = f"uses: {callers.SOURCE}/.github/workflows/ph-plan.yml@{OLD} # v0.1.0\n"
+        real = plain("ph-plan.yml")
+        for name, text in (("block scalar", real.replace("permissions: {}\n", "permissions: {}\nenv:\n  NOTE: |\n    " + line)),
+                           ("quoted scalar", real.replace("jobs:\n", 'env:\n  NOTE: "\n    ' + line + '    "\njobs:\n')),
+                           ("escaped quotes", real.replace("    uses:", '    name: "a \\"\n    uses:') + '    b \\""\n    ' + line),
+                           ("other key", real + "      " + line)):
+            with self.subTest(name=name):
+                self.assertNotEqual(text, real)
+                self.reset_files(); self.add_file("ph-plan.yml", old=text)
+                self.needs_owner()
+
+    def test_every_template_caller_bump_is_a_uses_change(self):
+        paths = sorted((TOOLS.parents[2] / "templates/instance/.github/workflows").glob("ph-*.yml"))
+        self.assertEqual({path.name for path in paths}, set(bump.NON_OPS))
+        for path in paths:
+            with self.subTest(caller=path.name):
+                old = path.read_text()
+                new = old.replace("0" * 40, NEW).replace("v0.0.0", "v0.2.0")
+                self.assertTrue(callers.uses_only(old.encode(), new.encode(), path.as_posix()))
+
+    def test_other_codeowners_locations_use_the_effective_files_owner(self):
+        for carve_out in (True, False):
+            for path in ("CODEOWNERS", "docs/CODEOWNERS"):
+                with self.subTest(path=path, carve_out=carve_out):
+                    self.put(BASE, ".github/CODEOWNERS", ".github/** @owner\ndocs/** @earlier\nconfig/** @owner\n"
+                             + (gate.CARVE_OUT_LINE + "\n" if carve_out else ""))
+                    self.permissions["earlier"] = "write"
+                    self.pr_files = [dict(filename=path, status="added")]
+                    self.pr["changed_files"] = 1
+                    self.needs_owner()
+                    self.approve(login="earlier")
+                    self.assertEqual(self.verdict().kind, "blocked")
+
+    def test_vm_read_again_after_credentials(self):
+        self.azure_config()
+        def replace(**changes):
+            return dict(self.vm, **changes)
+        cases = {"unchanged": ([self.vm], True), "tag": ([replace(tags={"sf-approved-sha": OLD})], False),
+                 "recreated": ([replace(properties=dict(self.vm["properties"], vmId=guid(9)))], False), "gone": ([], False)}
+        for name, (second, expected) in cases.items():
+            with self.subTest(name=name):
+                order = []
+                def az(*args, **kwargs):
+                    machines = "virtualMachines?" in args[args.index("--url") + 1]
+                    order.append("vm" if machines else "credential")
+                    return dict(value=second) if machines and "credential" in order else self.fake_az(*args, **kwargs)
+                with mock.patch.object(azure, "login"), mock.patch.object(azure, "az", side_effect=az):
+                    self.assertIs(bump.ops_checker(INSTANCE, BASE, gate.rest_get)("demo", "ph-ops.yml", NEW), expected)
+                self.assertEqual(order, ["vm", "credential", "credential", "vm"])
+
+    def run_main(self, **env):
+        summary = self.directory / "summary"
+        summary.write_text("")
+        with mock.patch.dict(os.environ, GITHUB_STEP_SUMMARY=str(summary), **env), redirect_stdout(io.StringIO()) as output:
+            code = bump.main()
+        return code, json.loads(output.getvalue().split("SF_GATE_VERDICT=", 1)[1]), summary.read_text()
+
+    def test_repin_during_the_run_is_blocked(self):
+        code, value, summary = self.run_main(SF_GATE_SHA=HEAD)
+        self.assertEqual((code, value["verdict"], value["self_sha"]), (1, "blocked", HEAD))
+        self.assertIn(bump.REPIN_REASON, summary)
+        for bad in ("", "main"):
+            with self.subTest(bad=bad):
+                code, value, _ = self.run_main(SF_GATE_SHA=bad)
+                self.assertEqual((code, value["verdict"], value["self_sha"]), (1, "blocked", None))
+        self.assertEqual(self.run_main()[:2], (0, dict(verdict="bump-verified", head_sha=HEAD, self_sha=PIN, pr=7)))
+
+    def test_history_is_scanned_once_per_process(self):
+        reasons = []
+        def evaluate(name, event, get, **kwargs):
+            for _ in range(3):
+                reasons.append(gate.refuses_login(INSTANCE, get, ref=BASE, clearance_text=self.clearance(), history=gate.HISTORY))
+            return bump.Verdict("bump-verified", ())
+        with mock.patch.object(gate_history, "gate_runs_cover", return_value=True) as scan, mock.patch.object(bump, "evaluate", evaluate):
+            self.assertEqual(self.run_main()[0], 0)
+        self.assertEqual(reasons, [None] * 3)
+        scan.assert_called_once()
 
     def test_verdict_line_and_summary(self):
         for kind, code in (("not-gated", 0), ("bump-verified", 0), ("codeowner-approved", 0), ("blocked", 1)):
