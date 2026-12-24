@@ -3826,6 +3826,24 @@ PY
   done
 }
 
+@test 'init interrupted while it reads the merge mode stages no operator-only CODEOWNERS' {
+  carveout_start
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+d['interrupt']={'path':'orgs/sample/rulesets/1','after':1}; p.write_text(json.dumps(d))
+PY
+  : > "$CALLS"
+  run carveout_boot --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Interrupted while reading the merge mode; no CODEOWNERS was staged'* ]]
+  [[ "$output" != *'MERGE MODE'* ]]
+  refute_match -- '--method (POST|PUT) repos/sample/instance/(git|contents|pulls)' "$CALLS"
+  run carveout_boot --apply
+  [[ "$output" == *'MERGE MODE required-workflow'* ]]
+}
+
 @test 'init never repeats an interrupted first clearance or replaces one written meanwhile' {
   carveout_start
   carveout_main

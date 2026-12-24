@@ -793,6 +793,8 @@ class Bootstrap:
             require(role == "write", reason)
             return "required-workflow", None
         except Exception:
+            # An interrupted read says nothing about the carve-out: do not go on and stage operator-only CODEOWNERS.
+            require(not self.interrupted, "Interrupted while reading the merge mode; no CODEOWNERS was staged")
             return "operator-only", reason
 
     def head_sha(self):
