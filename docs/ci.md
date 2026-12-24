@@ -124,20 +124,29 @@ bundled 17.1.3).
 The release workflow then finds the draft through the releases list (drafts are listed only to a
 token with push access, here `GITHUB_TOKEN` with `contents: write`) and runs the
 [release gate](../ci/release_assets.py). The newest CI run **on `main`** for the tagged commit must
-succeed, and so must its `checks` job. The gate waits up to 60 minutes for a run that has not finished. The CI run for the
-tag itself never counts, because it does not require the vulnerability scan or `kit-e2e`; v0.9.0 was
+succeed, and so must its `checks` and `kit-e2e` jobs. The gate waits up to 60 minutes for a run that
+has not finished. The CI run for the tag itself never counts, because it does not require the vulnerability scan or `kit-e2e`; v0.9.0 was
 published while its `main` run was red. If the gate refuses, re-run CI for that commit until it is
-green, then run `gh workflow run release.yml -f tag=<tag>`.
+green, then run `gh workflow run release.yml -f tag=<tag>`. The gate refuses a draft whose commit is
+from before `kit-e2e` was part of CI. Re-running CI cannot help there: cut a new release.
 
 The workflow then checks out the tag, builds the kit tarball and its SHA-256 checksum file, and
 uploads both to the draft. The tarball carries the commit's own time, so anyone can rebuild its
 contents byte for byte. It reads the release back by id and requires both assets with the GitHub
 `sha256:` digests of the files it built. It downloads both again, compares the archive with the
 tagged commit, unpacks it and runs the kit's tests from it. Two tests that read the repository
-around the kit are left out; the job summary names them. Only then does it publish the draft with `gh release edit <tag> --draft=false`, and
-it reads the release back again to confirm it is published, not a prerelease, and still carries both
-assets. A failure at any point leaves an unpublished draft, which consumers cannot see: bootstrap,
+around the kit are left out; the job summary names them. Just before publishing, it reads the draft
+again by id and checks that the tag on GitHub still names the tested commit. Only then does it publish
+the draft, by its id. It reads the release and the tag back again to confirm that the release is
+published, is not a prerelease, still carries both assets, and that the tag still names that commit.
+A failure before publishing leaves an unpublished draft, which consumers cannot see: bootstrap,
 `trust` and `ref-bump-check` accept only a published, non-draft, non-prerelease `vX.Y.Z` release.
+
+One gap remains: someone who can push tags could move the tag in the moment between the last check
+and publishing. The workflow then fails, but the release is already public, so do not use it until
+you have checked the tag. Only a tag ruleset on `v*` prevents this. The repository has a
+[template for it](../hosting/paperclip-hermes/rulesets/README.md), `public-release-tags.json`. The
+release workflow does not create or check that ruleset; an administrator applies it.
 
 Push runs also finish a draft left for the current manifest version by an earlier failed run. To
 finish a draft by hand, dispatch **Release** on `main`, optionally supplying its `vX.Y.Z` tag; the

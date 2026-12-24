@@ -12,6 +12,8 @@ import time
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 from ci import release_assets as release
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -27,13 +29,16 @@ def ci_run(number=10, **changes):
             "head_repository": {"full_name": REPO}, **changes}
 
 
+GREEN = tuple({"name": name, "conclusion": "success"} for name in ("checks", "kit-e2e"))
+
+
 class GateTests(unittest.TestCase):
-    def gate(self, *polls, jobs=({"name": "checks", "conclusion": "success"},), wait=0, sha=SHA):
+    def gate(self, *polls, jobs=GREEN, wait=0, sha=SHA):
         polls = itertools.chain(polls, itertools.repeat(polls[-1]))
 
         def api(route):
-            if route == f"repos/{REPO}/commits/{TAG}":
-                return {"sha": sha}
+            if route == f"repos/{REPO}/git/ref/tags/{TAG}":
+                return {"object": {"type": "commit", "sha": sha}}
             if "/workflows/ci.yml/runs?" in route:
                 self.assertIn("head_sha=" + SHA, route)
                 return {"workflow_runs": list(next(polls))}
@@ -78,11 +83,19 @@ class GateTests(unittest.TestCase):
         self.assertEqual(self.gate([], running, running, [ci_run()], wait=30), SHA)
         self.refused("is failure", [], running, [ci_run(conclusion="failure")], wait=30)
 
-    def test_checks_job_must_have_succeeded_once(self):
-        good = {"name": "checks", "conclusion": "success"}
-        for jobs in ((), ({"name": "checks", "conclusion": "skipped"},), (good, good), ({**good, "name": "other"},)):
-            with self.subTest(jobs=jobs):
-                self.refused("no single successful checks job", [ci_run()], jobs=jobs)
+    def test_each_required_job_must_have_succeeded_once(self):
+        for good, other in (GREEN, GREEN[::-1]):
+            for jobs in ((), ({**good, "conclusion": "skipped"},), ({**good, "conclusion": "failure"},), (good, good),
+                         ({**good, "name": "other"},)):
+                with self.subTest(jobs=jobs, other=other):
+                    self.refused(f"no single successful {good['name']} job", [ci_run()], jobs=(other, *jobs))
+
+    def test_a_draft_from_before_kit_e2e_joined_ci_is_refused(self):
+        self.refused("too old to publish: cut a new release", [ci_run()], jobs=GREEN[:1])
+
+    def test_required_jobs_exist_in_ci_under_those_names(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+        self.assertEqual([jobs[name].get("name", name) for name in release.REQUIRED_JOBS], ["checks", "kit-e2e"])
 
     def test_a_later_merge_does_not_cancel_the_release_commit_run(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -90,6 +103,17 @@ class GateTests(unittest.TestCase):
 
     def test_tag_must_resolve_to_a_commit(self):
         self.refused("does not resolve", [ci_run()], sha="main")
+
+    def test_check_tag_follows_an_annotated_tag_and_refuses_a_moved_one(self):
+        refs = {f"repos/{REPO}/git/ref/tags/{TAG}": {"object": {"type": "tag", "sha": "c" * 40}},
+                f"repos/{REPO}/git/tags/{'c' * 40}": {"object": {"type": "commit", "sha": SHA}}}
+        with patch.object(release, "gh_json", side_effect=refs.__getitem__):
+            release.check_tag(REPO, TAG, SHA)
+            with self.assertRaisesRegex(release.ReleaseError, "not the verified commit"):
+                release.check_tag(REPO, TAG, "b" * 40)
+            refs[f"repos/{REPO}/git/tags/{'c' * 40}"] = {"object": {"type": "tree", "sha": SHA}}
+            with self.assertRaisesRegex(release.ReleaseError, "does not resolve"):
+                release.check_tag(REPO, TAG, SHA)
 
     def test_api_failure_is_an_error(self):
         failed = subprocess.CompletedProcess([], 1, "", "HTTP 500")
@@ -218,7 +242,8 @@ class ArchiveTests(unittest.TestCase):
             self.assertIn(f"def {name.split('::')[1]}(", source)
 
     def test_command_line_rejects_bad_input(self):
-        for argv in (["gate", "--tag", "../x"], ["build", "--tag", TAG], ["verify", "--tag", TAG, "--sha", "main"]):
+        for argv in (["gate", "--tag", "../x"], ["build", "--tag", TAG], ["verify", "--tag", TAG, "--sha", "main"],
+                     ["check-tag", "--tag", TAG]):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 release.main(argv)
 

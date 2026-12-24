@@ -1,7 +1,7 @@
 """Gate a release on CI for its exact commit, and verify the kit archive before publishing it.
 
 release.yml copies this file out of the main checkout before it checks out the tag.
-Published releases are immutable, so both checks run while the release is still a draft.
+Published releases are immutable, so these checks run while the release is still a draft.
 """
 
 import argparse
@@ -20,6 +20,7 @@ import time
 KIT = "hosting/paperclip-hermes/kit"
 PREFIX = "paperclip-hermes-kit/"
 WORKFLOW = "ci.yml"
+REQUIRED_JOBS = ("checks", "kit-e2e")
 # These two tests read the repository around the kit, which the archive does not carry.
 DESELECTED = (
     "test_wp3.py::test_documented_compose_minimum_supports_gateway_priority",  # the root README.md
@@ -38,6 +39,22 @@ def gh_json(route):
     return json.loads(result.stdout)
 
 
+def tag_commit(repo, tag):
+    """Return the commit the remote tag names now. A branch with the same name never counts."""
+    target = gh_json(f"repos/{repo}/git/ref/tags/{tag}")["object"]
+    if target["type"] == "tag":
+        target = gh_json(f"repos/{repo}/git/tags/{target['sha']}")["object"]
+    if target["type"] != "commit" or not re.fullmatch(r"[0-9a-f]{40}", target["sha"]):
+        raise ReleaseError(f"{tag} does not resolve to a commit")
+    return target["sha"]
+
+
+def check_tag(repo, tag, sha):
+    actual = tag_commit(repo, tag)
+    if actual != sha:
+        raise ReleaseError(f"{tag} now names {actual}, not the verified commit {sha}")
+
+
 def newest_main_run(repo, sha):
     """Return the newest CI run of this commit on main, or None.
 
@@ -53,9 +70,7 @@ def newest_main_run(repo, sha):
 
 
 def gate(repo, tag, wait, interval):
-    sha = gh_json(f"repos/{repo}/commits/{tag}")["sha"]
-    if not re.fullmatch(r"[0-9a-f]{40}", sha):
-        raise ReleaseError(f"{tag} does not resolve to a commit")
+    sha = tag_commit(repo, tag)
     deadline = time.monotonic() + wait
     while True:
         run = newest_main_run(repo, sha)
@@ -71,11 +86,14 @@ def gate(repo, tag, wait, interval):
         raise ReleaseError(
             f"{tag} is not published: CI on main for {sha} is {state}, not success. Re-run CI for that commit "
             f"until it passes, then run: gh workflow run release.yml -f tag={tag}")
-    # The run's conclusion alone would accept a run whose aggregate job was skipped.
-    jobs = [job for job in gh_json(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
-            if job["name"] == "checks"]
-    if [job["conclusion"] for job in jobs] != ["success"]:
-        raise ReleaseError(f"{tag} is not published: CI run {run['id']} has no single successful checks job")
+    # The run's conclusion alone would accept a run whose aggregate job was skipped, or one from
+    # before kit-e2e joined ci.yml, when it was a separate workflow that could fail on its own.
+    jobs = gh_json(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]
+    for name in REQUIRED_JOBS:
+        if [job["conclusion"] for job in jobs if job["name"] == name] != ["success"]:
+            raise ReleaseError(
+                f"{tag} is not published: CI run {run['id']} has no single successful {name} job. If CI at that "
+                f"commit has no {name} job, the draft is too old to publish: cut a new release")
     return sha
 
 
@@ -142,7 +160,7 @@ def verify(tag, sha, kit_tests=run_kit_tests):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("gate", "build", "verify"))
+    parser.add_argument("command", choices=("gate", "build", "verify", "check-tag"))
     parser.add_argument("--tag", required=True)
     parser.add_argument("--sha", default="")
     args = parser.parse_args(argv)
@@ -159,6 +177,8 @@ def main(argv=None):
         elif args.command == "build":
             data = gzip.compress(build_tar(args.sha), mtime=0)
             Path(f"paperclip-hermes-kit-{args.tag}.tar.gz").write_bytes(data)
+        elif args.command == "check-tag":
+            check_tag(os.environ["GH_REPO"], args.tag, args.sha)
         else:
             verify(args.tag, args.sha)
     except (ReleaseError, subprocess.CalledProcessError, KeyError, TypeError, ValueError, OSError,

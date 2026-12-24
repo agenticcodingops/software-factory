@@ -169,9 +169,9 @@ jobs:
           check_release() {
             local draft="$1" state
             state=$(gh api "repos/$GH_REPO/releases/$RELEASE_ID")
-            jq -e --arg tag "$RELEASE_TAG" --arg asset "$asset" --arg kit "$kit_digest" \
+            jq -e --argjson id "$RELEASE_ID" --arg tag "$RELEASE_TAG" --arg asset "$asset" --arg kit "$kit_digest" \
               --arg sum "$sum_digest" --argjson draft "$draft" '
-              .tag_name == $tag and .draft == $draft and .prerelease == false and
+              .id == $id and .tag_name == $tag and .draft == $draft and .prerelease == false and
               ([(.assets // [])[] | select(.name == $asset and .state == "uploaded" and .digest == $kit)]
                 | length) == 1 and
               ([(.assets // [])[] | select(.name == ($asset + ".sha256") and .state == "uploaded" and .digest == $sum)]
@@ -183,8 +183,21 @@ jobs:
           fi
           # Download the draft's assets again and run the kit's tests from them. A published release cannot be repaired.
           python3 "$RUNNER_TEMP/release_assets.py" verify --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"
-          gh release edit "$RELEASE_TAG" --draft=false
+          # The kit's tests take minutes, so check the draft and the remote tag again just before publishing.
+          if ! check_release true; then
+            echo "Draft release $RELEASE_TAG changed during verification; not publishing" >&2
+            exit 1
+          fi
+          if ! python3 "$RUNNER_TEMP/release_assets.py" check-tag --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"; then
+            echo "Tag $RELEASE_TAG is not confirmed at the verified commit; not publishing" >&2
+            exit 1
+          fi
+          gh api --method PATCH "repos/$GH_REPO/releases/$RELEASE_ID" -F draft=false > /dev/null
           if ! check_release false; then
             echo "Release $RELEASE_TAG is not published as a non-prerelease carrying both verified assets" >&2
+            exit 1
+          fi
+          if ! python3 "$RUNNER_TEMP/release_assets.py" check-tag --tag "$RELEASE_TAG" --sha "$RELEASE_SHA"; then
+            echo "Release $RELEASE_TAG is published, but its tag is not confirmed at the verified commit; do not use it until you have checked the tag" >&2
             exit 1
           fi

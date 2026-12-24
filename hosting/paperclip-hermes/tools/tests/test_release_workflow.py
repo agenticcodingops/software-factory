@@ -24,7 +24,8 @@ RELEASE_ID = 42
 IMMUTABLE = "Cannot upload assets to an immutable release"
 
 # A fake gh backed by a JSON state file: it lists releases (drafts included), reads a release
-# by id, uploads assets with GitHub's sha256 digests and publishes a draft by tag.
+# by id, uploads assets with GitHub's sha256 digests, resolves the tag and publishes a draft by id.
+# MOVE_TAG and REPLACE_ASSET change the remote state "during" the verification or the publication.
 FAKE_GH = """
 import hashlib
 import json
@@ -47,7 +48,18 @@ def by_tag(tag):
     return found[0]
 
 
-if args[0] == "api":
+if args[:3] == ["api", "--method", "PATCH"]:
+    match = re.fullmatch(r"repos/example/repo/releases/(\\d+)", args[3])
+    if not match or args[4:] != ["-F", "draft=false"]:
+        sys.exit("unexpected edit")
+    release = next(release for release in state["releases"] if release["id"] == int(match[1]))
+    release["draft"] = False
+    release["immutable"] = True
+    if os.environ.get("PUBLISH_AS_PRERELEASE"):
+        release["prerelease"] = True
+    if os.environ.get("MOVE_TAG") == "publish":
+        state["tags"][release["tag_name"]] = "0" * 40
+elif args[0] == "api":
     if os.environ.get("API_FAILURE"):
         sys.exit(1)
     route = args[-1]
@@ -58,6 +70,10 @@ if args[0] == "api":
         if not found:
             sys.exit("HTTP 404")
         print(json.dumps(found[0]))
+    elif match := re.fullmatch(r"repos/example/repo/git/ref/tags/(v[0-9.]+)", route):
+        if match[1] not in state["tags"]:
+            sys.exit("HTTP 404")
+        print(json.dumps({"object": {"type": "commit", "sha": state["tags"][match[1]]}}))
     else:
         sys.exit("unexpected api route " + route)
 elif args[:2] == ["release", "upload"]:
@@ -84,14 +100,12 @@ elif args[:2] == ["release", "download"]:
         if os.environ.get("CORRUPT_DOWNLOAD") and name.endswith(".tar.gz"):
             data += b"corrupt"
         (Path(args[args.index("--dir") + 1]) / name).write_bytes(data)
-elif args[:2] == ["release", "edit"]:
-    release = by_tag(args[2])
-    if args[3:] != ["--draft=false"]:
-        sys.exit("unexpected edit")
-    release["draft"] = False
-    release["immutable"] = True
-    if os.environ.get("PUBLISH_AS_PRERELEASE"):
-        release["prerelease"] = True
+    if os.environ.get("MOVE_TAG") == "verify":
+        state["tags"][args[2]] = "0" * 40
+    if os.environ.get("DELETE_TAG"):
+        del state["tags"][args[2]]
+    if os.environ.get("REPLACE_ASSET"):
+        release["assets"][0]["digest"] = "sha256:" + "0" * 64
 else:
     sys.exit("unexpected gh command")
 state_path.write_text(json.dumps(state))
@@ -145,7 +159,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def gh_calls(self, verb):
         if not self.calls.exists():
             return []
-        return [call for call in map(json.loads, self.calls.read_text().splitlines()) if call[:2] == ["release", verb]]
+        prefix = ["api", "--method", "PATCH"] if verb == "publish" else ["release", verb]
+        return [call for call in map(json.loads, self.calls.read_text().splitlines()) if call[:len(prefix)] == prefix]
 
     def select(self, assets=(), tag="v1.2.3", draft=True, immutable=False, prerelease=False, extra=(),
                expected=0, **env):
@@ -155,7 +170,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             releases.append({"id": RELEASE_ID, "tag_name": tag, "draft": draft, "prerelease": prerelease,
                              "immutable": immutable and not draft,
                              "assets": [{"name": name, "state": "uploaded", "digest": None} for name in assets]})
-        self.state.write_text(json.dumps({"releases": releases}))
+        tags = {name: self.git("rev-parse", "refs/tags/" + name).stdout.strip() for name in ("v1.2.3", "v1.0.0")}
+        self.state.write_text(json.dumps({"releases": releases, "tags": tags}))
         output = self.root / "outputs"
         output.write_text("")
         result = subprocess.run(["bash", "-c", SELECT["run"]], cwd=self.root,
@@ -194,9 +210,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIs(release["draft"], False)
         self.assertIs(release["prerelease"], False)
         self.assertEqual(sorted(item["name"] for item in release["assets"]), [asset, asset + ".sha256"])
-        self.assertEqual(self.gh_calls("edit"), [["release", "edit", tag, "--draft=false"]])
+        by_id = f"repos/example/repo/releases/{RELEASE_ID}"
+        publish = ["api", "--method", "PATCH", by_id, "-F", "draft=false"]
+        self.assertEqual(self.gh_calls("publish"), [publish])
         calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
-        self.assertLess(calls.index(self.gh_calls("upload")[-1]), calls.index(self.gh_calls("edit")[0]))
+        self.assertLess(calls.index(self.gh_calls("upload")[-1]), calls.index(self.gh_calls("download")[0]))
+        # The draft and the remote tag are read again after the tests, and once more after publishing.
+        checks = [["api", by_id], ["api", "repos/example/repo/git/ref/tags/" + tag]]
+        self.assertEqual(calls[calls.index(self.gh_calls("download")[0]) + 1:], [*checks, publish, *checks])
 
     def test_config_creates_tagged_draft_releases(self):
         package = CONFIG["packages"]["."]
@@ -225,7 +246,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                     self.assertIn("immutable", self.result.stderr)
                     self.assertIn("cut a new release", self.result.stderr)
         self.assertEqual(self.gh_calls("upload"), [])
-        self.assertEqual(self.gh_calls("edit"), [])
+        self.assertEqual(self.gh_calls("publish"), [])
 
     def test_push_warns_about_published_release_without_assets(self):
         self.env.update(EVENT_NAME="push", REQUESTED_TAG="", NEW_RELEASE_TAG="", RELEASE_CREATED="false")
@@ -267,7 +288,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         release = self.upload(tag, expected=1, CORRUPT_UPLOAD="true")
         self.assertIn("not publishing", self.result.stderr)
         self.assertIs(release["draft"], True)
-        self.assertEqual(self.gh_calls("edit"), [])
+        self.assertEqual(self.gh_calls("publish"), [])
 
     def test_gate_runs_before_the_tag_checkout_and_the_upload(self):
         checkout = next(step for step in STEPS if step.get("with", {}).get("ref", "").startswith("refs/tags/"))
@@ -279,15 +300,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertNotIn("continue-on-error", step)
         self.assertEqual(WORKFLOW["jobs"]["release"]["permissions"], {"contents": "write", "actions": "read"})
         uploads = [step for step in STEPS if "release upload" in step.get("run", "")
-                   or "--draft=false" in step.get("run", "")]
+                   or "draft=false" in step.get("run", "")]
         self.assertEqual(uploads, [UPLOAD])
-        self.assertLess(UPLOAD["run"].index('release_assets.py" verify'), UPLOAD["run"].index("--draft=false"))
+        self.assertLess(UPLOAD["run"].index('release_assets.py" verify'), UPLOAD["run"].index("-F draft=false"))
 
     def test_corrupt_download_is_not_published(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
         release = self.upload(tag, expected=1, CORRUPT_DOWNLOAD="true")
         self.assertIs(release["draft"], True)
-        self.assertEqual(self.gh_calls("edit"), [])
+        self.assertEqual(self.gh_calls("publish"), [])
 
     def test_checkout_of_another_commit_uploads_nothing(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
@@ -297,6 +318,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("not the commit CI passed on", result.stderr)
         self.assertEqual(self.gh_calls("upload"), [])
+
+    def test_a_change_during_verification_is_not_published(self):
+        for env, message in ((dict(MOVE_TAG="verify"), "not the verified commit"),
+                             (dict(DELETE_TAG="true"), "HTTP 404"),
+                             (dict(REPLACE_ASSET="true"), "changed during verification")):
+            with self.subTest(env=env):
+                tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+                release = self.upload(tag, expected=1, **env)
+                self.assertIn(message, self.result.stderr)
+                self.assertIn("not publishing", self.result.stderr)
+                self.assertIs(release["draft"], True)
+                self.assertEqual(self.gh_calls("publish"), [])
+
+    def test_a_tag_moved_while_publishing_fails_the_job(self):
+        tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+        release = self.upload(tag, expected=1, MOVE_TAG="publish")
+        self.assertIs(release["draft"], False)
+        self.assertIn("do not use it until you have checked the tag", self.result.stderr)
 
     def test_publication_is_verified(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
