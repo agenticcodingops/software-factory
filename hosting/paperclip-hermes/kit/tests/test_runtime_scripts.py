@@ -581,11 +581,12 @@ print(json.dumps(record))
         self.refused(self.invoke(), 'CLAUDE_CONFIG_DIR')
         self.auth.unlink()
         self.auth.mkdir()
-        os.chown(self.auth, 65534, 65534)
-        try:
-            self.refused(self.invoke(), 'CLAUDE_CONFIG_DIR')
-        finally:
-            os.chown(self.auth, os.getuid(), os.getgid())
+        if os.geteuid() == 0:  # Only root can give the directory another owner.
+            os.chown(self.auth, 65534, 65534)
+            try:
+                self.refused(self.invoke(), 'CLAUDE_CONFIG_DIR')
+            finally:
+                os.chown(self.auth, os.getuid(), os.getgid())
         for extra in ({}, {'CLAUDE_CONFIG_DIR': str(self.auth)}):
             with self.subTest(equal=bool(extra)):
                 result = self.invoke(extra)
