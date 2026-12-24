@@ -468,6 +468,24 @@ if exe == 'gh':
     if '/compare/' in path:
         notes = path.split('/compare/')[1].startswith(state.get('notes_commit', 'c' * 40) + '...')
         out({'status': state.get('notes_compare', 'ahead') if notes else state.get('compare_status', 'ahead')})
+    if path.startswith(('repos/sample/source/actions/policies', 'orgs/sample/actions/policies/')):
+        store = state.get('actions_policies', {})
+        tail = path.split('?')[0].rsplit('/', 1)[1]
+        if tail.isdigit():
+            # Each level returns only its own policies.
+            level = 'Organization' if path.startswith('orgs/') else 'Repository'
+            if store[tail]['source_type'] != level: print('Not Found', file=sys.stderr); sys.exit(1)
+            if method == 'PUT': store[tail].update(value)
+            out(dict(store[tail], **state.get('policy_readback', {})))
+        if method == 'POST':
+            key = str(len(store) + 1); store[key] = dict(value, id=int(key), source_type='Repository')
+            state['actions_policies'] = store
+            out(state.get('policy_post_response', store[key]))
+        # The API documents conditions and rules as optional here.
+        brief = [{k: v for k, v in p.items() if k not in ('conditions', 'rules')} for p in store.values()]
+        out({'total_count': len(store), 'policies': list(store.values()) if state.get('full_policy_listing') else brief})
+    if path.startswith('repos/sample/source/actions/workflows/release-notes-gate.yml/runs?'):
+        out({'total_count': len(state.get('notes_runs', [])), 'workflow_runs': state.get('notes_runs', [])})
     if '/rulesets' in path:
         endpoint = path.split('?')[0]
         parts = endpoint.rsplit('/', 1)

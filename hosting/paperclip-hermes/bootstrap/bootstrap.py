@@ -2534,6 +2534,133 @@ class Bootstrap:
                 self.save("bootstrap.json", self.config)
             self.refresh_clearance(receipt)
 
+    @staticmethod
+    def event_rules(policy, path):
+        """Return the allowed events of each active event rule that covers the workflow path."""
+        import fnmatch
+        target = (policy.get("conditions") or {}).get("workflow_path") or {}
+        # No condition or an empty include means every workflow. In fnmatch "*" also matches "/".
+        include, exclude = target.get("include") or ["~ALL"], target.get("exclude") or []
+        if policy["enforcement"] != "active" or any(fnmatch.fnmatchcase(path, p) for p in exclude) or not any(
+                p == "~ALL" or fnmatch.fnmatchcase(path, p) for p in include):
+            return []
+        return [set(rule["parameters"]["allowed_events"]) for rule in policy.get("rules", [])
+                if rule["type"] == "restrict_action_events"]
+
+    def policy_details(self, source, entry):
+        """Return a listed policy with its conditions and rules, which the listing documents as optional."""
+        if "conditions" in entry and "rules" in entry:
+            return entry
+        # https://docs.github.com/en/rest/actions/policies#get-an-organization-actions-policy
+        owner = {"Repository": "repos/" + source, "Organization": "orgs/" + str(entry["source"])}.get(entry["source_type"])
+        require(owner and re.fullmatch(r"[A-Za-z0-9._/-]+", owner), "Actions policy details are not readable at this level")
+        return self.gh(f"{owner}/actions/policies/{entry['id']}")
+
+    def actions_policies(self):
+        require(not (self.a.check and self.a.apply), "Choose --check or --apply")
+        require(self.config.get("external_source") is not True,
+                "The source repository's owner manages its Actions policy; this instance does not")
+        source = self.source_repo()
+        # The scope is one repository, so no payload holds an ID:
+        # https://docs.github.com/en/rest/actions/policies#list-repository-actions-policies
+        endpoint = f"repos/{source}/actions/policies"
+        payloads = [json.loads(p.read_text()) for p in sorted((HERE.parent / "actions-policies").glob("*.json"))]
+        require(payloads, "No committed Actions policy payload")
+        planned, lines, healthy, changed = [], [], True, {}
+        # Resolve every payload before the first write.
+        for body in payloads:
+            wanted = {key: value for key, value in body.items() if key != "name"}
+            paths = body["conditions"]["workflow_path"]["include"]
+            events = {e for rule in body["rules"] for e in rule["parameters"]["allowed_events"]}
+            policy_id = existing = None
+            try:
+                # The listing includes inherited policies.
+                listed = self.gh(endpoint + "?per_page=100")["policies"]
+                require(len(listed) < 100, "Actions policy listing needs pagination")
+                named = [p for p in listed if p["name"] == body["name"] and p["source_type"] == "Repository"]
+                require(len(named) <= 1, "Duplicate managed Actions policy name")
+                if named:
+                    policy_id = named[0]["id"]
+                    existing = self.gh(f"{endpoint}/{policy_id}")
+            except Refusal:
+                if not self.a.check:
+                    raise
+                lines.append(f"{body['name']}: unreadable")
+                healthy = False
+                continue
+            others = []
+            for p in listed:
+                # A policy that is not active neither allows nor blocks anything.
+                if p in named or p["enforcement"] != "active":
+                    continue
+                try:
+                    others.append(self.policy_details(source, p))
+                except Refusal:
+                    progress(f"NOTICE {body['name']}: the active policy {p['name']!r} ({p['source_type']}) is not readable with this login; "
+                             "ask an owner at that level whether it allows the event")
+                    healthy = False
+            matching = existing
+            if existing is not None:
+                status = "match" if subset(body, existing) else "drift"
+            elif matching := next((p for p in others if subset(wanted, p)), None):
+                status = "match"
+                progress(f"NOTICE {body['name']}: an equivalent active policy with another name is already in place")
+            else:
+                # A wider policy that also lets the event through is left alone; apply adds the narrow one beside it.
+                wider = any(all(any(events <= allowed for allowed in self.event_rules(p, path)) for path in paths) for p in others)
+                status = "drift" if wider else "missing"
+            lines.append(f"{body['name']}: {status}")
+            healthy = healthy and status == "match"
+            changed.update({path: (matching or {}).get("updated_at") for path in paths})
+            # Policies layer, so another one that omits the event still stops the workflow:
+            # https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution
+            for p in others:
+                if any(not events <= allowed for path in paths for allowed in self.event_rules(p, path)):
+                    progress(f"NOTICE {body['name']}: blocked by the active policy {p['name']!r} ({p['source_type']}), which omits the event")
+                    healthy = False
+            if status != "match":
+                planned.append((body, policy_id))
+        if self.a.check:
+            for path in (path for body in payloads for path in body["conditions"]["workflow_path"]["include"]):
+                line, started = self.workflow_startup(source, path, changed.get(path))
+                lines.append(line)
+                healthy = healthy and started
+            for line in lines:
+                progress(line)
+            require(healthy, "Actions policies check failed: every policy must match, no other policy may block the event, "
+                             "and the newest run must have started under the current policy")
+            return
+        for body, policy_id in planned:
+            # https://docs.github.com/en/rest/actions/policies#create-a-repository-actions-policy
+            # https://docs.github.com/en/rest/actions/policies#update-a-repository-actions-policy
+            result = self.gh(f"{endpoint}/{policy_id}" if policy_id else endpoint, "PUT" if policy_id else "POST", body)
+            if self.a.apply:
+                policy_id = policy_id or result.get("id")
+                require(type(policy_id) is int and policy_id > 0, "Actions policy readback mismatch: policy ID is unresolved")
+                require(subset(body, self.gh(f"{endpoint}/{policy_id}")), "Actions policy readback mismatch")
+
+    def workflow_startup(self, source, path, since=None):
+        """Report whether the newest completed run started: GitHub shows a blocked event only as startup_failure.
+
+        A run from before since, the last change of the policy, proves nothing about that policy.
+        """
+        from datetime import datetime
+        name = path.rsplit("/", 1)[1]
+        label = name.rsplit(".", 1)[0] + " startup: "
+        try:
+            # Newest first: https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow
+            runs = self.gh(f"repos/{source}/actions/workflows/{name}/runs?per_page=20")["workflow_runs"]
+        except Refusal:
+            return label + "unreadable", False
+        run = next((r for r in runs if r["status"] == "completed"), None)
+        if run is None:
+            return label + "no completed run", False
+        stamp = lambda text: datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if since and stamp(run["created_at"]) < stamp(since):
+            return f"{label}no run since the policy changed ({run['html_url']})", False
+        started = run["conclusion"] != "startup_failure"
+        return f"{label}{'ok' if started else 'startup_failure'} ({run['html_url']})", started
+
     def blob_token(self, subscription):
         return self.az("account", "get-access-token", "--subscription", subscription,
                        "--resource", "https://storage.azure.com/")["accessToken"]
@@ -3293,7 +3420,7 @@ class Bootstrap:
 
 def parser():
     p = argparse.ArgumentParser(description="Operator bootstrap; dry-run unless --apply. Private config stays outside this checkout.")
-    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup"])
+    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "actions-policies", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup"])
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--dry-run", action="store_true")
