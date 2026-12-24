@@ -857,6 +857,14 @@ def current_start(run, started):
     return max(current, key=lambda item: timeguard.instant(item[1]["started_at"]))
 
 
+def unreadable(run):
+    """True when a start or stop receipt is unreadable or invalid and can belong to this VM."""
+    invalid = []
+    receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now(), invalid=invalid)
+    return any(name in invalid and name.startswith(("start-", "stop-")) and value.get("vm_id", run.vm["id"]) == run.vm["id"]
+               for name, value in run.records())
+
+
 def running_session(run, hours):
     """Return (started_at, stop_due_at) of a VM that already runs, for the receipt of a repeated start (issue 58).
 
@@ -866,11 +874,9 @@ def running_session(run, hours):
     time, so a new clock supersedes nothing. Raises when a start or stop
     receipt is unreadable, because it can belong to an open session.
     """
-    invalid = []
-    _, starts, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now(), invalid=invalid)
-    if any(name in invalid and name.startswith(("start-", "stop-")) and value.get("vm_id", run.vm["id"]) == run.vm["id"]
-           for name, value in run.records()):
+    if unreadable(run):
         raise ValueError("unreadable start or stop receipt")
+    _, starts, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now())
     stopped = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
     owners = [v for v in starts if of_this_vm(run, v) and (stopped is None or timeguard.instant(v["started_at"]) > stopped)]
     if owners:
@@ -968,15 +974,18 @@ def session_state(run, session):
     the receipt but no ph-power receipt follows it (a portal or CLI restart,
     Azure service healing or a redeploy); the session still owns the host and
     its own deadline applies, because stop_due's boot-bound deadline and
-    uptime restart with the ARM start. "unverified": no readable receipt for
-    the session; the caller falls back to stop_due.
+    uptime restart with the ARM start. "unopened": every start and stop receipt
+    is readable and none names the session, so its start failed before it wrote
+    one and owns no session. "unverified": a receipt that can matter is
+    unreadable or invalid. For both, the caller falls back to stop_due.
     """
     try:
         pattern = re.compile(r"start-" + session + r"-([1-9][0-9]{0,9})\.json")
         starts = named_starts(run)
         mine = [(int(match[1]), record) for name, record in starts if (match := pattern.fullmatch(name))]
         if not mine:
-            return "unverified", None
+            named = any(pattern.fullmatch(name) for name, _ in run.records())
+            return "unverified" if named or unreadable(run) else "unopened", None
         record = max(mine, key=lambda item: item[0])[1]
         begin = timeguard.instant(record["started_at"])
         deadline = timeguard.instant(record["stop_due_at"])
@@ -1010,7 +1019,8 @@ def session_stop(run, session):
     """Stop only a host whose session is live and due; ADR 0001 decision 15.
 
     ph-power holds sf-host-<target> here, so no start or deploy interleaves.
-    Success means ARM confirmed deallocation, or the session is provably over.
+    Success means ARM confirmed deallocation, or the session is provably over
+    or was never opened and the host is not due.
     """
     if run.power == "deallocated":
         run.lines.append("stop: already deallocated")
@@ -1028,13 +1038,16 @@ def session_stop(run, session):
     if run.power != "running" or due_within(run, timedelta(0), deadline):
         stop(run, f"session {session} due")
         return
-    if state in ("live", "restarted") and due_within(run, SESSION_GRACE, deadline):
+    if state in ("live", "restarted", "unopened") and due_within(run, SESSION_GRACE, deadline):
         end = run.now() + SESSION_GRACE
         while run.now() < end:
             run.sleep(min(60, max(1, (end - run.now()).total_seconds())))
             if due_within(run, timedelta(0), deadline):
                 stop(run, f"session {session} due")
                 return
+    if state == "unopened":
+        run.lines.append(f"stop: skipped: session-unopened ({session}): its start wrote no receipt and owns no session; the host is not due")
+        return
     run.failed = True
     run.lines.append("stop: skipped: " + ("session-unverified" if state == "unverified" else "session-not-due") + f" ({session})")
 
@@ -1228,6 +1241,10 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     run = Run(target, "ph-power.yml", clock or _utcnow, sleep, deadline)
     run.vm = azure.vm_show(target)
     if run.vm is None:
+        if session is not None:
+            run.lines.append(f"stop: skipped: no VM ({session})")
+            run.finish()
+            return run
         raise context.WorkflowError("invalid-request", "no VM")
     if action == "start":
         run.duty("authorization", run.decide)

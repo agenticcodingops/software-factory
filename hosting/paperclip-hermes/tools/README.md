@@ -138,6 +138,13 @@ requested after it prevents the retry: a successful start closes the alert, a st
 only holds the retry back, and one that did not succeed leaves a `stop-outstanding` alert, because the
 host may be running. `ph-ops` and `ph-cost-guard` runs that failed are not retried.
 
+The monitor requests a session stop for every `ph-power` start whose host job ran, also when the start
+failed, at `daily_run_hours` after that job began. So a start that fails after the boot is still stopped
+on time, and a repeated start does not postpone the stop. A start cancelled in the queue or refused
+before its host job ran gets no stop. `ph-power` then reads the receipts: a start that wrote none owns
+no session, so its stop run ends green with `session-unopened`, unless the host is due by its own
+limits. It still fails with `session-unverified` when a start or stop receipt is unreadable or invalid.
+
 Squat detection covers every workflow, not only the `ph-*` callers, because a concurrency group is
 repository-wide and any workflow can name an `sf-host-*` group. So a PR that adds or edits another
 workflow gets a red advisory ph-plan and a `group-squat-suspect` alert, and so does an active run of

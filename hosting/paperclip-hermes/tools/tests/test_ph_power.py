@@ -331,23 +331,72 @@ class SessionStopTests(Fixture, unittest.TestCase):
             self.assertLessEqual(self.now-begin, timedelta(minutes=15))
 
     def test_session_unverified_falls_back_to_stop_due(self):
-        for due in (True, False):
-            with self.subTest(due=due):
-                self.log.clear();self.writes.clear();self.power_state="running";self.records=[]
-                self.started=self.now-timedelta(hours=13 if due else 2)
+        other=self.start_receipt("90-1", self.now-timedelta(hours=2), self.now+timedelta(hours=10))
+        mine=self.start_receipt("100-1", self.now-timedelta(hours=2), self.now+timedelta(hours=10))
+        cases={"own receipt unreadable":[("start-100-1.json",{})], "own receipt of another target":[(mine[0],dict(mine[1],target="other"))],
+               "own receipt of another VM":[(mine[0],dict(mine[1],vm_id=RESOURCE+"2"))],
+               "another start receipt unreadable":[other,("start-95-1.json",{})], "a stop receipt unreadable":[other,("stop-95-1.json",{})],
+               "listing":None}
+        for name, records in cases.items():
+            for due in (True, False):
+                with self.subTest(name, due=due):
+                    self.log.clear();self.writes.clear();self.power_state="running";self.records=list(records or [])
+                    self.started=self.now-timedelta(hours=14 if due else 2)
+                    self.action("stop", "100")
+                    listing=mock.patch.object(ops,"read_receipts",side_effect=context.WorkflowError("azure-error")) if records is None else contextlib.nullcontext()
+                    with listing:
+                        result=self.power()
+                    self.assertEqual(("deallocate",) in self.log, due)
+                    if due:
+                        self.assertIn("stop: deallocated: session 100 due",self.status_text())
+                    else:
+                        self.assertIsNone(result)
+                        self.assertIn("stop: skipped: session-unverified (100)",self.status_text())
+
+    def test_start_without_a_receipt_owns_no_session(self):
+        open_session=self.start_receipt("90-1", self.now-timedelta(hours=2), self.now+timedelta(hours=10))
+        soon=self.start_receipt("90-1", self.now-timedelta(hours=2), self.now+timedelta(minutes=10))
+        old_boot=self.now-timedelta(hours=13)
+        for name, records, started, stopped in (
+                ("no receipt at all", [], self.now-timedelta(hours=2), False), ("another session runs", [open_session], self.now-timedelta(hours=2), False),
+                ("host due", [], old_boot, True), ("due within the grace period", [soon], self.now-timedelta(hours=2), True)):
+            with self.subTest(name):
+                self.log.clear();self.writes.clear();self.power_state="running";self.now=ops.timeguard.instant(self.now)
+                self.records, self.started = list(records), started
                 self.action("stop", "100")
-                result=self.power()
-                self.assertEqual(("deallocate",) in self.log, due)
-                if due:
-                    self.assertIsNotNone(result)
-                else:
-                    self.assertIsNone(result)
-                    self.assertIn("stop: skipped: session-unverified (100)",self.status_text())
-        with self.subTest("receipts unreadable"):
-            self.log.clear();self.started=self.now-timedelta(hours=2)
-            with mock.patch.object(ops,"read_receipts",side_effect=context.WorkflowError("azure-error")):
+                begin=self.now
+                self.assertIsNotNone(self.power())
+                self.assertEqual(("deallocate",) in self.log, stopped)
+                self.assertEqual("stop: skipped: session-unopened (100)" in self.status_text(), not stopped)
+                self.assertFalse(self.alert_kinds())
+                self.assertEqual(self.now-begin>=timedelta(minutes=10), name=="due within the grace period")
+                self.now=begin
+        with self.subTest("no ARM start time and no start receipt"):
+            self.log.clear();self.writes.clear();self.power_state="running";self.records=[]
+            with mock.patch.object(azure,"start_time",side_effect=context.WorkflowError("invalid-state")):
                 self.assertIsNone(self.power())
             self.assertNotIn(("deallocate",),self.log)
+        with self.subTest("the start found no VM"), mock.patch.object(azure,"vm_show",return_value=None):
+            self.log.clear()
+            self.assertIsNotNone(self.power())
+            self.assertIn("stop: skipped: no VM (100)",self.status_text())
+            self.action("stop")
+            with self.assertRaises(context.WorkflowError):ops.power("primary")
+
+    def test_failed_start_is_stopped_at_the_first_deadline(self):
+        # Start 100 boots the VM, writes its receipt and fails; start 200 repeats it 50 minutes later on the running VM.
+        self.power_state,self.started,self.fail_command="deallocated",self.now,"start-services"
+        first=ops.timeguard.instant(self.now)
+        self.assertIsNone(self.power())
+        self.fail_command=None;self.now+=timedelta(minutes=50)
+        with mock.patch.dict(os.environ,GITHUB_RUN_ID="200"):
+            self.assertIsNotNone(self.power())
+        self.assertEqual({v["stop_due_at"] for n,v in self.writes if "/start-" in n},{(first+timedelta(hours=12)).isoformat()})
+        self.now=first+timedelta(hours=12,minutes=1)
+        self.action("stop","100")
+        with mock.patch.dict(os.environ,GITHUB_RUN_ID="300"):
+            self.power()
+        self.assertIn("stop: deallocated: session 100 due",self.status_text())
 
     def test_operator_stop_unchanged(self):
         for session in (None, ""):

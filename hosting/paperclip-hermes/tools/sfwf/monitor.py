@@ -293,7 +293,7 @@ class Monitor:
             if start == "failed":
                 self.lines.append(f"{target}: cancelled stop {basename} not repeated; a later start did not succeed")
                 self.notify("stop-outstanding", target, basename, "a start requested after the cancelled stop did not succeed, and the host may be running; "
-                            "no automatic stop: request a stop or a start; ph-ops backstop remains")
+                            "the cancelled stop is not repeated: request a stop or a start; ph-ops backstop remains")
                 return
             attempts = sum(outcome == "failed" and counted for _, outcome, counted in self.stop_runs(runs, target, None, after)) if action else 0
             if attempts >= MAX_STOP_ATTEMPTS:
@@ -469,8 +469,21 @@ class Monitor:
             return False
         return any(j.get("conclusion") == "success" and resolved(run, j, self.targets) == target for j in jobs)
 
+    def ran(self, run, target, jobs):
+        """True for a ph-power start whose host job ran for this very target and ended, with any conclusion."""
+        name = run_name(run)
+        if filename(run) != "ph-power.yml" or not name or name[2] != "start" or name[1] not in (target, "all"):
+            return False
+        # A job cancelled in the queue or refused before it ran never got a runner; without that field, assume that it ran.
+        return any(j.get("conclusion") and (j.get("runner_id", True) or j.get("steps")) and resolved(run, j, self.targets) == target for j in jobs)
+
     def scheduled_target(self, target):
         starts = [r for r in self.runs if self.started(r, target, self.accepted.get(r["id"], []))]
+        succeeded = bool(starts)
+        # A start that failed after the boot leaves a running host. Only its receipts
+        # tell whether it opened a session, and ph-power reads them (ops.session_state).
+        if self.power_session:
+            starts = [r for r in self.runs if r in starts or self.ran(r, target, self.accepted.get(r["id"], []))]
         if not starts:
             return
         starts.sort(key=lambda r: instant(r["run_started_at"]))
@@ -482,11 +495,13 @@ class Monitor:
         # session binding would stop the host for any of them: newest start only.
         if not self.power_session:
             starts = starts[-1:]
-        # Close the stop-outstanding alerts of sessions no longer tracked here.
-        try:
-            alerts.resolve_superseded("stop-outstanding", target, "session-", *("session-" + str(r["id"]) for r in starts))
-        except Exception:
-            self.failed("notification stop-outstanding")
+        # Close the stop-outstanding alerts of sessions no longer tracked here. A
+        # failed start may have opened no session, so it supersedes none.
+        if succeeded:
+            try:
+                alerts.resolve_superseded("stop-outstanding", target, "session-", *("session-" + str(r["id"]) for r in starts))
+            except Exception:
+                self.failed("notification stop-outstanding")
         for start in starts:
             self.duty(f"scheduled stop {target} session-{start['id']}", lambda: self.scheduled_session(target, start, since))
 

@@ -62,8 +62,8 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    the backup was skipped, do not start a drill: report the reason it gives.
 
    **If you see** a red run, a `backup-failed` issue or an app that does not answer: stop here and
-   report it. A stop through a workflow leaves the app containers stopped, and no live run has yet
-   shown that a start brings them back.
+   report it. The backup before a stop leaves the app containers stopped. The start brings back the
+   ones that this backup stopped, but no live run on a real host has shown this yet.
 
 ## D1: worker token close to expiry
 
