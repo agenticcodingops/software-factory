@@ -178,6 +178,30 @@ repository-wide and any workflow can name an `sf-host-*` group. So a PR that add
 workflow gets a red advisory ph-plan and a `group-squat-suspect` alert, and so does an active run of
 such a workflow from a branch. This is by design: review the file, then close the alert.
 
+Files that bootstrap stages are the exception in ph-plan (`squat.staged`), because the first install
+would otherwise open an alert for each of them. The exception looks only at the content, so it is the
+same on a new and on an installed instance:
+
+- A new template caller passes only if it equals the template of the release that runs the check and is
+  pinned to that commit.
+- `sf-bootstrap-probe.yml` passes only if every line follows the bootstrap generator, with
+  `probe_only: true`, and every pin is that release or an earlier commit of the same source.
+
+One changed byte brings the alert back. The monitor has no such exception.
+
+ph-plan does not open `merge-gate-missing` for the very first bootstrap pull request. A missing
+CODEOWNERS file is not enough for that: `main` must also have no file in `.github/` or `config/` and no
+`bootstrap.json`, and the clearance variable must not exist. The credential-free latch job does not know
+this case, so it fails on that one pull request.
+
+While `main` names no target and holds no file in `config/targets/`, ph-plan and ph-host-monitor end
+green with a line that says so. The monitor also accepts missing ops callers, as long as all four are
+missing and `workflow_refs` on `main` names no ops ref. It then only reports.
+
+The monitor closes `merge-gate-missing` when the gate is as configured, the rulesets receipt is on
+`main`, the clearance fits and there is no latch status. It cannot read pull requests, so it does not
+repeat the history check of a login. The closing text says to run `gate-clear` if a login still refuses.
+
 ph-plan reads `mode`, `hardening_applied`, `tailnet_operator_login`, `non_operator_login` and
 `isolation_destinations` from the trusted base, also on a pull request. A PR that changes one of them
 does not show the effect in its tailnet plan; the first plan after the merge does. The policy text and
@@ -198,7 +222,7 @@ file fails CI until the template copy is updated by hand in the same PR.
   documented job context does not establish them; missing values fail closed.
 - P16: `vars.SF_MERGE_GATE_CLEARANCE` reaches both instance-called reusable jobs
   and ruleset required-workflow runs. The latter is undocumented. An empty
-  clearance latches in PR3. [Variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
+  clearance refuses logins and appends no latch status. [Variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
   are caller-repository data and never become shell or expression text.
 - The caller job's GITHUB_TOKEN can read raw caller repository contents at the
   verified SHA from a reusable workflow. An HTTP failure refuses configuration.

@@ -927,6 +927,72 @@ class HostMonitorTests(ReadonlyTestCase):
         self.run_monitor()
         self.assertNotIn("operator injected display", self.alerts_of("merge-gate-missing")[0]["body"])
 
+    def open_gate_alert(self):
+        self.put(BASE, ".github/CODEOWNERS", gate.CARVE_OUT_LINE + "\n")
+        self.overrides["/repos/example-org/example-instance/rules/branches/main"] = (200, [])
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.alerts_of("merge-gate-missing")[0]["state"], "open")
+        self.put(BASE, ".github/CODEOWNERS", "* owner\n")
+        self.overrides.clear()
+
+    def test_gate_alert_closes_when_logins_work_again(self):
+        self.open_gate_alert()
+        statuses = "/repos/example-org/example-instance/commits/" + BASE + "/statuses"
+        receipt = self.files[BASE].pop("config/receipts/rulesets.json")
+        clearance = os.environ["SF_GATE_CLEARANCE"]
+        # Closed window, but a login still refuses: the alert stays.
+        for reason in ("receipt absent", "receipt malformed", "latched", "status unreadable", "no clearance"):
+            with self.subTest(reason=reason):
+                self.overrides.clear()
+                self.files[BASE]["config/receipts/rulesets.json"] = receipt
+                os.environ["SF_GATE_CLEARANCE"] = clearance
+                if reason == "receipt absent":self.files[BASE].pop("config/receipts/rulesets.json")
+                elif reason == "receipt malformed":self.put(BASE, "config/receipts/rulesets.json", "{")
+                elif reason == "latched":self.overrides[statuses] = (200, [dict(context=gate.LATCH_CONTEXT, state="failure")])
+                elif reason == "status unreadable":self.overrides[statuses] = (500, {})
+                else:os.environ["SF_GATE_CLEARANCE"] = ""
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.alerts_of("merge-gate-missing")[0]["state"], "open")
+                self.assertIn("logins still refuse merge-gate-missing", self.status_text)
+        os.environ["SF_GATE_CLEARANCE"] = clearance
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        alert, = self.alerts_of("merge-gate-missing")
+        self.assertEqual(alert["state"], "closed")
+        self.assertIn("gate-clear", alert["body"])
+
+    def test_green_and_silent_until_the_ops_handoff(self):
+        """Steps A3 to B6: no target first, then a target without ops callers."""
+        for caller in callers.CALLERS:self.files[BASE].pop(".github/workflows/" + caller)
+        value = self.value("config/instance.tfvars.json")
+        target = self.files[BASE].pop("config/targets/a.json")
+        self.put(BASE, "config/instance.tfvars.json", {key: item for key, item in value.items() if key != "targets"})
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertIn("no target on main yet", self.status_text)
+        self.assertEqual([issue["title"] for issue in self.issues], ["Status"])
+        self.put(BASE, "config/instance.tfvars.json", dict(value, workflow_refs={"plan": {"phPlanR1": "ref"}}))
+        self.files[BASE]["config/targets/a.json"] = target
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertIn("main has no ops callers yet", self.status_text)
+        self.assertNotIn("no target on main yet", self.status_text)
+        self.assertEqual([issue["title"] for issue in self.issues], ["Status"])
+        # The other duties run, and nothing is written to Actions.
+        self.add_run(1, "ph-deploy.yml", job_id="deploy")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertTrue(self.alerts_of("host-run-cancelled"))
+        self.assertEqual(self.writes("/dispatches") + self.writes("/cancel"), [])
+
+    def test_missing_ops_callers_fail_after_the_handoff(self):
+        saved = {caller: self.files[BASE].pop(".github/workflows/" + caller) for caller in callers.CALLERS}
+        value = self.value("config/instance.tfvars.json")
+        for label, refs, kept in (("trusted ops refs", {"ops": {"phOpsR1": "ref"}}, None), ("malformed refs", [], None), ("one caller left", {}, "ph-ops.yml")):
+            with self.subTest(case=label):
+                self.reset()
+                self.put(BASE, "config/instance.tfvars.json", dict(value, workflow_refs=refs))
+                if kept:self.files[BASE][".github/workflows/" + kept] = saved[kept]
+                self.assertEqual(self.run_monitor(), 1)
+                self.assertIn("caller ph-power.yml: evidence unavailable", self.status_text)
+                self.assertTrue(self.alerts_of("monitor-report-only"))
+
     def test_settings_validation_and_independent_duties(self):
         self.add_run(1, state="pending")
         self.add_run(2, "ph-deploy.yml", state="waiting", job_id="deploy")

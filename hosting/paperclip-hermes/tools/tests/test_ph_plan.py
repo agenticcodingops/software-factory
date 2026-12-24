@@ -524,6 +524,128 @@ class PlanTests(ReadonlyTestCase):
                 first_alert = next(i for i, c in enumerate(self.calls) if c[0] == "POST" and c[1].endswith("/issues"))
                 self.assertFalse(any("oidc" in c[1] for c in self.calls[:first_alert]))
 
+    def first_pull_request(self):
+        """main as a new repository has it, and the first pull request as bootstrap init renders it."""
+        spec = importlib.util.spec_from_file_location("ph_bootstrap_templates", TOOLS.parent / "bootstrap/bootstrap.py")
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        template = ROOT / "templates/instance"
+        self.files = {BASE: {"README.md": b"# instance\n"}, HEAD: {"README.md": b"# instance\n"}}
+        for path in template.rglob("*"):
+            if path.is_file():
+                relative = path.relative_to(template).as_posix()
+                self.put(HEAD, relative, module.render_template(relative, path.read_text(), source=callers.SOURCE, sha=PIN, tag="v0.1.0"))
+        self.put(HEAD, ".github/CODEOWNERS", module.codeowners_text("@owner", "operator-only"))
+        self.added()
+        self.event_name("pull_request")
+        os.environ["SF_GATE_CLEARANCE"] = ""
+
+    def added(self):
+        self.pr_files = [dict(filename=path, status="modified" if path in self.files[BASE] else "added")
+                         for path, value in self.files[HEAD].items() if self.files[BASE].get(path) != value]
+
+    def test_first_bootstrap_pull_request_opens_no_alert(self):
+        self.first_pull_request()
+        self.assertEqual(len([f for f in self.pr_files if f["filename"].startswith(".github/workflows/")]), 10)
+        self.assertEqual(self.run_cli(), 0, self.error)
+        self.assertEqual([issue["title"] for issue in self.issues], ["Status"])
+        self.assertIn("merge gate not checked", self.output)
+        self.assertIn("nothing planned: main names no target yet", self.output)
+        self.assertEqual(self.records(), [])
+
+    def test_missing_codeowners_alone_still_opens_the_gate_alert(self):
+        """Each trace of an installed instance keeps the alert: write access could remove CODEOWNERS, not all of them at once."""
+        for trace in (".github/workflows/ph-deploy.yml", "config/instance.tfvars.json", "bootstrap.json", "clearance", "truncated"):
+            with self.subTest(trace=trace):
+                self.reset()
+                self.first_pull_request()
+                tree = "/repos/example-org/example-instance/git/trees/" + BASE
+                if trace == "clearance":os.environ["SF_GATE_CLEARANCE"] = "{}"
+                elif trace == "truncated":self.overrides[tree] = (200, dict(truncated=True, tree=[]))
+                else:self.files[BASE][trace] = self.files[HEAD].get(trace, b"{}")
+                self.assertEqual(self.run_cli(), 1)
+                self.assertTrue(self.alerts_of("merge-gate-missing"))
+                self.overrides.clear()
+
+    def test_changed_template_caller_is_still_a_squat_suspect(self):
+        name = ".github/workflows/ph-restore.yml"
+        edits = {"concurrency": lambda t: t + "    concurrency: sf-host-a\n", "other release": lambda t: t.replace(PIN, NEW),
+                 "other repository": lambda t: t.replace("uses: agentic", "uses: other"), "comment": lambda t: "# edited\n" + t,
+                 "placeholder": lambda t: t.replace(PIN, "0" * 40), "crlf": lambda t: t.replace("\n", "\r\n")}
+        for label, edit in edits.items():
+            with self.subTest(edit=label):
+                self.reset()
+                self.first_pull_request()
+                text = self.files[HEAD][name].decode()
+                self.assertNotEqual(edit(text), text)
+                self.put(HEAD, name, edit(text))
+                self.assertEqual(self.run_cli(), 1)
+                self.assertEqual(len(self.alerts_of("group-squat-suspect")), 1)
+                self.assertIn(name, self.alerts_of("group-squat-suspect")[0]["body"])
+        # The right text under another name, or over a file that main has, gets no pass either.
+        for path, old in ((".github/workflows/ph-other.yml", None), (name, b"name: edited\n")):
+            with self.subTest(path=path):
+                self.reset()
+                self.first_pull_request()
+                text = self.files[HEAD][name]
+                if old:self.files[BASE][path] = old
+                self.put(HEAD, path, text)
+                self.added()
+                self.assertEqual(self.run_cli(), 1)
+                self.assertEqual(len(self.alerts_of("group-squat-suspect")), 1)
+
+    def test_probe_caller_shape(self):
+        job = (f"  plan-phPlanR1:\n    permissions:\n      contents: read\n      id-token: write\n    uses: {callers.SOURCE}/.github/workflows/ph-plan.yml@{PIN} # v1.0.0\n"
+               f"    with:\n      environment: plan\n      probe_only: true\n      nonce: {guid(7)}\n")
+        good = "name: Bootstrap OIDC probe\non: workflow_dispatch\npermissions: {}\njobs:\n" + job
+        second = job.replace("phPlanR1", "phPlanR2")
+        cases = [("generated", good, "ahead", True), ("replaced", good + second, "ahead", True), ("older release", good.replace(PIN, NEW), "ahead", True),
+                 ("foreign commit", good.replace(PIN, NEW), "diverged", False), ("duplicate job", good + job, "ahead", False),
+                 ("group", good + "    concurrency: sf-host-a\n", "ahead", False), ("top-level group", good.replace("jobs:", "concurrency: sf-host-a\njobs:"), "ahead", False),
+                 ("full run", good.replace("probe_only: true", "probe_only: false"), "ahead", False), ("no jobs", good.replace(job, ""), "ahead", False),
+                 ("other trigger", good.replace("on: workflow_dispatch", "on: pull_request"), "ahead", False),
+                 ("other repository", good.replace(callers.SOURCE, "example-org/example-instance"), "ahead", False),
+                 ("other workflow", good.replace("ph-plan.yml", "claude.yml"), "ahead", False)]
+        self.event_name("pull_request")
+        for label, text, compare, accepted in cases:
+            for default in (None, "name: old\n"):
+                with self.subTest(case=label, default=default):
+                    self.reset()
+                    self.compare_status = compare
+                    self.files[BASE].pop(squat.PROBE, None)
+                    if default:self.put(BASE, squat.PROBE, default)
+                    self.put(HEAD, squat.PROBE, text)
+                    self.added()
+                    self.assertEqual(self.run_cli(), 0 if accepted else 1, self.error)
+                    self.assertEqual(bool(self.alerts_of("group-squat-suspect")), not accepted)
+        self.assertFalse(squat.staged(".github/workflows/other.yml", good.encode(), None, json.loads(os.environ["SF_JOB_CONTEXT"]), gate.rest_get))
+
+    def test_no_target_is_green_only_before_the_first_one(self):
+        """Steps A3 to A12: nothing to plan is no failure. A lost targets mapping still is one."""
+        instance = self.instance
+        without = {key: value for key, value in instance.items() if key != "targets"}
+        self.files[BASE].pop("config/targets/a.json")
+        self.put(BASE, "config/instance.tfvars.json", without)
+        for event in ("schedule", "pull_request"):
+            with self.subTest(event=event):
+                self.reset()
+                self.pr_files = [dict(filename="config/instance.tfvars.json", status="modified")]
+                self.event_name(event)
+                self.assertEqual(self.run_cli(), 0, self.error)
+                self.assertIn("nothing planned: main names no target yet", self.output)
+                self.assertEqual(self.records(), [])
+        self.event_name("schedule")
+        for label in ("target file", "malformed", "unreadable"):
+            with self.subTest(refused=label):
+                self.reset()
+                self.put(BASE, "config/instance.tfvars.json", dict(without, targets=[]) if label == "malformed" else without)
+                self.files[BASE].pop("config/targets/a.json", None)
+                if label == "target file":self.put(BASE, "config/targets/a.json", {"status": "active"})
+                if label == "unreadable":self.overrides["/repos/example-org/example-instance/contents/config/instance.tfvars.json"] = (500, {})
+                self.assertEqual(self.run_cli(), 1)
+                self.assertNotIn("nothing planned", self.output)
+
     def test_squat_regex_matches_ref_bump_check(self):
         spec = importlib.util.spec_from_file_location("ph_ref_bump", TOOLS / "ref-bump-check.py")
         module = importlib.util.module_from_spec(spec)

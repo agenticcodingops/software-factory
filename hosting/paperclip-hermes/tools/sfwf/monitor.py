@@ -125,8 +125,11 @@ class Monitor:
     def __init__(self, *, sleep):
         self.sleep = sleep
         self.instance = os.environ["GITHUB_REPOSITORY"]
-        self.targets = config.active_targets()
         self.lines, self.failures = [], []
+        self.targets = plan.active_targets(context.trusted_config_sha())
+        if self.targets is None:
+            self.targets = []
+            self.lines.append("no target on main yet (normal until step A12 of first-install.md is merged)")
         self.runs, self.jobs, self.accepted, self.entries = [], {}, {}, []
         self.attempts = {}
         self.write_enabled = False
@@ -174,9 +177,26 @@ class Monitor:
             raise ValueError()
         self.tree = {e["path"] for e in tree["tree"] if e.get("type") == "blob"}
 
+    def before_handoff(self):
+        """True until step B6 of the first install: main has no ops caller, and its configuration trusts no ops ref.
+
+        Both arrive in one pull request. With a trusted ops ref, a missing caller is a failure.
+        """
+        if self.tree is None or any(".github/workflows/" + basename in self.tree for basename in callers.CALLERS):
+            return False
+        try:
+            refs = config.instance()["workflow_refs"]
+            return isinstance(refs, dict) and not refs.get("ops")
+        except Exception:
+            return False
+
     def sha_gate(self):
         if not self.head:
             raise ValueError()
+        if self.before_handoff():
+            # No ops SHA to compare with, so this monitor writes nothing to Actions.
+            self.lines.append("write mode: report-only; main has no ops callers yet (step B6 of first-deploy.md adds them)")
+            return
         for basename in callers.CALLERS:
             try:
                 data = gate.read_blob(self.instance, self.head, ".github/workflows/" + basename, gate.rest_get)
@@ -646,6 +666,7 @@ class Monitor:
             raise ValueError()
         if not gate.window_open(self.instance, gate.rest_get, ref=self.head):
             self.lines.append("merge gate window closed (display only)")
+            self.close_gate_alert()
             return
         body = plan.gate_report(self.instance, self.head, gate.rest_get)
         self.notify("merge-gate-missing", "all", "gate", body)
@@ -682,6 +703,22 @@ class Monitor:
                 self.lines.append("latch evidence: " + (str(latch.get("conclusion") or "still running") if latch else "missing") + "; statuses " + str(len(statuses)))
         except Exception:
             self.lines.append("latch evidence unavailable: runner or evidence error")
+
+    def close_gate_alert(self):
+        """Close merge-gate-missing once the receipt is on main and no latch or unfit clearance refuses logins.
+
+        A login also checks the commit history, which this job may not read; the closing text says so.
+        """
+        try:
+            receipt = gate.read_receipt(self.instance, self.head, gate.rest_get)
+            refused = gate.latched_without_history(self.instance, context.gate_clearance_text(), receipt, gate.rest_get, ref=self.head)
+        except ValueError:
+            refused = True
+        if refused:
+            self.lines.append("logins still refuse merge-gate-missing: rulesets receipt absent, clearance unfit or latch set; an open alert stays open")
+            return
+        alerts.resolve("merge-gate-missing", "all", "gate", "Resolved: the merge gate is as configured and no latch is set. "
+                       "If a login still refuses with merge-gate-missing, run `sf-bootstrap.sh gate-clear`.")
 
     def run(self):
         self.duty("default branch", self.defaults)

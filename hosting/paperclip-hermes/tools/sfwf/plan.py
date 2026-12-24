@@ -264,6 +264,46 @@ def read_file(sha, path):
     return gate.read_blob(os.environ["GITHUB_REPOSITORY"], sha, path, gate.rest_get)
 
 
+def tree_files(sha):
+    """Every file path of one commit. A listing that is not proven complete raises."""
+    # https://docs.github.com/en/rest/git/trees
+    tree = context.github(f"{context.repo_path()}/git/trees/{sha}?recursive=1")
+    if tree.get("truncated") is not False or not isinstance(tree.get("tree"), list):
+        raise context.WorkflowError("invalid-state", "tree unavailable")
+    return {entry["path"] for entry in tree["tree"]}
+
+
+def before_bootstrap(base):
+    """True only for the base of the very first bootstrap pull request, which has no gate that could be missing.
+
+    A missing CODEOWNERS file alone proves nothing: removing it is what an
+    attacker would do. So main must hold no workflow, no configuration and no
+    bootstrap.json either, and the clearance variable, which bootstrap writes
+    after that first merge, must not exist. Then no workflow can start from main
+    and nothing is installed that a login could reach.
+    """
+    try:
+        return (not context.gate_clearance_text()
+                and not any(path == "bootstrap.json" or path.startswith((".github/", "config/")) for path in tree_files(base)))
+    except Exception:
+        return False
+
+
+def active_targets(sha):
+    """The active targets at sha, the trusted commit, or None while main has never named one (first-install.md, before A12 is merged).
+
+    Target files without a targets mapping are a broken configuration, not a new instance, and still refuse.
+    """
+    try:
+        return config.active_targets()
+    except config.ConfigError:
+        files = tree_files(sha)
+        if (any(path.startswith("config/targets/") for path in files)
+                or "config/instance.tfvars.json" in files and "targets" in config.instance()):
+            raise
+        return None
+
+
 def classify(base):
     if os.environ["GITHUB_EVENT_NAME"] != "pull_request":
         return None, [], False, True
@@ -529,11 +569,14 @@ def main():
         reason = str(exc) if isinstance(exc, context.WorkflowError) else "evidence unavailable"
         lines.append(label + ": " + reason)
     if touches and gate.window_open(instance, gate.rest_get, ref=gate.trusted_base_sha()):
-        body = gate_report(instance, base, gate.rest_get)
-        alerts.open_or_update("merge-gate-missing", "all", "gate", "Merge gate missing", body)
-        lines.append(body)
-        if head:
-            failures.append("merge-gate-missing")
+        if head and before_bootstrap(base):
+            lines.append("merge gate not checked: main has no workflow and no CODEOWNERS yet, and this pull request adds the first ones")
+        else:
+            body = gate_report(instance, base, gate.rest_get)
+            alerts.open_or_update("merge-gate-missing", "all", "gate", "Merge gate missing", body)
+            lines.append(body)
+            if head:
+                failures.append("merge-gate-missing")
     if head and touches:
         for file in files:
             path = file["filename"]
@@ -550,13 +593,21 @@ def main():
                 default = read_file(base, path)
             except Exception:
                 default = None
-            if not squat.accepted(path, data, default, gate.rest_get):
+            # The self-verify step of this job checked these fields against the OIDC claims.
+            job = json.loads(os.environ["SF_JOB_CONTEXT"])
+            if not (squat.accepted(path, data, default, gate.rest_get) or squat.staged(path, data, default, job, gate.rest_get)):
                 key = "pr-" + str(json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["number"]) + "-" + hashlib.sha256(path.encode()).hexdigest()[:16]
                 text = path + ": unaccepted workflow shape or source binding; " + squat.diagnostics(data)
                 alerts.open_or_update("group-squat-suspect", "all", key, "Workflow shape suspect", text)
                 failures.append("group-squat-suspect")
                 lines.append(text)
-    targets = config.active_targets()
+    targets = active_targets(base)
+    if targets is None:
+        lines.append("nothing planned: main names no target yet (normal until step A12 of first-install.md is merged)")
+        summary("ph-plan.yml", lines)
+        if failures:
+            raise context.WorkflowError("plan-refused", ", ".join(failures))
+        return
     home = config.instance().get("role_home_target") or (targets[0] if targets else None)
     sessions = set()
     for target, side in [(t, "target") for t in targets] + ([(home, "vault")] if home else []):

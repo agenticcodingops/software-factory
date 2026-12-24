@@ -335,6 +335,12 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    `--apply`; it opens a PR. [Review and merge](first-install.md#review-and-merge) it (see also the bootstrap README,
    "Deploy handoff", step 3).
 
+6. Wait for the next `ph-host-monitor` run, at most about 15 minutes, and open the `Status` issue of the
+   instance repository.
+
+   Expected: `write mode: active` in the `ph-host-monitor` part. Until now it said
+   `main has no ops callers yet`. From now on a red `ph-host-monitor` run is a real problem: read its log.
+
 From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.
 
 **When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
