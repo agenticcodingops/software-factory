@@ -978,8 +978,9 @@ def stop_services(compose, services):
     """
     if not services:
         return  # without a name, 'compose stop' would stop the whole project
+    left = services
     for attempt in (1, 2):
-        compose('stop', '--timeout', '90', *services)
+        compose('stop', '--timeout', '90', *left)
         listed = compose('ps', '--services', '--status', 'running').split()
         left = [service for service in services if service in listed]
         if not left:

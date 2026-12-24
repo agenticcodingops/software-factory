@@ -736,6 +736,7 @@ class BackupFailureTests(unittest.TestCase):
             # Each injected failure records itself when it fires, so the test
             # proves that stub was reached and that its error is the one raised.
             injected = []
+            running = {'postgres', *recovery.SERVICES}
             def inject(message):
                 injected.append(message)
                 raise recovery.RecoveryError(message)
@@ -743,7 +744,11 @@ class BackupFailureTests(unittest.TestCase):
                 if args[0] == 'up' and '--no-recreate' in args:
                     staged_at_restart.extend(path for path in work.rglob('*') if path.is_file())
                 if args[:3] == ('ps', '--services', '--status'):
-                    return '\n'.join(('postgres', *recovery.SERVICES))
+                    return '\n'.join(sorted(running))
+                if args[0] == 'stop':
+                    running.difference_update(args[3:])
+                if args[0] == 'up':
+                    running.update(service for service in args if service in recovery.SERVICES)
                 if args[0] == 'exec' and 'pg_dump' in args:
                     kwargs['output'].write(b'private database content')
                     partial = Path(kwargs['output'].name).parent / 'partial'
@@ -802,6 +807,7 @@ class BackupFailureTests(unittest.TestCase):
                         'age': 'age encryption failed', 'upload': 'upload failed'}[failure]
             self.assertEqual(injected, [expected])
             self.assertEqual(str(raised.exception), expected)
+            self.assertEqual(running, {'postgres', *recovery.SERVICES})
             self.assertEqual(publish.call_count, 1 if failure == 'upload' else 0)
             if failure in ('dump', 'tar', 'hermes'):
                 # A one-off Hermes CLI left running by a killed compose client
