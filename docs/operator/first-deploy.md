@@ -315,8 +315,8 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    ```
 
    Before committing, check that `git status` lists no ledger file from
-   [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Get
-   [the approval of another CODEOWNER](first-install.md#who-approves-a-review) and merge.
+   [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
+   [review and merge](first-install.md#review-and-merge) the PR.
 5. Confirm the handoff tool agrees, from the public checkout:
 
    ```sh
@@ -326,7 +326,7 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
 
    Expected: `CHECK ... ok` lines, then `already handed off: <target> callers are at <release-tag>`
    and `ph-host-monitor already at <release-tag>`. If either proposes a change, rerun it with
-   `--apply`; it opens a PR that another account must approve (see the bootstrap README,
+   `--apply`; it opens a PR. [Review and merge](first-install.md#review-and-merge) it (see also the bootstrap README,
    "Deploy handoff", step 3).
 
 From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.

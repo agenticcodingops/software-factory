@@ -46,7 +46,7 @@ The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
    - one line of JSON, `{"destroyed":true,"receipt":"receipts/<target>/destroy-<key>.json","run_id":"...","target":"<target>"}`
    - `then run: sf-bootstrap.sh trust ... --remove-target ...`
 5. Commit the JSON line, exactly as printed, as `config/receipts/destroy-<target>.json` in
-   `<instance-dir>` through a reviewed PR.
+   `<instance-dir>` in a PR, then [review and merge](first-install.md#review-and-merge) it.
 6. Delete the tailnet device by hand (next section). The run also opened an issue
    `teardown-failed: <target>` saying the device was not deleted; close it once you have.
 

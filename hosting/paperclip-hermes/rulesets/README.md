@@ -18,7 +18,7 @@ reopen or new commit for re-evaluation. See the [required-workflow event rules](
 
 `public-release-tags.json` is a **disabled template** protecting `refs/tags/v*` against creation, update and deletion. Replace the Team `actor_id: 0` with a dedicated organization's release-actor team ID whose sole member is the machine user owning `RELEASE_PLEASE_TOKEN`, then set enforcement to `active`. Release Please creates tags with that token in `.github/workflows/release.yml`; the asset-upload `GITHUB_TOKEN` is not the tag actor. The only other bypass is the operator's OrganizationAdmin role, using `always` because tags have no PR path. Do not grant the shared Actions app (15368), Renovate, general write roles or agent accounts a bypass. Restrict release-token use to the reviewed release workflow. The release actor and operator must create version tags only at reviewed main commits; these rules restrict actors, not tag ancestry. Activate this tag protection before instances consume `github-tags` updates. Actions and instance-ref majors are labelled `needs-operator`. Action refs receive `agent-merge` only for digest, pinDigest, patch and minor updates; in this repository the gate permits only verified version-advancing pin bumps within one major. Runtime inputs, runners, workflow images and other workflow edits need the operator. The [Renovate README](../../../renovate/README.md) describes the exact conditions and limits.
 
-`instance-repo.json` and `org-merge-gate.json` are also **disabled templates**. Bootstrap `hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh rulesets [--apply]` resolves and applies these two templates. In operator-only mode callers stay under operator CODEOWNERS. Init enables the owner-less carve-out only after verifying the stem-keyed receipt, source ID, full org/tag/instance rulesets, active branch rule and separate machine user below maintain. Bootstrap merges selectors across instances, excludes the source repo and adds no instance bypass actor. Keep these templates disabled until the operator configures the instance and gate. Do not activate the instance branch template by itself: ADR 0001 excludes `ph-*.yml` callers from instance CODEOWNERS, so the org-required gate must protect them, or the operator must merge every caller change.
+`instance-repo.json` and `org-merge-gate.json` are also **disabled templates**. Bootstrap `hosting/paperclip-hermes/bootstrap/sf-bootstrap.sh rulesets [--apply]` resolves and applies these two templates. In operator-only mode callers stay under operator CODEOWNERS. Init enables the owner-less carve-out only after verifying the stem-keyed receipt, source ID, full org/tag/instance rulesets, active branch rule and separate machine user below maintain. Bootstrap merges selectors across instances, excludes the source repo and adds no instance bypass actor, except with the opt-in below ([Working alone](#working-alone)). Keep these templates disabled until the operator configures the instance and gate. Do not activate the instance branch template by itself: ADR 0001 excludes `ph-*.yml` callers from instance CODEOWNERS, so the org-required gate must protect them, or the operator must merge every caller change.
 
 Before enabling `org-merge-gate.json`, replace `repository_id: 0` with the public source repository's numeric ID, the all-zero SHA with a **tagged release commit containing the implemented instance gate**, and the `sf-instance-*` selector with the intended instance names. Keep the source repo outside that selector. The `workflows` rule binds workflow path, source repository and SHA; a same-named check in a PR cannot satisfy it. Never substitute a mutable ref or a status named `sf-merge-gate`.
 
@@ -64,6 +64,35 @@ every status is printed. `--check --apply` refuses before any request.
 Do not POST organization payloads to a repository endpoint. An authenticated operator applies these settings; local CI does not apply or verify live enforcement.
 
 For acceptance, list each endpoint, then fetch each managed ID at `ENDPOINT/ID`. Compare committed fields after removing server metadata (`id`, timestamps, source and links), sorting unordered rule/condition arrays and accounting for documented API defaults. A list response is only a summary and cannot establish payload equality. Verify the release team membership separately and test that an agent cannot create, replace or delete a `v*` tag, while the release actor can create one at a reviewed main commit. Verify a forged `release-notes-gate=success` does not satisfy the required workflow after the real gate fails. Retarget a PR away from main during the gate run and back; verify the required workflow is not green on that head until a reopen or push re-evaluates it. This apply/readback acceptance remains an operator step.
+
+## Working alone
+
+`sf-bootstrap.sh rulesets --external-source --solo-operator` is an explicit opt-in for an operator
+who is the only reviewer. Bootstrap opens its pull requests as the operator, and
+[authors cannot approve their own pull requests](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews),
+so without it one person can merge nothing. The committed `instance-repo.json` keeps an empty bypass
+list. Bootstrap adds one actor when it renders the body:
+`{"actor_type": "User", "actor_id": <operator account ID>, "bypass_mode": "pull_request"}`.
+
+- **Who.** One named account
+  ([user bypass actors](https://github.blog/changelog/2026-05-07-repository-rulesets-user-bypass-and-branch-renaming/)).
+  A later admin or organization owner gets no bypass from this ruleset, and neither does the machine user.
+- **What it skips.** On a pull request, every rule of this ruleset: approval, CODEOWNER, last push,
+  open conversations and squash only. Actors in this mode
+  ["can only bypass rules on pull requests"](https://docs.github.com/en/rest/repos/rules#create-a-repository-ruleset),
+  so a direct push, a force push and deletion of `main` stay blocked for the operator too. Environment
+  reviews are separate and stay.
+- **Why it needs `--external-source`.** `org-merge-gate` asks for a CODEOWNER approval of the current
+  head and has no bypass, so the operator's own PRs would stay blocked. This also rules out carve-out
+  mode and a release team.
+- **Why one reviewer.** With two reviewers the other one can approve, and the bypass would only weaken
+  that. Bootstrap refuses to apply or check until `rulesets --no-solo-operator --apply` has run.
+
+The choice is `solo_operator` in `bootstrap.json` and, as the account ID, in the receipt.
+`--check` reports drift if the bypass, either record or the account differs. GitHub returns
+`bypass_actors` only to a caller with write access to the ruleset, so no workflow can check this: the
+operator runs `rulesets --check`. No live run has proved the `User` actor yet: the REST page and the
+changelog document it, but GitHub's "Creating rulesets" page still lists only roles, teams and apps.
 
 ## Applying the public-repository payloads by hand
 

@@ -124,8 +124,9 @@ policy and the live policy stays as it is.
    those two paths: `ph-plan` treats a PR as the baseline only when its head branch is
    `sf/tailnet-import` in this repository and it changes nothing else.
 6. Push the branch (`git push origin sf/tailnet-import`) and open the PR to the default branch
-   (`gh pr create --base main --head sf/tailnet-import`). The operator or the agent opens it; the
-   operator reviews and merges it as CODEOWNER, as for every `config/**` change.
+   (`gh pr create --base main --head sf/tailnet-import`). The operator or the agent opens it. Like
+   every `config/**` change it needs the approval of a CODEOWNER who is not its author: see
+   [Review and merge](../../docs/operator/first-install.md#review-and-merge), also if you work alone.
 7. `ph-plan` on the PR is the authority, not the hashes. It reads the live tailnet again, requires
    the PR's files to plan with no resource diff and runs policy-lint in report-only mode, listing
    findings without blocking. If the live policy or settings changed after the import run, or a

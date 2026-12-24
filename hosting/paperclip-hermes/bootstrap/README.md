@@ -75,9 +75,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    the merge gate, the monitor's write gate, the caller parser and the Renovate
    instance preset recognise only this repository, so bumps need CODEOWNERs and the
    monitor only reports. Merge it with the required reviews, then rerun the same
-   command; bootstrap never adds a bypass actor or writes files directly to main.
-   Once rulesets are active, another listed CODEOWNER must approve the operator's PR;
-   configure enough reviewers for that approval to be possible.
+   command; bootstrap never writes files directly to main, and only
+   `rulesets --solo-operator` adds a bypass actor. Once rulesets are active, another
+   listed CODEOWNER must approve the operator's PR; configure enough reviewers for that
+   approval to be possible, or use that option if the operator works alone.
    A probe nonce stays pending across this review and the dispatched request records
    the reviewed caller commit on main. Initial setup may require two such PRs.
    Existing instance settings are preserved. The initial invocation deliberately
@@ -226,6 +227,16 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    receipt nor configuration and rejects --check with --apply before requests.
    Before the first gate release use the three documented by-hand fallback
    blocks and follow the operator [rollout](../rulesets/README.md#rollout).
+   `rulesets --external-source --solo-operator --apply` is an opt-in for an operator who
+   works alone. The instance ruleset then has one bypass actor, the operator's own account
+   (`User`, mode `pull_request`); see [Working alone](../rulesets/README.md#working-alone).
+   It refuses before any request without an external source (given now or recorded), and
+   unless the reviewer that `init` recorded is exactly the operator. bootstrap.json keeps
+   `solo_operator: true` and the receipt keeps the account ID, so later runs need no flag;
+   `--check` takes no such flag and adds a `solo-operator` line that must match.
+   `--no-solo-operator --apply` removes the bypass and both records. When `init` records
+   other reviewers it prints a NOTICE to do that, and does not refuse: the PR that adds
+   the second CODEOWNER still needs the bypass.
    `actions-policies [--check|--apply]` manages the source repository's committed
    [Actions policy](../actions-policies/README.md). A public repository needs it for
    the release-notes gate to start, so run it before `rulesets --apply` makes that
@@ -318,7 +329,8 @@ alert. The handoff is then, per release and per target, in this order:
    (or `--manifest FILE` with the saved manifest in place of `--run-id ID`).
 3. Pairing: under last-push approval the pushing account cannot approve. Either the
    machine user pushes with `sf-handoff.py` and the Owner approves, or the Owner
-   pushes and the machine user approves through `sf-approve.py`. Merge. Then start
+   pushes and the machine user approves through `sf-approve.py`. An Owner with
+   `rulesets --solo-operator` merges it without an approval. Merge. Then start
    a fresh pull_request event on other open PRs (close and reopen, or push): a gate
    re-run keeps the original event's base SHA.
 4. Move ph-host-monitor to the release the same way:
@@ -925,6 +937,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |
 | Plan before writes, notes pin and readback safeguards | `rulesets notes gate refuses a blob mismatch and a non-ancestor commit`, `rulesets notes gate renders the resolved commit, source ID and selector union`, `rulesets port the by-hand apply safeguards` |
 | Read-only rulesets health | `rulesets check is read-only and reports match, drift, disabled and unreadable` |
+| Opt-in for an operator who works alone; strict by default | `rulesets --solo-operator adds only the operator as a pull request bypass and records the choice`, `rulesets --check reports solo operator drift in either direction`, `rulesets --solo-operator refuses other setups before any write`, `rulesets --no-solo-operator restores the strict ruleset when a second person joins`, `rulesets --external-source manages only the instance repository of someone who does not own the source` |
 | Actions policy for the release-notes gate | the five `actions-policies ...` tests; `test_actions_policies.py` compares the payloads with the workflows |
 | Receipt-pinned gate evidence and retention | `WP6 gate-run accepts only the receipt-pinned gate claim`, `WP6 gate-run then probe then trust keeps the gate claim without Tailscale` |
 | Dry-run and idempotence | `dry-run is default...`, `trust applies WP4 variables...`, `rulesets apply all five payloads in order and write the stem-keyed receipt`, `rulesets dry-run renders all five payloads and writes nothing` |
