@@ -414,8 +414,9 @@ def phases_done(target, vm_guid, sha, names):
         if short in names:
             value = read_record(target, short)
             if value.get("sha") != sha:
-                raise refused("install-sha-changed", "re-run the approved deployment at the recorded SHA, or remove this host "
-                              "with ph-teardown mode=destroy and install it again at this release")
+                raise refused("install-sha-changed", "re-run the approved deployment at the recorded SHA; only if its "
+                              "applications were never started, you can instead remove this host with ph-teardown mode=destroy "
+                              "and install it again at this release")
             done.add(phase)
     return done
 

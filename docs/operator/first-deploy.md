@@ -207,7 +207,7 @@ dispatch another one. After any other configuration merge, the run that it start
 | `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
 | `shutdown-window` | wait until more than 150 minutes before shutdown, or set `timezone` |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
-| `install-sha-changed` | this host belongs to an install at another release. Dispatch again at that release, or [remove the host](teardown.md#remove-a-first-install-that-stopped) and install at this one |
+| `install-sha-changed` | this host belongs to an install at another release: dispatch again at that release. Only if its applications were never started, you can instead [remove the host](teardown.md#remove-a-first-install-that-stopped) and install at this one. Once the host has a backup, do not remove it for this: the same target cannot be installed again |
 | `merge-gate-missing` | [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets) is not complete |
 | `restore-required` | the target has old data, records or a disk: a first install never runs over them; report it |
 | `tailnet-join-receipt-unavailable` | the host's receipt writer failed; dispatch again |

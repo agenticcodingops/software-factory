@@ -21,6 +21,9 @@ The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
 
 ## Destroy the host
 
+This is final for a host that has a backup: afterwards `ph-deploy` refuses a new install of the same target
+with `restore-required`, and this release cannot restore the backup yet (#123, #124).
+
 1. Check the host is healthy and initialized (it must be running a completed install). A live VM
    takes its own final backup; do not pass `backup_receipt`.
 2. Dispatch, typing the confirmations exactly:
@@ -41,7 +44,7 @@ The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
    - `destroy applied`
    - `tailnet applied`
    - `NOTICE the tailnet device of <target> needs deletion by the operator (P-U follow-up)`
-   - `remove the tailnet device by hand, before you install this target again. ...`, with the name and node ID of the device
+   - `remove the tailnet device by hand. ...`, with the name and node ID of the device
    - `tailnet device: operator-pending`
    - `destroyed: <target>; commit this exact content as config/receipts/destroy-<target>.json through review:`
    - one line of JSON, `{"destroyed":true,"receipt":"receipts/<target>/destroy-<key>.json","run_id":"...","target":"<target>"}`
@@ -58,7 +61,7 @@ If the run stops:
 | `refused: ... invalid-input: confirm` or `confirm_destroy` | retype the confirmation exactly |
 | `refused: ... backup-receipt-required` | nothing was deleted: there is no final backup and the host is not proved empty. Read the guidance on the line; for a stopped first install see [Remove a first install that stopped](#remove-a-first-install-that-stopped) |
 | `refused: ... final-backup-failed` | nothing was deleted; dispatch again |
-| any other stop after the `final backup` line and before `destroy authorized` | nothing was deleted, the VM is off and its applications stay stopped. Dispatch again: the new run takes a new final backup and does not start them |
+| any other stop after a line that starts with `deallocated` and before `preparatory apply`, without one of the lines below | nothing was deleted, the VM is off and its applications stay stopped. Dispatch again: the new run takes a new final backup if the host had one, and does not start the applications |
 | `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, step 4 says which hosts can be retried) |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
 | `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice) |
@@ -83,9 +86,11 @@ if you already set a secret. The run asks the host itself, and deletes nothing u
 install records agree that it was never used.
 
 It refuses `backup-receipt-required` once the applications were started, by run 2 or by hand, or once
-somebody restored or backed up the kit, even if that failed. The host may then hold data. Finish the
-install at its own release, then use the normal destroy, which takes a final backup. If it cannot finish,
-stop and report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you-wait).
+somebody restored or backed up the kit, even if that failed. The host may then hold
+data. A run 2 that stopped with `kit bootstrap failed` has turned on the nightly backup, and one attempt of it
+counts too: to remove such a host, do it on the same day, more than 45 minutes before `shutdown_time`. Finish the
+install at its own release. If you still want to remove it, use the normal destroy, which takes a final backup;
+the same target cannot be installed again after that. If the install cannot finish, stop and report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you-wait).
 
 The check covers application data. Files that you stored on the host yourself are deleted with it. Do not sign
 in to the host while the destroy runs.

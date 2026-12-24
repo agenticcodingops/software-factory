@@ -1017,6 +1017,8 @@ class FirstInstallTests(DeployTestCase):
             start = len(self.log)
             self.resume_world()
             self.refused(self.run_deploy(), "install-sha-changed")
+            # After a destroy with a backup, select_path refuses a new install, so the advice to remove has a condition.
+            self.assertIn("only if its applications were never started, you can instead remove this host", self.stdout)
             self.assertFalse([e for e in self.log[start:] if e[0] in ("sas", "encrypt")])
         with self.subTest("fetched recorded while the host is at another SHA"):
             self.fresh()

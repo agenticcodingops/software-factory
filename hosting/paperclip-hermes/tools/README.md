@@ -617,9 +617,11 @@ without a backup.
 Anything else refuses, mostly with `backup-receipt-required`, before any Terraform change or
 deletion. The run may already have started a stopped VM to read its status, and leaves it running unless it
 waited for the Activity Log. Once the applications were started, finish the
-install at its own release; the host then takes a normal final backup. If it cannot finish, removal
+install at its own release; the host then takes a normal final backup, and the target cannot be installed again after its
+destroy. `bootstrap.sh` turns on the backup timer before it builds the images, so a nightly backup that fails after a
+failed bootstrap also leaves `last-op` and refuses. If it cannot finish, removal
 is the operator's decision, by hand. No other release finishes a first install: ph-deploy refuses
-`install-sha-changed`, and the host must be removed first. A park of a joined first install records no `empty_disk`, so
+`install-sha-changed`, and the host must be removed first, which helps only while it has no backup. A park of a joined first install records no `empty_disk`, so
 its disk cannot be destroyed by a workflow: destroy it instead. A host parked before the join is destroyed the same way, with
 no `backup_receipt`, when its park receipt holds `empty_disk`: `never_used` (the park made the host checks
 above; a park by v0.9.0 has no such field and does not qualify), the disk's `uniqueId` and Azure's

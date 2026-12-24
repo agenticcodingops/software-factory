@@ -857,12 +857,12 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         data, source = custom_data_bytes(t, guid, directory, variables, state)
     deploy.write_record(t, "destroy-auth", key, authorization, create_only=True)
     job.line("destroy authorized: " + t + "; data disk " + disk + "; " + basis + "; custom_data from " + source)
+    device = None if kit is None and not never["join_started"] else device_name(t, guid)  # read before the marker opens
     # Step 5: the durable marker exists before any Terraform call of step 6.
     try:
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
     except Exception:
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
-    device = None if kit is None and not never["join_started"] else device_name(t, guid)
     progress = {"applied": False, "device_name": device,
                 "device": " (it never joined the tailnet, so it has no device there)" if device is None else
                 " and the tailnet device of its deleted VM (vmId " + str(guid) + ")"}
@@ -967,7 +967,7 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
                       flush=True)
                 job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: the recorded device delete "
                           "stopped (" + reason + "). Remove it by hand. " + find, key="device-" + run_id + "-" + attempt)
-            job.line("remove the tailnet device by hand, before you install this target again. " + find)
+            job.line("remove the tailnet device by hand. " + find)
         job.line("tailnet device: " + device)
         # Step 11.
         if deploy.azure.vm_show(t) is not None:

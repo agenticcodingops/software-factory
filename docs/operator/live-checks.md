@@ -92,7 +92,7 @@ Steps:
      `recipient pin:`. A resumed run checks the policy right after `tailnet applied` too, so a
      refusal there does not mean the target is clean. The VM exists, and its install records
      carry the original release SHA once any phase was recorded. A run at another SHA then
-     refuses `install-sha-changed: re-run the approved deployment at the recorded SHA, or remove this host ...`
+     refuses `install-sha-changed: re-run the approved deployment at the recorded SHA; ...`
      (`phases_done`), so **no other release resumes this install**. **Stop** before installing
      another release. Do not assume the host is empty: an earlier run may have joined it,
      initialized it or backed it up before a later run was refused here. From all runs of this
