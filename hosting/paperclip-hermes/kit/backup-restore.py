@@ -943,9 +943,9 @@ def wait_stack(compose, expected=None):
          + ('; not running: ' + ', '.join(missing) if missing else '; some are not healthy'))
 
 
-def pre_stop_services(compose):
-    # (receipt, captured services) of the pre-stop backup that left this stack's
-    # writers stopped, or None without proof. The proof is that receipt, its
+def pre_stop_services(compose, reason='pre-stop'):
+    # (receipt, captured services) of the pre-stop (or final) backup that left this
+    # stack's writers stopped, or None without proof. The proof is that receipt, its
     # completed journal and the journal's own containers.
     paths = [STATE_DIR / name for name in ('last-backup.json', 'service-op.json')]
     if not all(path.exists() for path in paths):
@@ -953,7 +953,7 @@ def pre_stop_services(compose):
     last, operation = (json.loads(read_private(path)) for path in paths)
     services = compose.services()
     captured = operation.get('previous_running')
-    if not (last.get('success') is True and last.get('reason') == 'pre-stop'
+    if not (last.get('success') is True and last.get('reason') == reason
             and operation.get('operation') == 'backup' and operation.get('phase') == 'complete'
             and operation.get('kit_path') == str(compose.kit.resolve()) and operation.get('project') == compose.name
             and isinstance(captured, list) and sorted(captured) == sorted(services)
@@ -968,11 +968,15 @@ def stopped_for_same_stop(args, compose):
     # the services that backup captured: the new one reads them stopped and never
     # starts a writer, so no write can follow the first receipt. None means no
     # proof or a running writer: the backup then needs the whole running stack.
-    proof = pre_stop_services(compose)
+    # Issue 159: a final backup repeats an earlier final backup of any operation. A
+    # teardown that stopped after its backup is dispatched again as a new one, and
+    # nothing starts what a final backup stopped (kit-control.py start_services).
+    proof = pre_stop_services(compose, args.reason)
     if proof is None:
         return None
     last, captured = proof
-    if any(last.get(key) != getattr(args, key) for key in ('target', 'vm_id', 'stop_operation_id')):
+    same = ('target', 'vm_id') if args.reason == 'final' else ('target', 'vm_id', 'stop_operation_id')
+    if any(last.get(key) != getattr(args, key) for key in same):
         return None
     if set(compose('ps', '--services', '--status', 'running').split()) & set(SERVICES):
         return None
@@ -1133,7 +1137,7 @@ def data_backup(args):
     compose = Compose(KIT, args.project)
     if container:
         compose.require_host_only(args.env_file)
-    stopped = stopped_for_same_stop(args, compose) if reason == 'pre-stop' else None
+    stopped = stopped_for_same_stop(args, compose) if reason in ('pre-stop', 'final') else None
     # The services to capture; after stopped_for_same_stop only the database runs.
     running = wait_stack(compose) if stopped is None else stopped
     started = utc()

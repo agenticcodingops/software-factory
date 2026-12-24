@@ -967,7 +967,7 @@ has already landed.
 `--reason pre-stop` and `--reason final` require `--stop-operation-id`. They mark
 `pre_stop=true` and keep writers stopped after successful publication, including
 while encrypting and uploading. A failed backup restarts the old writers, except
-when it repeats a pre-stop backup that already stopped them. The
+when it repeats a pre-stop or final backup that already stopped them. The
 workflow must persist the matching observed-stop receipt and enforce the
 15-minute window; WP3 does not perform ARM deallocation or receipt reconciliation.
 
@@ -1117,7 +1117,9 @@ after capture, before encryption/upload, so upload failures leave them running.
 Successful pre-stop/final backups keep writers stopped through publication;
 a failure after stopping them restarts them with a health wait. A repeat of the
 same pre-stop operation takes a newer backup from the stopped stack: it never
-starts a writer, and if it fails the writers stay stopped. Restarts use
+starts a writer, and if it fails the writers stay stopped. A final backup repeats
+an earlier final backup of any operation in the same way, also after a reboot, so a
+teardown that stopped after its final backup can be dispatched again. Restarts use
 `compose up --no-recreate --no-build --pull never --wait`, which also works
 with Compose 2.38 (whose `start` command has no `--wait` option). Restore failures
 instead remove the partial project's containers as described above. Transient
@@ -1249,7 +1251,8 @@ when `activated` is true and `sfctl restore-check` confirms the volumes, and ph-
 
 `sfctl status` also reports `docker-volumes`: `true` when any Docker volume exists, `false` when none
 does, and `null` when Docker does not answer. All application data is in volumes, so ph-teardown
-removes a host without a final backup only at `false`, and only when no backup, restore or join record exists.
+removes a host without a final backup only at `false`, and only when no backup or restore record exists. A join
+record (`join-started`) is allowed only when the install's receipts show the same join.
 
 The target must not exist yet (it is created root-only, mode 0700) or be an
 empty root-owned 0700 directory, and every parent must be root-owned and not
