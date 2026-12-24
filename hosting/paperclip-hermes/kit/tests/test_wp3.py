@@ -3166,6 +3166,8 @@ INSTALL = {'--target': 'demo', '--vm-id': '/subscriptions/' + str(uuid.UUID(int=
            '--apps': 'paperclip,hermes', '--fixture-repository': 'example/fixture', '--hermes-model': 'example-model'}
 JOINED = {'BackendState': 'Running', 'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'demo.example.ts.net.', 'Tags': ['tag:pcpilot']}}
 
+LOGGED_OUT = {'BackendState': 'NeedsLogin', 'Self': {'ID': '', 'DNSName': ''}}
+
 
 @pytest.fixture
 def fresh_host(tmp_path, monkeypatch, capsys):
@@ -3176,17 +3178,20 @@ def fresh_host(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(c, 'KIT', kit)
     monkeypatch.setattr(c, 'UNITS', tmp_path / 'units')
 
-    def configure(status=None, **changes):
+    def configure(*statuses, **changes):
+        # Each entry is one answer of tailscale status --json, None for a failed command; the last one repeats.
+        statuses = list(statuses or [LOGGED_OUT])
         options = {**INSTALL, **{'--' + name.replace('_', '-'): value for name, value in changes.items()}}
         def run(args, **kwargs):
             if args[0] == 'tailscale' and args[1] == 'status':
+                status = statuses.pop(0) if len(statuses) > 1 else statuses[0]
                 if status is None:
                     raise r.RecoveryError('Command failed: tailscale (exit 1)')
                 return json.dumps(status)
             return ''
         capsys.readouterr()
         with patch.object(sys, 'argv', ['sfctl', 'configure-install', *(item for pair in options.items() for item in pair)]), \
-             patch.object(r.signal, 'signal'), patch.object(r, 'run', side_effect=run) as commands:
+             patch.object(r.signal, 'signal'), patch.object(r.time, 'sleep'), patch.object(r, 'run', side_effect=run) as commands:
             assert c.main() == 0
         lines = capsys.readouterr().out.splitlines()
         assert len(lines) == 1
@@ -3249,18 +3254,50 @@ def test_configure_install_on_a_joined_host(fresh_host, apps, ports):
     assert not (r.LOCK_DIR / 'join-policy.json').exists()
 
 
-@pytest.mark.parametrize('change', [
-    {'BackendState': 'NeedsLogin'}, {'BackendState': None}, {'Self': {**JOINED['Self'], 'Tags': ['tag:other']}},
-    {'Self': {**JOINED['Self'], 'Tags': None}}, {'Self': {**JOINED['Self'], 'Tags': 'tag:pcpilot'}},
-    {'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'demo.example.ts.net.'}},
-    {'Self': {**JOINED['Self'], 'DNSName': 'demo.example.com.'}}, {'Self': {**JOINED['Self'], 'DNSName': ''}}])
-def test_configure_install_stores_no_name_of_an_unproven_node(fresh_host, change):
+def test_configure_install_reports_a_logged_out_host(fresh_host):
     receipt_command()
-    result, commands = fresh_host({**JOINED, **change})
+    result, commands = fresh_host()
     assert result['hostname'] is None
     assert 'TAILSCALE_HOSTNAME' not in c.settings()
     assert not any(command[:2] == ['tailscale', 'serve'] for command in commands)
     assert (r.LOCK_DIR / 'join-policy.json').exists()
+
+
+@pytest.mark.parametrize('status', [
+    None, [], {}, *({**JOINED, 'BackendState': state} for state in (None, 'NoState', 'Starting', 'Stopped', 'NeedsMachineAuth', 'InUseOtherUser')),
+    {**JOINED, 'Self': {**JOINED['Self'], 'Tags': ['tag:other']}}, {**JOINED, 'Self': {**JOINED['Self'], 'Tags': None}},
+    {**JOINED, 'Self': {**JOINED['Self'], 'Tags': 'tag:pcpilot'}},
+    {**JOINED, 'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'demo.example.ts.net.'}},
+    {**JOINED, 'Self': {**JOINED['Self'], 'DNSName': 'demo.example.com.'}}, {**JOINED, 'Self': {**JOINED['Self'], 'DNSName': ''}}])
+def test_configure_install_refuses_an_inconclusive_tailnet_status(fresh_host, status, capsys):
+    # Reporting "not joined" here would make ph-deploy mint a second join key.
+    receipt_command()
+    with pytest.raises(r.RecoveryError, match='neither a logged-out host nor a running node'):
+        fresh_host(status)
+    assert capsys.readouterr().out == ''
+    assert 'TAILSCALE_HOSTNAME' not in c.settings()
+    assert (r.LOCK_DIR / 'join-policy.json').exists()
+
+
+@pytest.mark.parametrize('status,hostname', [(JOINED, 'demo.example.ts.net'), (LOGGED_OUT, None)])
+def test_configure_install_waits_for_a_starting_tailscaled(fresh_host, status, hostname):
+    result, _ = fresh_host(None, {'BackendState': 'NoState'}, {**JOINED, 'BackendState': 'Starting'}, status)
+    assert result['hostname'] == hostname
+
+
+@pytest.mark.parametrize('change,missing', [
+    (None, []), ({}, []), ({'expires_at': None}, []), ({'expires_at': '2026-01-01 00:00:00 UTC'}, ['github-token']),
+    ({'expires_at': 'soon'}, ['github-token']), ({'token_sha256': '0' * 64}, ['github-token']),
+    ({'token_sha256': '0' * 64, 'expires_at': None}, ['github-token'])])
+def test_configure_install_asks_again_for_an_unusable_github_token(fresh_host, change, missing):
+    fresh_host()
+    token = secrets.token_hex(32).encode()
+    c.atomic_secret(c.KIT / '.secrets/github-token', token + b'\n')
+    if change is not None:  # None: a token that secret_set did not record
+        c.STATE.mkdir(parents=True, exist_ok=True)
+        r.atomic_json(c.STATE / 'github-token.json', {
+            'expires_at': '2099-01-01 00:00:00 UTC', 'token_sha256': r.hashlib.sha256(token).hexdigest(), **change})
+    assert fresh_host(apps='paperclip')[0]['missing'] == missing
 
 
 def test_configure_install_completes_what_bootstrap_validates(fresh_host, monkeypatch):

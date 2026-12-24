@@ -2016,7 +2016,7 @@ class InstallStateTests(DeployTestCase):
                 error = self.run_deploy()
                 self.refused(error, "install-settings-refused")
                 # The host's own message stays there, so the refusal names every cause that the operator can fix.
-                for cause in ("sfctl secret set prompt", "timezone name", "HTTPS certificates"):
+                for cause in ("sfctl secret set prompt", "timezone name", "HTTPS certificates", "tag:pcpilot"):
                     self.assertIn(cause, str(error))
                 self.assertEqual(self.alert_kinds(), ["deploy-failed"])
                 self.assertEqual(self.totals(), (0, 0, 0, 1, 0))
@@ -2026,6 +2026,19 @@ class InstallStateTests(DeployTestCase):
                 self.next_run()
                 self.ok(self.run_deploy())
                 self.assert_installed()
+
+    def test_an_inconclusive_tailnet_status_mints_no_second_key(self):
+        self.dies_at_hook("joined")
+        self.assertNotIn(self.phase("joined"), self.records)
+        self.next_run()
+        self.configure_result = (1, "")  # what the kit answers when tailscaled says neither joined nor logged out
+        self.refused(self.run_deploy(), "install-settings-refused")
+        self.assertEqual(self.totals()[1:3], (1, 1))
+        self.configure_result = None
+        self.next_run("202")
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals()[1:3], (1, 1))
 
     def test_unknown_tailnet_name_stops_before_bootstrap(self):
         self.tailnet_name = None

@@ -357,7 +357,10 @@ Other commands:
   `compose.env`, sets the time zone and leaves the backup timer off. When the host runs as a tailnet node
   with `tag:pcpilot`, it also sets the Serve routes and `TAILSCALE_HOSTNAME`. It takes no secret. It prints
   one JSON line, `{"hostname":<MagicDNS name or null>,"missing":[<names>]}`, with the names of the secrets
-  that the operator still has to set: `github-token`, and `openai-api-key` when Hermes is selected.
+  that the operator still has to set: `github-token`, and `openai-api-key` when Hermes is selected. A
+  `github-token` whose receipt names another token or a past expiry counts as missing. The name is null
+  only when Tailscale reports `NeedsLogin`, the state of a host that is not logged in. After 30 seconds
+  of any other answer without a tagged running node, the command fails, so that `ph-deploy` makes no second join key.
 - `delivery-recipient`: the public recipient of the host's 0600 delivery key.
 - `tailnet-node`: one JSON line with this host's tailnet node ID and MagicDNS name,
   or nothing when Tailscale does not report them. It changes nothing.

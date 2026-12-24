@@ -109,6 +109,8 @@ stop opens no alert issue. If the run stopped with another reason, go to
      fine. Try again later.
    - `GitHub token has no real expiration header`: create a token with an expiry.
 
+   If the token expires before run 2, run 2 stops at the same point again and asks for `github-token`.
+
    Nothing checks the OpenAI key here. If you stored a wrong value, run the same command again.
 
 2. Wait until both commands have ended. An open `Secret:` prompt blocks the host, and run 2 then stops
@@ -189,8 +191,8 @@ dispatch another one. After any other configuration merge, the run that it start
 | --- | --- |
 | `operator-secrets-required` | expected at the end of run 1: do [B3a](#b3a-set-the-two-secrets-and-start-run-2). If you see it again, the log shows the secret that is still missing |
 | `schedule-mismatch` | make `shutdown_time` and `timezone` the same in `config/instance.tfvars.json` and `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Nothing in Azure changed for this reason. If your merge changes only the host file, it starts the next run itself (see above) |
-| `install-settings-refused` | the host did not accept its settings. Check three causes. A `Secret:` prompt is still open on the host: finish it or press Ctrl+C. Ubuntu does not know an old `timezone` name ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request; if that changes only the host file, it starts the next run itself (see above). After the join, HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. Then dispatch again once. If it fails again, report it |
-| `tailnet-hostname-unknown` | the host does not report a running tailnet node with `tag:pcpilot`. Look for it on the Machines page of the Tailscale admin console, report what you see, and dispatch again |
+| `install-settings-refused` | the host did not accept its settings. Check four causes. A `Secret:` prompt is still open on the host: finish it or press Ctrl+C. Ubuntu does not know an old `timezone` name ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request; if that changes only the host file, it starts the next run itself (see above). After the join, HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. After the join, Tailscale on the host does not run as a connected node with `tag:pcpilot`: look for the host on the Machines page, and approve it there if it waits for approval. The run then stops, so that it never makes a second join key. Then dispatch again once. If it fails again, report it |
+| `tailnet-hostname-unknown` | the host joined earlier, but Tailscale on it is logged out now. Look for it on the Machines page of the Tailscale admin console and dispatch again once. If it fails again, report what you see |
 | `read-watermark-missing` | an earlier run stopped while it pinned the host, and Azure's Activity Log did not show this run's reads within 20 minutes. Nothing was delivered to the host. Leave the host as it is and report it |
 | `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |

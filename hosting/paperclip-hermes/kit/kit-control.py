@@ -13,6 +13,7 @@ import shutil
 import stat
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 from contextlib import redirect_stdout, suppress
@@ -659,6 +660,29 @@ def secret_set(name, stdin=False):
     atomic_secret(KIT / '.secrets' / name, value + b'\n')
 
 
+def github_token_matches(receipt):
+    try:
+        installed = r.read_private(KIT / '.secrets/github-token').rstrip(b'\n')
+        return receipt.get('token_sha256') == r.hashlib.sha256(installed).hexdigest()
+    except (OSError, r.RecoveryError):
+        return False
+
+
+def github_token_usable():
+    # False when the receipt of secret_set names another token or a past expiry. A token without a receipt, or one whose
+    # receipt has no expiry, proves nothing: it counts as set.
+    path = STATE / 'github-token.json'
+    if not path.exists():
+        return True
+    receipt = json.loads(r.read_private(path))
+    expiry = receipt.get('expires_at')
+    try:
+        return github_token_matches(receipt) and (expiry is None or r.datetime.strptime(
+            expiry, '%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=r.timezone.utc) > r._utcnow())
+    except (TypeError, ValueError):
+        return False
+
+
 def update_settings(**changes):
     values = settings()
     for key, value in changes.items():
@@ -710,12 +734,18 @@ def serve_routes(profiles):
         r.run(['tailscale', 'serve', '--bg', '--https=9443', 'http://127.0.0.1:9119'])
 
 
-def tailnet_node(joined=False):
+def tailnet_status():
+    try:
+        return json.loads(r.run(['tailscale', 'status', '--json']))
+    except Exception:
+        return None
+
+
+def tailnet_node(status, joined=False):
     # (node ID, DNS name), or None for a missing or malformed value: the status
     # field names are unverified (live probe Q-F). With joined, only a node that
     # runs with this kit's tag counts.
     try:
-        status = json.loads(r.run(['tailscale', 'status', '--json']))
         node = status['Self']['ID']
         name = status['Self']['DNSName']
         if not isinstance(node, str) or not isinstance(name, str):
@@ -730,11 +760,26 @@ def tailnet_node(joined=False):
     return node, name
 
 
+def joined_node():
+    # The joined node, or None only when tailscaled itself reports that this host is not logged in: ph-deploy then makes
+    # a join key. NeedsLogin is also the state of a new installation. NoState and Starting pass, so ask again for a while;
+    # every other answer, or none, proves nothing and must not lead to a second key.
+    # https://github.com/tailscale/tailscale/blob/main/ipn/backend.go (State)
+    for attempt in range(7):
+        if attempt:
+            time.sleep(5)
+        status = tailnet_status()
+        found = tailnet_node(status, joined=True)
+        if found or isinstance(status, dict) and status.get('BackendState') == 'NeedsLogin':
+            return found
+    r.fail('Tailscale reports neither a logged-out host nor a running node with tag:pcpilot; check tailscale status')
+
+
 def print_tailnet_node():
     # Issue 83 P-U: best effort. The workflow records this node so a destroy
     # can delete exactly this device. An unusable status prints nothing and
     # never fails the join; no record simply means no automatic delete.
-    found = tailnet_node()
+    found = tailnet_node(tailnet_status())
     if found:
         print(json.dumps({'tailnet_node_id': found[0], 'dns_name': found[1]}, separators=(',', ':')))
 
@@ -982,7 +1027,7 @@ def configure_install(args):
                     HERMES_MODEL=values['hermes_model'])
     # Proves the time zone. The backup timer stays off until bootstrap.sh.
     configure_host(prepare_only=True)
-    found = tailnet_node(joined=True)
+    found = joined_node()
     if found:
         serve_routes(r.Compose(KIT, 'paperclip-hermes').profiles)
         update_settings(TAILSCALE_HOSTNAME=found[1])
@@ -994,6 +1039,8 @@ def configure_install(args):
             r.private_file(KIT / '.secrets' / name)
         except r.RecoveryError:
             missing.append(name)
+    if 'github-token' not in missing and not github_token_usable():
+        missing.insert(0, 'github-token')
     print(json.dumps({'hostname': found[1] if found else None, 'missing': missing}, separators=(',', ':')))
 
 
@@ -1070,12 +1117,7 @@ def main():
         result['docker-volumes'] = None if volumes is None else bool(volumes)
         receipt = result['github-token']
         if receipt is not None:
-            try:
-                installed = r.read_private(KIT / '.secrets/github-token').rstrip(b'\n')
-                matches = receipt.get('token_sha256') == r.hashlib.sha256(installed).hexdigest()
-            except (OSError, r.RecoveryError):
-                matches = False
-            result['github-token'] = {'expires_at': receipt.get('expires_at') if matches else None}
+            result['github-token'] = {'expires_at': receipt.get('expires_at') if github_token_matches(receipt) else None}
         # Issue 127: the workflow checks this key before it asks this kit for restore.sh --activate and restore-abort.
         result['restore-activate'] = True
         print(json.dumps(result))

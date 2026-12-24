@@ -1555,7 +1555,11 @@ def install_settings(target, variables):
 
 
 def configure_install(job, vm, settings):
-    """Write the host settings (safe to repeat). Returns {"hostname": the tailnet name or None, "missing": secret names}."""
+    """Write the host settings (safe to repeat). Returns {"hostname": the tailnet name or None, "missing": secret names}.
+
+    None proves that the host is not logged in to a tailnet. On any other unusable Tailscale status the host refuses, so
+    that no second join key is made.
+    """
     argv = ["sfctl", "configure-install", "--target", job.target, "--vm-id", vm["id"]]
     for flag, value in settings.items():
         argv += [flag, value]
@@ -1564,8 +1568,9 @@ def configure_install(job, vm, settings):
             or line["hostname"] is not None and not (isinstance(line["hostname"], str) and re.fullmatch(TAILNET_DNS_NAME, line["hostname"]))
             or not isinstance(line["missing"], list) or any(name not in SECRETS for name in line["missing"])):
         raise refused("install-settings-refused", "the host did not accept its settings; close any open sfctl secret set prompt, "
-                      "check that Ubuntu knows the timezone name and that HTTPS certificates are on in the tailnet, then re-run "
-                      "the approved deployment")
+                      "check that Ubuntu knows the timezone name, that HTTPS certificates are on in the tailnet and that a "
+                      "joined host shows as connected with tag:pcpilot in the Tailscale admin console, then re-run the "
+                      "approved deployment")
     if line["hostname"] is not None:
         job.power = "running"  # joined: it stays on (first_install)
     return line
@@ -1586,7 +1591,7 @@ def sas_due(target, vm, names):
 def require_operator_input(job, host):
     """The planned stop of a first install: a person sets the secrets on the joined host, then dispatches again."""
     if host["hostname"] is None:
-        raise refused("tailnet-hostname-unknown", "the host does not report a running tailnet node with tag:pcpilot; check it in "
+        raise refused("tailnet-hostname-unknown", "the host joined earlier but is logged out of the tailnet now; check it in "
                       "the Tailscale admin console, then re-run the approved deployment")
     if not host["missing"]:
         return
