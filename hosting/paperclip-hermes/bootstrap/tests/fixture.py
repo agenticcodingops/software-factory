@@ -221,6 +221,15 @@ if exe == 'gh':
     if method == 'GET' and any(path.startswith(prefix) for prefix in state.get('forbidden', [])):
         print('fixture forbidden GET', file=sys.stderr)
         sys.exit(1)
+    interrupt = state.get('interrupt')
+    if method == 'GET' and interrupt and path.startswith(interrupt['path']):
+        # Read number interrupt['after'] of this path ends in a signal to bootstrap instead of an answer.
+        interrupt['after'] -= 1
+        if interrupt['after'] == 0: del state['interrupt']
+        write(DB, state)
+        if 'interrupt' not in state:
+            os.kill(os.getppid(), signal.SIGTERM)
+            sys.exit(1)
     if path == 'user': out({'login': os.environ.get('GH_LOGIN', 'operator'), 'type': 'User'})
     if path == 'orgs/sample': out({'plan': {'name': os.environ.get('PLAN', 'enterprise')}})
     if path == 'orgs/sample/actions/permissions': out({'enabled_repositories': 'all', 'allowed_actions': 'all' if not os.environ.get('BAD_ACTIONS') else 'selected'})

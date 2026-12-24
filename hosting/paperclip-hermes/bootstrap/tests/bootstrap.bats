@@ -4039,7 +4039,7 @@ PY
 
 @test 'gate-clear lists every touching commit since the old anchor and refuses an incomplete list' {
   clear_start
-  for scenario in good window short malformed-files long-files diverged unreadable changed; do
+  for scenario in good window short malformed-files long-files diverged unreadable changed interrupted; do
     carveout_reset
     python3 - "$scenario" <<'PY'
 import json,os,sys
@@ -4053,6 +4053,7 @@ interval=[config,caller,moved,owners,head]
 d['history']={'.github/workflows':[caller,'9'*40]}
 d['instance_compare']={old+'...'+head:{'status':'diverged' if s=='diverged' else 'ahead','ahead_by':6 if s=='short' else 5,'behind_by':0,'merge_base_commit':{'sha':old},'commits':[{'sha':c} for c in interval]}}
 if s=='unreadable': d['forbidden']=['repos/sample/instance/compare/']
+if s=='interrupted': d['interrupt']={'path':'repos/sample/instance/compare/','after':1}
 d['commit_files']={config:[{'filename':'config/instance.tfvars.json'}],caller:[{'filename':'.github/workflows/other.yml'}],
  moved:[{'filename':'notes.txt','previous_filename':'.github/workflows/ph-plan.yml'}],owners:[{'filename':'docs/CODEOWNERS'}],head:[{'filename':'README.md'}]}
 if s=='window': d['branch_rules']=[]
@@ -4067,7 +4068,7 @@ PY
     case "$scenario" in
       good|window|changed) [ "$listed" = 432 ] ;;
       long-files) [ "$listed" = 4321 ] ;;
-      short|malformed-files) [ -z "$listed" ] ;;
+      short|malformed-files|interrupted) [ -z "$listed" ] ;;
       diverged|unreadable)
         [ "$(printf '%s' "$listed" | fold -w1 | sort | tr -d '\n')" = 29 ]
         [[ "$output" == *'NOTICE no old anchor on main to start from: the review list covers the whole history'* ]] ;;
@@ -4077,6 +4078,7 @@ PY
       window) reason='merge gate window is open; restore the rule or re-run init --apply first' ;;
       short|malformed-files) reason='Commit review listing incomplete' ;;
       changed) reason='SF_MERGE_GATE_CLEARANCE changed during the review; run gate-clear again and review the new value' ;;
+      interrupted) reason='REFUSED: Interrupted by signal 15; running cleanup' ;;
     esac
     [ "$status" -eq 1 ]
     [[ "$output" == *"$reason"* ]]
@@ -4088,7 +4090,7 @@ PY
 
 @test 'rulesets apply rewrites the clearance after a re-pin only at a clean anchor' {
   clear_start
-  for scenario in good old-latch head-latch owned uncovered diverged noncanonical operator-clearance absent unchanged dry check; do
+  for scenario in good old-latch head-latch owned uncovered diverged external noncanonical operator-clearance absent unchanged dry check; do
     carveout_reset
     python3 - "$scenario" <<'PY'
 import base64,json,os,sys
@@ -4101,6 +4103,10 @@ d['variables']['SF_MERGE_GATE_CLEARANCE']={'name':'SF_MERGE_GATE_CLEARANCE','val
 if s=='absent': d['variables']={}
 if s in ('old-latch','head-latch'): d['statuses']={old if s=='old-latch' else head:[{'context':'sf/merge-gate-latch'}]}
 if s=='owned': d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\n').decode()
+if s=='external':
+ # The private receipt is lost and the operator now treats the source as someone else's.
+ h=Path(os.environ['SF_INSTANCE_DIR']); (h/'config/receipts/rulesets.json').unlink()
+ c=json.loads((h/'bootstrap.json').read_text()); c.pop('release_team'); (h/'bootstrap.json').write_text(json.dumps(c))
 d['release_shas']=[head,pin]
 d['instance_compare']={old+'...'+head:{'status':'diverged' if s=='diverged' else 'ahead','ahead_by':1,'behind_by':0,'merge_base_commit':{'sha':old},'commits':[{'sha':head}]}}
 d['commit_files']={head:[{'filename':'.github/workflows/ph-plan.yml','status':'modified'}]}
@@ -4115,6 +4121,8 @@ PY
       run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})"
     elif [ "$scenario" = check ]; then
       run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --check
+    elif [ "$scenario" = external ]; then
+      run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --external-source --apply
     else
       run ruleset_boot --release-sha "$(printf 'd%.0s' {1..40})" --apply
     fi
@@ -4131,7 +4139,7 @@ PY
     else
       refute_match 'GH_BODY .*SF_MERGE_GATE_CLEARANCE' "$CALLS"
       case "$scenario" in
-        old-latch|head-latch|owned|uncovered|diverged) [[ "$output" == *'NOTICE org-merge-gate re-pinned: the clearance was not refreshed; run sf-bootstrap.sh gate-clear'* ]] ;;
+        old-latch|head-latch|owned|uncovered|diverged|external) [[ "$output" == *'NOTICE org-merge-gate re-pinned: the clearance was not refreshed; run sf-bootstrap.sh gate-clear'* ]] ;;
         noncanonical) [[ "$output" == *'NOTICE merge-gate clearance is not canonical; run sf-bootstrap.sh gate-clear'* ]] ;;
       esac
     fi
@@ -4140,7 +4148,7 @@ PY
 
 @test 'rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh' {
   clear_start
-  for scenario in posted post-fails post-fails-changed restore-retry restore-fails interrupted write-fails changed-before killed killed-clear; do
+  for scenario in posted post-fails post-fails-changed restore-retry restore-fails interrupted interrupted-check write-fails changed-before killed killed-clear; do
     carveout_reset
     python3 - "$scenario" <<'PY'
 import base64,json,os,sys
@@ -4159,6 +4167,7 @@ if s=='post-fails-changed': d['status_post_race']='another writer'
 if s=='restore-retry': d['clearance_patches']=['ok','fail']
 if s=='restore-fails': d['clearance_patches']=['ok','fail','fail']
 if s=='interrupted': d['clearance_patches']=['signal']
+if s=='interrupted-check': d['interrupt']={'path':'repos/sample/instance/commits/'+old+'/statuses','after':2}
 if s=='write-fails': d['clearance_patches']=['fail']
 if s=='changed-before': d['clearance_race']={'after':1,'value':'another writer'}
 d['release_shas']=[head,pin]
@@ -4185,6 +4194,20 @@ PY
       [ "$status" -eq 1 ]
       [[ "$output" == *'An interrupted clearance refresh was not checked for latches: rerun rulesets --apply first'* ]]
       if [ "$scenario" = killed-clear ]; then
+        # A latch job that read the unchecked value posted at its anchor: the review shows that latch too.
+        cp "$FAKE_DB" "$BATS_TEST_TMPDIR/killed-cloud"
+        python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text())
+d['statuses']['a'*40]=[{'context':'sf/merge-gate-latch','state':'failure','description':'posted at the unchecked anchor'}]
+p.write_text(json.dumps(d))
+PY
+        run clear_boot
+        [ "$status" -eq 0 ]
+        [ "$(printf '%s\n' "$output" | grep -c '^REVIEW latch ')" -eq 2 ]
+        [[ "$output" == *'REVIEW latch '*'posted at the unchecked anchor'* ]]
+        cp "$BATS_TEST_TMPDIR/killed-cloud" "$FAKE_DB"
         # The Owner reviews from the replaced clearance, not from the unchecked one.
         run clear_boot --confirm "$(printf 'a%.0s' {1..40})" --apply
         [ "$status" -eq 0 ]
@@ -4198,7 +4221,7 @@ PY
       fi
     fi
     case "$scenario" in
-      interrupted|write-fails|changed-before) refute_match "method POST .*statuses/" "$CALLS" ;;
+      interrupted*|write-fails|changed-before) refute_match "method POST .*statuses/" "$CALLS" ;;
       *) grep -F -- "--method POST repos/sample/instance/statuses/$(printf 'a%.0s' {1..40})" "$CALLS" ;;
     esac
     if [ "$scenario" = changed-before ]; then
@@ -4223,6 +4246,7 @@ PY
         post-fails-changed) reason='latch status could not be posted at the new anchor; another writer changed the clearance and it was left as it is; run sf-bootstrap.sh gate-clear' ;;
         restore-fails) reason='the previous clearance could not be restored; logins may accept the new clearance; run sf-bootstrap.sh gate-clear now' ;;
         interrupted) reason='the clearance refresh did not finish (Interrupted by signal 15; running cleanup); the previous clearance was restored; run sf-bootstrap.sh gate-clear' ;;
+        interrupted-check) reason='the clearance refresh was interrupted during its latch check; the previous clearance was restored; run sf-bootstrap.sh gate-clear' ;;
         write-fails) reason='the previous clearance is still in place; run sf-bootstrap.sh gate-clear' ;;
       esac
       [[ "$output" == *"$reason"* ]]

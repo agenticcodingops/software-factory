@@ -389,6 +389,7 @@ class Bootstrap:
         self.tf_run = None
         self.trust_inventory = None
         self.gh_verified = False
+        self.interrupted = False  # set by the signal handler: a caught read error may really be the operator's interrupt
         self.pending_files = {}
         self.create_only = set()
         self.publish_base = None
@@ -894,6 +895,8 @@ class Bootstrap:
             try:
                 ahead = get(f"{root}/compare/{previous['anchor']}...{head}?per_page=1").get("status") == "ahead"
             except Refusal:
+                if self.interrupted:
+                    raise
                 ahead = False
             if ahead:
                 # The interval and each commit's own file list, as the login check reads them (gate_history): commit
@@ -962,8 +965,9 @@ class Bootstrap:
         self.no_clearance_shadow()
         for sha in self.review_commits(previous, head, get):
             progress("REVIEW commit " + sha)
-        if previous:
-            for status in gate.latch_statuses(repo, previous["anchor"], get):
+        # Two anchors only after such a refresh: a latch job reads the live value, so it posts at that value's anchor.
+        for anchor in dict.fromkeys(value["anchor"] for value in (previous, gate.parse_clearance(old)) if value):
+            for status in gate.latch_statuses(repo, anchor, get):
                 creator = status.get("creator")
                 fields = [(creator.get("login") if isinstance(creator, dict) else None, LOGIN.pattern),
                     (status.get("created_at"), r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"),
@@ -1031,6 +1035,10 @@ class Bootstrap:
                 clean = not gate.latch_statuses(self.repo(), anchor, get) and not gate.latch_statuses(self.repo(), head, get)
             except Exception:
                 clean = False
+            if self.interrupted:
+                # The signal ended a status read, which is no sign of a latch: post no permanent status for it.
+                failure = "the clearance refresh was interrupted during its latch check"
+                raise Refusal(failure)
             if clean:
                 self.pending_refresh(None)
                 progress("CLEARANCE refreshed " + text)
@@ -1061,7 +1069,8 @@ class Bootstrap:
             previous = gate.parse_clearance(old.get("value"))
             if previous is None:
                 progress("NOTICE merge-gate clearance is not canonical; run sf-bootstrap.sh gate-clear")
-            elif previous["mode"] == "carve-out" and (previous["ruleset_id"], previous["gate_sha"]) != (receipt["rulesets"]["org-merge-gate"], receipt["gate_sha"]):
+            elif previous["mode"] == "carve-out" and (previous["ruleset_id"], previous["gate_sha"]) != (receipt["rulesets"].get("org-merge-gate"), receipt["gate_sha"]):
+                # An external source's receipt has no org-merge-gate: clearance_value then refuses the refresh.
                 try:
                     import gate_history
                     require(self.gh(f"repos/{self.repo()}").get("default_branch") == "main", "unsafe clearance refresh")
@@ -3650,7 +3659,7 @@ def main():
         def interrupted(signum, _frame):
             if interruption["raised"]:
                 return
-            interruption["raised"] = True
+            interruption["raised"] = app.interrupted = True
             raise Refusal(f"Interrupted by signal {signum}; running cleanup")
         for sig in INTERRUPTS:
             signal.signal(sig, interrupted)

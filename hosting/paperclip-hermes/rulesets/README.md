@@ -533,12 +533,14 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
    Actions workflow permissions read without PR approval and publishes the private
    rulesets receipt with the verified mode's CODEOWNERS in one bootstrap PR.
    The operator reviews and merges it, then repeats `init --apply`; this writes
-   the first clearance once, or names gate-clear for an existing/deleted value.
+   the first clearance once, or names gate-clear for an existing/deleted value and
+   after a first write that failed or was interrupted. The carve-out needs the
+   machine user to hold exactly the write role before this run.
    Until a valid config/receipts/rulesets.json reaches that repository tree,
    instance Azure logins refuse with merge-gate-missing even in operator-only
    mode (issue 57 remains open for the no-receipt gate case).
 9. Give the separate machine user a fine-grained token with Variables read-only,
-   no Variables, Environments or Administration write and a role below maintain.
+   no Variables, Environments or Administration write. Its role stays write.
    Rotate any classic token and run P23: repository-variable PATCH and environment
    variable POST must both return 403. Until then treat its latch as advisory.
 10. After a latch, mode mismatch or unrefreshable re-pin, run

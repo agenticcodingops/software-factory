@@ -755,8 +755,8 @@ from owning the source:
   commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
   each upgrade.
 
-Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
-skip step 7.
+Then go on at "The last `init` does more" below and leave out `--machine-user <machine-user>`.
+Step 7 applies to you only in the case its last paragraph names.
 
 **If you own `<source-repo>`** and a second person reviews, follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
@@ -818,7 +818,8 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
    refuse `Owner allowlist differs from real probe claims; re-probe before federation`. If you
    did, repeat A6.
 
-7. **Only if these runs print `MERGE MODE required-workflow`** (you passed `--release-team`, set a
+7. **Only if these runs print `MERGE MODE required-workflow`, or a `NOTICE` that the clearance is
+   missing (last paragraph).** For `required-workflow` (you passed `--release-team`, set a
    machine user, and every merge-gate check passed; `merge_mode` in `bootstrap.py`): A3 wrote
    the merge-gate clearance variable `SF_MERGE_GATE_CLEARANCE` in `operator-only` mode, and
    `init` never replaces an existing clearance. Steps 2-3 then print
@@ -845,8 +846,14 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
    Expected: `CLEARANCE ...` and `NEXT: the monitor resolves the merge-gate-missing alert on its next clean run`.
    If it refuses `the new anchor carries a latch status; wait for the next commit`, or names a
    commit you do not recognise, stop and report. Run it as `<operator-login>`, never as the
-   machine user (it refuses `gate-clear must not run as the machine user`). With
-   `MERGE MODE operator-only`, skip this step.
+   machine user (it refuses `gate-clear must not run as the machine user`).
+
+   With `MERGE MODE operator-only`, skip this step unless `init` printed
+   `NOTICE SF_MERGE_GATE_CLEARANCE missing; restore it only with sf-bootstrap.sh gate-clear`. An
+   earlier `init` then failed or was interrupted while it wrote the first clearance, and every
+   workflow's Azure login refuses until you run the two `gate-clear` commands above. Run them after
+   the pull requests have merged, because they need the published receipt. No machine user is
+   needed. There is no old clearance, so the review covers the whole history of `main`.
 
 If step 5 says `Harmless probe did not wait for both reviewer gates`, stop and report, as in A3.
 A12 then commits the new `config/receipts/bootstrap.json` with the rest of the configuration.

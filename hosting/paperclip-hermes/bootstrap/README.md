@@ -229,7 +229,8 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    writer set meanwhile as it is. After a kill -9 or power loss right after the write,
    private bootstrap.json still names the unchecked refresh: the next
    `rulesets --apply` finishes the check, and `init --apply` refuses until then. If you
-   run gate-clear instead, it reviews from the clearance that the refresh replaced.
+   run gate-clear instead, it reviews from the clearance that the refresh replaced and
+   shows the latch statuses of both anchors.
    Apply notices when the published receipt differs: repeat init to publish it.
    Until that bootstrap PR merges the monitor may latch the anchor, requiring
    gate-clear afterwards.
