@@ -1,5 +1,6 @@
 """Power event policy, one SHA decision, ordering and shared safe stop."""
 
+import contextlib
 from datetime import timedelta
 import json
 import os
@@ -79,6 +80,70 @@ class PowerTests(Fixture, unittest.TestCase):
                 else:
                     self.assertEqual((begin, due), tuple(ops.timeguard.instant(value) for value in clock))
                     self.assertIn("its runtime clock is unchanged", self.status_text())
+
+    def test_start_with_unknown_power_state_keeps_the_open_session(self):
+        begin, due = self.now - timedelta(hours=11, minutes=50), self.now + timedelta(minutes=10)
+        for case in ("open session", "session ended", "power state absent"):
+            with self.subTest(case):
+                self.writes.clear();self.log.clear()
+                self.records = [self.start_receipt("90-1", begin, due)]
+                if case == "session ended":
+                    self.records.append(self.stop_receipt("95-1", self.now - timedelta(hours=1)))
+                first = [None] if case == "power state absent" else [RuntimeError()]
+                with (mock.patch.object(azure, "power_state", side_effect=first + ["running"] * 9),
+                      mock.patch.object(azure, "start_time", side_effect=context.WorkflowError("invalid-state"))):
+                    self.assertIsNotNone(self.power())
+                receipt, = [value for blob, value in self.writes if "/start-" in blob]
+                clock = tuple(ops.timeguard.instant(receipt[key]) for key in ("started_at", "stop_due_at"))
+                if case == "session ended":
+                    self.assertEqual(clock[1] - clock[0], timedelta(hours=12))
+                    self.assertGreater(clock[0], due - timedelta(hours=1))
+                else:
+                    self.assertEqual(clock, (ops.timeguard.instant(begin), ops.timeguard.instant(due)))
+                    self.assertIn("the open session's runtime clock is unchanged", self.status_text())
+
+    def test_start_with_unreadable_receipts_supersedes_no_session(self):
+        old = self.start_receipt("80-1", self.now - timedelta(hours=9), self.now + timedelta(hours=3))
+        for case, records in (("start", [("start-90-1.json", {})]), ("stop", [old, ("stop-90-1.json", {})]), ("listing", None)):
+            for before in ("running", RuntimeError()):
+                with self.subTest(case=case, before=before):
+                    self.writes.clear();self.log.clear()
+                    self.records = list(records or [])
+                    reads = mock.patch.object(ops, "read_receipts", side_effect=RuntimeError) if records is None else contextlib.nullcontext()
+                    with reads, mock.patch.object(azure, "power_state", side_effect=[before] + ["running"] * 9):
+                        self.assertIsNone(self.power())
+                    self.assertIn(("start",), self.log)
+                    self.assertFalse([blob for blob, _ in self.writes if "/start-" in blob])
+                    self.assertIn("an earlier scheduled stop stays in force", self.status_text())
+        with self.subTest("a stopped VM starts a new clock"):
+            self.writes.clear();self.log.clear()
+            self.records, self.power_state = [("start-90-1.json", {})], "deallocated"
+            self.power()
+            self.assertEqual(len([blob for blob, _ in self.writes if "/start-" in blob]), 1)
+        with self.subTest("a receipt of another VM resource"):
+            self.writes.clear();self.log.clear()
+            other = dict(old[1], vm_id=RESOURCE + "2")
+            self.records, self.power_state = [("start-90-1.json", other)], "running"
+            self.power()
+            self.assertEqual(len([blob for blob, _ in self.writes if "/start-" in blob]), 1)
+
+    def test_start_of_a_rebuilt_vm_ignores_the_earlier_vm(self):
+        # A park writes no stop receipt, and the rebuilt VM has the same ARM resource ID.
+        self.vm["timeCreated"] = (self.now - timedelta(hours=1)).isoformat()
+        self.started = self.now - timedelta(minutes=50)
+        self.kit["last-backup"]["completed_at"] = (self.now - timedelta(minutes=30)).isoformat()
+        self.records = [self.start_receipt("80-1", self.now - timedelta(hours=26), self.now - timedelta(hours=14))]
+        for observed in (self.started, None):
+            with self.subTest(observed=observed):
+                self.writes.clear()
+                begun = self.now
+                with mock.patch.object(azure, "start_time", side_effect=[observed] * 9 if observed else context.WorkflowError("invalid-state")):
+                    self.assertIsNotNone(self.power())
+                receipt, = [value for blob, value in self.writes if "/start-" in blob]
+                begin, due = (ops.timeguard.instant(receipt[key]) for key in ("started_at", "stop_due_at"))
+                self.assertEqual(due - begin, timedelta(hours=12))
+                self.assertGreaterEqual(begin, ops.timeguard.instant(observed or begun))
+                self.records = self.records[:1]
 
     def test_refuse_start_and_stop(self):
         self.sha="b"*40
@@ -223,6 +288,16 @@ class SessionStopTests(Fixture, unittest.TestCase):
                 self.assertIsNotNone(self.power())
                 self.assertIn(("deallocate",),self.log)
                 self.assertIn(f"stop: deallocated: session {session} due",self.status_text())
+
+    def test_session_of_an_earlier_vm_is_superseded(self):
+        # Parked without a stop receipt, then rebuilt under the same ARM resource ID; no newer ph-power start yet.
+        self.vm["timeCreated"]=(self.now-timedelta(hours=1)).isoformat()
+        self.started=self.now-timedelta(minutes=50)
+        self.records=[self.start_receipt("100-1", self.now-timedelta(hours=26), self.now-timedelta(hours=14))]
+        self.action("stop", "100")
+        self.assertIsNotNone(self.power())
+        self.assertNotIn(("deallocate",),self.log)
+        self.assertIn("stop: skipped: session-superseded (100)",self.status_text())
 
     def test_session_not_due(self):
         with self.subTest("beyond the grace period"):

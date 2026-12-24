@@ -252,6 +252,16 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(cli.main(), code)
                 self.assertEqual("::warning::age could not be installed" in out.getvalue(), code == 0)
 
+    def test_an_earlier_vm_start_receipt_never_stops_a_rebuilt_vm(self):
+        self.vm["timeCreated"]=(self.now-timedelta(hours=1)).isoformat()
+        self.kit["last-backup"]["completed_at"]=(self.now-timedelta(minutes=30)).isoformat()
+        self.records=[("start-80-1.json",dict(target="primary",vm_id=RESOURCE,started_at=(self.now-timedelta(hours=26)).isoformat(),
+                                              stop_due_at=(self.now-timedelta(hours=14)).isoformat()))]
+        with mock.patch.object(azure,"start_time",side_effect=context.WorkflowError("invalid-state")):
+            self.run_ops()
+        self.assertNotIn(("deallocate",),self.log)
+        self.assertIn("uptime unavailable",self.status_text())
+
     def test_stop_due_deadline_and_boundaries(self):
         def start(started,due,op="80-1"):
             return ("start-"+op+".json",dict(target="primary",vm_id=RESOURCE,started_at=started.isoformat(),stop_due_at=due.isoformat()))

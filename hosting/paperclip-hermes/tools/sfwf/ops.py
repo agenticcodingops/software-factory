@@ -799,8 +799,8 @@ def running_start(run, starts=None, stops=None):
         if starts is None:
             _, starts, stops = run.groups()
         latest_stop = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
-        candidates = [timeguard.instant(v["started_at"]) for v in starts
-                      if latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop]
+        candidates = [timeguard.instant(v["started_at"]) for v in starts if of_this_vm(run, v)
+                      and (latest_stop is None or timeguard.instant(v["started_at"]) > latest_stop)]
         if candidates:
             run.lines.append("uptime: using newest current-VM start receipt")
             return max(candidates)
@@ -819,6 +819,11 @@ def named_starts(run):
     return result
 
 
+def of_this_vm(run, start):
+    """False for a start of an earlier VM: a rebuild keeps the ARM resource ID, and a park writes no stop receipt."""
+    return timeguard.instant(start["started_at"]) >= timeguard.instant(run.vm["timeCreated"])
+
+
 def latest_stop(run):
     _, _, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now())
     return max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
@@ -827,13 +832,14 @@ def latest_stop(run):
 def current_start(run, started):
     """Return (name, record) of this boot's ph-power start receipt, or None.
 
-    Only a start receipt for the current VM that is newer than every stop
+    Only a start receipt of this VM (of_this_vm) that is newer than every stop
     receipt and within the ten-minute start wait of the ARM start time belongs
     to this boot, so an older boot's deadline never stops a new one. The ARM
     start time to start-receipt gap is an assumption for live probes.
     """
     stopped = latest_stop(run)
-    current = [(name, v) for name, v in named_starts(run) if (stopped is None or timeguard.instant(v["started_at"]) > stopped)
+    current = [(name, v) for name, v in named_starts(run) if of_this_vm(run, v)
+               and (stopped is None or timeguard.instant(v["started_at"]) > stopped)
                and (started is None or abs(timeguard.instant(v["started_at"]) - started) <= timedelta(minutes=10))]
     if not current:
         return None
@@ -843,16 +849,26 @@ def current_start(run, started):
 def running_session(run, hours):
     """Return (started_at, stop_due_at) of a VM that already runs, for the receipt of a repeated start (issue 58).
 
-    The newest start receipt that no stop receipt follows owns the host, as in
-    session_state, also after a restart outside ph-power; without one, the ARM
-    start counts. Raises when neither proves when the VM started.
+    The newest start receipt of this VM that no stop receipt follows owns the
+    host, as in session_state, also after a restart outside ph-power; without
+    one, the ARM start counts. None: no session is open and ARM has no start
+    time, so a new clock supersedes nothing. Raises when a start or stop
+    receipt is unreadable, because it can belong to an open session.
     """
-    stopped = latest_stop(run)
-    owners = [v for _, v in named_starts(run) if stopped is None or timeguard.instant(v["started_at"]) > stopped]
+    invalid = []
+    _, starts, stops = receipt_groups(run.records(), target=run.target, vm_id=run.vm["id"], now=run.now(), invalid=invalid)
+    if any(name in invalid and name.startswith(("start-", "stop-")) and value.get("vm_id", run.vm["id"]) == run.vm["id"]
+           for name, value in run.records()):
+        raise ValueError("unreadable start or stop receipt")
+    stopped = max((timeguard.instant(v["stopped_at"]) for v in stops), default=None)
+    owners = [v for v in starts if of_this_vm(run, v) and (stopped is None or timeguard.instant(v["started_at"]) > stopped)]
     if owners:
         record = max(owners, key=lambda v: timeguard.instant(v["started_at"]))
         return timeguard.instant(record["started_at"]), timeguard.instant(record["stop_due_at"])
-    started = timeguard.instant(azure.start_time(run.target))
+    try:
+        started = timeguard.instant(azure.start_time(run.target))
+    except Exception:
+        return None
     return started, started + timedelta(hours=hours)
 
 
@@ -934,8 +950,8 @@ def session_state(run, session):
 
     Returns (state, deadline), deadline the session receipt's stop_due_at.
     "superseded": the session's start receipt exists but a stop receipt or
-    another session's start receipt follows it, so the session is over and
-    the stop must not touch the host. "live": the receipt belongs to the
+    another session's start receipt follows it, or it belongs to an earlier VM
+    (of_this_vm), so the session is over and the stop must not touch the host. "live": the receipt belongs to the
     current boot (a start on a VM that was already running keeps the boot).
     "restarted": the ARM start is more than the ten-minute start wait after
     the receipt but no ph-power receipt follows it (a portal or CLI restart,
@@ -955,9 +971,10 @@ def session_state(run, session):
         deadline = timeguard.instant(record["stop_due_at"])
         stopped = latest_stop(run)
         newer = any(timeguard.instant(value["started_at"]) > begin for name, value in starts if not pattern.fullmatch(name))
+        rebuilt = not of_this_vm(run, record)
     except Exception:
         return "unverified", None
-    if newer or stopped is not None and stopped >= begin:
+    if rebuilt or newer or stopped is not None and stopped >= begin:
         return "superseded", deadline
     try:
         started = azure.start_time(run.target)
@@ -1214,13 +1231,19 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.failed = True
             run.lines.append("start: invalid daily_run_hours; using 14 h hard cap")
         # Issue 58: starting a VM that already runs must not restart its runtime clock. The receipt then repeats the
-        # running session's start and deadline, so a stop bound to this start also finds the original limit.
-        started, session_clock = [], None
+        # running session's start and deadline, so a stop bound to this start also finds the original limit. A power
+        # state that cannot be read counts as running. When the receipts cannot be read, no receipt is written: a new
+        # one would supersede the open session and postpone its stop.
+        started, session_clock, unproven = [], None, False
         try:
-            if azure.power_state(target) == "running":
-                session_clock = running_session(run, hours)
+            before = azure.power_state(target)
         except Exception:
-            pass  # without this evidence the clock starts now, as for any start
+            before = None
+        if before in (None, "running"):
+            try:
+                session_clock = running_session(run, hours)
+            except Exception:
+                unproven = True
         def start_and_wait():
             azure.start(target)
             started.append(run.now())
@@ -1236,9 +1259,14 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                 run.sleep(10)
             raise context.WorkflowError("start-failed", "VM did not become running")
         run.duty("start", start_and_wait)
-        if started:
+        if started and unproven:
+            run.failed = True
+            run.lines.append("start receipt: not written: the VM may already have been running and its receipts are "
+                             "unreadable; an earlier scheduled stop stays in force")
+        elif started:
             if session_clock is not None:
-                run.lines.append("start: the VM was already running; its runtime clock is unchanged")
+                run.lines.append("start: the VM was already running; its runtime clock is unchanged" if before else
+                                 "start: power state before the start unavailable; the open session's runtime clock is unchanged")
             begin, due = session_clock or (started[0], started[0] + timedelta(hours=hours))
             run.duty("start receipt", lambda: write_receipt(target, "start", operation(), dict(target=target,
                 vm_id=run.vm["id"], started_at=begin.isoformat(), stop_due_at=due.isoformat())))
