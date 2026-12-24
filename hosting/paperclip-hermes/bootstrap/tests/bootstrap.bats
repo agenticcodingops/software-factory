@@ -2760,6 +2760,38 @@ PY
   solo_assert off
 }
 
+@test 'rulesets --apply needs a flag when the two records of the solo operator choice differ' {
+  local config="$SF_INSTANCE_DIR/bootstrap.json" receipt="$SF_INSTANCE_DIR/config/receipts/rulesets.json" mode
+  solo_differs() {
+    : > "$CALLS"
+    for mode in '' --apply; do
+      run ruleset_boot $mode
+      [ "$status" -eq 1 ]
+      [[ "$output" == *'record different solo operator choices'* ]]
+    done
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)' "$CALLS"
+  }
+  # A merged pull request can change bootstrap.json without a CODEOWNER, so it must not turn the bypass on.
+  solo_reviewer operator
+  run ruleset_boot --external-source --apply
+  [ "$status" -eq 0 ]
+  json_edit "$config" "d['solo_operator']=True"
+  solo_differs
+  run ruleset_boot --no-solo-operator --apply
+  [ "$status" -eq 0 ]
+  solo_assert off
+  # Nor may a later run silently drop the choice or move it to another account.
+  solo_start
+  json_edit "$config" "d.pop('solo_operator')"
+  solo_differs
+  json_edit "$config" "d['solo_operator']=True"
+  json_edit "$receipt" "d['solo_operator']=9"
+  solo_differs
+  run ruleset_boot --solo-operator --apply
+  [ "$status" -eq 0 ]
+  solo_assert on
+}
+
 @test 'rulesets --solo-operator refuses other setups before any write' {
   local config="$SF_INSTANCE_DIR/bootstrap.json" reviewer
   solo_refused() {

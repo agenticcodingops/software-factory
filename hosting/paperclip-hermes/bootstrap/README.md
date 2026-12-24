@@ -232,7 +232,9 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    (`User`, mode `pull_request`); see [Working alone](../rulesets/README.md#working-alone).
    It refuses before any request without an external source (given now or recorded), and
    unless the reviewer that `init` recorded is exactly the operator. bootstrap.json keeps
-   `solo_operator: true` and the receipt keeps the account ID, so later runs need no flag;
+   `solo_operator: true` and the receipt keeps the account ID, so later runs need no flag
+   while both agree. If they differ, `--apply` refuses until you give one of the two flags,
+   because a pull request can change bootstrap.json without a CODEOWNER approval;
    `--check` takes no such flag and adds a `solo-operator` line that must match.
    `--no-solo-operator --apply` removes the bypass and both records. When `init` records
    other reviewers it prints a NOTICE to do that, and does not refuse: the PR that adds
@@ -937,7 +939,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |
 | Plan before writes, notes pin and readback safeguards | `rulesets notes gate refuses a blob mismatch and a non-ancestor commit`, `rulesets notes gate renders the resolved commit, source ID and selector union`, `rulesets port the by-hand apply safeguards` |
 | Read-only rulesets health | `rulesets check is read-only and reports match, drift, disabled and unreadable` |
-| Opt-in for an operator who works alone; strict by default | `rulesets --solo-operator adds only the operator as a pull request bypass and records the choice`, `rulesets --check reports solo operator drift in either direction`, `rulesets --solo-operator refuses other setups before any write`, `rulesets --no-solo-operator restores the strict ruleset when a second person joins`, `rulesets --external-source manages only the instance repository of someone who does not own the source` |
+| Opt-in for an operator who works alone; strict by default | `rulesets --solo-operator adds only the operator as a pull request bypass and records the choice`, `rulesets --check reports solo operator drift in either direction`, `rulesets --apply needs a flag when the two records of the solo operator choice differ`, `rulesets --solo-operator refuses other setups before any write`, `rulesets --no-solo-operator restores the strict ruleset when a second person joins`, `rulesets --external-source manages only the instance repository of someone who does not own the source` |
 | Actions policy for the release-notes gate | the five `actions-policies ...` tests; `test_actions_policies.py` compares the payloads with the workflows |
 | Receipt-pinned gate evidence and retention | `WP6 gate-run accepts only the receipt-pinned gate claim`, `WP6 gate-run then probe then trust keeps the gate claim without Tailscale` |
 | Dry-run and idempotence | `dry-run is default...`, `trust applies WP4 variables...`, `rulesets apply all five payloads in order and write the stem-keyed receipt`, `rulesets dry-run renders all five payloads and writes nothing` |

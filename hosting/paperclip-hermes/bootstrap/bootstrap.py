@@ -2471,6 +2471,12 @@ class Bootstrap:
             # https://docs.github.com/en/rest/users/users#get-a-user
             solo_id = self.gh(f"users/{self.cfg('operator_login')}").get("id")
             require(gate.positive(solo_id), "Operator account ID is unresolved")
+        if external and not self.a.check and self.a.solo_operator is None:
+            # A pull request can change bootstrap.json without a CODEOWNER, so that record alone never turns the bypass on.
+            require((self.load("config/receipts/rulesets.json", {}) or {}).get("solo_operator") == solo_id,
+                    "bootstrap.json and config/receipts/rulesets.json record different solo operator choices: "
+                    "find out why, then add --solo-operator or --no-solo-operator")
+        if solo:
             progress(f"SOLO OPERATOR: {self.cfg('operator_login')} can merge pull requests in {repo} without an approval; nobody else can")
         targets = (("public-repo", f"repos/{source}/rulesets"),
                    ("org-merge-gate", f"orgs/{org}/rulesets"),
@@ -2558,7 +2564,7 @@ class Bootstrap:
             require(all(status == "match" for _, status in statuses), "Rulesets check did not match " + ("the instance payload" if external else "all five payloads"))
             return
         if self.a.apply and not solo and self.config.pop("solo_operator", None) is not None:
-            # Before the ruleset write: a rerun after an interruption must remove the bypass, never add it again.
+            # Before the ruleset write: a rerun after an interruption must never add the bypass again.
             self.save("bootstrap.json", self.config)
         applied = {}
         for template, endpoint, body, existing, rule_id in planned:
