@@ -1,6 +1,7 @@
 """WP3 host contracts and failure recovery; all credentials generated in memory."""
 import argparse
 import base64
+import contextlib
 import uuid
 from contextlib import contextmanager, redirect_stdout, redirect_stderr
 from datetime import datetime, timedelta, timezone
@@ -14,6 +15,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.parse import urlencode
@@ -512,7 +514,7 @@ def test_join_valid_evidence_uses_file_key_and_serve(tmp_path):
     receipt=tmp_path/'receipt'
     receipt.write_text(json.dumps(dict(mode='enforcing',passed=True,applied=True,reviewed=True,policy_sha256='a'*64,applied_policy_sha256='a'*64)))
     receipt.chmod(0o600)
-    stack=MagicMock();stack.services.return_value=['hermes','sandbox','caddy']
+    stack=MagicMock(profiles=['--profile','hermes'])
     key=secrets.token_hex(32)
     with patch.object(c,'decrypt_input',return_value=key),patch.object(c.r,'run') as run,patch.object(c.r,'Compose',return_value=stack):
         c.join_tailnet(receipt)
@@ -537,7 +539,7 @@ def test_staged_restore_identity_removed_even_on_failure(tmp_path):
     key=Path('/run')/('wp3-test-'+secrets.token_hex(8))
     key.write_text('generated ephemeral fixture');key.chmod(0o600)
     argv=['backup-restore.py','restore','--fenced','--staged','--archive',str(tmp_path/'blob'),'--identity',str(key),'--target',str(tmp_path/'restore')]
-    with patch.object(sys,'argv',argv),patch.object(r,'locked',__import__('contextlib').nullcontext),patch.object(r,'STATE_DIR',tmp_path/'state'),patch.object(r,'restore',side_effect=r.RecoveryError('restore failed')),patch.object(r.signal,'signal'),pytest.raises(r.RecoveryError,match='restore failed'):
+    with patch.object(sys,'argv',argv),patch.object(r,'locked',__import__('contextlib').nullcontext),patch.object(r,'STATE_DIR',tmp_path/'state'),patch.object(r,'check_restore'),patch.object(r,'restore',side_effect=r.RecoveryError('restore failed')),patch.object(r.signal,'signal'),pytest.raises(r.RecoveryError,match='restore failed'):
         r.main()
     assert not key.exists()
     assert json.loads((tmp_path / 'state/last-op.json').read_text())['phase'] == 'failed'
@@ -609,7 +611,7 @@ def test_operation_status_durable_on_success_and_failure(tmp_path,command,failur
     else:
         argv=['backup-restore.py','restore','--fenced','--archive','archive','--identity','key','--target','target']
     operation=MagicMock(side_effect=r.RecoveryError('injected') if failure else None)
-    with patch.object(sys,'argv',argv),patch.object(r,'STATE_DIR',tmp_path/'state'),patch.object(r,'locked',__import__('contextlib').nullcontext),patch.object(r,command,operation),patch.object(r.signal,'signal'):
+    with patch.object(sys,'argv',argv),patch.object(r,'STATE_DIR',tmp_path/'state'),patch.object(r,'locked',__import__('contextlib').nullcontext),patch.object(r,command,operation),patch.object(r,'check_restore'),patch.object(r.signal,'signal'):
         if failure:
             with pytest.raises(r.RecoveryError):
                 r.main()
@@ -2325,8 +2327,7 @@ def test_join_receipt_round_trip_through_join_tailnet(capsys):
                       'policy_sha256': policy, 'applied_policy_sha256': policy, 'run_id': 'run-77-1',
                       'issued_at': NOW.isoformat()}
     assert sorted(item.name for item in r.LOCK_DIR.iterdir()) == ['join-policy.json']
-    stack = MagicMock()
-    stack.services.return_value = ['postgres', 'paperclip', 'caddy']
+    stack = MagicMock(profiles=['--profile', 'paperclip'])
     with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), patch.object(r, 'run') as run, \
          patch.object(r, 'Compose', return_value=stack):
         c.join_tailnet(path)
@@ -2369,8 +2370,7 @@ def test_join_receipt_unequal_hashes_are_named():
 def test_join_tailnet_consumes_receipt_only_after_successful_join():
     receipt_command()
     path = r.LOCK_DIR / 'join-policy.json'
-    stack = MagicMock()
-    stack.services.return_value = ['hermes', 'sandbox', 'caddy']
+    stack = MagicMock(profiles=['--profile', 'hermes'])
 
     marker = c.STATE / 'join-started.json'
     assert not marker.exists()
@@ -2398,13 +2398,32 @@ def test_join_tailnet_consumes_receipt_only_after_successful_join():
     decrypt.assert_not_called()
 
 
+def test_join_works_on_a_prepared_host_without_compose_settings(tmp_path):
+    # bootstrap.sh --prepare-only leaves only the mount marker in .secrets, so no Compose command can run.
+    receipt_command()
+    kit = tmp_path / 'kit'
+    shutil.copytree(KIT, kit, ignore=shutil.ignore_patterns('.secrets'))
+    (kit / '.secrets').mkdir(mode=0o700)
+    (kit / '.secrets/bootstrap-mount').write_text('/data')
+
+    def execute(args, **kwargs):
+        if args[0] == 'docker':
+            raise r.RecoveryError('Command failed: docker (exit 1)')
+        return ''
+
+    with patch.object(c, 'KIT', kit), patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
+         patch.object(r, 'run', side_effect=execute) as run:
+        c.join_tailnet(r.LOCK_DIR / 'join-policy.json')
+    served = [call.args[0][3:] for call in run.call_args_list if call.args[0][:2] == ['tailscale', 'serve']]
+    assert served == [['--https=443', 'http://127.0.0.1:3100'], ['--https=9443', 'http://127.0.0.1:9119']]
+
+
 # Issue 83 P-U: after a successful join the host reports its tailnet node, best effort.
 def join_with_status(status, capsys):
     receipt_command()
     path = r.LOCK_DIR / 'join-policy.json'
     capsys.readouterr()
-    stack = MagicMock()
-    stack.services.return_value = ['paperclip']
+    stack = MagicMock(profiles=['--profile', 'paperclip'])
 
     def fake(args, **kwargs):
         if args[:2] == ['tailscale', 'status']:
@@ -2429,6 +2448,15 @@ def test_join_tailnet_prints_the_node_line(capsys):
         {'tailnet_node_id': 'nExample1CNTRL', 'dns_name': 'example.example.ts.net'}]
 
 
+def test_tailnet_node_command_only_reads_the_status(capsys):
+    status = json.dumps({'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'example.example.ts.net.'}})
+    with patch.object(sys, 'argv', ['sfctl', 'tailnet-node']), patch.object(r.signal, 'signal'), \
+         patch.object(r, 'locked', __import__('contextlib').nullcontext), patch.object(r, 'run', return_value=status) as run:
+        assert c.main() == 0
+    assert [call.args[0] for call in run.call_args_list] == [['tailscale', 'status', '--json']]
+    assert json.loads(capsys.readouterr().out) == {'tailnet_node_id': 'nExample1CNTRL', 'dns_name': 'example.example.ts.net'}
+
+
 @pytest.mark.parametrize('status', [
     r.RecoveryError('Command failed: tailscale (exit 1)'), '', 'not json', '[]', json.dumps({}),
     json.dumps({'Self': None}), json.dumps({'Self': {'DNSName': 'example.example.ts.net.'}}),
@@ -2441,6 +2469,547 @@ def test_join_tailnet_prints_the_node_line(capsys):
     json.dumps({'Self': {'ID': 'nExample1CNTRL', 'DNSName': 'example.ts.net'}})])
 def test_join_tailnet_node_line_is_best_effort(status, capsys):
     assert join_with_status(status, capsys) == ''
+
+
+def abort_restore(tmp_path):
+    with patch.object(sys, 'argv', ['sfctl', 'restore-abort']), patch.object(r, 'locked', __import__('contextlib').nullcontext), \
+         patch.object(r.signal, 'signal'), patch.object(r, 'LOCK_DIR', tmp_path / 'run'), \
+         patch.object(r, 'STAGED_DIR', tmp_path / 'staged'):
+        return c.main()
+
+
+def test_restore_abort_removes_the_key_and_staged_archives(tmp_path, capsys):
+    for name in ('run', 'staged'):
+        (tmp_path / name).mkdir(mode=0o700)
+    (tmp_path / 'run/restore.key').write_text('identity')
+    (tmp_path / 'run/op.lock').write_text('')
+    (tmp_path / 'staged/demo-1-1.tar.age').write_text('archive')
+    for _ in range(2):  # safe to repeat
+        assert abort_restore(tmp_path) == 0
+        assert {path.name for path in (tmp_path / 'run').iterdir()} == {'op.lock'}
+        assert not any((tmp_path / 'staged').iterdir())
+    assert capsys.readouterr().out.splitlines() == ['{"restore":"discarded"}'] * 2
+
+
+def test_restore_abort_after_a_killed_restore_and_with_an_unexpected_entry(tmp_path):
+    for name in ('run', 'staged'):
+        (tmp_path / name).mkdir(mode=0o700)
+    (tmp_path / 'run/restore.key').write_text('identity')
+    (tmp_path / 'staged/demo-1-1.tar.age').write_text('archive')
+    record = {'protocol': 1, 'operation': 'restore', 'phase': 'running', 'installed_kit': str(c.KIT.resolve())}
+    r.atomic_json(c.STATE / 'service-op.json', record)
+    # The lock proves that no restore uses them; an interrupted one is abandoned, so it never needs them again.
+    with patch.object(r, 'remove_activation_copies') as copies:
+        assert abort_restore(tmp_path) == 0
+    copies.assert_not_called()  # recovery still needs the previous secrets
+    assert not (tmp_path / 'run/restore.key').exists() and not any((tmp_path / 'staged').iterdir())
+    assert json.loads((c.STATE / 'service-op.json').read_text()) == record
+    (tmp_path / 'staged/directory').mkdir()
+    with pytest.raises(r.RecoveryError, match='Unexpected entry'):
+        abort_restore(tmp_path)
+
+
+def test_activate_secrets_replaces_only_the_kit_secrets(tmp_path):
+    kit, target = tmp_path / 'kit', tmp_path / 'target'
+    for root, value in ((kit, 'prepared'), (target, 'restored')):
+        (root / '.secrets').mkdir(parents=True, mode=0o700)
+        for name, mode in (('compose.env', 0o600), ('postgres-password', 0o600), ('sandbox_ed25519.pub', 0o644)):
+            (root / '.secrets' / name).write_text(value)
+            (root / '.secrets' / name).chmod(mode)
+    (kit / '.secrets/bootstrap-mount').write_text('/data')
+    (kit / '.secrets/bootstrap-mount').chmod(0o600)
+    (kit / 'compose.yaml').write_text('code')
+    restoring = SimpleNamespace(name='fixture', files=['-f', 'compose.yaml', '-f', '/stage/override.json'])
+    with patch.object(r, 'KIT', kit), patch.object(r, 'validate_config') as validate, patch.object(r, 'Compose') as compose:
+        live = r.activate_secrets(target, restoring)
+    validate.assert_called_once_with(kit)
+    compose.assert_called_once_with(kit, 'fixture')
+    assert live is compose.return_value and live.files == restoring.files
+    assert {path.name: (path.read_text(), path.stat().st_mode & 0o777) for path in (kit / '.secrets').iterdir()} == {
+        'bootstrap-mount': ('/data', 0o600),
+        'compose.env': ('restored', 0o600), 'postgres-password': ('restored', 0o600), 'sandbox_ed25519.pub': ('restored', 0o644)}
+    assert (kit / '.secrets').stat().st_mode & 0o777 == 0o700
+    # The previous set stays until the restore is complete.
+    assert (kit / '.secrets-previous/postgres-password').read_text() == 'prepared'
+    assert (kit / 'compose.yaml').read_text() == 'code'
+    (target / '.secrets/link').symlink_to(tmp_path / 'elsewhere')
+    with patch.object(r, 'KIT', kit), pytest.raises(r.RecoveryError, match='unexpected entry'):
+        r.activate_secrets(target, restoring)
+
+
+def interrupted_activation(tmp_path):
+    """A kit, a populated target and the running journal of an activated restore whose import is done."""
+    kit, target = tmp_path / 'kit', tmp_path / 'target'
+    for root, value in ((kit, 'prepared'), (target, 'restored')):
+        (root / '.secrets').mkdir(parents=True, mode=0o700)
+        root.chmod(0o700)
+        for name in ('compose.env', 'postgres-password'):
+            (root / '.secrets' / name).write_text(value)
+    r.atomic_json(r.STATE_DIR / 'last-op.json', {'protocol': 1, 'operation': 'restore', 'phase': 'running'})
+    r.atomic_json(r.STATE_DIR / 'last-restore.json', {'protocol': 1})
+    r.atomic_json(r.STATE_DIR / 'service-op.json', {
+        'protocol': 1, 'operation': 'restore', 'phase': 'running', 'run_id': 'c' * 32, 'kit_commit': 'a' * 40,
+        'project': r.PROJECT, 'stage': None, 'step': 'import', 'target': str(target), 'installed_kit': str(kit.resolve())})
+    return kit, target
+
+
+def secret_values(kit):
+    return {path.name: path.read_text() for path in (kit / '.secrets').iterdir()}
+
+
+def test_a_crash_at_any_point_of_the_switch_never_mixes_secrets_and_recover_reverses_it(tmp_path):
+    prepared, restored = ({name: value for name in ('compose.env', 'postgres-password')} for value in ('prepared', 'restored'))
+    seen = []
+    for step in range(1, 100):
+        root = tmp_path / str(step)
+        kit, target = interrupted_activation(root)
+        calls = []
+
+        def counted(function):
+            # The process dies just before its nth change to the disk; os._exit skips every handler, like SIGKILL.
+            def call(*args, **kwargs):
+                calls.append(1)
+                if len(calls) == step:
+                    os._exit(73)
+                return function(*args, **kwargs)
+            return call
+
+        restoring = SimpleNamespace(name=r.PROJECT, files=[])
+        child = os.fork()
+        if child == 0:
+            with patch.object(r, 'KIT', kit), patch.object(r, 'validate_config'), patch.object(r, 'Compose'), \
+                 patch.object(r.os, 'rename', counted(os.rename)), patch.object(r.os, 'fsync', counted(os.fsync)), \
+                 patch.object(r, 'write_private', counted(r.write_private)):
+                r.activate_secrets(target, restoring)
+            os._exit(0)
+        died = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 73
+        state = secret_values(kit) if (kit / '.secrets').exists() else None
+        assert state in (None, prepared, restored), (step, state)
+        seen.append(state)
+        with patch.object(r, 'KIT', kit), patch.object(c, 'KIT', kit), patch.object(r, 'run', return_value=''), \
+             patch.object(r, 'kit_commit', return_value='a' * 40):
+            assert c.recover_service_operation()
+            assert not c.recover_service_operation()
+        assert secret_values(kit) == prepared
+        assert [path.name for path in kit.iterdir()] == ['.secrets']
+        assert target.exists() and not any(target.iterdir())
+        assert not (r.STATE_DIR / 'last-restore.json').exists()
+        assert json.loads((r.STATE_DIR / 'last-op.json').read_text())['phase'] == 'failed'
+        if not died:
+            break
+    assert None in seen and prepared in seen and seen[-1] == restored
+
+
+def test_reversing_the_switch_can_itself_be_interrupted(tmp_path):
+    for step in (1, 2):
+        kit, target = interrupted_activation(tmp_path / str(step))
+        rename, calls = os.rename, []
+
+        def dies(*args):
+            calls.append(args)
+            if len(calls) == step:
+                raise OSError('power lost')
+            return rename(*args)
+
+        with patch.object(r, 'KIT', kit), patch.object(r, 'validate_config'), patch.object(r, 'Compose'):
+            r.activate_secrets(target, SimpleNamespace(name=r.PROJECT, files=[]))
+            with patch.object(r.os, 'rename', dies), pytest.raises(OSError):
+                r.reverse_secrets()
+            r.reverse_secrets()
+        assert set(secret_values(kit).values()) == {'prepared'}
+        assert [path.name for path in kit.iterdir()] == ['.secrets']
+
+
+class ActivatedHost:
+    """A prepared host under /root, on which the real main() restores. Docker, age and the archive's content are fakes
+    whose state lives on disk, so it survives a killed run."""
+    BLOB = 'backups/paperclip-hermes-20261130T100000Z-' + '1' * 32 + '.tar.age'
+    VM = '/subscriptions/' + str(uuid.UUID(int=1)) + '/resourceGroups/rg-example/providers/Microsoft.Compute/virtualMachines/example'
+    RECORD = {'completed_at': NOW.isoformat(), 'images': {'postgres': {}, 'paperclip': {}}, 'image_pins': ['pin'],
+              'paperclip_schema': {'applied': [1]}}
+
+    def __init__(self, root):
+        self.root, self.kit, self.target, self.state = root, root / 'kit', root / 'restored', root / 'state'
+        for path in (self.kit / '.secrets', root / 'work', root / 'docker', root / 'volume', root / 'staged'):
+            path.mkdir(parents=True, mode=0o700)
+        for name in ('compose.env', 'postgres-password'):
+            (self.kit / '.secrets' / name).write_text('prepared')
+        self.key = Path('/run') / ('wp3-test-' + secrets.token_hex(8))
+        self.archive = root / 'staged/demo-1-1.tar.age'
+        self.changes, self.die_at = 0, None
+
+    def step(self, function):
+        # die_at n: the process is killed just before its nth change to the disk or to Docker.
+        def call(*args, **kwargs):
+            self.changes += 1
+            if self.changes == self.die_at:
+                os._exit(73)
+            return function(*args, **kwargs)
+        return call
+
+    def docker(self, name):
+        path = self.root / 'docker' / name
+        return name + '\n' if path.exists() else ''
+
+    def run(self, args, **kwargs):
+        args = [str(arg) for arg in args]
+        if args[0] == 'age':
+            kwargs['output'].write(b'bundle')
+        if args[:2] == ['docker', 'container'] and args[2] == 'rm':
+            (self.root / 'docker/container').unlink()
+        if args[0] == 'docker' and args[2] == 'ls':
+            return self.docker(args[1])
+        if args[:3] == ['docker', 'volume', 'inspect']:
+            return json.dumps([{'Name': name, 'CreatedAt': (self.root / 'docker' / name).read_text()} for name in args[3:]])
+        return ''
+
+    def compose(self, kit, name):
+        def call(*args, **kwargs):
+            if args[0] == 'create':
+                for item in ('container', 'volume', 'network'):
+                    (self.root / 'docker' / item).write_text('2026-11-30T10:00:00Z')
+            if args[0] == 'up':
+                assert (kit / '.secrets/postgres-password').read_text() == 'restored'
+            return ''
+        stack = MagicMock(side_effect=self.step(call))
+        stack.kit, stack.name, stack.files = kit, name, []
+        stack.services.return_value = ['postgres', 'paperclip']
+        stack.mount.return_value = self.root / 'volume'
+        stack.remove_containers.side_effect = lambda *args: (self.root / 'docker/container').unlink(missing_ok=True)
+        return stack
+
+    def unpack(self, bundle, stage):
+        for name in r.PAYLOADS:
+            (stage / name).write_text('plaintext')
+        return self.RECORD
+
+    def restore_config(self, archive, destination, *args):
+        (destination / '.secrets').mkdir(mode=0o700)
+        for name in ('compose.env', 'postgres-password'):
+            r.write_private(destination / '.secrets' / name, b'restored', 0o600)
+
+    def restore(self, activate=True):
+        for path in (self.key, self.archive):
+            path.write_text('one use')
+            path.chmod(0o600)
+        self.changes, umask = 0, os.umask(0o077)
+        patches = dict(KIT=self.kit, STATE_DIR=self.state, STAGED_DIR=self.root / 'staged', run=self.step(self.run),
+                       Compose=self.compose, unpack_bundle=self.unpack, restore_config=self.restore_config,
+                       image_pins=lambda kit: self.RECORD['image_pins'], validate_config=lambda kit: None,
+                       schema_state=lambda compose: self.RECORD['paperclip_schema'], kit_commit=lambda *args: 'a' * 40,
+                       atomic_json=self.step(r.atomic_json), write_private=self.step(r.write_private),
+                       empty_target=self.step(r.empty_target), remove_tree=self.step(r.remove_tree),
+                       restored_settings=lambda text, hostname: text, drop_restore_evidence=self.step(r.drop_restore_evidence))
+        argv = ['restore', '--fenced', '--staged', *(['--activate'] if activate else []), '--archive', str(self.archive), '--identity', str(self.key),
+                '--target', str(self.target), '--work-dir', str(self.root / 'work'), '--backup-id', '1' * 32,
+                '--blob', self.BLOB, '--vm-id', self.VM]
+        try:
+            with patch.multiple(r, **patches), patch.object(r.os, 'rename', self.step(os.rename)), \
+                 patch.object(r.signal, 'signal'):
+                r.main(argv)
+        finally:
+            os.umask(umask)
+
+    def sfctl(self, command):
+        with patch.multiple(r, KIT=self.kit, STATE_DIR=self.state, STAGED_DIR=self.root / 'staged', LOCK_DIR=self.root, run=self.run,
+                            locked=contextlib.nullcontext), patch.object(c, 'STATE', self.state), \
+             patch.object(sys, 'argv', ['sfctl', command]), patch.object(r.signal, 'signal'), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            assert c.main() == 0
+        return json.loads(output.getvalue())
+
+    def killed_restore(self, die_at):
+        """True when the run was killed, False when it ended before its die_at-th change."""
+        child = os.fork()
+        if child == 0:
+            self.die_at = die_at
+            try:
+                self.restore()
+            finally:
+                os._exit(0)
+        return os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 73
+
+    def read(self, name):
+        path = self.state / (name + '.json')
+        return json.loads(path.read_text()) if path.exists() else {}
+
+    def secrets(self):
+        return {path.read_text() for path in (self.kit / '.secrets').iterdir()}
+
+    def leftovers(self):
+        used = [path for path in (self.key, self.archive) if path.exists()]
+        return used + [*self.kit.glob('.secrets-*'), *self.target.glob('*'), *(self.root / 'work').iterdir(),
+                       *self.state.glob('restore-cleanup.json')]
+
+    def assert_restored(self):
+        assert self.secrets() == {'restored'}
+        assert (self.read('last-op')['operation'], self.read('last-op')['phase']) == ('restore', 'complete')
+        assert self.read('last-restore')['backup_id'] == '1' * 32
+        assert self.read('service-op')['phase'] == 'complete'
+        assert self.sfctl('restore-check') == {'restored': True}
+
+
+@pytest.fixture
+def activated_host(capsys):
+    hosts = []
+    with tempfile.TemporaryDirectory(dir='/root') as directory:
+        def create(name):
+            hosts.append(ActivatedHost(Path(directory) / name))
+            return hosts[-1]
+        yield create
+    for host in hosts:
+        host.key.unlink(missing_ok=True)
+
+
+def test_activated_restore_completes_and_leaves_no_second_plaintext(activated_host):
+    host = activated_host('host')
+    host.restore()
+    host.assert_restored()
+    assert host.leftovers() == []
+
+
+def test_a_deleted_restore_is_never_taken_for_the_restored_project(activated_host):
+    host = activated_host('host')
+    host.restore()
+    proof = host.read('last-op'), host.read('last-restore')
+    volume = host.root / 'docker/volume'
+    for created, restored in (('2026-11-30T10:00:01Z', False), ('2026-11-30T12:00:00+02:00', True)):
+        volume.write_text(created)  # an empty volume of the same name; the same volume in another time zone
+        assert host.sfctl('restore-check') == {'restored': restored}
+    # Cleared only when nothing of the project is left.
+    for name in ('container', 'volume', 'network'):
+        with pytest.raises(r.RecoveryError, match='nothing was cleared'):
+            host.sfctl('restore-clear')
+        assert (host.read('last-op'), host.read('last-restore')) == proof
+        (host.root / 'docker' / name).unlink()
+    assert host.sfctl('restore-check') == {'restored': False}
+    for _ in range(2):  # safe to repeat
+        assert host.sfctl('restore-clear') == {'restore': 'cleared'}
+        assert not host.read('last-op') and not host.read('last-restore')
+    host.restore()
+    host.assert_restored()
+
+
+def test_restore_clear_cut_off_between_its_steps_still_refuses_and_can_be_repeated(activated_host):
+    host = activated_host('host')
+    for name in ('last-op', 'last-restore'):
+        r.atomic_json(host.state / (name + '.json'), {'protocol': 1, 'operation': 'restore', 'phase': 'complete'})
+    with patch.object(Path, 'unlink', side_effect=[None, OSError('power lost')]), pytest.raises(OSError):
+        host.sfctl('restore-clear')
+    assert host.read('last-op')['phase'] == 'complete'
+    host.sfctl('restore-clear')
+    assert not host.read('last-op') and not host.read('last-restore')
+
+
+def test_restore_clear_keeps_every_other_journal(activated_host):
+    host = activated_host('host')
+    upgrade = {'protocol': 1, 'operation': 'upgrade', 'phase': 'installing'}
+    r.atomic_json(host.state / 'last-op.json', upgrade)
+    r.atomic_json(host.state / 'last-restore.json', {'protocol': 1})
+    with pytest.raises(r.RecoveryError, match='interrupted upgrade'):
+        host.sfctl('restore-clear')
+    assert host.read('last-op') == upgrade and host.read('last-restore')
+    upgrade['phase'] = 'complete'
+    r.atomic_json(host.state / 'last-op.json', upgrade)
+    r.atomic_json(host.state / 'service-op.json', {'protocol': 1, 'operation': 'restore', 'phase': 'running'})
+    with pytest.raises(r.RecoveryError, match='Recover the interrupted backup/restore'):
+        host.sfctl('restore-clear')
+    assert host.read('last-restore')
+    (host.state / 'service-op.json').unlink()
+    host.sfctl('restore-clear')
+    assert host.read('last-op') == upgrade and not host.read('last-restore')
+
+
+@pytest.mark.parametrize('record', [
+    None, {'protocol': 1}, {'protocol': 1, 'activated': False}, {'protocol': 1, 'activated': True},
+    {'protocol': 1, 'activated': True, 'volumes_sha256': None}, {'protocol': 1, 'activated': False, 'volumes_sha256': 'same'}])
+def test_restore_check_needs_the_record_of_an_activated_restore(activated_host, record):
+    host = activated_host('host')
+    if record is not None:
+        r.atomic_json(host.state / 'last-restore.json', record)
+    digest = 'same' if record and record.get('volumes_sha256') else None
+    with patch.object(r, 'volumes_digest', return_value=digest):
+        assert host.sfctl('restore-check') == {'restored': False}
+
+
+def test_activated_restore_killed_at_any_change_is_settled_by_running_it_again(activated_host):
+    """Every crash point of main(): the next run removes what the killed one left. It restores when the killed run made no
+    volume; otherwise it refuses with the prepared secrets back in place, or with the proof of a complete restore intact."""
+    outcomes = set()
+    for die_at in range(1, 200):
+        host = activated_host(str(die_at))
+        killed = host.killed_restore(die_at)
+        created, complete = bool(host.docker('volume')), host.read('service-op').get('phase') == 'complete'
+        if created:
+            proof = host.read('last-op'), host.read('last-restore')
+            with pytest.raises(r.RecoveryError, match='fresh Compose project'):
+                host.restore()
+            if complete:
+                outcomes.add('complete')
+                host.assert_restored()
+                assert (host.read('last-op'), host.read('last-restore')) == proof
+                # The next backup replaces the journal; the copies can still be found and deleted.
+                r.atomic_json(host.state / 'service-op.json', {'protocol': 1, 'operation': 'backup', 'phase': 'complete'})
+                with patch.multiple(r, KIT=host.kit, STATE_DIR=host.state):
+                    r.remove_activation_copies()
+                assert host.secrets() == {'restored'} and not [p for p in host.leftovers() if p not in (host.key, host.archive)], die_at
+                continue
+            outcomes.add('reversed')
+            assert host.secrets() == {'prepared'}, die_at
+            assert host.leftovers() == [], die_at
+            assert host.read('last-op')['phase'] == 'failed' and not host.read('last-restore')
+            assert host.read('service-op')['phase'] == 'complete' and not host.docker('container')
+            for name in ('volume', 'network'):  # the documented manual step
+                (host.root / 'docker' / name).unlink()
+        else:
+            outcomes.add('unchanged')
+        host.restore()
+        host.assert_restored()
+        assert host.leftovers() == [], die_at
+        if not killed:
+            break
+    assert not killed and outcomes == {'unchanged', 'reversed', 'complete'}
+
+
+@pytest.mark.parametrize('failing', ['up', 'activate', 'record'])
+def test_activated_restore_that_fails_after_the_import_puts_the_previous_secrets_back(activated_host, failing):
+    host = activated_host('host')
+    atomic_json = r.atomic_json
+
+    def fail_record(path, record):
+        if failing == 'record' and path.name == 'service-op.json' and record['phase'] == 'complete' and not host.docker('failed'):
+            (host.root / 'docker/failed').touch()
+            raise OSError('disk full')
+        return atomic_json(path, record)
+
+    compose = host.compose
+
+    def failing_compose(kit, name):
+        stack = compose(kit, name)
+        original = stack.side_effect
+        stack.side_effect = lambda *args, **kwargs: (_ for _ in ()).throw(r.RecoveryError('up failed')) \
+            if failing == 'up' and args[0] == 'up' and kit == host.kit else original(*args, **kwargs)
+        return stack
+
+    host.compose = failing_compose
+    with patch.object(r, 'atomic_json', fail_record), \
+         patch.object(r, 'activate_secrets', side_effect=OSError('disk full') if failing == 'activate' else r.activate_secrets), \
+         pytest.raises((r.RecoveryError, OSError)):
+        host.restore()
+    assert host.secrets() == {'prepared'} and host.leftovers() == []
+    assert host.read('last-op')['phase'] == 'failed' and not host.read('last-restore')
+    assert host.read('service-op')['phase'] == 'running' and not host.docker('container')
+
+
+def test_recover_refuses_the_restore_of_another_installed_kit(tmp_path):
+    kit, target = interrupted_activation(tmp_path)
+    with patch.object(r, 'run') as run, patch.object(r, 'kit_commit', return_value='a' * 40), \
+         pytest.raises(r.RecoveryError, match='another installed kit'):
+        c.recover_service_operation()
+    run.assert_not_called()
+    assert any(target.iterdir())
+
+
+@pytest.mark.parametrize('journal', [
+    {'phase': 'complete'}, {'operation': 'backup', 'phase': 'complete'}, {'operation': 'backup', 'phase': 'running'}])
+@pytest.mark.parametrize('upgraded', [False, True])
+def test_restore_abort_removes_leftover_copies_of_a_complete_activation(tmp_path, journal, upgraded):
+    kit, target = interrupted_activation(tmp_path)
+    (kit / '.secrets-previous').mkdir(mode=0o700)
+    stage = tmp_path / 'paperclip-hermes-recovery-old'
+    stage.mkdir(mode=0o700)
+    (stage / 'bundle.tar').write_text('plaintext')
+    r.atomic_json(c.STATE / 'restore-cleanup.json',
+                  {'protocol': 1, 'installed_kit': str(kit), 'target': str(target), 'stage': str(stage)})
+    # A later backup replaced the journal of the restore.
+    r.atomic_json(c.STATE / 'service-op.json', {'protocol': 1, 'operation': 'restore', **journal})
+    current = tmp_path / 'next-kit' if upgraded else kit
+    current.mkdir(exist_ok=True)
+    with patch.object(c, 'KIT', current), patch.object(r, 'KIT', current):
+        assert abort_restore(tmp_path) == 0
+    assert [entry.name for entry in kit.iterdir()] == ['.secrets'] and not any(target.iterdir())
+    assert not stage.exists() and not (c.STATE / 'restore-cleanup.json').exists()
+
+
+@pytest.mark.parametrize('record', [
+    {}, {'installed_kit': '/kit', 'target': '/target'}, {'installed_kit': 'kit', 'target': '/target', 'stage': '/stage'}])
+def test_restore_abort_refuses_an_invalid_cleanup_record(tmp_path, record):
+    r.atomic_json(c.STATE / 'restore-cleanup.json', record)
+    with patch.object(r, 'remove_tree') as remove, pytest.raises(r.RecoveryError, match='Invalid restore cleanup record'):
+        abort_restore(tmp_path)
+    remove.assert_not_called()
+    assert (c.STATE / 'restore-cleanup.json').exists()
+
+
+@pytest.mark.parametrize('cleared', [True, False])
+def test_a_cut_off_cleanup_never_deletes_the_files_of_a_later_restore(activated_host, cleared):
+    host = activated_host('host')
+    with patch.object(r, 'drop_cleanup_record', side_effect=OSError('power lost')):
+        host.restore()  # the target is empty again, and the record still names it
+    assert host.read('restore-cleanup')['target'] == str(host.target)
+    for name in ('container', 'volume', 'network'):
+        (host.root / 'docker' / name).unlink()
+    if cleared:
+        host.sfctl('restore-clear')
+        assert not host.read('restore-cleanup')
+    host.restore(activate=False)  # this project runs from the target
+    files = sorted(host.target.rglob('*'))
+    assert host.target / '.secrets/postgres-password' in files
+    assert host.sfctl('restore-abort') == {'restore': 'discarded'}
+    assert sorted(host.target.rglob('*')) == files
+
+
+@pytest.mark.parametrize('invalid', [False, True])
+def test_the_next_backup_ends_a_cut_off_cleanup_and_never_fails_on_it(tmp_path, capsys, invalid):
+    kit, target = interrupted_activation(tmp_path)
+    (kit / '.secrets-previous').mkdir(mode=0o700)
+    stage = tmp_path / 'stage'
+    r.atomic_json(r.STATE_DIR / 'restore-cleanup.json', {} if invalid else {
+        'protocol': 1, 'installed_kit': str(kit), 'target': str(target), 'stage': str(stage)})
+    args = SimpleNamespace(local_dir=None, recipient=None, env_file=tmp_path / 'env', target='demo', vm_id='vm', project='fixture',
+                           work_dir=tmp_path)
+    with patch.multiple(r, KIT=kit, private_directory=MagicMock(), backup_settings=lambda *args: ('key', 'container'),
+                        validate_config=MagicMock(), Compose=MagicMock(), wait_stack=MagicMock(), clear_stale=MagicMock(),
+                        BACKUP_ENV_FILE=tmp_path / 'none/backup.env', staging=MagicMock(side_effect=r.RecoveryError('staging'))), \
+         pytest.raises(r.RecoveryError, match='staging'):
+        r.backup(args)  # it reaches its staging
+    assert (kit / '.secrets-previous').exists() is invalid and any(target.iterdir()) is invalid
+    assert ('ops-alert: plaintext copies' in capsys.readouterr().err) is invalid
+
+
+@pytest.mark.parametrize('inside', ['', '.secrets-previous', '.secrets-restored', 'new'])
+def test_restore_refuses_a_target_inside_the_installed_kit(activated_host, inside):
+    host = activated_host('host')
+    host.target = host.kit / inside
+    for activate in (True, False):
+        with pytest.raises(r.RecoveryError, match='outside the installed kit'):
+            host.restore(activate)
+    assert [path.name for path in host.kit.iterdir()] == ['.secrets'] and host.secrets() == {'prepared'}
+    assert not host.read('service-op')
+
+
+def test_restore_check_does_not_trust_a_restore_whose_journal_is_open(activated_host):
+    host = activated_host('host')
+    host.restore()
+    journal = host.read('service-op')
+    r.atomic_json(host.state / 'service-op.json', {**journal, 'phase': 'running'})
+    assert host.sfctl('restore-check') == {'restored': False}
+    r.atomic_json(host.state / 'service-op.json', {'protocol': 1, 'operation': 'backup', 'phase': 'running'})
+    assert host.sfctl('restore-check') == {'restored': True}
+
+
+@pytest.mark.parametrize('commit, modified, verify, project', [
+    ('unknown', False, False, r.PROJECT), ('a' * 40, True, False, r.PROJECT), ('a' * 40, 'unknown', False, r.PROJECT),
+    ('a' * 40, False, True, r.PROJECT), ('a' * 40, False, False, 'drill')])
+def test_restore_activate_refuses_before_any_work(tmp_path, commit, modified, verify, project):
+    identity = tmp_path / 'key'
+    identity.write_text('identity')
+    identity.chmod(0o600)
+    args = SimpleNamespace(fenced=True, identity=identity, activate=True, verify_only=verify, project=project)
+    with patch.object(r, 'kit_commit', return_value=commit), patch.object(r, 'kit_modified', return_value=modified), \
+         patch.object(r, 'run') as run, pytest.raises(r.RecoveryError, match='activate'):
+        r.restore(args)
+    run.assert_not_called()
 
 
 # Issue 83 P-S: sfctl fetch-staged places the staged archive from a SAS read only from stdin.
@@ -2513,6 +3082,28 @@ def test_status_reports_docker_volumes(tmp_path, capsys, answer, expected):
     assert json.loads(capsys.readouterr().out)['docker-volumes'] is expected
 
 
+def test_status_never_pairs_a_closed_journal_with_a_restore_that_recovery_undid(tmp_path, capsys):
+    state, read, seen = tmp_path / 'state', r.read_private, []
+
+    def write(result, journal):
+        for name, phase in (('last-op', result), ('service-op', journal)):
+            r.atomic_json(state / (name + '.json'), {'protocol': 1, 'operation': 'restore', 'phase': phase})
+
+    def recovery_ends_after_the_first_read(path):
+        content = read(path)
+        if not seen:
+            write('failed', 'complete')
+        seen.append(path)
+        return content
+
+    write('complete', 'running')
+    with patch.object(c, 'STATE', state), patch.object(r.signal, 'signal'), patch.object(sys, 'argv', ['sfctl', 'status']), \
+         patch.object(r, 'run', return_value=''), patch.object(r, 'read_private', recovery_ends_after_the_first_read):
+        assert c.main() == 0
+    status = json.loads(capsys.readouterr().out)
+    assert (status['last-op']['phase'], status['service-op']['phase']) == ('failed', 'running')
+
+
 def test_status_reports_last_restore_key(tmp_path, capsys):
     """PR15 (issue 99): the last-restore key is always present, null when absent; its presence marks the capability."""
     state = tmp_path / 'state'
@@ -2525,6 +3116,8 @@ def test_status_reports_last_restore_key(tmp_path, capsys):
         r.atomic_json(state / 'last-restore.json', record)
         assert c.main() == 0
         second = json.loads(capsys.readouterr().out)
-    assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started', 'docker-volumes'}
+    assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started',
+                              'restore-activate', 'docker-volumes'}
+    assert first['restore-activate'] is True
     assert first['last-restore'] is None
     assert second['last-restore'] == record

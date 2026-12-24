@@ -22,6 +22,8 @@ the pin, checks out the backup's kit commit, generates an ephemeral key, stages
 the re-encrypted backup (operator or vault custody), encrypts a 1 h read SAS to
 the pinned recipient and runs restore.sh --fenced. It never runs an upgrade, a
 canary or a backup afterwards (gap 1); the upgrade is deferred to ph-deploy.
+A repeated dispatch for the backup this host already restored runs only the steps
+after the import; another backup is refused before anything on the host changes.
 
 deploy.restore_power writes stop and backup records with mint, so neither phase
 lets deploy.cleanup reach it: job.power is cleared right after deploy.prepare.
@@ -42,6 +44,7 @@ https://docs.python.org/3/library/subprocess.html (pass_fds)
 """
 
 from datetime import timedelta
+import functools
 import hashlib
 import os
 from pathlib import Path
@@ -67,7 +70,7 @@ VERSION = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,7}
 ACCOUNT = r"[a-z0-9]{3,24}"
 # An age identity (https://age-encryption.org/v1), spelled in two parts so no secret-key prefix literal is committed.
 IDENTITY = "AGE-SECRET" + r"-KEY-1[02-9AC-HJ-NP-Z]{58}"
-# P-G: the kit README "Restore on a prepared fresh host" form; --hostname has no validated source.
+# P-G: the kit README "Restore on a prepared fresh host" form.
 RESTORE_KEY = "/run/paperclip-hermes/restore.key"
 RESTORE_TARGET = "/opt/software-factory/restored"
 RESTORE_WORK_DIR = "/data"
@@ -75,6 +78,10 @@ STAGING_CONTAINER = "restore-staging"
 READINESS_POLLS, READINESS_INTERVAL = 20, 30
 STAGING_POLLS, STAGING_INTERVAL = 60, 60
 REFRESH_BELOW = timedelta(minutes=30)
+# Issue 58: a host command ends this long before the maintenance lease does (its az calls add up to 8 minutes), and a
+# command that could need more than RENEW_BELOW gets a renewed lease when less is left.
+LEASE_MARGIN = timedelta(minutes=10)
+RENEW_BELOW = timedelta(minutes=90)
 SAS_LIFETIME = timedelta(hours=1)
 # Issue 83 P-S: reviewed module constant, False in this release. True reverses "the read SAS never reaches the host": the
 # host fetches the staged blob itself with a 1 h read SAS for that one blob. Flip it only after the live probes (Q-E).
@@ -103,6 +110,24 @@ EVIDENCE_UNSUPPORTED = ("the backup's kit records no restore evidence: the sourc
                         "nothing was restored")
 
 
+# Issue 127: without --activate, sfctl would restart the restored project with the secrets of the prepared kit.
+ACTIVATE_UNSUPPORTED = ("the backup's kit cannot activate a restore (restore.sh --activate): choose a backup made by a later "
+                        "release, or restore by hand with the kit README; nothing was restored")
+
+
+# A repeated dispatch: the host's records name what it restored (kit last-op.json and last-restore.json).
+RESTORED = ("the host already holds a restored backup, and its record does not name this backup on this VM, activated in the "
+            "installed kit; nothing was changed. Dispatch the restore again with the backup the host holds if ph-restore "
+            "restored it, or clear the host first, sfctl restore-clear included (kit README, Clear a restore)")
+RESTORED_GONE = ("the host's record names this backup, but the host did not confirm that the restored volumes still exist; "
+                 "nothing was started. If they were deleted, finish with sfctl restore-clear on the host (kit README, Clear a "
+                 "restore) and dispatch the restore again. If another operation was running, wait for it and dispatch again")
+UNRESOLVED = ("a backup or restore on the host is still running or was interrupted, and sfctl recover did not settle it; wait for "
+              "it, or see sfctl status and run sfctl recover on the host, then dispatch the restore again")
+INTERRUPTED = ("an earlier restore was cut off during its import; it is now fenced and its volumes are kept. Clear them (kit README, "
+               "Clear a restore), then dispatch the restore again")
+
+
 def now():
     return deploy.datetime.now(deploy.timezone.utc)
 
@@ -127,6 +152,23 @@ def evidence_matches(record, backup_id, blob, vm):
                 and timeguard.instant(record.get("completed_at")) >= timeguard.instant(vm["timeCreated"]))
     except (KeyError, ValueError, TypeError, AttributeError):
         return False
+
+
+def holds_restore(record, vm):
+    """The kit's last-restore record names any restore on this VM since its creation."""
+    return isinstance(record, dict) and evidence_matches(record, record.get("backup_id"), record.get("blob"), vm)
+
+
+def resumable(status, backup_id, blob, vm):
+    """The installed kit runs the restore of this backup: only restore.sh --activate leaves it so, and records it."""
+    record = (status or {}).get("last-restore")
+    return ((status or {}).get("restore-activate") is True and evidence_matches(record, backup_id, blob, vm)
+            and record.get("activated") is True)
+
+
+def restored_volumes_exist(target):
+    """sfctl restore-check: the project still has exactly the volumes that its restore recorded."""
+    return (runcmd.json_line(deploy._run(target, "sf-restore-check", ["sfctl", "restore-check"])) or {}).get("restored") is True
 
 
 def staged_delivery(target):
@@ -218,25 +260,47 @@ def read_inputs(phase, *, dispatch_phase=None, blob_pattern=BLOB):
 
 def prepare(job, vm):
     """deploy.prepare, then clear job.power at once so cleanup never runs restore_power (mint)."""
+    # Taken before the tag is written, here and below, so that it is never later than the deadline in the tag.
+    until = now() + timeguard.MAINTENANCE_CAP
     try:
         deploy.prepare(job, vm)
     finally:
         initial, job.power = job.power, None
-    job.until = now() + timeguard.MAINTENANCE_CAP
+    job.until = until
     return initial
 
 
 def set_maintenance(job):
     azure_set = deploy.azure.set_maintenance
+    until = now() + timeguard.MAINTENANCE_CAP
     azure_set(job.target, now() + timeguard.MAINTENANCE_CAP, now=now())
     job.maintenance = True
-    job.until = now() + timeguard.MAINTENANCE_CAP
+    job.until = until
 
 
 def refresh(job):
     """Issue 58: renew the 2 h maintenance deadline before each long command."""
+    until = now() + timeguard.MAINTENANCE_CAP
     deploy.refresh_maintenance(job)
-    job.until = now() + timeguard.MAINTENANCE_CAP
+    job.until = until
+
+
+def command_seconds(job, wanted):
+    """Issue 58: the seconds a host command may run so that it ends inside the maintenance lease, renewed first when short."""
+    if not job.maintenance:
+        return wanted
+    if job.until is None or job.until - now() - LEASE_MARGIN < min(timedelta(seconds=wanted), RENEW_BELOW):
+        refresh(job)
+    return min(wanted, int((job.until - now() - LEASE_MARGIN).total_seconds()))
+
+
+def leased(body):
+    """No host command of body outlives the maintenance lease."""
+    @functools.wraps(body)
+    def run(job, *args, **kwargs):
+        with runcmd.limited(lambda wanted: command_seconds(job, wanted)):
+            return body(job, *args, **kwargs)
+    return run
 
 
 def wait_ready(target, pause, guidance):
@@ -293,6 +357,7 @@ def rebuild():
     guarded(job, _rebuild)
 
 
+@leased
 def _rebuild(job):
     t = job.target
     context.require_host(t)
@@ -370,8 +435,8 @@ def _rebuild(job):
     if joined.exit_code:
         raise deploy.refused("deploy-failed", "join-tailnet failed")
     job.line("tailnet joined")
-    # Issue 83 P-U: this job has no mint identity (ph-restore.yml rebuild), so it cannot write the node record.
-    job.line("tailnet node: unrecorded (rebuild job has no mint)")
+    # Issue 128: this job has no mint identity (ph-restore.yml rebuild); ph-deploy records the node (record_rebuilt_node).
+    job.line("tailnet node: not recorded yet (ph-deploy records it when it re-authorizes the restored host)")
     # Step 12.
     job.line("rebuild complete: " + t + " vmId " + vm["vmId"] + "; next: dispatch ph-restore phase=restore target=" + t
              + " blob=" + (opts["blob"] or "<blob>") + " and approve it in the restore environment")
@@ -452,9 +517,7 @@ def operator_custody(job, account, blob, meta, recipient, staging_blob):
         if digest is not None:
             job.line("staged blob found")
             return digest
-    # The restore key stays on the host (restore-key-ephemeral never overwrites one), so the guidance names its removal.
-    raise deploy.refused("staging-timeout", "remove the unused restore key on the host (sudo rm -f -- " + RESTORE_KEY
-                         + "), dispatch the restore again and run sf restore-assist for its new key within 60 minutes")
+    raise deploy.refused("staging-timeout", "dispatch the restore again and run sf restore-assist for its new key within 60 minutes")
 
 
 def _age(binary, *args, **kwargs):
@@ -492,7 +555,12 @@ def _file_sha256(path):
     return digest.hexdigest()
 
 
-def reencrypt_on_runner(target, *, blob, version, entry, ephemeral, account, staging_blob, fingerprint):
+def _head(path):
+    with Path(path).open("rb") as stream:
+        return stream.read(22)
+
+
+def reencrypt_on_runner(target, *, blob, version, entry, ephemeral, account, staging_blob, fingerprint, lease=lambda: None):
     """Vault custody: decrypt with the vault key and re-encrypt to the ephemeral recipient through a kernel pipe.
 
     The key is read into memory only and reaches age on an inherited pipe
@@ -514,30 +582,40 @@ def reencrypt_on_runner(target, *, blob, version, entry, ephemeral, account, sta
         if not _proves(binary, key, entry["recipient"]):
             raise ValueError()
         source, staged = Path(directory) / "source.age", Path(directory) / "staged.age"
+        lease()  # each step below can take long; the maintenance lease lasts 2 h
         deploy.azure.az("storage", "blob", "download", "--account-name", ops.account(), "--container-name", "backups", "--name", blob,
                         "--version-id", version, "--file", str(source), "--auth-mode", "login",
                         target=target, side="vault", identity="restore", timeout=3600)
-        descriptor = _identity_pipe(key)
+        lease()
+        descriptor, children = _identity_pipe(key), []
         try:
             with source.open("rb") as stdin, staged.open("xb") as stdout:
                 decrypt = subprocess.Popen([binary, "-d", "-i", "/dev/fd/" + str(descriptor)], pass_fds=(descriptor,),
                                            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                children.append(decrypt)
                 os.close(descriptor)
                 descriptor = None
                 encrypt = subprocess.Popen([binary, "-r", ephemeral], stdin=decrypt.stdout, stdout=stdout, stderr=subprocess.DEVNULL)
+                children.append(encrypt)
                 decrypt.stdout.close()
-                encrypted, decrypted = encrypt.wait(timeout=7200), decrypt.wait(timeout=7200)
+                encrypted, decrypted = encrypt.wait(timeout=5400), decrypt.wait(timeout=60)
         finally:
             if descriptor is not None:
                 os.close(descriptor)
+            for child in children:  # both have ended after a normal exit
+                if child.poll() is None:
+                    child.kill()
+                child.wait()
         del key
-        if encrypted or decrypted or not staged.read_bytes()[:22] == b"age-encryption.org/v1\n":
+        if encrypted or decrypted or _head(staged) != b"age-encryption.org/v1\n":
             raise ValueError()
         digest = _file_sha256(staged)
+        lease()
         deploy.azure.az("storage", "blob", "upload", "--account-name", account, "--container-name", STAGING_CONTAINER,
                         "--name", staging_blob, "--file", str(staged), "--metadata", "source_recipient_fp=" + fingerprint,
                         "sha256=" + digest, "--overwrite", "false", "--auth-mode", "login",
                         target=target, side="vault", identity="restore", timeout=3600)
+        lease()
         back = Path(directory) / "readback.age"
         deploy.azure.az("storage", "blob", "download", "--account-name", account, "--container-name", STAGING_CONTAINER,
                         "--name", staging_blob, "--file", str(back), "--auth-mode", "login",
@@ -565,11 +643,12 @@ def vault_custody(job, opts, account, blob, meta, recipient, staging_blob):
     except (config.ConfigError, KeyError, TypeError, ValueError):
         raise deploy.refused("custody-key-unknown", "config/age-keys.json has no enabled entry for the backup's recipient") from None
     digest = reencrypt_on_runner(t, blob=blob, version=meta["version"], entry=entry, ephemeral=recipient, account=account,
-                                 staging_blob=staging_blob, fingerprint=meta["recipient_fp"])
+                                 staging_blob=staging_blob, fingerprint=meta["recipient_fp"], lease=lambda: refresh(job))
     job.line("re-encrypted on the runner and staged")
     return digest
 
 
+@leased
 def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=None, next_step=None):
     """ph-restore's restore flow; ph-vault-move verify and ph-move restore reuse it.
 
@@ -602,14 +681,25 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
     status, _ = runcmd.agent(t, "status")
     if status.get("current") is None:
         raise deploy.refused("rebuild-incomplete", next_step["prepare"] if next_step else "complete ph-restore phase=rebuild first")
-    if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) == "backup":
+    held = runcmd.kit_status(t)
+    if runcmd.host_initialized(held, vm["id"], vm["timeCreated"]) == "backup":
         raise deploy.refused("host-initialized", "a restore never runs over a host with a backup taken since its creation")
+    # Before the kit moves to another commit: only the kit that an interrupted restore ran from can settle it.
+    held = settle(job, held)
+    kit, record = meta["kit_commit"], (held or {}).get("last-restore")
+    if resumable(held, meta["backup_id"], blob, vm) and status["current"] == kit:
+        if not restored_volumes_exist(t):
+            raise deploy.refused("host-restored", RESTORED_GONE)
+        job.line("this backup is already restored on this VM; only the steps after the import run")
+        discard(job)
+        return _after_import(job, opts, vm, kit, next_step)
+    if runcmd.host_initialized(held, vm["id"], vm["timeCreated"]) == "restore" or holds_restore(record, vm):
+        raise deploy.refused("host-restored", RESTORED)
     deliver = staged_delivery(t)
     if deliver is None:
         raise deploy.refused("restore-fetch-unavailable",
                              "follow-up: a kit command and runcmd entry that fetch the staged blob with an encrypted read SAS (P-S)")
     # Step 6.
-    kit = meta["kit_commit"]
     if status["current"] != kit:
         fetched = runcmd.agent(t, "fetch", kit, "--prepare-only")
         if fetched.get("prepared") is not True:
@@ -618,12 +708,66 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         if again.get("current") != kit:
             raise deploy.refused("kit-checkout-failed", "the agent did not move to the backup's kit commit")
     job.line("kit checked out at the backup's kit commit")
-    # PR15 (issue 99): a move restore records the restored backup on the host (kit last-restore.json), which only a kit
-    # whose sfctl status has the last-restore key writes. The restore runs the backup's kit, so the fence backup must
-    # come from such a kit. ph-restore and ph-vault-move keep working with older kits and never send the flags.
-    evidence = source_target is not None
-    if evidence and not evidence_capable(runcmd.kit_status(t)):
+    # PR15 (issue 99): the host records which backup it restored (kit last-restore.json), so a repeated dispatch can tell.
+    # Only a kit whose sfctl status has the last-restore key writes it, and the restore runs the backup's kit. ph-move
+    # needs the record later, so its fence backup must come from such a kit.
+    prepared = runcmd.kit_status(t) or {}
+    evidence = evidence_capable(prepared)
+    if source_target is not None and not evidence:
         raise deploy.refused("restore-evidence-unsupported", EVIDENCE_UNSUPPORTED)
+    if prepared.get("restore-activate") is not True:
+        raise deploy.refused("restore-activate-unsupported", ACTIVATE_UNSUPPORTED)
+    hostname = destination_name(t)
+    # Issue 123: this job owns the one-use key and the staged archive. An earlier run may have died before its cleanup.
+    if not discard(job):
+        raise deploy.refused("restore-failed", "the leftovers of an earlier restore could not be removed")
+    try:
+        _restore_staged(job, opts, vm, meta, deliver, evidence, blob, hostname)
+    except BaseException:
+        # Also when restore.sh failed or its outcome is unknown. A restore that still runs holds the operation lock, so
+        # restore-abort then changes nothing.
+        discard(job)
+        raise
+    _after_import(job, opts, vm, kit, next_step)
+
+
+def settle(job, status):
+    """The kit's status with no unresolved operation. An interrupted restore is fenced with sfctl recover first."""
+    t, operation = job.target, (status or {}).get("service-op")
+    if not isinstance(operation, dict) or operation.get("phase") == "complete":
+        return status
+    if operation.get("operation") != "restore" or deploy._run(t, "sf-recover", ["sfctl", "recover"]).exit_code:
+        raise deploy.refused("restore-unresolved", UNRESOLVED)
+    job.line("an interrupted restore was fenced on the host")
+    if operation.get("step") != "prepare":
+        discard(job)
+        raise deploy.refused("restore-unresolved", INTERRUPTED)
+    return runcmd.kit_status(t)
+
+
+def destination_name(target):
+    """This host's own MagicDNS name (sfctl tailnet-node): the archive holds the source host's."""
+    name = (runcmd.json_line(deploy._run(target, "sf-tailnet-node", ["sfctl", "tailnet-node"])) or {}).get("dns_name")
+    if not isinstance(name, str) or not re.fullmatch(deploy.TAILNET_DNS_NAME, name):
+        raise deploy.refused("restore-hostname-unknown", "the host does not report its tailnet name; check that it joined the "
+                             "tailnet (tailscale status on the host), then dispatch the restore again; nothing was restored")
+    return name
+
+
+def discard(job):
+    """sfctl restore-abort: delete the one-use restore key and the staged archives; never raises."""
+    try:
+        done = deploy._run(job.target, "sf-restore-abort", ["sfctl", "restore-abort"]).exit_code == 0
+    except Exception:
+        done = False
+    if not done:
+        job.line("NOTICE the host is busy or did not answer: the one-use restore key and staged archive may remain on it; "
+                 "the next restore removes them first")
+    return done
+
+
+def _restore_staged(job, opts, vm, meta, deliver, evidence, blob, hostname):
+    t = job.target
     # Step 7.
     result = deploy._run(t, "sf-restore-key", ["sfctl", "restore-key-ephemeral"])
     line = result.stdout.removesuffix("\n")
@@ -667,7 +811,7 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
     # Step 11.
     refresh(job)
     argv = ["restore.sh", "--fenced", "--archive", path, "--identity", RESTORE_KEY, "--staged", "--target", RESTORE_TARGET,
-            "--work-dir", RESTORE_WORK_DIR]
+            "--hostname", hostname, "--work-dir", RESTORE_WORK_DIR, "--activate"]
     if evidence:
         # The restore job's claim, relayed to the host: the archive itself does not carry the backup ID or blob.
         argv += ["--backup-id", meta["backup_id"], "--blob", blob, "--vm-id", vm["id"]]
@@ -680,7 +824,12 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         raise deploy.refused("restore-failed", "restore not recorded")
     if evidence and not evidence_matches((recorded or {}).get("last-restore"), meta["backup_id"], blob, vm):
         raise deploy.refused("restore-failed", "restore evidence not recorded")
-    job.line("restore.sh --fenced complete; the ephemeral key was removed by --staged")
+    job.line("restore.sh --fenced complete; --staged removed the ephemeral key and the staged archive")
+
+
+def _after_import(job, opts, vm, kit, next_step):
+    """Steps 13 and 14, safe to repeat."""
+    t = job.target
     # Step 13.
     if deploy._run(t, "sf-messaging-off", ["sfctl", "messaging", "off"]).exit_code:
         raise deploy.refused("restore-failed", "messaging off failed")
@@ -704,5 +853,6 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         deferred = next_step["deferred"] if next_step else later.format(t=t, kit=kit)
         job.line(deferred)
         text += " " + deferred[0].upper() + deferred[1:] + "."
-    job.alert("restore-pending", text, key="restore-" + vm["vmId"] if reauthorize else run + "-" + attempt)
+    # Keyed by VM for ph-restore, so a re-authorization that is enabled later still resolves it (issue 123).
+    job.alert("restore-pending", text, key="restore-" + vm["vmId"] if next_step is None else "-".join(job.stamp()))
     job.line("restore complete: " + t + "; restore-pending raised")

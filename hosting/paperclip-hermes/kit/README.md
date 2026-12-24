@@ -332,8 +332,9 @@ Other commands:
 
 - `status`: non-secret operation/service journals, backup receipt and worker-token expiry.
 - `recover`: resume an interrupted upgrade or service operation. Backup recovery
-  checks original container IDs before restarting. Interrupted off-site restores
-  are fenced by their unique generation label; use a fresh project for a new restore.
+  checks original container IDs before restarting. An interrupted off-site restore
+  is abandoned, never continued: its containers and plaintext are removed and
+  `.secrets` goes back to what it was before the restore. See "Clear a restore".
 - `start-services`: starts the services that the last pre-stop backup left stopped.
   Docker keeps them stopped after a reboot, so `ph-power start` runs this before
   its catch-up backup. It does nothing when every service runs, or when a final
@@ -342,10 +343,23 @@ Other commands:
   restore or a move fence) it refuses; `messaging on` starts the services.
 - `claim-url`: the Paperclip claim URL, for the operator's private terminal.
 - `delivery-recipient`: the public recipient of the host's 0600 delivery key.
+- `tailnet-node`: one JSON line with this host's tailnet node ID and MagicDNS name,
+  or nothing when Tailscale does not report them. It changes nothing.
 - `set-backup-credential`: envelope ciphertext on stdin; validates a replacement
   before atomically installing host-only `backup.env`. Never supply plaintext.
 - `restore-key-ephemeral`: a one-use identity in `/run/paperclip-hermes/restore.key`;
   returns only its recipient and refuses to overwrite an existing restore key.
+- `restore-abort`: deletes that identity, every staged archive and, after a complete
+  activated restore, any plaintext copy that it left (the next backup deletes that
+  copy too). It refuses while a backup,
+  restore or upgrade is running. Safe to repeat.
+- `restore-check`: one JSON line, `{"restored":true}` when the last restore was made with
+  `--activate` and named its backup, and the project still has exactly the volumes it had
+  then. It changes nothing. `ph-restore` asks before it continues after an import.
+- `restore-clear`: after you deleted a restored project, removes the records of that restore
+  (`last-restore.json` and a restore in `last-op.json`), so that `ph-restore` accepts the host
+  again. It refuses while the project has a container, volume or network. It deletes no
+  application data. Use it only as described in "Clear a restore".
 - `set-hostname <fqdn>`: validates and updates the MagicDNS FQDN, then recreates services.
 - `messaging off|on`: sets or removes the restore fence. Enabling individual
   messaging platforms still requires their normal configuration and credentials.
@@ -387,7 +401,9 @@ it, and a failed `tailscale up` leaves it for the rerun. After a successful join
 MagicDNS name from `tailscale status --json` (issue 83 P-U); the first-install
 workflow records it so a destroy can delete exactly that device once
 `teardown.DEVICE_DELETE` is enabled. A missing or malformed value prints nothing
-and never fails the join. Trust model: the host
+and never fails the join. A rebuild has no identity that may write the record,
+so `ph-deploy` reads the node with `sfctl tailnet-node` when it re-authorizes the
+restored host, and records it then (issue 128). Trust model: the host
 cannot verify the tailnet policy before it joins, so the receipt is the approved
 workflow's attestation. Anyone who can create run commands is already root on
 the host, so the receipt is a procedural interlock, not a boundary against root. Join uses Tailscale SSH,
@@ -397,7 +413,8 @@ never a standalone replacement for an existing tailnet policy.
 
 ## Private HTTPS and operator sign-in
 
-`join-tailnet.sh` configures the selected apps' Serve routes. On an already
+`join-tailnet.sh` configures the selected apps' Serve routes (both apps' on a host
+prepared for a restore, which has no selection yet). On an already
 joined host, inspect or reapply the corresponding routes (omit an unselected app):
 
 ```sh
@@ -1065,8 +1082,8 @@ unpacked payloads exist together), plus the restored volumes on the data disk.
 A restore that fails before any container is created empties its target
 directory; one that fails later removes the partial project's containers
 (including one-off `run` containers a signal left running) and keeps its
-named volumes and target for inspection, so delete those (or pick a new
-project name and target) before retrying. During backup capture, normal errors
+named volumes for inspection, and without `--activate` its target too, so delete
+those (or pick a new project name and target) before retrying; see "Clear a restore". During backup capture, normal errors
 and SIGTERM, SIGINT, SIGHUP or SIGQUIT remove any one-off Hermes CLI container
 and delete staged plaintext first, then restart the originally running writers;
 further signals are ignored until cleanup ends. Ordinary backups restart writers
@@ -1166,7 +1183,8 @@ sudo bash restore.sh --fenced --archive /var/tmp/recovery.tar.age \
 sudo rm -f -- /run/paperclip-hermes/restore.key
 ~~~
 
-`--staged` requires the identity under `/run` and removes it on success or failure.
+`--staged` requires the identity under `/run` and removes it on success or failure,
+and with it an archive in `/data/restore-staged`, which only that identity opens.
 `--verify-only` decrypts and validates the manifest and every payload hash without
 creating a Compose project or starting any service; it still requires `--fenced`
 and the required target argument. A verification with `--staged` consumes the
@@ -1174,18 +1192,34 @@ identity too, so generate a new ephemeral identity and re-encrypt again before a
 subsequent full restore. Local offline drills use throwaway identities and may
 omit `--staged`.
 
-Restore evidence (ph-move): `--backup-id <32 hex>`, `--blob backups/paperclip-hermes-<UTC>-<32 hex>.tar.age`
+`--activate` makes the installed kit run the restored system (issue 127). The kit
+that runs the restore must be unmodified, at a known commit, and prepared
+(`bootstrap.sh --prepare-only`), and the project must be `paperclip-hermes`, the only
+one `sfctl` manages. After the import it puts a complete new `.secrets` in place with
+one rename and starts the services from it. The previous `.secrets` stays beside it as
+`.secrets-previous` until the restore is complete; a failure or `sfctl recover` puts it
+back. Then that copy is deleted and the `--target` directory, which only held a second
+copy, is emptied. `ph-restore` always uses it: `sfctl`,
+the backups and upgrades act on the installed kit and would otherwise start the
+restored project with the secrets generated when the host was prepared. Without
+the flag the services run from `--target`, and you use that directory's `sfctl`.
+
+Restore evidence: `--backup-id <32 hex>`, `--blob backups/paperclip-hermes-<UTC>-<32 hex>.tar.age`
+(or `backups/migrated/<64 hex>.age`, an archive ph-vault-move re-encrypted)
 and `--vm-id <ARM VM ID>` go together (a partial set fails before any work). They are the
 restore job's claim of which backup this is and which VM it runs on; the archive itself does
 not carry the backup ID. After a successful restore the kit writes
-`/data/paperclip-hermes/last-restore.json` (`protocol`, `backup_id`, `blob`, `vm_id` and the
-same `completed_at` as `last-op.json`), also while an unresolved upgrade keeps `last-op.json`.
+`/data/paperclip-hermes/last-restore.json` (`protocol`, `backup_id`, `blob`, `vm_id`, `activated`,
+the same `completed_at` as `last-op.json` and, with `--activate`, `volumes_sha256`: a digest of
+the restored volumes' names and creation times), also while an unresolved upgrade keeps `last-op.json`.
 Backups, upgrades and verifications never touch it, so it survives the backups that overwrite
 `last-op.json`. Every full restore removes it just before its first data change: a restore that then
 fails, or has no evidence flags, leaves no record, because the old one would name replaced data. A
-restore refused before that point keeps it. `sfctl status` always reports a
-`last-restore` key (`null` when the file is absent); ph-move uses that key to recognize a kit
-that records restore evidence, and authorize checks the record against the fence backup.
+restore refused before that point keeps it, and a restore refused before any change (for example
+because the project already exists) keeps `last-op.json` too. `sfctl status` always reports a
+`last-restore` key (`null` when the file is absent); the workflows use that key to recognize a kit
+that records restore evidence. A repeated `ph-restore` uses the record to continue after the import
+when `activated` is true and `sfctl restore-check` confirms the volumes, and ph-move authorize checks it against the fence backup.
 
 `sfctl status` also reports `docker-volumes`: `true` when any Docker volume exists, `false` when none
 does, and `null` when Docker does not answer. All application data is in volumes, so ph-teardown
@@ -1232,6 +1266,49 @@ takes down the partial project's containers, one-off `run` containers
 included, and their anonymous volumes without deleting its named volumes.
 Inspect those volumes deliberately; a retry must use a fresh project and empty
 kit directory.
+
+### Clear a restore
+
+A restore that was cut off (power loss, a killed run) shows `service-op` with
+`operation: restore`, `phase: running` in `sudo ./sfctl status`. Run
+`sudo ./sfctl recover`, or run the restore again with a new identity and archive: both first
+remove what the interrupted one left. If it was cut off before its import, the restore
+then continues normally. If the import had started, its volumes are kept and every new
+restore into the project is refused until you delete them.
+
+A `ph-restore` that stops with `host-restored` found a restore that is complete. To put
+another backup on that host, or to repeat a restore that was made without `--activate`,
+clear it in the same way.
+
+The next commands delete the restored data of the project `paperclip-hermes` on this
+host. Use them only on a host that you are restoring, never on one whose data you need:
+
+~~~sh
+sudo ./sfctl status      # service-op must not be running; last-op shows the restore
+sudo docker ps --all --filter label=com.docker.compose.project=paperclip-hermes
+# After a failed or cut-off restore the list is empty. After a complete one it shows the
+# running applications: the next line removes them.
+sudo docker ps --all -q --filter label=com.docker.compose.project=paperclip-hermes | xargs -r sudo docker rm --force --volumes
+sudo docker volume ls -q --filter label=com.docker.compose.project=paperclip-hermes | xargs -r sudo docker volume rm
+sudo docker network ls -q --filter label=com.docker.compose.project=paperclip-hermes | xargs -r sudo docker network rm
+sudo ./sfctl restore-clear
+~~~
+
+`restore-clear` checks that nothing of the project is left and then removes the records of
+the restore. Do not skip it: without it `ph-restore` still refuses the host with
+`host-restored`. If the restore was made without `--activate`, also delete its `--target`
+directory: it holds the restored secrets, and a new restore needs an empty target.
+
+A kit up to release 0.9.0 has no `restore-clear`. Such a kit also records a
+`restore.sh --verify-only` run as a complete restore. When `sudo ./sfctl status` shows
+`"operation": "restore"` under `last-op`, and the `docker ps`, `docker volume ls` and
+`docker network ls` commands above list nothing, remove the two records by hand:
+
+~~~sh
+sudo rm -f /data/paperclip-hermes/last-restore.json /data/paperclip-hermes/last-op.json
+~~~
+
+Then restore again.
 
 Let the one-day read grant expire or revoke its user-delegation key when needed,
 and remove any remaining ephemeral runtime identity after the drill,

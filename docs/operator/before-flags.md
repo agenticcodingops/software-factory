@@ -101,14 +101,14 @@ others, and it needs free space of three times the archive size.
 
 > **Report back (#123 data mount):** the outputs of steps 1-4.
 
-### Decision 2: messaging off after a restore
+### After a restore: which kit runs, and messaging
 
-After a restore, the workflow runs `sfctl messaging off`. That command recreates the services
-from the current kit's `.secrets`, not from the restored tree's. This may be a bug (not
-verified). Decide whether messaging should stay off after a restore, or whether that step must
-change first.
-
-> **Report back (#123 decision 2):** your decision.
+You decide nothing here. The restore puts the restored secrets into the installed kit, starts the
+services from it and empties `/opt/software-factory/restored`. The restored apps use the new
+host's own tailnet name. If a restore run fails, dispatch the same restore again: it continues
+where it is safe to, or tells you what to clear first. Messaging stays off until the run
+was told to unfence it. A restore refuses `restore-activate-unsupported` when the kit that made
+the backup is too old to do this.
 
 Then a reviewed PR sets `restore.STAGED_FETCH = True`.
 
@@ -205,7 +205,8 @@ tailscale ssh admin@<host-dns-name> tailscale status --json | jq '.Self | {ID, D
 Expected: an `ID` of letters, digits, `_` and `-`, and a `DNSName` ending in `.ts.net.`.
 
 If the first install printed `tailnet node: recorded`, compare them with the stored record. Skip
-this for a VM that was rebuilt since: it has a new `<vm-guid>` and no record, which is expected. If
+this for a VM that was rebuilt since: it has a new `<vm-guid>`, and no record until `ph-deploy`
+re-authorizes it, which needs `REAUTHORIZE_RESTORED`. If
 you moved the vault, skip it too and say so in the report: the record then has another account and
 path. Get
 `<vm-guid>` first, then read the record (your login needs Storage Blob Data Reader on the account):
@@ -221,5 +222,5 @@ Expected: `node_id` equals `ID`, and `dns_name` equals `DNSName` without its tra
 
 > **Report back (Q-F part 3):** both `jq` outputs and the first install's `tailnet node:` line.
 
-Then a reviewed PR sets `teardown.DEVICE_DELETE = True`. Until then, and always for a rebuilt VM
-(which has no node record), delete devices by hand as in [Teardown](teardown.md#delete-the-tailnet-device-by-hand).
+Then a reviewed PR sets `teardown.DEVICE_DELETE = True`. Until then, and for a rebuilt VM
+that has no node record, delete devices by hand as in [Teardown](teardown.md#delete-the-tailnet-device-by-hand).

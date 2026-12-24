@@ -268,7 +268,7 @@ else:
         for argv, mode in ((["sfctl", "start-services"], "recovery"), (["sfctl", "start-services", "postgres"], "normal")):
             with self.subTest(argv=argv, mode=mode), self.assertRaises(ValueError):
                 runcmd.validate(argv, mode)
-        allowed = [["sfctl", "status"], ["sfctl", "health"], ["sfctl", "start-services"], ["sfctl", "upgrade", "a" * 40, "--run-id", "run_1"], ["sfctl", "rollback"], ["sfctl", "recover", "--point", "/data/point"], ["sfctl", "restore-key-ephemeral"], ["sfctl", "set-hostname", "host.example.ts.net"], ["sfctl", "messaging", "off"], ["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], ["backup.sh", "--canary"], ["restore.sh", "--fenced", "--archive", "/run/archive.age", "--identity", "/run/restore.key", "--target", "/data/new"],
+        allowed = [["sfctl", "status"], ["sfctl", "health"], ["sfctl", "start-services"], ["sfctl", "upgrade", "a" * 40, "--run-id", "run_1"], ["sfctl", "rollback"], ["sfctl", "recover", "--point", "/data/point"], ["sfctl", "restore-key-ephemeral"], ["sfctl", "restore-check"], ["sfctl", "set-hostname", "host.example.ts.net"], ["sfctl", "messaging", "off"], ["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], ["backup.sh", "--canary"], ["restore.sh", "--fenced", "--archive", "/run/archive.age", "--identity", "/run/restore.key", "--target", "/data/new"],
                    RESTORE + EVIDENCE]
         for argv in allowed:
             with self.subTest(argv=argv):
@@ -276,19 +276,22 @@ else:
         with self.assertRaises(ValueError):
             runcmd.validate(["sfctl", "set-backup-credential"], "recovery")
         runcmd.validate(["sfctl", "set-backup-credential"], "recovery", canary=True)
+        # Only a person on the host decides that a restore is cleared.
+        with self.assertRaises(ValueError):
+            runcmd.validate(["sfctl", "restore-clear"])
 
     def test_restore_evidence_flags_allowlist(self):
-        """PR15 (issue 99): --backup-id, --blob and --vm-id together, with the move/ph-restore blob shape only."""
-        for argv in (RESTORE + EVIDENCE, RESTORE + EVIDENCE[2:] + EVIDENCE[:2], RESTORE + ["--staged"] + EVIDENCE):
+        """PR15 (issue 99): --backup-id, --blob and --vm-id together, with a backup's or a migrated archive's name only."""
+        migrated = "backups/migrated/" + "a" * 64 + ".age"
+        for argv in (RESTORE + EVIDENCE, RESTORE + [*EVIDENCE[:2], "--blob", migrated, *EVIDENCE[4:]], RESTORE + EVIDENCE[2:] + EVIDENCE[:2], RESTORE + ["--staged"] + EVIDENCE):
             with self.subTest(allowed=argv[len(RESTORE):]):
                 command, timeout, kind = runcmd.validate(argv)
                 self.assertEqual((command, timeout, kind), ([runcmd.KIT + "/restore.sh", *argv[1:]], 7200, "kit"))
-        migrated = "backups/migrated/" + "a" * 64 + ".age"
         rejected = {
             "backup ID uppercase": ["--backup-id", "A" * 32, *EVIDENCE[2:]],
             "backup ID short": ["--backup-id", "1" * 31, *EVIDENCE[2:]],
             "blob of another shape": [*EVIDENCE[:2], "--blob", BLOB + ".x", *EVIDENCE[4:]],
-            "ph-vault-move MIGRATED blob": [*EVIDENCE[:2], "--blob", migrated, *EVIDENCE[4:]],
+            "migrated blob with a short digest": [*EVIDENCE[:2], "--blob", migrated.replace("a", "", 1), *EVIDENCE[4:]],
             "VM ID not an ARM ID": [*EVIDENCE[:4], "--vm-id", guid(1)],
             "duplicate flag": EVIDENCE + ["--backup-id", "1" * 32],
             "backup ID alone": EVIDENCE[:2],
@@ -303,6 +306,12 @@ else:
                 runcmd.validate(RESTORE + flags)
         with self.assertRaises(ValueError):
             runcmd.validate(RESTORE + EVIDENCE, "recovery")
+
+    def test_issue128_tailnet_node_allowlist(self):
+        self.assertEqual(runcmd.validate(["sfctl", "tailnet-node"])[0], [runcmd.KIT + "/sfctl", "tailnet-node"])
+        for args, mode in ((["tailnet-node", "--extra"], None), (["tailnet-node"], "recovery")):
+            with self.subTest(args=args, mode=mode), self.assertRaises(ValueError):
+                runcmd.validate(["sfctl", *args], *([mode] if mode else []))
 
     def test_issue83_complete_upgrade_and_join_receipt_allowlist(self):
         sha, op, digest, other = "a" * 40, "c" * 64, "d" * 64, "e" * 64
@@ -416,7 +425,12 @@ else:
                  ({"last-backup": dict(backup, completed_at=before)}, created, None), ({"last-backup": dict(backup, vm_id=RESOURCE + "-other")}, created, None), ({"last-op": dict(restore, completed_at=before)}, created, None),
                  ({"last-op": dict(restore, phase="failed")}, created, None), ({"last-op": dict(restore, phase="running")}, created, None), ({"last-op": dict(restore, operation="backup"), "last-backup": None}, created, None),
                  ({"last-op": dict(restore, operation="backup"), "last-backup": dict(backup, completed_at=before)}, created, None), ({"last-op": dict(restore, operation="upgrade"), "last-backup": dict(backup, completed_at=before)}, created, None),
-                 (None, created, None), ("not json", created, None), ({"last-backup": backup}, None, None)]
+                 (None, created, None), ("not json", created, None), ({"last-backup": backup}, None, None),
+                 # Until its journal completes, recovery undoes a restore that is already recorded.
+                 ({"last-op": restore, "service-op": dict(operation="restore", phase="running")}, created, None),
+                 ({"last-op": restore, "service-op": dict(operation="restore", phase="complete")}, created, "restore"),
+                 ({"last-op": restore, "service-op": dict(operation="backup", phase="running")}, created, "restore"),
+                 ({"last-op": restore, "service-op": None}, created, "restore")]
         for status, timestamp, expected in cases:
             with self.subTest(status=status, timestamp=timestamp):
                 self.assertEqual(runcmd.host_initialized(status, RESOURCE, timestamp), expected)

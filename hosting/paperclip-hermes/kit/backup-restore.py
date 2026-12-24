@@ -35,6 +35,8 @@ sys.dont_write_bytecode = True
 KIT = Path(__file__).resolve().parent
 LOCK_DIR = Path('/run/paperclip-hermes')
 BACKUP_ENV_FILE = Path('/etc/paperclip-hermes/backup.env')
+# The Compose project sfctl, the backups and upgrades manage.
+PROJECT = 'paperclip-hermes'
 SERVICES = ('paperclip', 'hermes', 'sandbox', 'caddy')
 VOLUMES = {
     'paperclip': ('paperclip', '/paperclip'),
@@ -177,6 +179,9 @@ def parser():
     restore.add_argument('--hostname', help='Destination MagicDNS FQDN; other secret values are preserved')
     restore.add_argument('--work-dir', type=Path, default=Path('/var/tmp'))
     restore.add_argument('--verify-only', action='store_true')
+    restore.add_argument('--activate', action='store_true',
+                         help='Install the restored secrets into this kit, start the services from it and empty --target '
+                              '(only for the managed project ' + PROJECT + ')')
     restore.add_argument('--staged', action='store_true', help='Require an ephemeral identity in /run; destroy it afterwards')
     # Restore evidence (ph-move): the restore job's claim of which backup this is, recorded in last-restore.json
     # after a successful restore. All three or none; the archive itself does not carry them.
@@ -189,9 +194,11 @@ def parser():
     return result
 
 
-# The restore evidence shapes: the backup ID and blob name publish_backup produces (sfwf restore.BLOB) and an ARM VM ID.
+# The restore evidence shapes: the backup ID and blob name publish_backup produces (sfwf restore.BLOB), the name
+# ph-vault-move gives a migrated archive (sfwf vaultmove.MIGRATED) and an ARM VM ID.
 EVIDENCE_BACKUP_ID = r'[0-9a-f]{32}'
-EVIDENCE_BLOB = r'backups/paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age'
+EVIDENCE_BLOB = (r'backups/(?:paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age'
+                 r'|migrated/[0-9a-f]{64}\.age)')
 EVIDENCE_VM_ID = (r'(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]+'
                   r'/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]+)')
 EVIDENCE_FLAGS = (('backup_id', '--backup-id'), ('blob', '--blob'), ('vm_id', '--vm-id'))
@@ -973,7 +980,7 @@ def stopped_for_same_stop(args, compose):
     return captured
 
 
-def service_operation(args, compose, running=None, stage=None):
+def service_operation(args, compose, running=None, stage=None, **details):
     if not getattr(args, '_track_service_operation', False):
         return
     record = {'protocol': 1, 'operation': args.command, 'phase': 'running',
@@ -981,16 +988,81 @@ def service_operation(args, compose, running=None, stage=None):
               'kit_path': str(compose.kit.resolve()), 'project': compose.name,
               'previous_running': running or [],
               'containers': {name: compose.container(name) for name in (running or [])},
-              'stage': str(stage) if stage is not None else None}
+              'stage': str(stage) if stage is not None else None, **details}
     atomic_json(STATE_DIR / 'service-op.json', record)
     args._service_operation = record
     compose.recovery_run = record['run_id']
 
 
-def finish_service_operation(args):
+def update_service_operation(args, **changes):
     record = getattr(args, '_service_operation', None)
     if record is not None:
-        atomic_json(STATE_DIR / 'service-op.json', {**record, 'phase': 'complete'})
+        record = {**record, **changes}
+        atomic_json(STATE_DIR / 'service-op.json', record)
+        args._service_operation = record
+
+
+def finish_service_operation(args):
+    update_service_operation(args, phase='complete')
+
+
+def interrupted_operation(path):
+    # The unresolved backup/restore journal, checked to be this kit's; None when nothing is unresolved.
+    if not path.exists():
+        return None
+    record = json.loads(read_private(path))
+    if record.get('phase') == 'complete':
+        return None
+    if (record.get('protocol') != 1 or record.get('operation') not in ('backup', 'restore')
+            or record.get('phase') != 'running'
+            or not isinstance(record.get('run_id'), str) or not re.fullmatch(r'[a-f0-9]{32}', record['run_id'])
+            or record.get('kit_commit') != kit_commit()
+            or not isinstance(record.get('project'), str)
+            or not re.fullmatch(r'[a-z0-9][a-z0-9_-]*', record['project'])):
+        fail('Invalid interrupted service operation identity')
+    stage = record.get('stage')
+    if stage is not None and (not isinstance(stage, str) or not Path(stage).is_absolute()
+                              or not Path(stage).name.startswith('paperclip-hermes-recovery-')):
+        fail('Invalid interrupted staging identity')
+    return record
+
+
+def recover_restore(record):
+    # An interrupted off-site restore is abandoned, never replayed. Every step can be repeated, and the journal is
+    # complete only after the last one.
+    activated, target = record.get('installed_kit') is not None, record.get('target')
+    if activated and record['installed_kit'] != str(KIT.resolve()):
+        fail('The interrupted restore belongs to another installed kit')
+    if target is not None and (not isinstance(target, str) or not Path(target).is_absolute()):
+        fail('Invalid interrupted restore target')
+    # Only containers carrying this restore's generation label can be removed.
+    ids = run(['docker', 'container', 'ls', '--all', '--quiet', '--filter',
+               'label=com.docker.compose.project=' + record['project'], '--filter',
+               'label=org.software-factory.recovery-run=' + record['run_id']]).split()
+    if ids:
+        run(['docker', 'container', 'stop', '--time', '90', *ids])
+        run(['docker', 'container', 'rm', '--volumes', *ids])
+    if record.get('stage') is not None and Path(record['stage']).exists():
+        private_directory(record['stage'])
+        shutil.rmtree(record['stage'])
+    if activated:
+        reverse_secrets()
+    # The target was empty when this restore took it. After an import without --activate it stays for inspection.
+    unchanged = record.get('step') == 'prepare'
+    if target is not None and (activated or unchanged) and Path(target).exists():
+        private_directory(target)
+        empty_target(Path(target))
+    if activated:
+        drop_cleanup_record()
+    if not unchanged:
+        drop_restore_evidence()
+    path = STATE_DIR / 'last-op.json'
+    last = json.loads(read_private(path)) if path.exists() else {}
+    if last.get('operation') == 'restore' and last.get('phase') != 'failed':
+        atomic_json(path, {**last, 'phase': 'failed', 'completed_at': utc()})
+    atomic_json(STATE_DIR / 'service-op.json', {**record, 'phase': 'complete'})
+    print('Interrupted restore removed before its import; no application data was changed.' if unchanged else
+          'Interrupted restore fenced; inspect retained volumes and use a fresh project to restore again.')
 
 
 def require_no_service_operation():
@@ -1070,6 +1142,7 @@ def data_backup(args):
         fail('Staging must be outside the kit')
     compose.require_host_only(work_dir)
     clear_stale(work_dir)
+    try_remove_activation_copies()  # no restore is unresolved here: a cut-off cleanup ends with the next backup
     with staging(work_dir) as stage:
         # Finally restarts the original services even on dump/encryption/upload
         # failure; a partial stop also takes this path. A restart error fails.
@@ -1281,7 +1354,9 @@ def write_private(path, data, mode):
              | getattr(os, 'O_BINARY', 0))
     with os.fdopen(os.open(path, flags, mode), 'wb') as stream:
         stream.write(data)
-    os.chmod(path, mode)
+        os.chmod(path, mode)
+        stream.flush()
+        os.fsync(stream.fileno())
 
 
 def install_kit(destination):
@@ -1397,6 +1472,95 @@ def remove_containers(compose, one_off_only=False):
               + 'project containers)', file=sys.stderr)
 
 
+def secret_directories():
+    # The installed secrets, and beside them the complete replacement and the previous set during a switch.
+    return tuple(KIT / name for name in ('.secrets', '.secrets-restored', '.secrets-previous'))
+
+
+def remove_tree(path):
+    if path.exists():
+        shutil.rmtree(path)
+
+
+def activate_secrets(target, compose):
+    """Install the restored .secrets into this kit; return its Compose project with the restore's files and labels.
+
+    sfctl, backups and upgrades always act on the installed kit. Without this they would start the restored project
+    with the secrets that were generated when this host was prepared, which the restored database refuses.
+
+    The replacement is complete and durable before one rename puts it in place, so .secrets never mixes two sets. The
+    previous set stays beside it until the restore is complete; reverse_secrets() undoes every state in between.
+    """
+    live, restored, previous = secret_directories()
+    sources = {path.name: path for directory in (live, target / '.secrets') for path in directory.iterdir()}
+    if any(not stat.S_ISREG(path.lstat().st_mode) for path in sources.values()):
+        fail('Secrets hold an unexpected entry')
+    restored.mkdir(mode=0o700)
+    for name, source in sorted(sources.items()):
+        write_private(restored / name, source.read_bytes(), stat.S_IMODE(source.lstat().st_mode))
+    sync_directory(restored)
+    sync_directory(KIT)
+    os.rename(live, previous)
+    os.rename(restored, live)
+    sync_directory(KIT)
+    validate_config(KIT)
+    installed = Compose(KIT, compose.name)
+    installed.files = compose.files
+    return installed
+
+
+def reverse_secrets():
+    # Back to the set from before the switch. Only for an unresolved restore: once it is complete, a previous set that
+    # is still there is a leftover.
+    live, restored, previous = secret_directories()
+    remove_tree(restored)
+    if previous.exists():
+        if live.exists():
+            os.rename(live, restored)
+        os.rename(previous, live)
+        sync_directory(KIT)
+        remove_tree(restored)
+
+
+def drop_cleanup_record():
+    path = STATE_DIR / 'restore-cleanup.json'
+    if path.exists():
+        path.unlink()
+        sync_directory(STATE_DIR)
+
+
+def remove_activation_copies():
+    # Plaintext that a complete activated restore no longer needs. Never while a restore is unresolved.
+    # restore-cleanup.json names what is left to delete: the next backup replaces the restore's journal, and it
+    # clears stale staging only in its own work directory.
+    kits, path = [KIT], STATE_DIR / 'restore-cleanup.json'
+    record = json.loads(read_private(path)) if path.exists() else None
+    if record is not None:
+        if any(not isinstance(record.get(key), str) or not Path(record[key]).is_absolute()
+               for key in ('installed_kit', 'target', 'stage')):
+            fail('Invalid restore cleanup record')
+        kits.append(Path(record['installed_kit']))
+    for kit in kits:
+        for name in ('.secrets-restored', '.secrets-previous'):
+            remove_tree(kit / name)
+    if record is not None:
+        if Path(record['stage']).exists():
+            private_directory(record['stage'])
+            remove_tree(Path(record['stage']))
+        if Path(record['target']).exists():
+            private_directory(record['target'])
+            empty_target(Path(record['target']))
+        drop_cleanup_record()
+
+
+def try_remove_activation_copies():
+    # For runs whose own result must not depend on it.
+    try:
+        remove_activation_copies()
+    except (OSError, ValueError, RecoveryError):
+        print('ops-alert: plaintext copies of the secrets remain; run sfctl restore-abort', file=sys.stderr)
+
+
 def abandon(compose):
     # Preserve named volumes for deliberate inspection; never start a partially
     # restored application on the next reboot. Removing the containers with -v
@@ -1429,11 +1593,56 @@ def drop_restore_evidence():
         sync_directory(STATE_DIR)
 
 
-def restore(args):
+def project_exists(name):
+    # By label: also stopped containers and orphan volumes.
+    return any(run(['docker', kind, 'ls', *extra, '--quiet', '--filter', 'label=com.docker.compose.project=' + name]).strip()
+               for kind, extra in (('container', ['--all']), ('volume', []), ('network', [])))
+
+
+def volumes_digest(name):
+    """One value for exactly these volumes of the project: names and creation times. None when it has no volume."""
+    volumes = run(['docker', 'volume', 'ls', '--quiet', '--filter', 'label=com.docker.compose.project=' + name]).split()
+    if not volumes:
+        return None
+    # Docker prints the time in the daemon's time zone, which can change at a restart.
+    created = {item['Name']: datetime.fromisoformat(item['CreatedAt'].replace('Z', '+00:00')).astimezone(timezone.utc).isoformat()
+               for item in json.loads(run(['docker', 'volume', 'inspect', *volumes]))}
+    return hashlib.sha256(json.dumps(created, sort_keys=True).encode()).hexdigest()
+
+
+def check_restore(args):
+    # Every refusal that needs no change. main() runs this before it writes a journal, so a refused restore keeps the
+    # record of the one this host already holds.
     # Defense in depth for direct callers as well as argparse's required flag.
     if not args.fenced:
         fail('Restore requires --fenced before any operation')
     private_file(args.identity)
+    activate = getattr(args, 'activate', False)
+    if activate:
+        # Issue 127: the restored code must be this kit's, so this kit can run it with the restored secrets.
+        if getattr(args, 'verify_only', False):
+            fail('A verify-only run activates nothing')
+        # sfctl manages only this project: the secrets of another one would replace those of a live installation.
+        if args.project != PROJECT:
+            fail('--activate restores only the managed project ' + PROJECT)
+        if kit_commit() == 'unknown' or kit_modified() is not False:
+            fail('--activate requires an unmodified kit at a known commit')
+        private_directory(KIT / '.secrets')
+    if getattr(args, 'verify_only', False):
+        return
+    # Restored files in .secrets-previous, for example, would pass for the secrets that a failed activation puts back.
+    target, kit = Path(args.target).absolute(), KIT.resolve()
+    target = target.parent.resolve() / target.name
+    if target == kit or kit in target.parents:
+        fail('Restore target must be outside the installed kit')
+    # Never restore into a project which has previous durable state.
+    if project_exists(args.project):
+        fail('Restore requires a fresh Compose project (no containers, volumes or networks)')
+
+
+def restore(args):
+    check_restore(args)
+    activate = getattr(args, 'activate', False)
     if getattr(args, 'verify_only', False):
         work = args.work_dir.resolve()
         if work == KIT or KIT in work.parents:
@@ -1444,12 +1653,9 @@ def restore(args):
             unpack_bundle(stage / 'bundle.tar', stage)
             print('Verified recovery bundle hashes and manifest')
         return
-    # Check labels, including stopped containers and orphan volumes, before any
-    # overwrite. Never restore into a project which has previous durable state.
-    for kind, extra in (('container', ['--all']), ('volume', []), ('network', [])):
-        if run(['docker', kind, 'ls', *extra, '--quiet', '--filter',
-                'label=com.docker.compose.project=' + args.project]).strip():
-            fail('Restore requires a fresh Compose project (no containers, volumes or networks)')
+    # No restore is unresolved here, so these are leftovers. Every restore removes them first: this one may reuse the
+    # recorded target, and a later cleanup must not find its files there.
+    remove_activation_copies()
     target = restore_target(args.target)
     compose = Compose(target, args.project)
     work_dir = args.work_dir.resolve()
@@ -1463,6 +1669,9 @@ def restore(args):
         raise
     with staging(work_dir) as stage:
         try:
+            # Before the first plaintext: after a crash, the journal names the target and stage that recovery removes.
+            service_operation(args, compose, stage=stage, step='prepare', target=str(target),
+                              installed_kit=str(KIT.resolve()) if activate else None)
             with open(stage / 'bundle.tar', 'xb') as stream:
                 run(['age', '--decrypt', '--identity', args.identity.resolve(), args.archive.resolve()], output=stream)
             record = unpack_bundle(stage / 'bundle.tar', stage)
@@ -1504,13 +1713,15 @@ def restore(args):
                 purge(stage)
             finally:
                 empty_target(target)
+            finish_service_operation(args)
             raise
         home = None
         installed = set(record['images'])
         try:
-            service_operation(args, compose, stage=stage)
+            update_service_operation(args, step='import')
             intent = getattr(args, '_service_operation', None)
             if intent is not None:
+                compose.recovery_run = intent['run_id']
                 # Generation label survives the ephemeral volume override.
                 override_config = json.loads(override.read_text())
                 for item in override_config['services'].values():
@@ -1569,7 +1780,17 @@ def restore(args):
             # setting reaches it. KIT_MESSAGING_OFF (restored_settings) makes
             # every start switch off each messaging platform in the root and
             # every profile, whatever credential the restored home holds.
-            compose('up', '-d', '--wait', '--wait-timeout', '300')
+            started = activate_secrets(target, compose) if activate else compose
+            started('up', '-d', '--wait', '--wait-timeout', '300')
+            if activate:
+                args._activated = {'activated': True, 'volumes_sha256': volumes_digest(compose.name)}
+            # Only short writes are left. The outcome is recorded before the journal completes: a crash in between
+            # leaves an unresolved restore, never restored data without a record.
+            hold_signals()
+            if activate:
+                atomic_json(STATE_DIR / 'restore-cleanup.json',
+                            {'protocol': 1, 'installed_kit': str(KIT.resolve()), 'target': str(target), 'stage': str(stage)})
+            getattr(args, '_record_outcome', lambda: None)()
             finish_service_operation(args)
         except BaseException:
             hold_signals()
@@ -1586,14 +1807,24 @@ def restore(args):
                 finally:
                     abandon(compose)
             finally:
-                # Again, now that no import can still be writing the home.
-                if home is not None:
-                    remove_import_undo(home)
+                try:
+                    # Again, now that no import can still be writing the home.
+                    if home is not None:
+                        remove_import_undo(home)
+                finally:
+                    if activate:
+                        reverse_secrets()
+                        empty_target(target)
+                        drop_cleanup_record()
             raise
-        # The manifest was checked before applications started.
-        print('Restore complete; messaging is off until you remove KIT_MESSAGING_OFF. '
-              'Recovery point: ' + record['completed_at'])
-        print('Reauthenticate OAuth logins and reconcile in-flight run IDs before submitting work.')
+    if activate:
+        # The running containers mount this kit now: these copies hold only second sets of plaintext secrets. The
+        # staging is already gone here; the record names it for a run that was killed before that.
+        try_remove_activation_copies()
+    # The manifest was checked before applications started.
+    print('Restore complete; messaging is off until you remove KIT_MESSAGING_OFF. '
+          'Recovery point: ' + record['completed_at'])
+    print('Reauthenticate OAuth logins and reconcile in-flight run IDs before submitting work.')
 
 
 def interrupted(signum, frame):
@@ -1601,6 +1832,62 @@ def interrupted(signum, frame):
     # service restart), so every handled signal is ignored from here on.
     hold_signals()
     raise RecoveryError('Recovery interrupted; cleaning private staging')
+
+
+@contextmanager
+def staged_inputs(args):
+    # --staged consumes the one-use identity whatever happens, and with it the archive only that identity opens.
+    if args.staged and Path('/run') not in args.identity.resolve().parents:
+        fail('Staged restore identity must be in /run')
+    try:
+        yield
+    finally:
+        if args.staged:
+            args.identity.unlink(missing_ok=True)
+            if args.archive.parent.resolve() == STAGED_DIR.resolve():
+                args.archive.unlink(missing_ok=True)
+
+
+def journaled(args, evidence=None):
+    args._track_service_operation = True
+    status = {'protocol': 1, 'operation': args.command, 'phase': 'running', 'started_at': utc()}
+    old = STATE_DIR / 'last-op.json'
+    prior = json.loads(read_private(old)) if old.exists() else {}
+    # A verify-only run imports nothing, so it is no restore of this host.
+    preserve = (getattr(args, 'verify_only', False) or prior.get('operation') == 'upgrade'
+                and prior.get('phase') not in ('complete', 'rolled-back', 'prepare-failed'))
+    if not preserve:
+        atomic_json(old, status)
+
+    def outcome(phase):
+        status['phase'] = phase
+        # One completion time for last-op.json and last-restore.json.
+        completed = utc()
+        if not preserve:
+            atomic_json(old, {**status, 'completed_at': completed})
+        # The restore evidence lives in its own file, which no backup or upgrade overwrites; it is written
+        # even while an unresolved upgrade keeps last-op.json. restore() removes the old one before its first
+        # data change, so a restore that fails later, or has no flags, leaves none. 'activated' tells a repeated
+        # ph-restore that the installed kit runs the restored project, and volumes_sha256 which data it runs on.
+        if evidence is not None and phase == 'complete':
+            atomic_json(STATE_DIR / 'last-restore.json', {
+                'protocol': 1, **evidence, 'activated': False, **getattr(args, '_activated', {}), 'completed_at': completed})
+
+    args._record_outcome = lambda: outcome('complete')
+    try:
+        if args.command == 'backup':
+            backup(args)
+        else:
+            restore(args)
+        if status['phase'] != 'complete':
+            outcome('complete')
+    except BaseException:
+        recorded = status['phase'] == 'complete'
+        if not recorded or (getattr(args, '_service_operation', None) or {}).get('phase') != 'complete':
+            if recorded:
+                drop_restore_evidence()
+            outcome('failed')
+        raise
 
 
 def main(argv=None):
@@ -1613,41 +1900,19 @@ def main(argv=None):
         signal.signal(number, interrupted)
     with locked():
         if args.command in ('backup', 'restore'):
-            require_no_service_operation()
             if args.command == 'backup':
+                require_no_service_operation()
                 require_resolved_upgrade()
-            args._track_service_operation = True
-            status = {'protocol': 1, 'operation': args.command, 'phase': 'running', 'started_at': utc()}
-            old = STATE_DIR / 'last-op.json'
-            prior = json.loads(read_private(old)) if old.exists() else {}
-            preserve = prior.get('operation') == 'upgrade' and prior.get('phase') not in ('complete', 'rolled-back', 'prepare-failed')
-            if not preserve:
-                atomic_json(old, status)
-            try:
-                if args.command == 'backup':
-                    backup(args)
-                else:
-                    if args.staged and Path('/run') not in args.identity.resolve().parents:
-                        fail('Staged restore identity must be in /run')
-                    try:
-                        restore(args)
-                    finally:
-                        if args.staged:
-                            args.identity.unlink(missing_ok=True)
-                status['phase'] = 'complete'
-            except BaseException:
-                status['phase'] = 'failed'
-                raise
-            finally:
-                # One completion time for last-op.json and last-restore.json.
-                completed = utc()
-                if not preserve:
-                    atomic_json(old, {**status, 'completed_at': completed})
-                # The restore evidence lives in its own file, which no backup or upgrade overwrites; it is written
-                # even while an unresolved upgrade keeps last-op.json. restore() removes the old one before its first
-                # data change, so a restore that fails later, or has no flags, leaves none.
-                if evidence is not None and status['phase'] == 'complete':
-                    atomic_json(STATE_DIR / 'last-restore.json', {'protocol': 1, **evidence, 'completed_at': completed})
+                journaled(args)
+                return
+            with staged_inputs(args):
+                # Running the restore again first removes what an interrupted one left, like sfctl recover.
+                unresolved = None if args.verify_only else interrupted_operation(STATE_DIR / 'service-op.json')
+                if unresolved is not None and unresolved['operation'] == 'restore':
+                    recover_restore(unresolved)
+                require_no_service_operation()
+                check_restore(args)
+                journaled(args, evidence)
         elif args.command == 'rollback-point':
             require_no_service_operation()
             prior_path = STATE_DIR / 'last-op.json'

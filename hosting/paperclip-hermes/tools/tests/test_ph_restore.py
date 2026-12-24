@@ -176,7 +176,7 @@ class RebuildTests(RestoreTestCase):
         self.join_stdout = json.dumps({"tailnet_node_id": "nExample1CNTRL", "dns_name": "example.example.ts.net"}) + "\n"
         error = self.run_deploy(restore.rebuild)
         self.assertIsNone(error, self.stdout)
-        self.assertIn("tailnet node: unrecorded (rebuild job has no mint)", self.stdout)
+        self.assertIn("tailnet node: not recorded yet (ph-deploy records it", self.stdout)
         self.assertFalse([name for name in self.records if name.startswith("tailnet-node-")])
 
     def test_rebuild_writes_receipt_before_key(self):
@@ -373,7 +373,7 @@ class RestorePhaseTests(RestoreTestCase):
         deliver = self.index(lambda e: e[0] == "deliver")
         refresh = self.maintenance_index(deliver)
         argv = ("restore.sh", "--fenced", "--archive", rw.DELIVERED, "--identity", "/run/paperclip-hermes/restore.key", "--staged",
-                "--target", "/opt/software-factory/restored", "--work-dir", "/data")
+                "--target", "/opt/software-factory/restored", "--hostname", rw.NODE["dns_name"], "--work-dir", "/data", "--activate")
         restored = self.command_index(*argv)
         status = self.command_index("sfctl", "status", start=restored)
         off = self.command_index("sfctl", "messaging", "off")
@@ -397,15 +397,200 @@ class RestorePhaseTests(RestoreTestCase):
         self.assertIn(w.SAS_SECRET.encode(), self.plaintexts[0])
         self.assertEqual(os.environ["SF_IDENTITIES"], "deploy restore")
 
-    def test_restore_capable_kit_sends_no_evidence_flags(self):
-        """PR15 (issue 99): only a move restore sends the evidence flags; ph-restore keeps its argv on a capable kit."""
+    def capable(self):
         self.restore_ready()
         self.kit["last-restore"] = None
+
+    def test_restore_on_a_capable_kit_records_which_backup_it_came_from(self):
+        self.capable()
         self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
-        argv = ("restore.sh", "--fenced", "--archive", rw.DELIVERED, "--identity", "/run/paperclip-hermes/restore.key", "--staged",
-                "--target", "/opt/software-factory/restored", "--work-dir", "/data")
-        self.assertEqual([c for c in self.commands() if c[0] == "restore.sh"], [argv])
-        self.assertIsNone(self.kit["last-restore"])
+        argv = [c for c in self.commands() if c[0] == "restore.sh"]
+        self.assertEqual(len(argv), 1)
+        self.assertEqual(argv[0][-6:], ("--backup-id", rw.BACKUP_ID, "--blob", rw.BLOB, "--vm-id", self.vm["id"]))
+        self.assertEqual(self.kit["last-restore"]["backup_id"], rw.BACKUP_ID)
+        with self.subTest("a record of another backup is not a success"):
+            self.fresh()
+            self.capable()
+            self.evidence_edit = lambda r: r.update(backup_id="2" * 32)
+            error = self.run_deploy(restore.restore)
+            self.assertEqual((self.reason(error), error.guidance), ("restore-failed", "restore evidence not recorded"))
+
+    def test_a_repeated_dispatch_resumes_after_the_import(self):
+        self.capable()
+        self.health["healthy"] = False
+        self.inputs["unfence"] = True
+        self.assertEqual(self.reason(self.run_deploy(restore.restore)), "restore-failed")
+        self.assertTrue(self.has_command("restore.sh"))
+        self.assertNotIn("restore-pending", self.alert_kinds())
+        self.health["healthy"], start = True, len(self.log)
+        # No staged delivery is needed any more.
+        self.patch(mock.patch.object(restore, "staged_delivery", lambda target: None))
+        self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+        again = [e[1] for e in self.log[start:] if e[0] == "command"]
+        for skipped in (("restore.sh",), ("sfctl", "restore-key-ephemeral"), ("sf-host-agent", "fetch")):
+            self.assertFalse([c for c in again if tuple(c[:len(skipped)]) == skipped], again)
+        self.assertIn(("sfctl", "restore-abort"), [tuple(c) for c in again])
+        self.assert_order(self.command_index("sfctl", "restore-check", start=start), self.command_index("sfctl", "messaging", "off", start=start))
+        self.assertFalse([e for e in self.log[start:] if e[0] in ("staging-list", "sas", "encrypt", "deliver")])
+        self.assertIn("restore-pending", self.alert_kinds())
+
+    def test_a_repeated_dispatch_never_starts_a_deleted_restore(self):
+        for name, change in (("the volumes are gone", {"volumes_exist": False}), ("the host does not answer", {"check_exit": 1})):
+            with self.subTest(name):
+                self.fresh()
+                self.capable()
+                self.health["healthy"] = False
+                self.assertEqual(self.reason(self.run_deploy(restore.restore)), "restore-failed")
+                self.health["healthy"], start = True, len(self.log)
+                for key, value in change.items():
+                    setattr(self, key, value)
+                error = self.run_deploy(restore.restore)
+                self.assertEqual((self.reason(error), error.guidance), ("host-restored", restore.RESTORED_GONE))
+                again = [tuple(e[1][:2]) for e in self.log[start:] if e[0] == "command"]
+                self.assertEqual({c for c in again if c[0] != "sf-host-agent"}, {("sfctl", "status"), ("sfctl", "restore-check")})
+                self.assertNotIn("restore-pending", self.alert_kinds())
+        with self.subTest("after sfctl restore-clear the same dispatch imports again"):
+            self.kit.update({"last-op": None, "last-restore": None})
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+            self.assertEqual(len([c for c in self.commands() if c[0] == "restore.sh"]), 2)
+
+    def test_a_host_that_holds_another_restore_is_refused_before_it_changes(self):
+        def record(**values):
+            self.kit["last-op"] = {"protocol": 1, "operation": "restore", "phase": "complete", "completed_at": self.now.isoformat()}
+            self.kit["last-restore"] = dict({"protocol": 1, "backup_id": rw.BACKUP_ID, "blob": rw.BLOB, "vm_id": self.vm["id"],
+                                             "activated": True, "completed_at": self.now.isoformat()}, **values)
+        cases = {
+            "another backup": lambda: record(backup_id="2" * 32, blob=rw.BLOB.replace("1" * 32, "2" * 32)),
+            "another backup, later operation": lambda: (record(backup_id="2" * 32), self.kit.update({"last-op": None})),
+            "another VM": lambda: record(vm_id=w.vm_id("other")),
+            "no record of the backup": lambda: (record(), self.kit.update({"last-restore": None})),
+            "a kit without the record": lambda: (record(), self.kit.pop("last-restore")),
+            "this backup, not activated": lambda: record(activated=False),
+            "this backup, a record that does not say": lambda: (record(), self.kit["last-restore"].pop("activated")),
+            "this backup, a kit that cannot activate": lambda: (record(), self.kit.pop("restore-activate")),
+            "this backup, another kit since": lambda: (record(), setattr(self, "agent_current", w.OTHER)),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.capable()
+                self.agent_current = w.OLD  # the backup's kit
+                change()
+                error = self.run_deploy(restore.restore)
+                self.assertEqual((self.reason(error), error.guidance), ("host-restored", restore.RESTORED))
+                self.assertEqual({tuple(c[:2]) for c in self.commands()} - {("sf-host-agent", "status"), ("sf-host-agent", "recipient")},
+                                 {("sfctl", "status")})
+        with self.subTest("a record from before this VM"):
+            self.fresh()
+            self.capable()
+            record(completed_at=(datetime.fromisoformat(self.vm["timeCreated"]) - timedelta(minutes=1)).isoformat())
+            self.kit["last-op"] = None
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+
+    def test_an_interrupted_operation_is_settled_before_anything_else(self):
+        def interrupted(**values):
+            self.kit["service-op"] = dict({"protocol": 1, "operation": "restore", "phase": "running", "step": "prepare"}, **values)
+            # Cut off between the outcome record and the journal: the record alone does not prove the restore.
+            self.kit["last-op"] = {"protocol": 1, "operation": "restore", "phase": "complete", "completed_at": self.now.isoformat()}
+            self.kit["last-restore"] = {"protocol": 1, "backup_id": rw.BACKUP_ID, "blob": rw.BLOB, "vm_id": self.vm["id"],
+                                        "completed_at": self.now.isoformat()}
+        with self.subTest("before the import: the same dispatch restores"):
+            self.capable()
+            interrupted()
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+            self.assert_order(self.command_index("sfctl", "recover"), self.command_index("sf-host-agent", "fetch"), self.command_index("restore.sh"))
+        for name, values, code, guidance, recovers in (
+                ("during the import", {"step": "import"}, 0, restore.INTERRUPTED, True),
+                ("an older kit's journal", {"step": None}, 0, restore.INTERRUPTED, True),
+                ("still running", {}, 1, restore.UNRESOLVED, True),
+                ("a backup", {"operation": "backup"}, 0, restore.UNRESOLVED, False)):
+            with self.subTest(name):
+                self.fresh()
+                self.capable()
+                interrupted(**values)
+                self.recover_exit = code
+                error = self.run_deploy(restore.restore)
+                self.assertEqual((self.reason(error), error.guidance), ("restore-unresolved", guidance))
+                self.assertEqual(self.has_command("sfctl", "recover"), recovers)
+                for later in (("sf-host-agent", "fetch"), ("sfctl", "restore-key-ephemeral"), ("restore.sh",), ("sfctl", "messaging")):
+                    self.assertFalse(self.has_command(*later), later)
+
+    def test_restore_needs_the_hosts_own_tailnet_name(self):
+        for name, output in (("no answer", ""), ("another domain", json.dumps(dict(rw.NODE, dns_name="demo.example.com"))),
+                             ("not a name", json.dumps(dict(rw.NODE, dns_name=None))), ("not an object", "[]")):
+            with self.subTest(name):
+                self.fresh()
+                self.restore_ready()
+                self.node_stdout = output + "\n"
+                self.assertEqual(self.reason(self.run_deploy(restore.restore)), "restore-hostname-unknown")
+                self.assertFalse(self.has_command("sfctl", "restore-key-ephemeral"))
+
+    def test_no_host_command_outlives_the_maintenance_lease(self):
+        """Issue 58: with every step slow, each command still ends inside the lease that is live when it starts."""
+        self.capable()
+        self.use_real_run_command()
+        lease, commands, az, write = [None], [], self.az, azure.set_maintenance
+
+        def slow():
+            self.now += timedelta(minutes=45)
+        for hook in ("agent-fetch", "ephemeral", "sas", "restore-abort", "restore"):
+            self.hooks[hook] = slow
+
+        def set_maintenance(target, until, *, now):
+            lease[0] = until
+            result = write(target, until, now=now)
+            self.now += timedelta(minutes=5)  # the write itself uses up part of the lease
+            return result
+
+        def record(*args, **kwargs):
+            if args[:3] == ("vm", "run-command", "create"):
+                commands.append((self.now + timedelta(seconds=int(rw.option(args, "--timeout-in-seconds"))), lease[0]))
+            return az(*args, **kwargs)
+        self.patch(mock.patch.object(azure, "set_maintenance", set_maintenance))
+        self.patch(mock.patch.object(azure, "az", record))
+        self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+        self.assertGreater(len(commands), 8)
+        for ends, until in commands:
+            self.assertLessEqual(ends + restore.LEASE_MARGIN, until)
+        self.assertIsNone(runcmd._LIMIT)
+
+    def test_restore_owns_the_one_use_key_and_staged_archive(self):
+        abort = ("sfctl", "restore-abort")
+        with self.subTest("leftovers go before a new key; restore.sh --staged removes both after a success"):
+            self.restore_ready()
+            self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+            self.assertEqual(self.commands().count(abort), 1)
+            self.assertLess(self.command_index(*abort), self.command_index("sfctl", "restore-key-ephemeral"))
+        with self.subTest("a failure before restore.sh cleans up"):
+            self.fresh()
+            self.restore_ready()
+            self.ephemeral_out = "not a recipient"
+            self.assertEqual(self.reason(self.run_deploy(restore.restore)), "restore-failed")
+            self.assertEqual(self.commands().count(abort), 2)
+        def lost():
+            raise runcmd.RunCommandTransportError("no instanceView result")
+        for name, change in (("restore.sh failed", lambda: setattr(self, "restore_exit", 1)),
+                             ("the outcome of restore.sh is unknown", lambda: self.hooks.update({"restore": lost}))):
+            with self.subTest(name):
+                self.fresh()
+                self.restore_ready()
+                change()
+                self.assertIsNotNone(self.run_deploy(restore.restore))
+                self.assertEqual(self.commands().count(abort), 2)
+                self.assertGreater(self.command_index(*abort, start=self.command_index("restore.sh")), 0)
+        with self.subTest("leftovers that cannot be removed stop the restore"):
+            self.fresh()
+            self.restore_ready()
+            self.abort_exit = 1
+            self.assertEqual(self.reason(self.run_deploy(restore.restore)), "restore-failed")
+            self.assertFalse(self.has_command("sfctl", "restore-key-ephemeral"))
+        with self.subTest("a kit without activation is refused before any key"):
+            self.fresh()
+            self.restore_ready()
+            del self.kit["restore-activate"]
+            error = self.run_deploy(restore.restore)
+            self.assertEqual((self.reason(error), error.guidance), ("restore-activate-unsupported", restore.ACTIVATE_UNSUPPORTED))
+            self.assertFalse(self.has_command(*abort))
 
     def test_restore_starts_deallocated_vm_under_maintenance(self):
         self.restore_ready()
@@ -517,8 +702,9 @@ class RestorePhaseTests(RestoreTestCase):
             self.hooks["ephemeral"] = lambda: setattr(self, "now", self.now + timedelta(minutes=40))
             error = self.run_deploy(restore.restore)
             self.assertEqual(self.reason(error), "staging-timeout")
-            # The key stays (restore-key-ephemeral never overwrites one): the guidance names its removal before a retry.
-            self.assertIn("sudo rm -f -- " + restore.RESTORE_KEY, error.guidance)
+            # The run removed its key, so the operator only dispatches again.
+            self.assertNotIn("sudo rm", error.guidance)
+            self.assertGreaterEqual(self.command_index("sfctl", "restore-abort", start=self.index(lambda e: e[0] == "staging-list")), 0)
             self.assertEqual(self.polls, 60)
             first = self.index(lambda e: e[0] == "staging-list")
             last = max(i for i, e in enumerate(self.log) if e[0] == "staging-list")
@@ -574,6 +760,41 @@ class RestorePhaseTests(RestoreTestCase):
                 self.assertEqual(self.reason(error), "custody-key-unknown")
                 self.assertNotIn("keyvault", self.names())
 
+    def test_vault_custody_ends_both_age_processes_on_every_error(self):
+        real, children = subprocess.Popen, []
+
+        class Hanging(real):
+            def __init__(self, args, **kwargs):
+                if failing == "the second does not start" and children:
+                    raise OSError("fixture")
+                super().__init__([sys.executable, "-c", "import time; time.sleep(600)"], **kwargs)
+                children.append(self)
+
+            def wait(self, timeout=None):
+                if timeout == 5400:
+                    raise subprocess.TimeoutExpired("age", timeout)
+                return super().wait(timeout)
+
+        def popen(args, **kwargs):
+            # The two streaming processes read a file or a pipe end; every other age call gets its input at once.
+            return (Hanging if kwargs.get("stdin") not in (None, subprocess.PIPE) else real)(args, **kwargs)
+        for failing, started in (("the second does not start", 1), ("no result in time", 2)):
+            with self.subTest(failing):
+                self.fresh()
+                self.restore_ready()
+                self.values["custody"] = "vault"
+                self.inputs["accept_runner_exposure"] = True
+                children.clear()
+                with mock.patch.object(subprocess, "Popen", popen):
+                    self.assertEqual(self.reason(self.run_deploy(restore.restore)), "reencrypt-failed")
+                ended = [child.returncode is not None for child in children]
+                for child in children:
+                    child.kill()
+                    child.wait()
+                    child.stdout and child.stdout.close()
+                self.assertEqual(ended, [True] * started)
+                self.assertEqual(list(self.directory.glob("sf-restore-*")), [])
+
     def test_unfence_only_when_asked_and_healthy(self):
         for unfence, healthy, expected in ((False, True, None), (True, True, None), (True, False, "restore-failed")):
             with self.subTest(unfence=unfence, healthy=healthy):
@@ -601,7 +822,8 @@ class RestorePhaseTests(RestoreTestCase):
                 line = ("upgrade deferred: demo restored at " + kit + "; upgrade it through ph-deploy after the next ph-ops run "
                         "has taken its first data backup")
                 self.assertEqual(line in self.summary(), deferred)
-                alert = self.alerts[("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT)]
+                # Keyed by VM even while re-authorization is off, so enabling it later still resolves this alert.
+                alert = self.alerts[("restore-pending", w.TARGET, "restore-" + self.vm["vmId"])]
                 self.assertIn("P-T", alert["text"])
                 self.assertEqual("deferred" in alert["text"], deferred)
                 self.assertFalse(self.has_command("sfctl", "upgrade"))
@@ -698,7 +920,7 @@ class RestorePhaseTests(RestoreTestCase):
                                                     + "?" + w.SAS_SECRET).encode("ascii")])
                 for text in (self.stdout, self.summary(), str(self.alerts), json.dumps(self.log, default=str)):
                     self.assertNotIn(w.SAS_SECRET, text)
-                self.assertIn(("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT), self.alerts)
+                self.assertIn(("restore-pending", w.TARGET, "restore-" + self.vm["vmId"]), self.alerts)
 
     def test_staged_fetch_failures(self):
         def edit(**values):
@@ -740,7 +962,7 @@ class RestorePhaseTests(RestoreTestCase):
     def test_ops_guard_across_phases(self):
         self.rebuild_ready()
         old = self.backup(w.NOW - timedelta(days=1), vm=w.vm_id())
-        self.hooks["applied-host"] = lambda: self.kit.update({"last-backup": dict(old)})
+        self.hooks["applied-host"] = lambda: self.kit.update({"last-backup": dict(old), "restore-activate": True})
         self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
         self.assertEqual(self.vm["id"], w.vm_id())
         self.assertGreater(datetime.fromisoformat(self.vm["timeCreated"]), datetime.fromisoformat(old["completed_at"]))
