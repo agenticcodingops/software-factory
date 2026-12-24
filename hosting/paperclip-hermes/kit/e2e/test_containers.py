@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 from unittest.mock import patch
+import warnings
 
 import pytest
 import yaml
@@ -198,7 +199,12 @@ else:
 def test_upgrade_rollback(installation):
     root,old,candidate,previous,candidate_sha,c,compose=installation
     commands=[]
-    original=c.r.run
+    original,details=c.r.run,c.r.running_details
+    def still_running(compose,service):
+        # Issue 168: a second stop hides the cause, so show it in the summary of a passing run too.
+        text=details(compose,service)
+        warnings.warn('issue 168: '+service+' ran after compose stop: '+text)
+        return text
     def execute(args,**kwargs):
         commands.append(list(map(str,args)))
         if 'pg_dump' in args:
@@ -217,6 +223,7 @@ def test_upgrade_rollback(installation):
         return original(args,**kwargs)
     with patch.object(c,'checkout',side_effect=lambda sha: old if sha==previous else candidate), \
          patch.object(c,'INSTALL',root/'installation'),patch.object(c.r,'run',side_effect=execute), \
+         patch.object(c.r,'running_details',side_effect=still_running), \
          c.r.locked() as lock_fd,pytest.raises(c.r.RecoveryError,match='previous kit and data restored'):
         c.upgrade(candidate_sha,'e2e-upgrade',lock_fd)
     assert run('docker', 'volume', 'ls', '--quiet', '--filter', 'name=^paperclip-hermes_candidate_only$')

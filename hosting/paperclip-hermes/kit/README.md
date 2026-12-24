@@ -1114,6 +1114,8 @@ and SIGTERM, SIGINT, SIGHUP or SIGQUIT remove any one-off Hermes CLI container
 and delete staged plaintext first, then restart the originally running writers;
 further signals are ignored until cleanup ends. Ordinary backups restart writers
 after capture, before encryption/upload, so upload failures leave them running.
+A backup and a rollback point check that the writers really stopped before they read
+any data. They stop a writer that still runs once more, then fail instead of reading.
 Successful pre-stop/final backups keep writers stopped through publication;
 a failure after stopping them restarts them with a health wait. A repeat of the
 same pre-stop operation takes a newer backup from the stopped stack: it never

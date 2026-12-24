@@ -93,6 +93,10 @@ class RecoveryError(Exception):
     pass
 
 
+class Interrupted(RecoveryError):
+    """Raised by the signal handler: never handle it like a failed command."""
+
+
 def fail(message):
     raise RecoveryError(message)
 
@@ -962,6 +966,37 @@ def pre_stop_services(compose, reason='pre-stop'):
     return last, captured
 
 
+def running_details(compose, service):
+    try:
+        state = json.loads(run(['docker', 'inspect', '--format', '{{json .State}}', compose.container(service)]))
+        return ' '.join(key + '=' + str(state.get(key)) for key in ('Status', 'Restarting', 'StartedAt', 'FinishedAt'))
+    except Interrupted:
+        raise
+    except Exception:
+        return 'state unavailable'
+
+
+def stop_services(compose, services):
+    """Stop the services and prove it, so that no dump or archive is read beside a writer.
+
+    Issue 168: once in CI, 'compose stop' returned success and the next 'compose ps' still listed one of the
+    services as running. The cause is unknown, so the second stop also records what Docker says about it.
+    """
+    if not services:
+        return  # without a name, 'compose stop' would stop the whole project
+    left = services
+    for attempt in (1, 2):
+        compose('stop', '--timeout', '90', *left)
+        listed = compose('ps', '--services', '--status', 'running').split()
+        left = [service for service in services if service in listed]
+        if not left:
+            return
+        for service in left:
+            print('NOTICE ' + service + ' still runs after stop ' + str(attempt) + ' of 2: ' + running_details(compose, service),
+                  file=sys.stderr)
+    fail('Services still run after two stops: ' + ', '.join(left))
+
+
 def stopped_for_same_stop(args, compose):
     # Issue 56: a successful pre-stop backup leaves the writers stopped. When the
     # same stop operation asks again (its first backup is too old by now), return
@@ -1156,7 +1191,7 @@ def data_backup(args):
             if reason in ('pre-stop', 'final'):
                 # A failed retake leaves the writers as it found them: stopped.
                 args._restart_services = (compose, [s for s in SERVICES if s in running] if stopped is None else [])
-            compose('stop', '--timeout', '90', *(s for s in SERVICES if s in running))
+            stop_services(compose, [s for s in SERVICES if s in running])
             schema = schema_state(compose) if 'postgres' in running else {}
             with open(stage / 'database.dump', 'wb') as stream:
                 if 'postgres' in running:
@@ -1217,7 +1252,7 @@ def data_backup(args):
         name = 'paperclip-hermes-' + _utcnow().strftime('%Y%m%dT%H%M%SZ-') + uuid.uuid4().hex + '.tar.age'
         receipt = publish_backup(args, public_key, container, stage / 'backup.age', name, record)
         if reason in ('pre-stop', 'final'):
-            compose('stop', '--timeout', '90', *(s for s in SERVICES if s in running))
+            stop_services(compose, [s for s in SERVICES if s in running])
         finish_service_operation(args)
         print('Backup published: ' + receipt['blob'])
 
@@ -1838,7 +1873,7 @@ def interrupted(signum, frame):
     # One signal starts cleanup; later ones must not interrupt it (rmtree,
     # service restart), so every handled signal is ignored from here on.
     hold_signals()
-    raise RecoveryError('Recovery interrupted; cleaning private staging')
+    raise Interrupted('Recovery interrupted; cleaning private staging')
 
 
 @contextmanager

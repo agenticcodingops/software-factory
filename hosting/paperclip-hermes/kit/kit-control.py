@@ -150,13 +150,13 @@ def rollback_point(action, path, compose, operation=None):
                   'operation': operation_fields(operation) if operation is not None else None}
         manifest_attempted = False
         try:
-            compose('stop', '--timeout', '90', *writers)
+            r.stop_services(compose, writers)
             if 'postgres' in installed:
                 with (path / 'database.dump').open('xb') as dump:
                     compose('exec', '-T', 'postgres', 'pg_dump', '-U', 'paperclip', '-d', 'paperclip',
                             '--format=custom', '--no-owner', '--no-acl', output=dump)
                 # This must never happen until pg_dump has completed successfully.
-                compose('stop', '--timeout', '90', 'postgres')
+                r.stop_services(compose, ['postgres'])
             for name, identity in volume_map(compose).items():
                 source = Path(identity['mountpoint'])
                 destination = path / (name + '.tar')
