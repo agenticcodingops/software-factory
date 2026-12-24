@@ -2959,6 +2959,35 @@ def test_a_cut_off_cleanup_never_deletes_the_files_of_a_later_restore(activated_
     assert sorted(host.target.rglob('*')) == files
 
 
+@pytest.mark.parametrize('invalid', [False, True])
+def test_the_next_backup_ends_a_cut_off_cleanup_and_never_fails_on_it(tmp_path, capsys, invalid):
+    kit, target = interrupted_activation(tmp_path)
+    (kit / '.secrets-previous').mkdir(mode=0o700)
+    stage = tmp_path / 'stage'
+    r.atomic_json(r.STATE_DIR / 'restore-cleanup.json', {} if invalid else {
+        'protocol': 1, 'installed_kit': str(kit), 'target': str(target), 'stage': str(stage)})
+    args = SimpleNamespace(local_dir=None, recipient=None, env_file=tmp_path / 'env', target='demo', vm_id='vm', project='fixture',
+                           work_dir=tmp_path)
+    with patch.multiple(r, KIT=kit, private_directory=MagicMock(), backup_settings=lambda *args: ('key', 'container'),
+                        validate_config=MagicMock(), Compose=MagicMock(), wait_stack=MagicMock(), clear_stale=MagicMock(),
+                        BACKUP_ENV_FILE=tmp_path / 'none/backup.env', staging=MagicMock(side_effect=r.RecoveryError('staging'))), \
+         pytest.raises(r.RecoveryError, match='staging'):
+        r.backup(args)  # it reaches its staging
+    assert (kit / '.secrets-previous').exists() is invalid and any(target.iterdir()) is invalid
+    assert ('ops-alert: plaintext copies' in capsys.readouterr().err) is invalid
+
+
+@pytest.mark.parametrize('inside', ['', '.secrets-previous', '.secrets-restored', 'new'])
+def test_restore_refuses_a_target_inside_the_installed_kit(activated_host, inside):
+    host = activated_host('host')
+    host.target = host.kit / inside
+    for activate in (True, False):
+        with pytest.raises(r.RecoveryError, match='outside the installed kit'):
+            host.restore(activate)
+    assert [path.name for path in host.kit.iterdir()] == ['.secrets'] and host.secrets() == {'prepared'}
+    assert not host.read('service-op')
+
+
 def test_restore_check_does_not_trust_a_restore_whose_journal_is_open(activated_host):
     host = activated_host('host')
     host.restore()

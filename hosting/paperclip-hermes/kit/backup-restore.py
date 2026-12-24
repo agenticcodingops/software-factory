@@ -1142,6 +1142,7 @@ def data_backup(args):
         fail('Staging must be outside the kit')
     compose.require_host_only(work_dir)
     clear_stale(work_dir)
+    try_remove_activation_copies()  # no restore is unresolved here: a cut-off cleanup ends with the next backup
     with staging(work_dir) as stage:
         # Finally restarts the original services even on dump/encryption/upload
         # failure; a partial stop also takes this path. A restart error fails.
@@ -1552,6 +1553,14 @@ def remove_activation_copies():
         drop_cleanup_record()
 
 
+def try_remove_activation_copies():
+    # For runs whose own result must not depend on it.
+    try:
+        remove_activation_copies()
+    except (OSError, ValueError, RecoveryError):
+        print('ops-alert: plaintext copies of the secrets remain; run sfctl restore-abort', file=sys.stderr)
+
+
 def abandon(compose):
     # Preserve named volumes for deliberate inspection; never start a partially
     # restored application on the next reboot. Removing the containers with -v
@@ -1621,6 +1630,11 @@ def check_restore(args):
         private_directory(KIT / '.secrets')
     if getattr(args, 'verify_only', False):
         return
+    # Restored files in .secrets-previous, for example, would pass for the secrets that a failed activation puts back.
+    target, kit = Path(args.target).absolute(), KIT.resolve()
+    target = target.parent.resolve() / target.name
+    if target == kit or kit in target.parents:
+        fail('Restore target must be outside the installed kit')
     # Never restore into a project which has previous durable state.
     if project_exists(args.project):
         fail('Restore requires a fresh Compose project (no containers, volumes or networks)')
@@ -1806,10 +1820,7 @@ def restore(args):
     if activate:
         # The running containers mount this kit now: these copies hold only second sets of plaintext secrets. The
         # staging is already gone here; the record names it for a run that was killed before that.
-        try:
-            remove_activation_copies()
-        except (OSError, RecoveryError):
-            print('ops-alert: plaintext copies of the secrets remain; run sfctl restore-abort', file=sys.stderr)
+        try_remove_activation_copies()
     # The manifest was checked before applications started.
     print('Restore complete; messaging is off until you remove KIT_MESSAGING_OFF. '
           'Recovery point: ' + record['completed_at'])
