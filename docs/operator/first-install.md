@@ -726,8 +726,8 @@ Then `--check` prints `instance-repo: match` and `solo-operator: match`. The las
 - The two notes under the next heading, on the merge mode and on the source's owner, are true for you
   too.
 
-Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
-skip step 7.
+Then go on at "The last `init` does more" below and leave out `--machine-user <machine-user>`.
+Step 7 applies to you only in the case its last paragraph names.
 
 **If you see** `rulesets --solo-operator --apply` fail while it writes the ruleset, that is, after a line
 that starts with `APPLY gh api --method`: stop and report it, and do not add a bypass by hand. No live
