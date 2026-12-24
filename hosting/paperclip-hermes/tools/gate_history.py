@@ -42,6 +42,15 @@ def _interval(root, anchor, ref, get):
     raise gate.GateError("incomplete interval pagination")
 
 
+def names_pr(run, number, base_ref):
+    """A run that lists pull requests must list this one; GitHub leaves the list empty for forks."""
+    listed = run.get("pull_requests")
+    if listed is None or listed == []:
+        return True
+    return isinstance(listed, list) and any(
+        gate.positive(number) and pr["number"] == number and pr["base"]["ref"] == base_ref for pr in listed)
+
+
 def gate_runs_cover(instance, anchor, ref, gate_sha, get):
     try:
         if not all(gate.valid_sha(sha) for sha in (anchor, ref, gate_sha)):
@@ -76,7 +85,8 @@ def gate_runs_cover(instance, anchor, ref, gate_sha, get):
             for run in runs:
                 if (run["head_sha"] != head or run["event"] != "pull_request" or run["conclusion"] != "success"
                         or not any(entry["path"] == f"{callers.SOURCE}/{gate.GATE_PATH}@{gate_sha}"
-                                   for entry in run["referenced_workflows"])):
+                                   for entry in run["referenced_workflows"])
+                        or not names_pr(run, pr.get("number"), default)):
                     continue
                 if not gate.positive(run["id"]):
                     return False

@@ -19,7 +19,7 @@ import zipfile
 from test_ref_bump_check import BumpFixture, plain, OLD, NEW
 from test_sfwf_gate import INSTANCE, BASE, HEAD, ANCHOR, PIN
 from test_sfwf_stdlib import TOOLS
-from sfwf import gate
+from sfwf import callers, gate
 
 ROOT = TOOLS.parents[2]
 
@@ -34,7 +34,7 @@ class ApproveTestCase(BumpFixture, unittest.TestCase):
         self.pr['number'] = 7
         self.receipt['rulesets']['public-release-tags'] = 43
         self.put(BASE, 'config/receipts/rulesets.json', json.dumps(self.receipt))
-        self.runs[0].update(status='completed', name='gate')
+        self.runs[0].update(status='completed', name='gate', run_attempt=1)
         self.runs[0]['referenced_workflows'][0]['sha'] = PIN
         self.token_headers = {}
         self.user_status = 200
@@ -46,6 +46,7 @@ class ApproveTestCase(BumpFixture, unittest.TestCase):
         self.run_listing_reads = self.status_reads = 0
         self.on_runs = self.on_status = None
         self.run_total = None
+        self.review_changes = {}
         self.respond = self.approval_serve
         outer = self
 
@@ -94,7 +95,7 @@ class ApproveTestCase(BumpFixture, unittest.TestCase):
             self.status_reads += 1
             if self.on_status: self.on_status(self.status_reads)
         if method == 'POST' and route == root + '/pulls/7/reviews':
-            return 201, {'id': 1, 'state': 'APPROVED', 'commit_id': body['commit_id']}
+            return 201, dict({'id': 1, 'state': 'APPROVED', 'commit_id': body['commit_id']}, **self.review_changes)
         return self.bump_serve(method, path, body)
 
     def execute(self, *, apply=True, environ=None):
@@ -231,6 +232,54 @@ class ApproveTestCase(BumpFixture, unittest.TestCase):
                 self.run_total = total
                 self.refused('workflow run listing incomplete')
 
+    def test_run_total_changing_between_pages_refused(self):
+        real = copy.deepcopy(self.runs[0])
+        self.runs = [dict(real, id=n+1) for n in range(101)]
+        # The last page is consistent with what was read; only the change between pages is wrong.
+        def change(count): self.run_total = 102 if count % 2 else 101
+        self.on_runs = change
+        self.refused('workflow run listing incomplete')
+
+    def test_run_identity_refused(self):
+        real = copy.deepcopy(self.runs[0])
+        ref = f'{gate.SOURCE}/{gate.GATE_PATH}@{PIN}'
+        for changes in ({'event': 'workflow_dispatch'}, {'head_sha': OLD},
+                        {'referenced_workflows': [{'path': ref, 'sha': OLD}]}, {'referenced_workflows': [{'path': ref}]}):
+            with self.subTest(changes=changes):
+                self.runs = [dict(real, **changes)]
+                self.refused('suspect gate-named run on the head (P15)')
+        for changes in ({'id': 0}, {'id': True}, {'run_attempt': None}, {'run_attempt': 0}):
+            with self.subTest(changes=changes):
+                self.runs = [dict(real, **changes)]
+                self.refused('workflow run listing incomplete')
+        self.runs = [real, dict(real)]
+        self.refused('workflow run listing incomplete')
+
+    def test_run_listing_pull_requests_must_name_this_one(self):
+        this, other = {'number': 7, 'base': {'ref': 'main'}}, {'number': 8, 'base': {'ref': 'main'}}
+        for form in ('path', 'referenced'):
+            if form == 'path':
+                self.runs[0]['path'] = f'{gate.SOURCE}/{gate.GATE_PATH}@{PIN}'
+            for listed in ([other], [{'number': 7, 'base': {'ref': 'other'}}], {}, [{}]):
+                with self.subTest(form=form, listed=listed):
+                    self.runs[0]['pull_requests'] = listed
+                    self.refused('suspect gate-named run on the head (P15)')
+            for listed in ([], None, [other, this]):
+                with self.subTest(form=form, listed=listed):
+                    self.runs[0]['pull_requests'] = listed
+                    self.accepted()
+
+    def test_rerun_during_evaluation_refused(self):
+        real = copy.deepcopy(self.runs[0])
+        for changes in ({'run_attempt': 2}, {'id': 10}):
+            with self.subTest(changes=changes):
+                self.runs = [copy.deepcopy(real)]
+                self.run_listing_reads = self.pr_reads = 0
+                def change(count):
+                    if count == 2: self.runs[0].update(changes)
+                self.on_runs = change
+                self.refused('gate run changed during evaluation')
+
     def test_final_recheck_reapplies_run_rules(self):
         real = copy.deepcopy(self.runs[0])
         for variant in ('pending', 'suspect'):
@@ -298,6 +347,59 @@ class ApproveTestCase(BumpFixture, unittest.TestCase):
                 self.put(BASE, self.pr_files[0]['filename'], a)
                 self.put(HEAD, self.pr_files[0]['filename'], b)
                 self.refused('changed line is not a job-level uses key')
+
+    def test_uses_only_guards(self):
+        old, new = plain('ph-plan.yml'), plain('ph-plan.yml', NEW, 'v0.2.0')
+        uses = lambda a, b: callers.uses_only(a.encode(), b.encode(), '.github/workflows/ph-plan.yml')
+        self.assertTrue(uses(old, new))
+        self.assertFalse(uses(old, old))
+        both = lambda change: (change(old), change(new))
+        local = old.replace(old[old.index('uses: '):old.index('    with:')], 'uses: ./.github/workflows/ph-plan.yml\n')
+        around = lambda opening, closing: lambda s: s.replace('    uses:', '    name: ' + opening + '\n    uses:') + '    x: ' + closing + '\n'
+        for name, (a, b) in {
+                'added line': (old.rstrip('\n'), new.rstrip('\n') + '\n    secrets: inherit'),
+                'carriage return': both(lambda s: '# note\r\n' + s),
+                'block mapping value': both(lambda s: s + '    x: |-\n      text\n'),
+                'block list item': both(lambda s: s + '    x:\n      - >\n        text\n'),
+                'double quotes': both(around('"', '"')), 'single quotes': both(around("'", "'")),
+                'braces': both(around('{a: b,', 'c}')), 'brackets': both(around('[a,', 'b]')),
+                'old line unpinned': (local, new),
+                'job key has a value': both(lambda s: s.replace('  call:', '  call: text')),
+                'not under jobs': both(lambda s: s.replace('jobs:', 'other:'))}.items():
+            with self.subTest(name=name):
+                self.assertNotEqual(a, b)
+                self.assertFalse(uses(a, b))
+
+    def test_pr_identity_refused(self):
+        for changes in ({'state': 'closed'}, {'base': {'ref': 'other', 'sha': BASE}}, {'number': 8}, {'number': True}):
+            with self.subTest(changes=changes):
+                pr = dict(self.pr)
+                self.pr.update(changes)
+                self.refused('pull request is not open against the default branch')
+                self.pr = pr
+
+    def test_final_recheck_ignores_unrelated_base_changes(self):
+        # The first status read belongs to the login check just before the final PR read.
+        pr = dict(self.pr)
+        def change_to(value):
+            def change(count):
+                if count == 1: self.pr = dict(pr, **value)
+            return change
+        self.on_status = change_to({'base': {'ref': 'main', 'sha': ANCHOR, 'repo': {'pushed_at': '2026-01-03T00:00:00Z'}}})
+        self.accepted()
+        for value in ({'state': 'closed'}, {'base': {'ref': 'other', 'sha': BASE}}, {'head': {'sha': OLD}}):
+            with self.subTest(value=value):
+                self.pr, self.status_reads = dict(pr), 0
+                self.on_status = change_to(value)
+                self.refused('PR head moved during evaluation')
+
+    def test_approval_readback_must_match(self):
+        for changes in ({'state': 'PENDING'}, {'commit_id': OLD}, {'id': None}):
+            with self.subTest(changes=changes):
+                self.review_changes = changes
+                code, error, output = self.execute()
+                self.assertEqual((code, error), (1, 'REFUSED: approval POST or readback failed'))
+                self.assertNotIn('APPROVED', output)
 
     def test_latched_clearance_refused(self):
         self.statuses[BASE] = [{'context': gate.LATCH_CONTEXT}]

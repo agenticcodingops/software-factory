@@ -78,6 +78,36 @@ class MergeGateWorkflowTests(BumpFixture, unittest.TestCase):
         text = self.text.replace("  gate:\n", "\n  gate:\n", 1)
         self.assertTrue(any("rule n:" in f for f in policy.check(WORKFLOW, text=text)))
 
+    def test_policy_refuses_a_skippable_gate(self):
+        last = "      - run: |\n          cd \"$RUNNER_TEMP\""
+        claims = "      - run: |\n          python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py print-claims\n"
+        condition = "    if: needs.classify.outputs.kind == 'instance'\n"
+        for name, old, new in (
+                ("step if", last, "      - if: github.actor != 'example'\n        run: |\n          cd \"$RUNNER_TEMP\""),
+                ("step continue-on-error", last, "      - continue-on-error: true\n        run: |\n          cd \"$RUNNER_TEMP\""),
+                ("earlier step if", claims, claims + "        if: always()\n"),
+                ("earlier step continue-on-error", claims, claims + "        continue-on-error: true\n"),
+                ("job if", condition, "    if: needs.classify.outputs.kind == 'other'\n"),
+                ("no job if", condition, ""),
+                ("job continue-on-error", condition, condition + "    continue-on-error: true\n"),
+                ("classify continue-on-error", "  classify:\n", "  classify:\n    continue-on-error: true\n"),
+                ("no evaluator", gate.REF_BUMP_RUN, policy.CLI + "print-claims\n"),
+                ("evaluator not last", gate.REF_BUMP_RUN, gate.REF_BUMP_RUN + claims)):
+            with self.subTest(name=name):
+                self.assertEqual(self.text.count(old), 1)
+                found = policy.check(WORKFLOW, text=self.text.replace(old, new))
+                self.assertTrue(any("rule t:" in item for item in found), found)
+
+    def test_claims_failure_does_not_stop_the_gate(self):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("ACTIONS_ID_TOKEN")}
+        for workflow, code in (("sf-merge-gate.yml", 0), ("ph-plan.yml", 1)):
+            with self.subTest(workflow=workflow):
+                result = subprocess.run([sys.executable, "-I", str(TOOLS / "sf-workflow.py"), "print-claims"],
+                    env=dict(env, SF_WORKFLOW=workflow), capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertNotIn("SF_OIDC_CLAIMS=", result.stdout)
+                self.assertEqual(result.stdout.startswith("::warning::"), code == 0)
+
     def test_checkout_bump_keeps_policy_green(self):
         fragment = yaml.load(FRAGMENT.read_text(), Loader=yaml.BaseLoader)
         old = fragment[1]["uses"].split("@", 1)[1]

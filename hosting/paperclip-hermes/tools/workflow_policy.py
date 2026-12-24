@@ -16,6 +16,7 @@ MONITOR_GROUP = {"group": "sf-host-monitor", "cancel-in-progress": "false"}
 GATE_CLEARANCE = "${{ vars.SF_MERGE_GATE_CLEARANCE }}"
 COST_DISPATCH_IF = "${{ !inputs.probe_only && needs.host.outputs.park == 'true' }}"
 COST_PARK_OUTPUT = {"park": "${{ steps.cost.outputs.park }}"}
+GATE_IFS = {"gate": "needs.classify.outputs.kind == 'instance'"}
 HOOKS = {}
 FORBIDDEN_PR = re.compile(r"gh\s+pr\s+create|(?:POST|post)[^\n]*/pulls|createPullRequest|create-pull-request")
 
@@ -519,6 +520,13 @@ def check(path, *, root=None, text=None):
             fail("r", "login jobs require statuses read")
         if id_token and permissions.get("statuses") == "write":
             fail("r", "OIDC and status write cannot coexist")
+        if workflow == "sf-merge-gate.yml":
+            from sfwf import gate
+            if (job.get("if") != GATE_IFS.get(job_id) or "continue-on-error" in job
+                    or any(key in step for step in steps for key in ("if", "continue-on-error"))):
+                fail("t", "gate jobs and steps cannot be skipped or have failures ignored")
+            if job_id == "gate" and (not steps or steps[-1] != {"run": gate.REF_BUMP_RUN}):
+                fail("t", "gate job must end with ref-bump-check")
         hooks = _hooks(root, workflow, job_id)
         if kind in ("host", "hostless", "probe"):
             job_node = _field(job_nodes, job_id)
