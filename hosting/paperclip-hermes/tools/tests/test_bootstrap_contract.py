@@ -77,6 +77,14 @@ class FederationAllowlistTests(unittest.TestCase):
             with self.assertRaisesRegex(bootstrap.Refusal, identity + '.*' + file):
                 bootstrap.envs_for(identity, 'example-org/example-instance/.github/workflows/' + file + '@' + 'a' * 40)
 
+    def test_primary_environments_come_from_the_allowlist_map(self):
+        # test_terraform_contract.CredentialKeyTests compares both derivations for changed allowlists.
+        self.assertEqual(bootstrap.ENV, {
+            'plan': 'plan', 'ops': 'ops', 'mint': 'production', 'deploy': 'production', 'restore': 'restore'})
+        allow = json.loads((BASE / 'modules/trust/federation-allowlist.json').read_text())
+        self.assertEqual(bootstrap.ENV, allow['primary_environments'])
+        self.assertEqual(list(bootstrap.ENV), list(allow['identities']))
+
     def test_expansion_preserves_primary_keys_and_skips_gate_probe(self):
         ref = 'example-org/example-instance/.github/workflows/ph-restore.yml@' + 'a' * 40
         gate = ref.replace('ph-restore.yml', 'sf-merge-gate.yml')

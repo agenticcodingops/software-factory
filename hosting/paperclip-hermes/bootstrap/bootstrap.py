@@ -144,8 +144,9 @@ def allowlist():
     return json.loads((HERE.parent / "terraform/modules/trust/federation-allowlist.json").read_text())
 
 
+# A primary environment keeps the short credential key, as in the trust module, so list order never renames one.
 # Primary environments also drive the harmless initial reviewer probe.
-ENV = {identity: next(iter(files.values()))[0] for identity, files in allowlist()["identities"].items()}
+ENV = allowlist()["primary_environments"]
 
 def envs_for(identity, ref):
     file = workflow_file(ref)
@@ -239,8 +240,8 @@ def credential_entries(refs, probe=False):
             if probe and file == "sf-merge-gate.yml":
                 continue
             envs = [ENV[identity]] if probe and file == "sf-oidc-probe.yml" else envs_for(identity, ref)
-            for index, env in enumerate(envs):
-                yield identity, key if index == 0 else key + "-" + env, ref, env
+            for env in envs:
+                yield identity, key if env == ENV[identity] else key + "-" + env, ref, env
 
 
 def tailscale_claims(receipt):
