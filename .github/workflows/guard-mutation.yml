@@ -12,7 +12,7 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  plan-guard:
+  guards:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:
@@ -26,5 +26,5 @@ jobs:
           python-version: '3.11.15'
       - name: Install mutation test dependencies
         run: python3 -m pip install -r ci/requirements-mutation.txt
-      - name: Run plan guard mutation tests
+      - name: Run the mutation tests of each guard
         run: bash ci/check.sh --mutation

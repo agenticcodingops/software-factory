@@ -1,7 +1,7 @@
 {
   "hosting/paperclip-hermes/kit/backup-restore.py": {"lines": 92, "branches": 85},
   "hosting/paperclip-hermes/tools/check-mock-plans.py": {"lines": 92, "branches": 88},
-  "hosting/paperclip-hermes/tools/deny-list.py": {"lines": 97, "branches": 96},
+  "hosting/paperclip-hermes/tools/deny-list.py": {"lines": 99, "branches": 99},
   "hosting/paperclip-hermes/tools/plan-guard.py": {"lines": 99, "branches": 99},
-  "hosting/paperclip-hermes/tools/policy-lint.py": {"lines": 92, "branches": 88}
+  "hosting/paperclip-hermes/tools/policy-lint.py": {"lines": 98, "branches": 98}
 }

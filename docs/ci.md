@@ -106,12 +106,13 @@ The kit unit tests use sudo when needed to exercise root-only ownership protecti
 WP5 Bats tests replace every cloud CLI with a fail-closed local stub and exercise reviewer gates,
 observed OIDC claims, custody, migration, secret handling and temporary-role cleanup.
 
-The **Guard mutation testing** workflow runs weekly and on manual dispatch. To reproduce its
-plan guard score locally with Python 3.11, install `ci/requirements-mutation.txt` in a virtual
-environment and run `bash ci/check.sh --mutation`. The mutation run uses the plan guard unit
-and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated directory.
-The score counts killed mutants against all generated mutants, including equivalent survivors.
-See the [plan guard mutation notes](../ci/plan-guard-mutation.md) for the equivalent mutants.
+The **Guard mutation testing** workflow runs weekly and on manual dispatch. It tests the plan guard,
+`policy-lint.py` and `deny-list.py`, and writes one score for each to the job summary. To reproduce the
+scores locally with Python 3.11, install `ci/requirements-mutation.txt` in a virtual
+environment and run `bash ci/check.sh --mutation`. It runs the selected unit
+and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated directory for each guard.
+A score counts killed mutants against all generated mutants, including equivalent survivors.
+See the [guard mutation notes](../ci/guard-mutation.md) for the equivalent mutants and for what is not covered.
 
 ### Test counts
 

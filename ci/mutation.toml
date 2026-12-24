@@ -1,8 +1,12 @@
-[tool.mutmut]
-source_paths = ["hosting/paperclip-hermes/tools/plan-guard.py"]
+# Mutation testing of the guards. ci/check-mutation.py runs mutmut once for each [guards.<name>] section, which
+# names a script in hosting/paperclip-hermes/tools, the tests that must kill its mutants, and the accepted survivors.
+# See ci/guard-mutation.md for the reviewed survivors and for what is not covered.
+[mutmut]
 also_copy = ["hosting/paperclip-hermes/tools", "hosting/paperclip-hermes/terraform", "docs/adr"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
-pytest_add_cli_args_test_selection = [
+
+[guards.plan-guard]
+tests = [
     "hosting/paperclip-hermes/tools/tests/test_terraform_guards.py::PlanTests",
     "hosting/paperclip-hermes/tools/tests/test_review_regressions.py",
     "hosting/paperclip-hermes/tools/tests/test_plan_guard_arm.py",
@@ -10,8 +14,7 @@ pytest_add_cli_args_test_selection = [
     "hosting/paperclip-hermes/tools/tests/test_plan_guard_storage.py",
 ]
 
-# Equivalent mutants reviewed in ci/plan-guard-mutation.md.
-[plan_guard.accepted_survivors]
+[guards.plan-guard.accepted_survivors]
 "hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_8" = "A missing key yields `None` instead of `False`. Both stop further traversal or yield a false result at the leaf."
 "hosting.paperclip-hermes.tools.plan-guard.x_unknown_at__mutmut_10" = "A missing key yields `None` instead of `False`. Both stop further traversal or yield a false result at the leaf."
 "hosting.paperclip-hermes.tools.plan-guard.x_azapi_kind__mutmut_9" = "The alternate missing resource type also lacks the `azapi_` prefix."
@@ -34,3 +37,34 @@ pytest_add_cli_args_test_selection = [
 "hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_308" = "Each missing resource ID default becomes text that lacks the VM resource path."
 "hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_310" = "Each missing resource ID default becomes text that lacks the VM resource path."
 "hosting.paperclip-hermes.tools.plan-guard.x_guard__mutmut_311" = "Each missing resource ID default becomes text that lacks the VM resource path."
+
+[guards.policy-lint]
+tests = ["hosting/paperclip-hermes/tools/tests/test_policy_lint.py"]
+
+[guards.policy-lint.accepted_survivors]
+"hosting.paperclip-hermes.tools.policy-lint.x_load_policy__mutmut_25" = "The default for a comma with nothing after it only has to differ from `}` and `]`."
+"hosting.paperclip-hermes.tools.policy-lint.x_load_policy__mutmut_30" = "The default for a comma with nothing after it only has to differ from `}` and `]`."
+"hosting.paperclip-hermes.tools.policy-lint.x_selectors__mutmut_75" = "`ip_network` reads `strict` only as true or false, and `None` is false."
+"hosting.paperclip-hermes.tools.policy-lint.x_covers_pilot__mutmut_7" = "`ip_network` reads `strict` only as true or false, and `None` is false."
+"hosting.paperclip-hermes.tools.policy-lint.x_findings__mutmut_60" = "`normalize_policy` always sets this section, so the default is never used."
+"hosting.paperclip-hermes.tools.policy-lint.x_findings__mutmut_62" = "`normalize_policy` always sets this section, so the default is never used."
+"hosting.paperclip-hermes.tools.policy-lint.x_findings__mutmut_130" = "`normalize_policy` always sets this section, so the default is never used."
+"hosting.paperclip-hermes.tools.policy-lint.x_findings__mutmut_132" = "`normalize_policy` always sets this section, so the default is never used."
+"hosting.paperclip-hermes.tools.policy-lint.x_findings__mutmut_64" = "`normalize_policy` has already refused a section that is not a list, so this message is never raised."
+
+[guards.deny-list]
+tests = ["hosting/paperclip-hermes/tools/tests/test_deny_list.py"]
+
+[guards.deny-list.accepted_survivors]
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_6" = "Python looks up encoding names without regard to case."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_12" = "Python looks up encoding names without regard to case."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_29" = "Python looks up encoding names without regard to case."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_44" = "Python looks up encoding names without regard to case."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_54" = "Python looks up encoding names without regard to case."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_63" = "Python looks up encoding names without regard to case."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_70" = "Python looks up encoding names without regard to case."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_17" = "This slice only tells whether the data has a byte at offset `i`, which its step does not change."
+"hosting.paperclip-hermes.tools.deny-list.x_decode_text__mutmut_32" = "This slice only tells whether the data has a byte at offset `i`, which its step does not change."
+"hosting.paperclip-hermes.tools.deny-list.x_line_findings__mutmut_18" = "The e-mail pattern matches exactly one `@`, so every way to split at it gives the same domain."
+"hosting.paperclip-hermes.tools.deny-list.x_line_findings__mutmut_19" = "The e-mail pattern matches exactly one `@`, so every way to split at it gives the same domain."
+"hosting.paperclip-hermes.tools.deny-list.x_line_findings__mutmut_21" = "The e-mail pattern matches exactly one `@`, so every way to split at it gives the same domain."

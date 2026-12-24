@@ -1,6 +1,6 @@
 {
-  "ci-tests": {"floor": 80, "must_run": []},
-  "tools": {"floor": 1405, "must_run": []},
+  "ci-tests": {"floor": 83, "must_run": []},
+  "tools": {"floor": 1445, "must_run": []},
   "journal-compat": {
     "floor": 6,
     "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]
