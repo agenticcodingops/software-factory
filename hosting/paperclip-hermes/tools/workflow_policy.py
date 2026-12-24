@@ -407,6 +407,10 @@ def check(path, *, root=None, text=None):
     host_jobs = {key: job for key, job in jobs.items() if job.get("env", {}).get("SF_JOB_KIND") == "host"}
     if len(host_jobs) > 1 and (any(not _phase(job) for job in host_jobs.values()) or len({_phase(job) for job in host_jobs.values()}) != len(host_jobs)):
         fail("d", "host paths must have distinct phase conditions")
+    if workflow == "sf-merge-gate.yml" and (
+            trigger != expected or set(jobs) != {"classify", "gate"} or _needs(jobs["gate"]) != ["classify"]
+            or jobs["classify"].get("outputs") != {"kind": "${{ steps.classify.outputs.kind }}"}):
+        fail("t", "gate must run on every pull request from the classify output")
     job_nodes = _field(node, "jobs")
     for job_id, job in jobs.items():
         if not isinstance(job, dict):

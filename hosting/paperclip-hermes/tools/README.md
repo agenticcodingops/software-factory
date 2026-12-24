@@ -909,7 +909,9 @@ The generic checker refuses workflow env/defaults, job defaults/containers/servi
 step shell/working-directory and all step env except the canonical self step (or
 an exact registered gate opening). This prevents execution before the self check.
 In sf-merge-gate.yml, rule t refuses `continue-on-error`, any step `if` and any job
-`if` except the gate job's own, and the gate job must end with ref-bump-check.
+`if` except the gate job's own, and the gate job must end with ref-bump-check. It
+also requires the unfiltered `pull_request` trigger, exactly the `classify` and `gate`
+jobs, and the gate job's `needs` and the classify output that its `if` reads.
 Job env is a closed set: SF_JOB_KIND, SF_IDENTITIES, SF_WORKFLOW, GITHUB_TOKEN,
 SF_TARGET, SF_NONCE and SF_RECEIPT_ACCOUNT. The target is the resolved output for
 host jobs, otherwise a literal target or inputs.target; nonce is inputs.nonce on
@@ -1038,7 +1040,8 @@ must approve the event head; re-run after approval, or close and reopen the PR.
 Every PR file must qualify for a mechanical verdict, including nongated files.
 The gate's self step exports the SHA it checks out as SF_GATE_SHA; the checker blocks
 if the rule pins another SHA by then. `callers.uses_only`, shared with sf-approve.py,
-accepts only changed `jobs.<id>.uses` pins in the non-ops callers.
+accepts only changed `jobs.<id>.uses` pins in the non-ops callers. It refuses a caller
+with a block scalar, or with quotes or brackets that it cannot read as closed on one line.
 Caller diffs use the PR merge base; config, reviews and ops handoffs use the event
 base. Source main is resolved to a branch SHA before checking release ancestry.
 CODEOWNERS is UTF-8 and approving owners need current write, maintain or admin

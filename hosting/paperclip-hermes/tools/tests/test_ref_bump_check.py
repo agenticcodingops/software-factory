@@ -453,6 +453,7 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
         real = plain("ph-plan.yml")
         for name, text in (("block scalar", real.replace("permissions: {}\n", "permissions: {}\nenv:\n  NOTE: |\n    " + line)),
                            ("quoted scalar", real.replace("jobs:\n", 'env:\n  NOTE: "\n    ' + line + '    "\njobs:\n')),
+                           ("escaped quotes", real.replace("    uses:", '    name: "a \\"\n    uses:') + '    b \\""\n    ' + line),
                            ("other key", real + "      " + line)):
             with self.subTest(name=name):
                 self.assertNotEqual(text, real)

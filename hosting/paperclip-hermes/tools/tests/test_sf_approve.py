@@ -362,13 +362,30 @@ class ApproveTestCase(BumpFixture, unittest.TestCase):
                 'block mapping value': both(lambda s: s + '    x: |-\n      text\n'),
                 'block list item': both(lambda s: s + '    x:\n      - >\n        text\n'),
                 'double quotes': both(around('"', '"')), 'single quotes': both(around("'", "'")),
+                'escaped quotes': both(around('"a \\"', 'b \\""')),
+                'quote inside a key': both(around('x\n    a"b: "c', '" # "')),
+                'tagged block': both(lambda s: s + '    x: !!str |\n      text\n'),
+                'bracket closed in a comment': both(around('[ # ]', '] # [')),
+                'bracket inside a key': both(around('x\n    a]: [', '] # [')),
                 'braces': both(around('{a: b,', 'c}')), 'brackets': both(around('[a,', 'b]')),
                 'old line unpinned': (local, new),
                 'job key has a value': both(lambda s: s.replace('  call:', '  call: text')),
+                'job key below another key': both(lambda s: s.replace('jobs:\n', 'jobs:\n x:\n')),
                 'not under jobs': both(lambda s: s.replace('jobs:', 'other:'))}.items():
             with self.subTest(name=name):
                 self.assertNotEqual(a, b)
                 self.assertFalse(uses(a, b))
+        for value in ("'*/15 * * * *'", '"text" # it\'s "open', '[main, dev]', "${{ inputs.a || 'b' }}", "inputs.a == '' || inputs.a == 'b'"):
+            with self.subTest(value=value):
+                self.assertTrue(uses(*both(lambda s: s.replace('    uses:', '    x: ' + value + '\n    uses:'))))
+
+    def test_uses_only_accepts_ops_callers(self):
+        for caller in callers.CALLERS:
+            with self.subTest(caller=caller):
+                text = (callers.header(caller) + "  target-demo:\n    if: inputs.target == '' || inputs.target == 'demo'\n"
+                        + f"    permissions:\n      contents: read\n    uses: {callers.SOURCE}/.github/workflows/{caller}@{OLD} # v0.1.0\n"
+                        + "    with:\n      target: demo\n" + ''.join(f'      {key}: {value}\n' for key, value in callers.WITH[caller]))
+                self.assertTrue(callers.uses_only(text.encode(), text.replace(OLD, NEW).encode(), ".github/workflows/" + caller))
 
     def test_pr_identity_refused(self):
         for changes in ({'state': 'closed'}, {'base': {'ref': 'other', 'sha': BASE}}, {'number': 8}, {'number': True}):

@@ -91,6 +91,11 @@ class MergeGateWorkflowTests(BumpFixture, unittest.TestCase):
                 ("no job if", condition, ""),
                 ("job continue-on-error", condition, condition + "    continue-on-error: true\n"),
                 ("classify continue-on-error", "  classify:\n", "  classify:\n    continue-on-error: true\n"),
+                ("no gate job", self.text[self.text.index("  gate:\n"):], ""),
+                ("extra job", "  gate:\n", "  other:\n    runs-on: ubuntu-24.04\n  gate:\n"),
+                ("no classify output", "      kind: ${{ steps.classify.outputs.kind }}\n", "      kind: source\n"),
+                ("no needs", "    needs: classify\n", ""),
+                ("filtered trigger", "on: pull_request\n", "on:\n  pull_request:\n    types: [closed]\n"),
                 ("no evaluator", gate.REF_BUMP_RUN, policy.CLI + "print-claims\n"),
                 ("evaluator not last", gate.REF_BUMP_RUN, gate.REF_BUMP_RUN + claims)):
             with self.subTest(name=name):
