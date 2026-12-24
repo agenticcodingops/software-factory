@@ -3238,6 +3238,11 @@ def test_configure_install_reports_missing_secrets_by_name_only(fresh_host):
     result, _ = fresh_host()
     assert result['missing'] == []
     assert not any(value in repr(result) for value in values.values())
+    c.STATE.mkdir(mode=0o700, exist_ok=True)
+    for damaged in ('{', '[]'):
+        r.write_private(c.STATE / 'github-token.json', damaged.encode(), 0o600)
+        assert fresh_host()[0]['missing'] == ['github-token']
+        (c.STATE / 'github-token.json').unlink()
     os.chmod(c.KIT / '.secrets/github-token', 0o644)
     c.atomic_secret(c.KIT / '.secrets/openai-api-key', b'')
     assert fresh_host()[0]['missing'] == ['github-token', 'openai-api-key']

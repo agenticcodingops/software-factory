@@ -674,12 +674,12 @@ def github_token_usable():
     path = STATE / 'github-token.json'
     if not path.exists():
         return True
-    receipt = json.loads(r.read_private(path))
-    expiry = receipt.get('expires_at')
     try:
+        receipt = json.loads(r.read_private(path))
+        expiry = receipt.get('expires_at')
         return github_token_matches(receipt) and (expiry is None or r.datetime.strptime(
             expiry, '%Y-%m-%d %H:%M:%S UTC').replace(tzinfo=r.timezone.utc) > r._utcnow())
-    except (TypeError, ValueError):
+    except (AttributeError, TypeError, ValueError):
         return False
 
 

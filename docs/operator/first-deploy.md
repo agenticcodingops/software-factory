@@ -373,5 +373,7 @@ the host and in Paperclip, and you must replace both before you delete the old o
 4. The running apps keep the old token until they restart. Do step 7 of
    [D1](alert-drills.md#d1-worker-token-close-to-expiry): a `ph-power` start, and the check that the
    containers restarted.
-5. Let a Paperclip coding run push a branch to `<fixture-repository>`, and check that the push works.
+5. Check that the new token can push. With Paperclip, let a coding run push a branch to
+   `<fixture-repository>`. If you installed only Hermes, ask Hermes to push a branch there. Do not go on
+   until the push works.
 6. Only then delete the old token on GitHub. The next `ph-ops` run closes the issue.

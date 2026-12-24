@@ -615,8 +615,19 @@ class AzureBaseTests(unittest.TestCase):
                 self.assertEqual(azure._login_entry("demo", "deploy")["directory"], session)
 
     def test_delegation_probe_403(self):
-        with mock.patch.dict(os.environ, SF_RECEIPT_ACCOUNT="exampleaccount"), mock.patch.object(azure, "_login_entry", return_value={}), mock.patch.object(azure, "az", return_value={"accessToken": "fixture"}), mock.patch.object(azure.urllib.request, "urlopen", side_effect=urllib.error.HTTPError("fixture", 403, "denied", {}, None)):
+        with mock.patch.dict(os.environ, SF_RECEIPT_ACCOUNT="exampleaccount"), mock.patch.object(azure, "_login_entry", return_value={}), mock.patch.object(azure, "az", return_value={"accessToken": "fixture"}) as az, mock.patch.object(azure.urllib.request, "urlopen", side_effect=urllib.error.HTTPError("fixture", 403, "denied", {}, None)) as urlopen:
             self.assertEqual(azure.delegation_key_probe(), "denied")
+            probe = az.call_args, urlopen.call_args.args[0]
+            now = datetime.now(timezone.utc)
+            # The result speaks for the signer only when both ask for the key in the same form.
+            with self.assertRaises(context.WorkflowError):
+                azure._sign_delegation_sas("demo", "exampleaccount", "backups", None, "cw", now + timedelta(hours=1), now=now, identity="deploy")
+            signer = az.call_args, urlopen.call_args.args[0]
+        self.assertEqual(probe[0].args, signer[0].args)
+        self.assertEqual(probe[1].full_url, signer[1].full_url)
+        self.assertEqual(probe[1].get_header("X-ms-version"), signer[1].get_header("X-ms-version"))
+        form = [re.sub(r"[0-9]", "0", request.data.decode()) for _, request in (probe, signer)]
+        self.assertEqual(form[0], form[1])
 
     def test_tag_allowlist_and_target_guard(self):
         for workflow, tags in (("ph-restore.yml", {"sf-approved-sha": "a" * 40}), ("ph-deploy.yml", {"sf-delivery-recipient": RECIPIENT})):

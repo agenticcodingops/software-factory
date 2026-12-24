@@ -311,15 +311,16 @@ def blob_read_sas(target, account, blob, *, expires, now, identity):
 def delegation_key_probe():
     target = os.environ["SF_TARGET"]
     _login_entry(target, side="vault")
-    token = az("account", "get-access-token", "--resource", "https://storage.azure.com/", target=target, side="vault")["accessToken"]
+    # The token, times and version of _sign_delegation_sas, or the result would not speak for it.
+    token = az("account", "get-access-token", "--scope", "https://storage.azure.com/.default", target=target, side="vault")["accessToken"]
     account = os.environ["SF_RECEIPT_ACCOUNT"]
     if not re.fullmatch(r"[a-z0-9]{3,24}", account):
         raise ValueError("invalid storage account")
     now = datetime.now(timezone.utc)
-    end = now + timedelta(minutes=5)
-    body = ("<KeyInfo><Start>" + now.isoformat() + "</Start><Expiry>" + end.isoformat() + "</Expiry></KeyInfo>").encode()
+    begin, end = (value.strftime("%Y-%m-%dT%H:%M:%SZ") for value in (now, now + timedelta(minutes=5)))
+    body = ("<KeyInfo><Start>" + begin + "</Start><Expiry>" + end + "</Expiry></KeyInfo>").encode()
     request = urllib.request.Request("https://" + account + ".blob.core.windows.net/?restype=service&comp=userdelegationkey", data=body, method="POST",
-        headers={"Authorization": "Bearer " + token, "x-ms-version": "2023-11-03", "x-ms-date": email.utils.format_datetime(now, usegmt=True)})
+        headers={"Authorization": "Bearer " + token, "x-ms-version": SAS_VERSION, "x-ms-date": email.utils.format_datetime(now, usegmt=True)})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
             response.read()

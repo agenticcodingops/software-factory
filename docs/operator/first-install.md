@@ -36,8 +36,9 @@ dispatch the workflows yourself, so:
   only you are available, the run waits; ask another reviewer.
 
 **Pull requests need a second account too.** From step A11 on, a ruleset protects `main` of the
-instance repository. Every pull request then needs the approval of a login in `<reviewer-login>` that
-is not its author, and nobody can bypass the rule. Bootstrap and your own pushes open pull requests as
+instance repository. Every pull request then needs an approval from somebody other than its author. If it
+changes a file in `.github/` or `config/`, that must be a login in `<reviewer-login>`. Nobody can bypass
+the rule. Bootstrap and your own pushes open pull requests as
 `<operator-login>`, and GitHub does not let an author approve their own pull request. So
 `<reviewer-login>` must contain at least one login that is not `<operator-login>`. With only
 `<operator-login>` the install stops at A11 and cannot go on. That second login:
