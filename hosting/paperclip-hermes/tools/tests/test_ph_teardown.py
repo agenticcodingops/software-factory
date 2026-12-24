@@ -927,8 +927,7 @@ class UninitializedDestroyTests(TeardownTestCase):
     def test_a_host_without_a_kit_needs_a_clean_activity_log(self):
         def no_kit():
             self.fresh()
-            self.stopped_install("pinned")
-            self.status_mode, self.agent_current = "fail", None
+            self.no_kit()
         no_kit()
         self.assertIsNone(self.run_teardown(), self.stdout)
         self.assert_destroyed(("pinned",))
@@ -943,6 +942,60 @@ class UninitializedDestroyTests(TeardownTestCase):
                 self.use_phase("park")
                 self.assertIsNone(self.run_teardown(), self.stdout)
                 self.assertIsNone(self.records["park-" + KEY + ".json"]["empty_disk"])
+
+    # Hosts that only the Activity Log can vouch for, and the install phases that they reached.
+    def no_kit(self):
+        self.stopped_install("pinned")
+        self.status_mode, self.agent_current = "fail", None
+
+    def test_the_activity_log_counts_only_once_it_shows_this_runs_stop(self):
+        old_stop = lambda: self.event("deallocate/action", timestamp=w.NOW - timedelta(hours=1))
+        for name, start, phases in (("silent", self.never_pinned, ()), ("no kit", self.no_kit, ("pinned",))):
+            with self.subTest(name + ": the stop shows after some minutes"):
+                self.fresh()
+                start()
+                self.stop_lag = 7
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assert_destroyed(phases)
+                self.assertEqual(self.log.count(("sleep", teardown.LOG_INTERVAL)), 7)
+            for case, change in (
+                    ("a command by a person shows late", lambda: self.late_events.append(self.person())),
+                    ("the stop never shows", lambda: setattr(self, "stop_lag", 10 ** 6)),
+                    ("only an older stop shows", lambda: (setattr(self, "stop_lag", 10 ** 6), self.extra_events.append(old_stop()))),
+                    ("only somebody else's stop shows", lambda: (setattr(self, "stop_lag", 10 ** 6), self.extra_events.append(
+                        self.person("deallocate/action", timestamp=w.NOW + timedelta(days=1)))))):
+                with self.subTest(name + ": " + case):
+                    self.fresh()
+                    start()
+                    self.stop_lag = 3
+                    change()
+                    self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+                    self.assertIn("the VM is stopped and nothing was deleted", self.stdout)
+                    self.assert_no_protection_change()
+                    self.assertTrue(self.data_disk_present and self.vm_present)
+                    self.assertEqual(self.power, "deallocated")
+        for case, change, empty in (("in time", lambda: None, True),
+                                    ("a command by a person shows late", lambda: self.late_events.append(self.person()), False),
+                                    ("the stop never shows", lambda: setattr(self, "stop_lag", 10 ** 6), False)):
+            with self.subTest("park: " + case):
+                self.fresh()
+                self.no_kit()
+                self.stop_lag = 3
+                change()
+                self.use_phase("park")
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual(self.records["park-" + KEY + ".json"]["empty_disk"] is not None, empty)
+
+    def test_the_activity_log_is_read_again_before_each_apply(self):
+        for hook, applied in (("plan-prep", False), ("apply-prep", True), ("plan-destroy", True)):
+            with self.subTest(hook):
+                self.fresh()
+                self.no_kit()
+                self.hooks[hook] = lambda: self.extra_events.append(self.person())
+                self.assertEqual(self.reason(self.run_teardown()), "backup-receipt-required", self.stdout)
+                self.assertTrue(self.data_disk_present and self.vm_present)
+                self.assertFalse([e for e in self.log if e[0] == "apply" and e[-1] == "destroy"])
+                self.assertEqual(bool([e for e in self.log if e[0] == "apply" and e[-1] == "protect"]), applied)
 
     # What the kit records when somebody restored or started it by hand on a host that never joined.
     HAND_WORK = {

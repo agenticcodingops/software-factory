@@ -84,6 +84,9 @@ report.
 1. Dispatch the destroy exactly as in [Destroy the host](#destroy-the-host) step 2, without
    `backup_receipt`, and approve it.
 2. Expected log, instead of the `final backup` lines:
+   - only if the install stopped before the kit was prepared:
+     `deallocated; waiting up to 20 minutes for Azure's Activity Log to show it`. Azure publishes the
+     log some minutes late; the run waits so that it does not miss a command by a person
    - `deallocated; no final backup: the first install stopped before the join`
    - `destroy authorized: <target>; data disk ...; the host never held data (install phases: ...); ...`
    - then the same lines as a normal destroy, ending with
@@ -96,7 +99,9 @@ report.
    Docker not answering. If the install stopped before the kit was prepared, it can also mean that Azure's Activity
    Log shows a serial console session or a command by a person on the VM, or that the VM is older
    than 90 days. Nothing was deleted, but a stopped VM may now be running: deallocate it, then
-   report.
+   report. If the message says that the Activity Log `did not show within 20 minutes` that only the
+   workflows used the host, the VM is already stopped: dispatch the destroy again after 30 minutes. If it
+   refuses again, report.
 3. The run also prints `tailnet device: never-joined`: there is no device to delete.
 4. To install again on the same target, do **not** commit the destroy JSON line and do **not** run
    `trust ... --remove-target`: that would remove the target's access to Azure. If you already

@@ -485,17 +485,21 @@ confirmation, the marker and every plan check stay the same. It needs all of:
   every join, so it also covers a ph-restore rebuild, which has no mint identity and writes no receipt.
   `docker-volumes` must be `false`: any volume means that somebody started the stack, and null means that
   Docker did not answer. A kit that does not report one of these keys (v0.9.0 or earlier) does not qualify;
-- when there is no kit to ask, a clean Activity Log (`teardown.only_workflows_wrote`): since the VM was
+- when there is no kit to ask, a clean Activity Log (`teardown.clean_log`): since the VM was
   created, only the deploy and ops identities ran commands on it or changed it. This covers a host whose kit
   was never prepared and a host that does not answer, which qualifies only before its agent was pinned. A
   serial console session, a command by a person or by the restore identity, an unreadable log or a VM
-  older than the log's 90 days refuses. Azure adds events to the log with a delay of some minutes.
+  older than the log's 90 days refuses. Azure adds events to the log with a delay of some minutes, so the run
+  stops the VM and waits up to 20 minutes until the log shows that stop (`teardown.log_shows_stop`). If it
+  does not, a destroy refuses and leaves the VM stopped, and a park does not record the disk as empty. The
+  destroy reads the log again before each apply. That Azure publishes events in order is an assumption.
 
 Never start or restore the kit by hand on a host that has not joined: it can then no longer be removed
-without a backup, and work in the last minutes on a host without a kit may not show yet.
+without a backup.
 
 Anything else refuses, mostly with `backup-receipt-required`, before any Terraform change or
-deletion. The run may already have started a stopped VM to read its status, and leaves it running. After the join, finish the
+deletion. The run may already have started a stopped VM to read its status, and leaves it running unless it
+waited for the Activity Log. After the join, finish the
 install at its own release; the host then takes a normal final backup. If it cannot finish, removal
 is the operator's decision, by hand. A host parked before the join is destroyed the same way, with
 no `backup_receipt`, when its park receipt holds `empty_disk`: `never_used` (the park made the host checks

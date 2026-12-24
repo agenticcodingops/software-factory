@@ -74,6 +74,9 @@ URGENT = ("URGENT: a destroy of {t} is in progress or was interrupted; its data 
 NOTICE = "NOTICE URGENT: the data disk of {t} may be unprotected"
 UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, then run ph-teardown mode=destroy so it "
                  "takes a fresh final backup")
+LOG_POLLS, LOG_INTERVAL = 40, 30
+LOG_UNPROVEN = ("Azure's Activity Log did not show within 20 minutes that only the workflows used the host; the VM is "
+                "stopped and nothing was deleted; dispatch the destroy again")
 PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; otherwise restore it to a "
           "fenced host to make a fresh one")
 MOVE_JOB = ("ph-move.yml", "decommission", "production")
@@ -403,6 +406,11 @@ def _park(job, vm, run, attempt):
     else:
         job.line("final backup skipped: host uninitialized")
         unused = never_used(t, vm, status)
+        if unused and status is None:
+            since = now()
+            deallocate(job)
+            job.started = False
+            unused = log_shows_stop(job, vm, since)
         if not unused:
             job.line("the host may hold data: the parked disk is not recorded as empty")
     variables = config.load("config/host-" + t + ".tfvars.json")
@@ -490,15 +498,17 @@ def never_used(target, vm, status):
     """The host proves that nobody restored, started or joined it, also by hand; a missing key proves nothing.
 
     docker-volumes covers a stack that was started without a record: all application data is in Docker volumes.
-    Without a kit to ask (status None) the Activity Log must prove it.
+    Without a kit to ask (status None) the Activity Log must prove it: the caller then stops the VM and also needs
+    log_shows_stop, because the log read here may be some minutes old.
     """
     if status is None:
-        return only_workflows_wrote(target, vm)
+        return clean_log(target, vm) is not None
     return all(name in status and status[name] is None for name in HOST_RECORDS) and status.get("docker-volumes") is False
 
 
-def only_workflows_wrote(target, vm):
-    """The Activity Log since the VM's creation shows no command or change by a person on the VM (serial console too).
+def clean_log(target, vm):
+    """The Activity Log since the VM's creation, or None unless it shows no command or change by a person on the VM
+    (serial console too).
 
     The restore identity counts as a person here: it can import a backup and writes no receipt. An unreadable log, or
     one that no longer holds the creation (Azure keeps 90 days), proves nothing.
@@ -510,9 +520,31 @@ def only_workflows_wrote(target, vm):
                                            timeguard.instant(vm["timeCreated"]) - timedelta(minutes=5), now())
         # op "rebuild" accepts Run Commands of the ops identity, which never starts or restores the stack.
         clean, _ = deploy.azure.provenance(events, vm, dict(workflows, restore=workflows["ops"]), "rebuild")
-        return clean
+        return events if clean else None
     except (context.WorkflowError, config.ConfigError, KeyError, TypeError, ValueError):
-        return False
+        return None
+
+
+def log_shows_stop(job, vm, since):
+    """Wait until the Activity Log holds this run's stop of the VM and is still clean; False when it never does.
+
+    Azure publishes events some minutes late. Nothing runs on a stopped VM, so a log that holds the stop also holds
+    what was done before it. That Azure publishes in order is an assumption, so fresh() reads the log again.
+    """
+    job.line("deallocated; waiting up to 20 minutes for Azure's Activity Log to show it")
+    deploy_id = config.client_id(job.target, "deploy", "target")
+    for attempt in range(LOG_POLLS):
+        events = clean_log(job.target, vm)
+        if events is None:
+            return False
+        for event in events:
+            operation, status, _, resource, timestamp, caller = deploy.azure._event_fields(event)
+            if (operation == "microsoft.compute/virtualmachines/deallocate/action" and status == "succeeded"
+                    and resource == vm["id"].lower() and caller == deploy_id and timestamp >= since):
+                return True
+        if attempt < LOG_POLLS - 1:
+            sleep(LOG_INTERVAL)
+    return False
 
 
 def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None):
@@ -563,6 +595,8 @@ def live_uninitialized(target, vm, proof, status):
     value = uninitialized_proof(target, vm["id"], vm["vmId"], names, unique, disk)
     if proof is None and (value["install_phases"] or "sf-delivery-recipient" in vm["tags"]):
         return None
+    if status is None:
+        value["activity_log_since"] = vm["timeCreated"]
     return value if never_used(target, vm, status) else None
 
 
@@ -617,8 +651,11 @@ def evidence(job, receipt, expected_vm=None):
             never = live_uninitialized(t, vm, proof, status) if expected_vm is None else None
             if never is None:
                 raise unready or deploy.refused("backup-receipt-required", UNINITIALIZED)
+            since = now()
             deallocate(job)
             job.started = False
+            if status is None and not log_shows_stop(job, vm, since):
+                raise deploy.refused("backup-receipt-required", LOG_UNPROVEN)
             job.line("deallocated; no final backup: the first install stopped before the join")
             return None, vm, vm["id"], vm["vmId"], never
         kit = final_backup(job, vm)
@@ -691,9 +728,11 @@ def fresh(target, kit, disk, authorization):
     if kit is None:
         proof = authorization["uninitialized"]
         live, owned_at = deploy.data_disks(target).get(proof["data_disk_unique_id"], (None, None))
+        since = proof.get("activity_log_since")
         if (live is None or live.lower() != disk.lower()
                 or proof["data_disk_owned_at"] is not None and owned_at != proof["data_disk_owned_at"]
-                or not deploy.never_held_data(target, deploy.record_names(target))):
+                or not deploy.never_held_data(target, deploy.record_names(target))
+                or since is not None and clean_log(target, {"id": proof["vm_id"], "timeCreated": since}) is None):
             raise deploy.refused("backup-receipt-required", UNINITIALIZED)
         return
     if not timedelta(0) <= now() - timeguard.instant(kit["completed_at"]) <= FRESHNESS:
