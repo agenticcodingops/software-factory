@@ -20,7 +20,7 @@ import uuid
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
 from support import Fixture, fixture_sas, NOW, RECIPIENT, RESOURCE, stanza
-from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref, timeguard
+from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref, status, timeguard
 import workflow_policy as policy
 
 VAULT_SUB = str(uuid.UUID(int=10))
@@ -432,6 +432,14 @@ class OpsTests(Fixture, unittest.TestCase):
             with mock.patch.object(azure,"power_state",side_effect=["running"]+[RuntimeError()]*9):
                 with self.assertRaises(context.WorkflowError):ops.stop(self.stop_run())
             self.assertFalse([n for n,v in self.writes if "/stop-" in n])
+
+    def test_failed_receipts_and_status_do_not_keep_a_due_host_running(self):
+        self.started=self.now-timedelta(hours=15)
+        with (mock.patch.object(ops,"read_receipts",side_effect=RuntimeError),mock.patch.object(azure,"blob_write",side_effect=RuntimeError),
+              mock.patch.object(status,"update",side_effect=RuntimeError)):
+            with self.assertRaises(RuntimeError):self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+        self.assertEqual(self.power_state,"deallocated")
 
     def test_transport_loss_in_the_pre_stop_backup_keeps_the_host_initialized(self):
         for state,initialized in (("healthy",True),("uninitialized",False)):
