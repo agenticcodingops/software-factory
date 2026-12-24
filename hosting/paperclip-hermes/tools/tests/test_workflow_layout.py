@@ -35,10 +35,11 @@ class WorkflowLayoutTests(unittest.TestCase):
     def test_instance_template_layout(self):
         template = self.root / "templates/instance"
         files = {p.relative_to(template).as_posix() for p in template.rglob("*") if p.is_file()}
-        expected = {"README.md", "config/instance.tfvars.json", "renovate.json", "optional/claude.yml"}
+        expected = {"README.md", "AGENTS.md", "config/instance.tfvars.json", "renovate.json", "optional/claude.yml", ".vscode/settings.json"}
+        expected |= {f"schemas/{name}.schema.json" for name in ("bootstrap", "host.tfvars", "instance.tfvars", "target")}
         expected |= {".github/workflows/" + name for name in CALLERS}
         self.assertEqual(files, expected)
-        for absent in (".github/CODEOWNERS", ".github/workflows/claude.yml", "AGENTS.md") + tuple(".github/workflows/" + o for o in OPS):
+        for absent in (".github/CODEOWNERS", ".github/workflows/claude.yml") + tuple(".github/workflows/" + o for o in OPS):
             with self.subTest(absent=absent):
                 self.assertFalse((template / absent).exists(), absent)
 

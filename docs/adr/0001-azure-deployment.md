@@ -289,6 +289,8 @@ config/receipts/bootstrap.json     # non-secret receipt
 .github/CODEOWNERS                 # operator owns .github/**, config/**, bootstrap.json and renovate.json; ph-*.yml owner-less only in required-workflow mode
 optional/claude.yml                 # optional bot review, inactive; copy into .github/workflows/ to enable
 renovate.json                      # extends github>…/software-factory//renovate/instance#vX
+AGENTS.md                          # guidance for AI agents; enforces nothing
+schemas/*.schema.json              # JSON Schemas of the configuration files, for editors (.vscode/settings.json maps them)
 ```
 
 There is no `kit_ref`. The kit commit on the VM is always the `job_workflow_sha` of the approved `ph-deploy` run.

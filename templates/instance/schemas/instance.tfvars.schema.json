@@ -1,0 +1,338 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Instance settings (config/instance.tfvars.json)",
+  "description": "Checks the form of each value for editors. It does not replace ph-plan or ph-deploy: they also check values against each other, Azure and GitHub. Keys that are not listed here are accepted.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "description": "The schema of this file, for editors. No workflow reads it.",
+      "type": "string"
+    },
+    "prefix": {
+      "description": "Instance prefix. Storage account names derive from it.",
+      "type": "string",
+      "pattern": "^[a-z0-9]{1,17}$"
+    },
+    "location": {
+      "description": "Azure region of the vault, for example uksouth.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9 ]*$"
+    },
+    "state_account_name": {
+      "description": "Storage account of the Terraform state. Globally unique.",
+      "type": "string",
+      "pattern": "^[a-z0-9]{3,24}$"
+    },
+    "pilot_end_date": {
+      "description": "After this time backup retention becomes Locked. RFC 3339 with a time zone, for example 2027-06-30T00:00:00Z.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$"
+    },
+    "monthly_credit": {
+      "description": "Monthly credit of the subscription, in its billing currency.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "headroom": {
+      "description": "ph-deploy refuses when the forecast credit headroom is below this number.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "pilot_monthly_cap": {
+      "description": "Monthly limit of the host's resource group for ph-cost-guard. The Azure budget uses pilot_monthly_cap in config/host-<target>.tfvars.json. When it is not here, ph-cost-guard uses the value there too.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "billing_period_start_day": {
+      "description": "Day of the month on which your billing period starts.",
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 28
+    },
+    "override_cost": {
+      "description": "ph-cost-guard uses pilot_monthly_cap alone and ignores headroom.",
+      "type": "boolean",
+      "default": false
+    },
+    "daily_run_hours": {
+      "description": "Hours after which a running host is stopped. More than 14 counts as 14.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "shutdown_time": {
+      "description": "Local shutdown time as HHMM. Must equal shutdown_time in config/host-<target>.tfvars.json.",
+      "type": "string",
+      "pattern": "^(?:[01][0-9]|2[0-3])[0-5][0-9]$"
+    },
+    "backup_time": {
+      "description": "Not read from this file. The backup_time of config/host-<target>.tfvars.json counts."
+    },
+    "timezone": {
+      "description": "IANA time zone. Must equal timezone in config/host-<target>.tfvars.json. When it is not here, the value there is used.",
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_+-]{0,31}(?:/[A-Za-z0-9_+-]{1,32}){0,2}$"
+    },
+    "apps": {
+      "description": "Not read from this file. The apps of config/host-<target>.tfvars.json are installed."
+    },
+    "pre_stop_backup_window_minutes": {
+      "description": "A stop must follow its backup within this time. 5 minutes of it are kept for the stop itself.",
+      "type": "number",
+      "exclusiveMinimum": 5,
+      "default": 15
+    },
+    "backup_runtime_threshold_hours": {
+      "description": "Hours of runtime without a backup after which ph-ops takes one.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 24
+    },
+    "approval_hold_minutes": {
+      "description": "ph-host-monitor cancels a run that waits for approval when it blocks other jobs of its target for longer than this.",
+      "type": "integer",
+      "minimum": 15,
+      "maximum": 240,
+      "default": 60
+    },
+    "decommission_after_days": {
+      "description": "Days between a cutover and the removal of the old host.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "default": 7
+    },
+    "not_before": {
+      "description": "ph-deploy refuses before this time. RFC 3339 with a time zone.",
+      "type": "string",
+      "pattern": "^[0-9]{4}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12][0-9]|3[01])T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\\.[0-9]{1,6})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$"
+    },
+    "fixture_repository": {
+      "description": "The one GitHub repository that the agents work in, as owner/name. A first install needs it.",
+      "type": "string",
+      "pattern": "^(?!owner/fixture-repository$)[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\\.{1,2}$)[A-Za-z0-9_.-]{1,100}$"
+    },
+    "hermes_model": {
+      "description": "The OpenAI model that Hermes uses. A first install needs it.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+    },
+    "mode": {
+      "description": "baseline until the tailnet hardening pull request, then hardening.",
+      "type": "string",
+      "enum": ["baseline", "hardening"]
+    },
+    "hardening_applied": {"description": "Set to true in the tailnet hardening pull request.", "type": "boolean"},
+    "tailnet_operator_login": {
+      "description": "Your Tailscale login as name@domain, for example octocat@github. Not your bare GitHub login.",
+      "type": "string",
+      "pattern": "^[^@\\s:*]+@[^@\\s:*]+$"
+    },
+    "non_operator_login": {
+      "description": "Another real tailnet login that must be denied access to the host, or null if there is none.",
+      "type": ["string", "null"],
+      "pattern": "^[^@\\s:*]+@[^@\\s:*]+$"
+    },
+    "isolation_destinations": {
+      "description": "A sample of every other tag, user and host:port of the tailnet policy. The host must not reach them.",
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string"}
+    },
+    "tailnet_hostname": {
+      "description": "Host name in the tailnet that ph-move gives to the new host.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,62}$"
+    },
+    "tailnet_domain": {
+      "description": "MagicDNS domain of the tailnet. It ends in .ts.net.",
+      "type": "string",
+      "pattern": "^[a-z0-9-]+(?:\\.[a-z0-9-]+)*\\.ts\\.net$"
+    },
+    "default_target": {
+      "description": "Target of a push deployment that names no single target. The first install guide leaves it unset.",
+      "allOf": [{"$ref": "#/definitions/name"}]
+    },
+    "drill_target": {
+      "description": "Name of the target for restore and move drills.",
+      "allOf": [{"$ref": "#/definitions/name"}],
+      "default": "drill"
+    },
+    "custody": {
+      "description": "Who holds the backup key: the operator, or the Key Vault.",
+      "type": "string",
+      "enum": ["operator", "vault"],
+      "default": "operator"
+    },
+    "vault_mode": {
+      "description": "Whether the vault and the host share a subscription.",
+      "type": "string",
+      "enum": ["separate-subscription", "same-subscription"],
+      "default": "separate-subscription"
+    },
+    "workflow_refs": {
+      "description": "The exact reusable workflows that Azure trusts, per identity. Run oidc-probe and trust again after a change.",
+      "type": "object",
+      "properties": {
+        "plan": {
+          "type": "object",
+          "maxProperties": 20,
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\\.github/workflows/(?:ph-plan\\.yml|ph-selftest\\.yml|ph-tailnet-import\\.yml|sf-merge-gate\\.yml)@[0-9a-f]{40}$"
+          }
+        },
+        "deploy": {
+          "type": "object",
+          "maxProperties": 20,
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\\.github/workflows/(?:ph-deploy\\.yml|ph-move\\.yml|ph-restore\\.yml|ph-rotate-age\\.yml|ph-selftest\\.yml|ph-teardown\\.yml|ph-vault-move\\.yml)@[0-9a-f]{40}$"
+          }
+        },
+        "mint": {
+          "type": "object",
+          "maxProperties": 20,
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\\.github/workflows/(?:ph-deploy\\.yml|ph-move\\.yml|ph-rotate-age\\.yml|ph-selftest\\.yml|ph-teardown\\.yml|ph-vault-move\\.yml)@[0-9a-f]{40}$"
+          }
+        },
+        "restore": {
+          "type": "object",
+          "maxProperties": 20,
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\\.github/workflows/(?:ph-move\\.yml|ph-restore\\.yml|ph-vault-move\\.yml)@[0-9a-f]{40}$"
+          }
+        },
+        "ops": {
+          "type": "object",
+          "maxProperties": 20,
+          "propertyNames": {"pattern": "^[A-Za-z][A-Za-z0-9_-]*$"},
+          "additionalProperties": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/\\.github/workflows/(?:ph-backup-verify\\.yml|ph-cost-guard\\.yml|ph-ops\\.yml|ph-power\\.yml)@[0-9a-f]{40}$"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "age_recipient": {
+      "description": "Public backup key. Written by age-key.",
+      "type": "string",
+      "pattern": "^age1[02-9ac-hj-np-z]{58}$"
+    },
+    "age_fingerprint": {
+      "description": "SHA-256 of age_recipient. Written by age-key.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "targets": {
+      "description": "Registered targets. Written by trust.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"pattern": "^[a-z0-9][a-z0-9-]{0,30}$"},
+      "additionalProperties": {
+        "type": "object",
+        "required": ["subscription_resource_id", "resource_group_name", "location"],
+        "properties": {
+          "subscription_resource_id": {"$ref": "#/definitions/subscription_resource_id"},
+          "resource_group_name": {"type": "string"},
+          "location": {"type": "string"},
+          "rg_managed_by": {"type": "string", "enum": ["trust", "host"], "default": "trust"}
+        }
+      }
+    },
+    "role_home_target": {
+      "description": "The first target. It can never change. Written by trust.",
+      "type": "string"
+    },
+    "vault_subscription_id": {"description": "Written by trust.", "allOf": [{"$ref": "#/definitions/guid"}]},
+    "vault_tenant_id": {"description": "Written by trust.", "allOf": [{"$ref": "#/definitions/guid"}]},
+    "target_tenant_id": {"description": "Written by trust.", "type": "string"},
+    "target_client_id": {"description": "Written by trust.", "type": ["string", "null"]},
+    "operator_object_id": {"description": "Written by trust.", "type": "string"},
+    "sub_claim_prefix": {"description": "Written by trust.", "type": "string"},
+    "host_deallocator_role_ids": {
+      "description": "Written by trust.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^/subscriptions/[^/]+/providers/Microsoft\\.Authorization/roleDefinitions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+      }
+    },
+    "container_retention_fallback": {
+      "description": "Set to true only if self-test 3 shows that containers do not inherit the retention of the account.",
+      "type": "boolean",
+      "default": false
+    },
+    "backup_writers_enabled": {
+      "description": "Set to false only for the barrier of a vault move.",
+      "type": "boolean",
+      "default": true
+    },
+    "vault_move": {
+      "description": "Destination of a vault move. Leave state at none until you start one.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["state", "destination", "barrier_probe_limit_hours"],
+      "properties": {
+        "state": {"type": "string", "enum": ["none", "fencing", "switched"]},
+        "barrier_probe_limit_hours": {"type": "integer", "minimum": 1, "maximum": 24},
+        "old_trust_destroyed": {"type": "boolean", "default": false},
+        "destination": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "subscription_id", "tenant_id", "account", "container", "state_account_name", "staging_account",
+            "client_ids"
+          ],
+          "properties": {
+            "subscription_id": {"$ref": "#/definitions/guid"},
+            "tenant_id": {"$ref": "#/definitions/guid"},
+            "account": {"$ref": "#/definitions/storage_account"},
+            "container": {"const": "backups"},
+            "state_account_name": {"$ref": "#/definitions/storage_account"},
+            "staging_account": {"$ref": "#/definitions/storage_account"},
+            "client_ids": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["plan", "ops", "deploy", "restore", "mint"],
+              "properties": {
+                "plan": {"$ref": "#/definitions/guid"},
+                "ops": {"$ref": "#/definitions/guid"},
+                "deploy": {"$ref": "#/definitions/guid"},
+                "restore": {"$ref": "#/definitions/guid"},
+                "mint": {"$ref": "#/definitions/guid"}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "dependencies": {
+    "targets": [
+      "location", "operator_object_id", "pilot_end_date", "prefix", "role_home_target", "state_account_name",
+      "sub_claim_prefix", "target_tenant_id", "vault_subscription_id", "vault_tenant_id", "tailnet_operator_login",
+      "non_operator_login", "isolation_destinations", "mode", "hardening_applied"
+    ],
+    "tailnet_hostname": ["tailnet_domain"],
+    "tailnet_domain": ["tailnet_hostname"]
+  },
+  "definitions": {
+    "guid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,30}$"},
+    "storage_account": {"type": "string", "pattern": "^[a-z0-9]{3,24}$"},
+    "subscription_resource_id": {
+      "type": "string",
+      "pattern": "^/subscriptions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    }
+  }
+}

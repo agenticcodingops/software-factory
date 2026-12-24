@@ -1,0 +1,8 @@
+{
+  "json.schemas": [
+    {"fileMatch": ["/bootstrap.json"], "url": "./schemas/bootstrap.schema.json"},
+    {"fileMatch": ["/config/instance.tfvars.json"], "url": "./schemas/instance.tfvars.schema.json"},
+    {"fileMatch": ["/config/host-*.tfvars.json"], "url": "./schemas/host.tfvars.schema.json"},
+    {"fileMatch": ["/config/targets/*.json"], "url": "./schemas/target.schema.json"}
+  ]
+}

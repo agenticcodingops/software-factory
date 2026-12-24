@@ -510,7 +510,8 @@ sys.stdout.buffer.write(data)
             self.assertTrue(set(names) <= sys.stdlib_module_names | {'sfwf','gate_history'}, names)
         for directory in (ROOT/'.github/workflows', TOOLS.parent/'workflows', ROOT/'templates'):
             for path in directory.rglob('*'):
-                if path.is_file(): self.assertNotIn('sf-approve', path.read_text(), str(path))
+                # The tag name sf-approved-sha is not a reference to the script.
+                if path.is_file(): self.assertNotRegex(path.read_text(), r'sf-approve(?!d-sha\b)', str(path))
 
     def test_docs_record_carveout_and_gate_window(self):
         adr = (ROOT/'docs/adr/0001-azure-deployment.md').read_text().split('**Two-bot rule in the instance repo.**',1)[1].split('    - **',1)[0]

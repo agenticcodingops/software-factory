@@ -330,7 +330,8 @@ which.
    This refusal is expected.
 
 3. Open the pull request it names in `<org>/<instance-repo>`, review the files (ten callers,
-   `renovate.json`, `config/instance.tfvars.json`, `.github/CODEOWNERS`) and merge it.
+   `renovate.json`, `config/instance.tfvars.json`, `.github/CODEOWNERS`, `AGENTS.md`, the editor
+   schemas in `schemas/` with `.vscode/settings.json`, and `optional/claude.yml`) and merge it.
 
    Expected: merging starts a push run of `ph-deploy`. It stops with `default-target-missing`
    (its `push-check` job prints `push-check: default-target-missing`) and opens one issue titled
@@ -424,7 +425,9 @@ which.
 ### A5. Fill in the instance configuration
 
 Edit `<instance-dir>/config/instance.tfvars.json`. Keep the keys already there and add these
-(the values shown are examples):
+(the values shown are examples). If you open `<instance-dir>` as a folder in VS Code, it marks a value
+that has a wrong form while you type. It does not mark a key that you forgot or misspelled, so compare
+the keys with this list:
 
 ```json
 {
@@ -914,6 +917,7 @@ pull request makes the new person a code owner, and you still need the bypass to
 
    ```json
    {
+     "$schema": "../schemas/host.tfvars.schema.json",
      "name": "<target>",
      "resource_group_name": "<target-rg>",
      "subscription_resource_id": "/subscriptions/<target-subscription-id>",
@@ -926,6 +930,7 @@ pull request makes the new person a code owner, and you still need the bypass to
      "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "<azns-app-id>"},
      "headroom": 20,
      "monthly_credit": 150,
+     "pilot_monthly_cap": 35,
      "timezone": "UTC",
      "shutdown_time": "2200",
      "backup_time": "2115"
@@ -936,6 +941,9 @@ pull request makes the new person a code owner, and you still need the bypass to
      `ssh-keygen -t ed25519 -f ~/.ssh/sf-<target>` and paste the one line of `~/.ssh/sf-<target>.pub`.
      Never paste the other file, the private key. This guide does not use the key again: you reach the
      host over Tailscale SSH.
+   - `pilot_monthly_cap`: the most that the host's resource group may cost in a month, in the currency of
+     `monthly_credit`. The budget is this number or `headroom`, whichever is lower, but at least 5. Do not
+     leave it out: Terraform would use 35, but `ph-cost-guard` has no default and every run of it would fail.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
      `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.
