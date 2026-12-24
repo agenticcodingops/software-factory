@@ -185,7 +185,7 @@ random application keys and the sandbox SSH identity, migrates legacy dotenv
 secrets into service files, validates configuration and starts the selected apps.
 It does not generate human GitHub or model credentials. The fixture token must be
 **fine-grained, expiring, and scoped to the single fixture repository** with only
-the permissions its tasks require. The model key should have a hard spend limit.
+the permissions its tasks require. A separate machine user must own it, never the operator. The model key should have a hard spend limit.
 
 Copy [.env.example](.env.example) to `.secrets/compose.env` and configure the
 non-secret settings. `COMPOSE_PROFILES=paperclip,hermes` selects both apps; either
@@ -281,7 +281,11 @@ Do not put any secret into a command argument, issue, transcript or committed fi
    a trailing newline. Scope it to one fixture repository: Contents, Issues and
    Pull requests write, Metadata read, short expiry. The fixture ruleset must
    require a PR, approval of the latest push and CI, with only the operator able
-   to update the default branch. Token creation and rulesets are operator work.
+   to update the default branch. The token acts as the account that owns it. So a
+   separate machine user owns it, with the Write role on the fixture repository and
+   no ruleset bypass, and the operator reviews and merges. Set up the account, its
+   role, the ruleset and the token as in
+   [Application accounts](../../../docs/operator/first-install.md#application-accounts).
 4. Run:
 
    ```sh

@@ -70,7 +70,7 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
 **What it proves.** `ph-ops` warns when the worker's GitHub token expires within 7 days
 (`token_expiry` in `hosting/paperclip-hermes/tools/sfwf/ops.py`).
 
-1. On GitHub, create a fine-grained token with the same repository and the same permissions as the
+1. On GitHub, signed in as `<machine-user>`, create a fine-grained token with the same repository and the same permissions as the
    normal worker token, and a custom expiry about 3 days from now.
 2. Install it on the host. The prompt does not show what you paste. Keep `-t` after the host name:
    `tailscale ssh` rejects an option before it.
@@ -101,7 +101,7 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    `token-expiry: <target>`, with the key `ops` and the text
    `Worker token expires within seven days or no longer matches the recorded token.`
    If there was a closed one from an earlier drill, the same issue is open again.
-6. Clean up. Create a new normal token that expires well after 7 days, for example in 30 days, and
+6. Clean up. As `<machine-user>`, create a new normal token that expires well after 7 days, for example in 30 days, and
    repeat steps 2 to 4 with it. Expected: the issue is `closed`, with the text
    `Resolved by the workflow's authoritative state check.`
 7. The running services keep the token they started with, and a closed alert does not prove that they

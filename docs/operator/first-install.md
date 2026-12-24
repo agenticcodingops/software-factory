@@ -45,7 +45,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<instance-repo>` | Name of the private instance repository, for example `sf-instance` | You choose it; `init` creates it |
 | `<operator-login>` | Your own GitHub login | `gh api user --jq .login` |
 | `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose; with two or more, nobody can approve their own run |
-| `<machine-user>` | A separate GitHub account for agents (optional for the first install) | You create it |
+| `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts) |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
 | `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
@@ -96,20 +96,29 @@ The first install stops once and asks for two secrets. Prepare these before you 
 two secrets in your password manager: they go only into a prompt on the host, never into a file, a
 command argument, an issue or a workflow input.
 
-1. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
-   Use one that holds nothing you cannot lose. Give its default branch a ruleset that requires a pull
-   request, approval of the latest push and your CI checks, and that lets only you update the branch.
-2. **A GitHub token for that repository.** On GitHub, open **Settings**, **Developer settings**,
-   **Personal access tokens**, **Fine-grained tokens** and create a token with:
-   - the owner of `<fixture-repository>` as the resource owner (an organization may have to approve the
-     token first);
+1. **A second GitHub account**, `<machine-user>`. The agents act as the account that owns their token, so
+   this must not be your own account. With your own token, the agents could do in the fixture repository
+   what you may do, including any ruleset bypass that you have, and GitHub would not let you approve
+   their pull requests, because they would be yours. There is no safe way to install with one account.
+2. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
+   Use one that holds nothing you cannot lose.
+   - Create it in an organization, and make `<machine-user>` a member of that organization. A
+     fine-grained token does not work for an outside collaborator.
+   - Give `<machine-user>` the **Write** role on the repository, never **Maintain** or **Admin**.
+   - Give its default branch a ruleset that requires a pull request, approval of the latest push and
+     your CI checks, and that lets only you update the branch. `<machine-user>` must not be on the
+     bypass list, also not through a team or a role. You review and merge what the agents propose.
+3. **A GitHub token for that repository.** Sign in to GitHub as `<machine-user>`, open **Settings**,
+   **Developer settings**, **Personal access tokens**, **Fine-grained tokens** and create a token with:
+   - the organization of `<fixture-repository>` as the resource owner (an organization owner may have to
+     approve the token first);
    - an expiry of 30 days. The host refuses a token that has no expiry;
    - access to only `<fixture-repository>`;
    - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
      **Metadata**: read is added for you.
-3. **An OpenAI API key**, only if you install Hermes. Create an OpenAI API project with a hard spend
+4. **An OpenAI API key**, only if you install Hermes. Create an OpenAI API project with a hard spend
    limit, and a key in that project. A ChatGPT subscription is not an API key.
-4. **A model name**, `<hermes-model>`, that this project may use. The install needs a name even without
+5. **A model name**, `<hermes-model>`, that this project may use. The install needs a name even without
    Hermes. It checks only the form of the name, so a model that the project cannot use fails later, when
    Hermes answers.
 
@@ -639,7 +648,7 @@ commands are:
 "$B" init --machine-user <machine-user> --apply
 ```
 
-Without a machine user, leave out `--machine-user <machine-user>`: run `"$B" init --apply`, here
+If `<machine-user>` gets no role in the instance repository, leave out `--machine-user <machine-user>`: run `"$B" init --apply`, here
 and everywhere below in this step. Bootstrap then uses the `operator-only` merge mode.
 
 `actions-policies` needs admin of `<source-repo>`. GitHub blocks `pull_request_target` workflows in

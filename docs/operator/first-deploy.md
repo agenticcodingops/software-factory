@@ -32,7 +32,7 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
    "Only a disk exists" [below](#b4-when-the-run-stops).
 3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
    approve within 60 minutes (the default `approval_hold_minutes`).
-4. Confirm that you have the GitHub token, and the OpenAI key if you install Hermes, from
+4. Confirm that you have the GitHub token of `<machine-user>`, not one of your own account, and the OpenAI key if you install Hermes, from
    [Application accounts](first-install.md#application-accounts), and that `fixture_repository` and
    `hermes_model` are in `config/instance.tfvars.json` on `main`. If an organization must approve the
    GitHub token, wait for the approval. Once run 1 has joined the host, you can only finish the install,

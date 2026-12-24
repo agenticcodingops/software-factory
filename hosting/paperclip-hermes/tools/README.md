@@ -499,19 +499,30 @@ Azure: `instance-setting-missing: <key>` for an absent or malformed value, `sche
 and `hermes_model` are read from `config/instance.tfvars.json` only. The run waits up to 45 checks, one a
 minute, for a new host before `retry-later`. After the fetch, `sfctl configure-install` writes the
 settings (`install-settings-refused` when the host does not accept them), before a SAS or a join key
-exists. A resumed run delivers a new SAS only when no `sas-*` receipt of this VM is valid for more than 72
-hours, and mints no second join key for a host that already runs in the tailnet. After the join the run
+exists. A resumed run delivers a new SAS unless the newest valid `sas-*` receipt of this VM, by the
+checks of `ph-ops`, lasts more than 72 hours. It mints no second join key for a host that already runs in
+the tailnet, and stops with `install-settings-refused` when Tailscale reports neither that nor a
+logged-out host. After the join the run
 stops with `operator-secrets-required` while a secret is missing: it prints one `sfctl secret set` command
 per missing secret and the dispatch command, raises no alert and leaves the VM on. The next approved run
 finishes the install. From the join on, a first install that stops for any reason leaves the VM on until the
-daily shutdown, because the operator needs the host and `ph-power` refuses it until it is approved. `tailnet-hostname-unknown` means that the host reports no running node with
-`tag:pcpilot`. The two refusals `install-settings-refused` and `tailnet-hostname-unknown` open
-`deploy-failed`.
+daily shutdown, because the operator needs the host and `ph-power` refuses it until it is approved.
+`tailnet-hostname-unknown` means that the host joined earlier but is logged out now. The two refusals
+`install-settings-refused` and `tailnet-hostname-unknown` open `deploy-failed`.
 
-When ph-deploy, or another workflow that uses `deploy.prepare`, starts a deallocated VM that is
-initialized, it also runs `sfctl start-services`, because Docker keeps the containers stopped after a
-pre-stop backup. It does not do this in recovery mode, where `sfctl rollback` starts the services. A kit
-without that command, a kit that refuses, or a host that does not answer this command only gets a line in the log.
+The last three steps of a first install are the `sf-approved-sha` tag, the handoff manifest and the
+`install-complete-*` record. A run that stops between them is finished by the next one
+(`deploy.interrupted_install`): it checks health, ports and tags again and writes no tag. This holds only
+while every phase record names this VM and this release, the record is absent, and nothing shows an upgrade,
+a restore, a re-authorization or a move fence.
+
+Docker keeps the containers stopped when a workflow starts a VM after a pre-stop backup. So a run that
+started the VM also runs `sfctl start-services` when it needs the applications, after its refusals:
+ph-deploy, the final backup of ph-teardown, and the fence and authorize phases of ph-move. ph-restore,
+ph-vault-move and ph-rotate-age leave the containers as they are: a pre-stop backup at the end of such a run
+fails then, and the VM is stopped anyway. Recovery mode does not need the command, because
+`sfctl rollback` starts the services. A kit without that command, a kit that refuses, or a host that does
+not answer this command only gets a line in the log.
 
 A rebuilt or restored VM gets no `configure-install`, so its `/etc/paperclip-hermes/config.json` lacks
 `target` and the new `vm_id`, and its unattended backups refuse. That must be solved before

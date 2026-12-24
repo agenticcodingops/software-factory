@@ -671,7 +671,7 @@ Acceptance (Open): copies succeed with exactly the temporary roles above in each
 | Claude subscription sign-in | Interactive in the unmodified CLI through `claude-subscription`; never stored by the kit or backed up; never through a Paperclip AI connection, which stores it in the database and backups. Operator-managed setup-token exposure is documented in the kit. |
 | Codex device code | Paperclip's OpenAI connector in the browser, approved on the operator's phone |
 | OpenAI API key (hard limit) | `sfctl secret set openai-api-key`, by TTY or `--stdin` pipe; only Hermes receives it |
-| Worker GitHub token (fine-grained, one repository, 30 days) | `sfctl secret set github-token` (records the real expiry header), plus the Paperclip connector in the browser. A GitHub App with 1-hour tokens replaces it later (issue 149) |
+| Worker GitHub token (fine-grained, one repository, 30 days, owned by a machine user) | `sfctl secret set github-token` (records the real expiry header), plus the Paperclip connector in the browser. A GitHub App with 1-hour tokens replaces it later (issue 149) |
 | SAS, join key | Workflows only, as ciphertext encrypted to the host delivery key |
 
 ## Cost guardrails
