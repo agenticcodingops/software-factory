@@ -105,6 +105,20 @@ class SelftestTestCase(World, unittest.TestCase):
         path = Path(os.environ["GITHUB_OUTPUT"])
         return dict(line.split("=", 1) for line in path.read_text().splitlines()) if path.exists() else {}
 
+    def test_host_plan_uses_the_verified_source_repository(self):
+        directory = mock.MagicMock()
+        for vm in (False, True):
+            resources = [{"address": selftest.terraform.VM_ADDRESS, "values": {}}] if vm else []
+            state = json.dumps({"values": {"root_module": {"resources": resources}}})
+            with self.subTest(vm=vm), mock.patch.object(deploy, "host_stack", return_value=directory), \
+                    mock.patch.object(selftest.terraform, "tf", return_value=state), \
+                    mock.patch.object(selftest.planmod, "custom_data", return_value="recorded"), \
+                    mock.patch.object(config, "load", return_value={"source_repository": "example-other/software-factory"}), \
+                    mock.patch.object(selftest, "_speculative") as plan:
+                selftest.Transport(w.TARGET).host_plan()
+                self.assertEqual(plan.call_args.args[1]["source_repository"], w.SOURCE)
+                self.assertIs(plan.call_args.args[1]["bootstrap_render_for_new_vm"], not vm)
+
     def test_job_placement(self):
         self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 4, 7), (3, 5, 6)))
         self.assertEqual(sorted(selftest.HOST_TESTS + selftest.PRODUCTION_TESTS + selftest.PLAN_TESTS), list(range(1, 10)))

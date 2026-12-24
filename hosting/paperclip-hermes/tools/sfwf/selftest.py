@@ -26,7 +26,7 @@ import re
 import urllib.parse
 import urllib.request
 
-from . import alerts, azure, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, status, terraform, timeguard
+from . import alerts, azure, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, selfref, status, terraform, timeguard
 
 # {test_number: (instance.tfvars.json key, value)}. No fallback key is documented anywhere (P-H).
 FALLBACKS = {}
@@ -75,7 +75,8 @@ class Transport:
         with deploy.host_stack(self.target) as directory:
             state = json.loads(terraform.tf(directory, "show", "-json", target=self.target, identity="deploy", side="target"))
             vm = [r for r in _resources(state.get("values", {}).get("root_module", {})) if r.get("address") == terraform.VM_ADDRESS]
-            variables = dict(config.load("config/host-" + self.target + ".tfvars.json"), billing_month_verified=True, allow_disk_destroy=False)
+            variables = dict(config.load("config/host-" + self.target + ".tfvars.json"), billing_month_verified=True, allow_disk_destroy=False,
+                             source_repository=selfref.verify()["workflow_repository"])
             if vm:
                 tags = vm[0].get("values", {}).get("tags") or {}
                 variables.update(bootstrap_custom_data=planmod.custom_data(state), bootstrap_render_for_new_vm=False,

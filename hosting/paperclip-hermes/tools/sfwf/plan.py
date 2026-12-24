@@ -643,7 +643,8 @@ def main():
                     init(directory, "host-" + target, target, "target")
                     raw = None if tags is None else custom_data(json.loads(terraform.tf(directory, "show", "-json", target=target, identity="plan", side="target")))
                     variables = dict(inputs[f"config/host-{target}.tfvars.json"], protocol_tags=tags or {}, bootstrap_custom_data=raw,
-                                     bootstrap_render_for_new_vm=tags is None, allow_disk_destroy=False)
+                                     bootstrap_render_for_new_vm=tags is None, allow_disk_destroy=False,
+                                     source_repository=selfref.verify()["workflow_repository"])
                     result = saved(directory, variables, target, "target")
                     try:
                         lines.append("host " + target)

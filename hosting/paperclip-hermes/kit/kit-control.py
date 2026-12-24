@@ -29,6 +29,9 @@ STATE = r.STATE_DIR
 ROLLBACK_ROOT = Path('/data/rollback')
 UNITS = Path('/etc/systemd/system')
 DOCKER_DAEMON = Path('/etc/docker/daemon.json')
+# The host agent reads the same file with the same checks (terraform/modules/host/bootstrap/sf-host-agent).
+SOURCE_FILE = Path('/etc/software-factory-source')
+SOURCE_PATTERN = r'(?!\.+/)[A-Za-z0-9_.-]{1,39}/(?!\.+\n)[A-Za-z0-9_.-]{1,100}\n'
 # Issue 55: Claude subscription credentials must never enter any backup.
 # Capture excludes this volume; rollback leaves it as it is.
 UNCAPTURED_VOLUMES = frozenset({'claude_auth'})
@@ -388,10 +391,28 @@ def recover_service_operation():
     return True
 
 
+def source_remote():
+    """The repository to fetch the kit from. A kit installed by hand has no file and uses upstream."""
+    try:
+        descriptor = os.open(SOURCE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return 'https://github.com/agenticcodingops/software-factory.git'
+    except OSError:
+        r.fail(f'{SOURCE_FILE} cannot be read safely')
+    with os.fdopen(descriptor, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            r.fail(f'{SOURCE_FILE} must be a root-owned file that others cannot write')
+        value = stream.read(256).decode('ascii', 'replace')
+    if not re.fullmatch(SOURCE_PATTERN, value):
+        r.fail(f'{SOURCE_FILE} must hold one line with a repository as owner/name')
+    return 'https://github.com/' + value.rstrip('\n') + '.git'
+
+
 def fetch_checkout(temporary, sha):
+    remote = source_remote()
     r.run(['git', 'init', temporary])
-    r.run(['git', '-C', temporary, 'fetch', '--depth=1',
-           'https://github.com/agenticcodingops/software-factory.git', sha])
+    r.run(['git', '-C', temporary, 'fetch', '--depth=1', remote, sha])
     r.run(['git', '-C', temporary, 'checkout', '--detach', 'FETCH_HEAD'])
     if r.run(['git', '-C', temporary, 'rev-parse', 'HEAD']).strip() != sha:
         r.fail('Fetched kit SHA mismatch')

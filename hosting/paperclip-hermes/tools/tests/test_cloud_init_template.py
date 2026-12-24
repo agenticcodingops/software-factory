@@ -32,10 +32,12 @@ class CloudInitTemplateTests(unittest.TestCase):
 
     def test_template_shape(self):
         self.assertTrue(self.text.startswith('#cloud-config\n'))
-        self.assertEqual(re.findall(r'(?<!\$)\$\{[^}]+\}', self.text), ['${agent_gz_b64}'])
+        self.assertEqual(re.findall(r'(?<!\$)\$\{[^}]+\}', self.text), ['${agent_gz_b64}', '${source_repository}'])
         self.assertNotIn('%{', self.text)
-        self.assertLessEqual(len(self.agent), 24 * 1024)
-        entry, initializer = self.config['write_files']
+        self.assertLessEqual(len(self.agent), 25 * 1024)
+        entry, initializer, source = self.config['write_files']
+        self.assertEqual(source, {'path': '/etc/software-factory-source', 'owner': 'root:root', 'permissions': '0644',
+                                  'content': '${source_repository}\n'})
         self.assertEqual(initializer['path'], '/var/lib/cloud/scripts/per-boot/10-sf-data')
         self.assertEqual(initializer['owner'], 'root:root')
         self.assertEqual(initializer['permissions'], '0700')
@@ -221,6 +223,16 @@ class CloudInitTemplateTests(unittest.TestCase):
         self.run_initializer_cases(('zero', 'gpt', 'ext4', 'backup-superblock', 'end', 'start', 'interior',
             'partition', 'blkid-signature', 'wipefs-signature', 'blkid-error',
             'wipefs-error', 'lsblk-error', 'not-whole', 'missing', 'label'))
+
+    @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
+    def test_two_labelled_disks_refuse_before_any_mount_or_write(self):
+        self.run_initializer_cases(('duplicate-label',))
+
+    def test_every_refusal_reason_is_documented(self):
+        readme = (BOOT / 'README.md').read_text()
+        for reason in json.loads((BOOT / 'contract.json').read_text())['data_disk']['reasons']:
+            with self.subTest(reason=reason):
+                self.assertIn('`' + reason + '`', readme)
 
     @unittest.skipUnless(sys.platform.startswith('linux'), 'Linux disk tooling fixture')
     def test_data_initializer_allows_udev_shared_lock(self):
@@ -471,8 +483,10 @@ if case == 'udev-lock' and name in ('parted', 'mkfs.ext4'):
         else:
             raise AssertionError('write without whole-disk exclusive lock')
 if name == 'blkid':
-    if args == ['-L', 'sf-data']:
-        if case.startswith('leftover-') or case in ('label', 'label-mount-failure', 'label-foreign-mount', 'initializer-held') or ((root / 'labeled').exists() and case != 'formatted-missing-label'):
+    if args in (['-L', 'sf-data'], ['-c', '/dev/null', '-t', 'LABEL=sf-data', '-o', 'device']):
+        if case == 'duplicate-label':
+            print(disk + '1' + ('\n' + disk + '2' if args[0] == '-c' else ''))
+        elif case.startswith('leftover-') or case in ('label', 'label-mount-failure', 'label-foreign-mount', 'initializer-held') or ((root / 'labeled').exists() and case != 'formatted-missing-label'):
             print(disk + '1')
         else:
             sys.exit(2)
@@ -770,7 +784,7 @@ initialize()
                             swapped = disk if case == 'changed-at-parted' else root / 'disk1'
                             self.assertEqual(swapped.read_bytes(), b'x' + bytes(4 * 1024 * 1024 - 1))
                         reasons = {'partition': 'partition', 'not-whole': 'not-whole-disk',
-                                   'missing': 'missing-device', 'scan-timeout': 'scan-timeout',
+                                   'missing': 'missing-device', 'duplicate-label': 'duplicate-label', 'scan-timeout': 'scan-timeout',
                                    'changed-before-parted': 'device-changed', 'changed-before-mkfs': 'partial-init',
                                    'partition-failure': 'partial-init', 'mkfs-failure': 'partial-init',
                                    'blkid-signature': 'signature', 'wipefs-signature': 'signature',
@@ -815,7 +829,8 @@ initialize()
         rendered = FIXTURE.read_text()
         compressed = yaml.safe_load(rendered)['write_files'][0]['content']
         self.assertEqual(gzip.decompress(base64.b64decode(compressed, validate=True)), self.agent)
-        python_render = self.text.replace('${agent_gz_b64}', compressed)
+        python_render = (self.text.replace('${agent_gz_b64}', compressed)
+                         .replace('${source_repository}', 'agenticcodingops/software-factory'))
         self.assertEqual(python_render, rendered)
         self.assertLessEqual(len(base64.b64encode(python_render.encode())), 65536)
         contract = json.loads((BOOT / 'contract.json').read_text())

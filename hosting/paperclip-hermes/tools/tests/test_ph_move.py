@@ -1613,6 +1613,13 @@ class RestoreAuthorizeTests(MoveTestCase):
         self.assertFalse(self.protocol_writes())
         self.assertNotIn("SF_HANDOFF_MANIFEST=", self.stdout)
 
+    def test_authorize_refuses_a_host_of_another_source_repository(self):
+        self.ready_authorize()
+        self.agent_source = "example-fork/software-factory"
+        self.refused(self.run_phase("authorize"), "source-mismatch")
+        self.assertFalse(self.has("sfctl", "upgrade"))
+        self.assertFalse(self.protocol_writes())
+
     def test_authorize_upgrade_journal_guards(self):
         with self.subTest("unresolved earlier upgrade"):
             self.ready_authorize()

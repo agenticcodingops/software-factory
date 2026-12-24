@@ -205,7 +205,10 @@ because the action reads an empty filter as every comment.
 
 ## Forks
 
-The callers can point at a fork as `--source-repo`, but the merge gate, the monitor's write gate,
-the caller parser and the Renovate instance preset recognise only agenticcodingops/software-factory.
-An instance on a fork therefore gets CODEOWNER-only bumps and a monitor that only reports: it fails
+The callers can point at a fork as `--source-repo`. A new host then installs and fetches its kit from that
+fork, which must be public and publish its own releases. A host keeps the repository it was created with: a
+workflow of another repository refuses it with `source-mismatch`.
+
+The merge gate, the monitor's write gate, the caller parser and the Renovate instance preset still
+recognise only agenticcodingops/software-factory. An instance on a fork therefore gets CODEOWNER-only bumps and a monitor that only reports: it fails
 closed.

@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 import shlex
 
-from . import context, envelope, timeguard
+from . import context, envelope, selfref, timeguard
 
 # `current` links to the kit directory inside the active kit-<sha> checkout, not to the checkout root.
 KIT = "/opt/software-factory/current"
@@ -271,9 +271,22 @@ class RunCommand:
         return completed
 
 
+def require_source(target):
+    """Before each kit fetch: the host must fetch from the repository that this job's workflow runs from.
+
+    cloud-init writes the host's source once, when the VM is created, so a mismatch needs a new VM.
+    """
+    status, _ = agent(target, "status")
+    if status.get("source") != selfref.verify()["workflow_repository"]:
+        raise context.WorkflowError("refused", "source-mismatch", "the host does not fetch its kit from this workflow's "
+                                    "repository; use the workflows of the host's repository, or rebuild the host")
+
+
 def agent(target, command, *args, activity_id=None):
     if activity_id is not None and (command not in ("status", "recipient") or not _matches(r"[0-9a-f]{32}", activity_id)):
         raise ValueError("invalid agent activity marker")
+    if command == "fetch":
+        require_source(target)
     name = "sf-agent-" + command + ("-" + activity_id if activity_id else "")
     # Pinning watermarks must be written by the deploy identity, even if another
     # permitted identity also has a session in this job.

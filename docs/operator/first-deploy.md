@@ -205,6 +205,8 @@ dispatch another one. After any other configuration merge, the run that it start
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
 | `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
+| `source-mismatch` | the host was created to fetch its kit from another repository than the one in the callers: use the `<source-repo>` it was created with. To change it, the host must be created again |
+| `recovery-required` | the data disk is not mounted. If two disks carry the label `sf-data`, follow [Two disks labelled sf-data](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#two-disks-labelled-sf-data); otherwise report it |
 | `shutdown-window` | wait until more than 150 minutes before shutdown |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |

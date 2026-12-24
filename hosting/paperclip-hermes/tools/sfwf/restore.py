@@ -187,7 +187,9 @@ def fetch_staged(target, ciphertext, staging_blob, digest, *, sha, account):
     kit = VERSIONED_KIT.format(sha=sha)
     try:
         fetched = runcmd.agent(target, "fetch", sha)
-    except context.WorkflowError:
+    except context.WorkflowError as exc:
+        if deploy.reason_of(exc) == "source-mismatch":
+            raise
         raise deploy.refused("restore-fetch-failed", "the agent did not verify the workflow's kit checkout") from None
     if fetched.get("fetched") != sha or fetched.get("path") != kit:
         raise deploy.refused("restore-fetch-failed", "the agent did not verify the workflow's kit checkout")

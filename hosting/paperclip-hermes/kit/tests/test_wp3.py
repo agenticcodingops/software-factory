@@ -824,6 +824,44 @@ def test_checkout_under_private_umask_is_container_readable(tmp_path):
         os.umask(mask)
 
 
+@pytest.mark.parametrize('content,mode,owner,expected', [
+    (None, 0o644, 0, 'https://github.com/agenticcodingops/software-factory.git'),  # a kit installed by hand
+    ('example-fork/software-factory\n', 0o644, 0, 'https://github.com/example-fork/software-factory.git'),
+    ('example-fork/software-factory', 0o644, 0, None), ('', 0o644, 0, None),
+    ('https://github.com/example-fork/software-factory\n', 0o644, 0, None),
+    ('example-fork/..\n', 0o644, 0, None), ('../software-factory\n', 0o644, 0, None),
+    ('example-fork/software-factory\nexample-fork/other\n', 0o644, 0, None),
+    ('example-fork/software-factory\n', 0o664, 0, None), ('example-fork/software-factory\n', 0o646, 0, None),
+    ('example-fork/software-factory\n', 0o644, 1000, None)])
+def test_kit_fetch_uses_the_source_file(tmp_path, content, mode, owner, expected):
+    source, sha = tmp_path / 'source', 'a' * 40
+    if content is not None:
+        source.write_text(content)
+        source.chmod(mode)
+    real, calls = os.fstat, []
+    def owned(descriptor):
+        return SimpleNamespace(st_mode=real(descriptor).st_mode, st_uid=owner)
+    def record(args, **kwargs):
+        calls.append([str(value) for value in args])
+        return sha
+    with patch.object(c, 'SOURCE_FILE', source), patch.object(c.os, 'fstat', side_effect=owned), \
+         patch.object(r, 'run', side_effect=record):
+        if expected is None:
+            with pytest.raises(r.RecoveryError, match=str(source)):
+                c.fetch_checkout(tmp_path / 'kit', sha)
+            assert calls == []
+        else:
+            c.fetch_checkout(tmp_path / 'kit', sha)
+            assert [args[-2:] for args in calls if 'fetch' in args] == [[expected, sha]]
+
+
+def test_linked_source_file_refused(tmp_path):
+    (tmp_path / 'real').write_text('example-fork/software-factory\n')
+    (tmp_path / 'source').symlink_to(tmp_path / 'real')
+    with patch.object(c, 'SOURCE_FILE', tmp_path / 'source'), pytest.raises(r.RecoveryError, match='cannot be read safely'):
+        c.source_remote()
+
+
 def test_checkout_failure_restores_private_umask(tmp_path):
     mask = os.umask(0o077)
     try:

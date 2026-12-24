@@ -45,6 +45,9 @@ class HostAgentTests(unittest.TestCase):
         self.key_dir.mkdir(mode=0o700)
         self.key = self.key_dir / 'delivery.key'
         self.data = Path('/data')
+        self.source_file = self.root / 'source-repository'
+        self.source_file.write_text('example-fork/software-factory\n')
+        self.source_file.chmod(0o644)
         self.secret = '-'.join(('AGE', 'SECRET', 'KEY', '1' + 'Q' * 58)).encode()
         self.native = 'age1' + 'a' * 58
         self.age = self.stub('age-keygen', "import sys\nassert sys.argv[1:] == ['-y']\nsys.stdin.buffer.read()\nprint(" + repr(self.native) + ")\n")
@@ -144,7 +147,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                  'BLKID': self.stub('blkid', 'pass'), 'AGE': self.age,
                  'CLOUD_INIT': self.cloud, 'INSTALL': self.install, 'STATE': self.state,
                  'KEY': self.key, 'KEY_DIR': self.key_dir, 'DATA': self.data,
-                 'LOCK': lock or self.root / 'agent.lock'}
+                 'LOCK': lock or self.root / 'agent.lock', 'SOURCE_FILE': self.source_file}
         with contextlib.ExitStack() as stack:
             for name, value in paths.items():
                 stack.enter_context(mock.patch.object(self.agent, name, value))
@@ -154,6 +157,9 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             stack.enter_context(mock.patch.object(self.agent, 'require_runtime',
                 side_effect=lambda agent, sbin, interpreter, tools, expected, effective:
                     runtime(agent, sbin, interpreter, tools, self.uid, self.uid)))
+            source = self.agent.source_repository
+            stack.enter_context(mock.patch.object(self.agent, 'source_repository', side_effect=
+                lambda path, uid: source(path, self.uid)))
             status, lock_fn = self.agent.status, self.agent.exclusive_lock
             stack.enter_context(mock.patch.object(self.agent, 'status', side_effect=
                 lambda agent, install, state, key, parent, data, uid, cloud, *tools:
@@ -625,9 +631,10 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                 if 'fetch' in argv:
                     self.assertEqual(argv[-6:], ['fetch', '--depth=1', '--no-tags', '--no-recurse-submodules', self.remote, self.sha])
                 self.assertEqual(kwargs['timeout'], 120 if 'fetch' in argv or 'ls-remote' in argv else 30)
-        with mock.patch.object(self.agent, 'require_runtime') as safe, mock.patch.object(self.agent, 'exclusive_lock', return_value=contextlib.nullcontext()), mock.patch.object(self.agent, 'fetch', return_value=0) as fetch:
+        with mock.patch.object(self.agent, 'require_runtime') as safe, mock.patch.object(self.agent, 'exclusive_lock', return_value=contextlib.nullcontext()), mock.patch.object(self.agent, 'source_repository', return_value='example-fork/software-factory') as source, mock.patch.object(self.agent, 'fetch', return_value=0) as fetch:
             self.assertEqual(self.agent.main(['fetch', self.sha]), 0)
-            self.assertEqual(fetch.call_args.args[-2:], (self.agent.SOURCE_REMOTE, 'https'))
+            self.assertEqual(fetch.call_args.args[-2:], ('https://github.com/example-fork/software-factory.git', 'https'))
+            source.assert_called_once_with(Path('/etc/software-factory-source'), 0)
             self.assertEqual(safe.call_args.args[-2:], (0, os.geteuid()))
 
     def test_subprocess_timeouts(self):
@@ -673,10 +680,77 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                                    self.data, self.uid, hang, self.agent.cleared_env(self.root))
             self.assertEqual(failure.exception.code, 7)
 
-    def test_remote_matches_kit_control(self):
-        text = (BASE / 'kit/kit-control.py').read_text()
-        remote = re.search(r'https://github\.com/agenticcodingops/software-factory\.git', text).group()
-        self.assertEqual(remote, self.agent.SOURCE_REMOTE)
+    def test_fetch_and_verify_from_the_source_file(self):
+        self.repository()
+        log, fetch = self.root / 'git-calls', self.agent.fetch
+        url = 'https://github.com/example-fork/software-factory.git'
+        # Only the transport is replaced: the fork's URL leads to the local repository.
+        git = self.stub('git-fork', '''import json, os, sys
+with open(LOG, 'a') as stream:
+    stream.write(json.dumps(sys.argv[1:]) + '\\n')
+args = [REMOTE if arg == URL else arg.replace('protocol.https.allow', 'protocol.file.allow') for arg in sys.argv[1:]]
+os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
+'''.replace('LOG', repr(str(log))).replace('REMOTE', repr(self.remote)).replace('URL', repr(url)))
+        def owned(*args):
+            return fetch(*args[:7], self.uid, *args[8:])
+        with self.main_paths(), mock.patch.object(self.agent, 'GIT', git), \
+                mock.patch.object(self.agent, 'fetch', side_effect=owned):
+            code, out, _ = self.capture(self.agent.main, ['fetch', self.sha])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)['fetched'], self.sha)
+        network = [args for args in map(json.loads, log.read_text().splitlines()) if 'fetch' in args or 'ls-remote' in args]
+        self.assertEqual(len(network), 2)
+        for args in network:
+            self.assertEqual([arg for arg in args if '://' in arg], [url])
+
+    def test_unsafe_source_file_refuses_the_fetch(self):
+        text = 'example-fork/software-factory\n'
+        def replaced(content, mode=0o644):
+            self.source_file.unlink(missing_ok=True)
+            self.source_file.write_text(content)
+            self.source_file.chmod(mode)
+        def linked():
+            replaced(text)
+            self.source_file.rename(self.root / 'real-source')
+            self.source_file.symlink_to(self.root / 'real-source')
+        def directory():
+            self.source_file.unlink()
+            self.source_file.mkdir()
+        cases = {'no newline': lambda: replaced(text.strip()), 'two lines': lambda: replaced(text * 2),
+                 'empty': lambda: replaced(''), 'URL': lambda: replaced('https://github.com/' + text),
+                 'no owner': lambda: replaced('software-factory\n'), 'space': lambda: replaced('example fork/x\n'),
+                 'dot owner': lambda: replaced('../software-factory\n'), 'dot name': lambda: replaced('example-fork/..\n'),
+                 'not ASCII': lambda: replaced('ex\u00e4mple/software-factory\n'), 'too long': lambda: replaced('a' * 300 + '/x\n'),
+                 'group-writable': lambda: replaced(text, 0o664), 'other-writable': lambda: replaced(text, 0o646),
+                 'symlink': linked, 'missing': lambda: self.source_file.unlink(), 'directory': directory}
+        with self.main_paths(), mock.patch.object(self.agent, 'fetch') as fetch:
+            replaced(text)
+            self.assertEqual(self.capture(self.agent.main, ['status'])[0], 0)
+            for case, change in cases.items():
+                with self.subTest(case=case):
+                    replaced(text)
+                    change()
+                    self.assertEqual(self.capture(self.agent.main, ['fetch', 'a' * 40]), (10, '', ''))
+                    code, out, _ = self.capture(self.agent.main, ['status'])
+                    self.assertEqual((code, json.loads(out)['source']), (0, None))
+            fetch.assert_not_called()
+        self.source_file.rmdir()
+        replaced(text)
+        self.assertEqual(self.agent.source_repository(self.source_file, self.uid), text.strip())
+        with self.assertRaises(self.agent.Failure) as failure:  # another owner
+            self.agent.source_repository(self.source_file, self.uid + 1)
+        self.assertEqual(failure.exception.code, 10)
+
+    def test_source_file_matches_kit_control_and_terraform(self):
+        names = {}
+        for node in ast.parse((BASE / 'kit/kit-control.py').read_text()).body:
+            if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', '') in ('SOURCE_FILE', 'SOURCE_PATTERN'):
+                names[node.targets[0].id] = ast.literal_eval(node.value.args[0] if isinstance(node.value, ast.Call) else node.value)
+        self.assertEqual(names, {'SOURCE_FILE': str(self.agent.SOURCE_FILE), 'SOURCE_PATTERN': self.agent.SOURCE_PATTERN})
+        for path in ('modules', 'stacks'):
+            text = (BASE / 'terraform' / path / 'host/variables.tf').read_text()
+            block = re.search(r'(?ms)^variable "source_repository" \{\n(.*?)^\}', text)[1]
+            self.assertIn('= "agenticcodingops/software-factory"\n', block)
 
     def test_status_json(self):
         self.repository()
@@ -685,6 +759,8 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
         self.agent.activate(self.install, self.destination / self.agent.KIT)
         for index in range(12):
             (self.install / ('kit-' + format(index, '040x'))).mkdir()
+        source = 'o' * 39 + '/' + 'r' * 100  # the longest name must still fit in the status
+        self.source_file.write_text(source + '\n')
         lock = self.root / 'agent.lock'
         holder = subprocess.Popen(['/usr/bin/python3', '-c',
             'import fcntl,sys; f=open(sys.argv[1],"w"); import os; os.chmod(sys.argv[1],0o600); fcntl.flock(f,fcntl.LOCK_EX); print("ready",flush=True); sys.stdin.read()', str(lock)],
@@ -702,9 +778,10 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     self.assertEqual(code, 0)
                     value = json.loads(out)
                     self.assertLessEqual(len(out.encode()), 2048)
-                    self.assertEqual(set(value), {'data_disk', 'tools', 'agent', 'agent_sha256', 'cloud_init', 'delivery_key', 'data_mount', 'current', 'checkouts', 'last', 'truncated'})
+                    self.assertEqual(set(value), {'data_disk', 'tools', 'agent', 'source', 'agent_sha256', 'cloud_init', 'delivery_key', 'data_mount', 'current', 'checkouts', 'last', 'truncated'})
                     self.assertEqual(value['cloud_init'], expected)
                     self.assertEqual(value['delivery_key'], 'ok')
+                    self.assertEqual(value['source'], source)
                     self.assertEqual(value['current'], self.sha)
                     self.assertTrue(value['truncated'])
                     self.assertEqual(value['checkouts'], sorted(value['checkouts']))
@@ -898,8 +975,8 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             if Path(path) == self.data:
                 return SimpleNamespace(st_dev=mounted_device)
             return real_stat(path, *args, **kwargs)
-        for mounted_device, label in ((456, device), (123, ''), (123, device)):
-            with self.subTest(mounted_device=mounted_device, label=bool(label)), \
+        for mounted_device, label in ((456, device), (123, ''), (123, device), (123, device + '\n/dev/fixture-other')):
+            with self.subTest(mounted_device=mounted_device, label=label), \
                     mock.patch.object(self.agent.os.path, 'ismount', return_value=True), \
                     mock.patch.object(self.agent.os, 'stat', side_effect=metadata), \
                     mock.patch.object(self.agent.subprocess, 'run', return_value=
@@ -908,7 +985,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     mock.patch.object(self.agent.os, 'killpg'), \
                     mock.patch.object(self.agent.time, 'sleep'):
                 process.return_value.wait.return_value = 0
-                if mounted_device == 123 and label:
+                if mounted_device == 123 and label == device:
                     self.agent.prepare(self.root, self.key, self.key_dir, self.data,
                                        self.uid, '/usr/bin/bash', {})
                     process.assert_called_once()
@@ -919,7 +996,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     self.assertEqual(failure.exception.code, 6)
                     process.assert_not_called()
                 self.assertIsNotNone(probe.call_args, 'sf-data label was not probed')
-                self.assertEqual(probe.call_args.args[0], ['/usr/sbin/blkid', '-L', 'sf-data'])
+                self.assertEqual(probe.call_args.args[0], ['/usr/sbin/blkid', '-c', '/dev/null', '-t', 'LABEL=sf-data', '-o', 'device'])
                 self.assertEqual(probe.call_args.kwargs['timeout'], 10)
 
     def test_activation_uncertain_survives_cleanup_failure(self):
@@ -1023,7 +1100,8 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                  {'outcome': 'formatted', 'reason': 'blank'},
                  {'outcome': 'mounted-existing', 'reason': 'label'},
                  {'outcome': 'refused', 'reason': 'partial-init'},
-                 {'outcome': 'refused', 'reason': 'mount-failed'}]
+                 {'outcome': 'refused', 'reason': 'mount-failed'},
+                 {'outcome': 'refused', 'reason': 'duplicate-label'}]
         for value in cases:
             for mode in (0o600, 0o400, 0o640, 0o644):
                 with self.subTest(value=value, mode=mode):

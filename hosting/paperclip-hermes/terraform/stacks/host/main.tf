@@ -8,6 +8,7 @@ module "host" {
   ssh_public_key              = var.ssh_public_key
   bootstrap_custom_data       = var.bootstrap_custom_data
   bootstrap_render_for_new_vm = var.bootstrap_render_for_new_vm
+  source_repository           = var.source_repository
   protocol_tags               = var.protocol_tags
   apps                        = var.apps
   vm_size                     = var.vm_size

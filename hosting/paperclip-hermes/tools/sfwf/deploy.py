@@ -66,7 +66,7 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed",
           "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed",
           "reauthorize-release-mismatch": "deploy-failed", "install-settings-refused": "deploy-failed",
-          "tailnet-hostname-unknown": "deploy-failed"}
+          "tailnet-hostname-unknown": "deploy-failed", "source-mismatch": "deploy-failed"}
 # Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
 COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
 # Issue 83 P-F: how the applied tailnet policy is read back (Q-D live probe, tailscale provider 0.30.0). "bytes" requires
@@ -970,6 +970,8 @@ def sas_receipt(job, vm, facts):
 
 
 def _run(target, name, argv, **kwargs):
+    if argv[:2] == ["sfctl", "upgrade"]:
+        runcmd.require_source(target)  # the upgrade fetches the candidate kit
     return runcmd.RunCommand(target, name).run(argv, **kwargs)
 
 

@@ -175,6 +175,7 @@ class DeployWorld:
         self.deploy_pin = (NEW, "v0.2.0")
         self.agent_present, self.agent_recipient, self.prepared = True, RECIPIENT, True
         self.agent_current, self.data_disk = OLD, "mounted-existing"
+        self.agent_source = SOURCE  # the repository the host was created to fetch its kit from
         self.delivery_exit, self.upgrade_exit, self.rollback_exit, self.rollback_fails = 0, 0, 0, False
         self.ips = [IP]
         self.open_ports, self.scan_mode = [], None
@@ -523,7 +524,7 @@ class DeployWorld:
 
     def agent_status(self):
         return {"cloud_init": "done", "delivery_key": "ok", "agent_sha256": azure.agent_digest(self.vm_custom_data),
-                "current": self.agent_current, "data_disk": self.data_disk}
+                "source": self.agent_source, "current": self.agent_current, "data_disk": self.data_disk}
 
     def command(self, target, name, mode="normal", *, identity=None):
         world = self

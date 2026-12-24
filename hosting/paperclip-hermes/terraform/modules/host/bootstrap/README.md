@@ -4,9 +4,9 @@ Cloud-init installs `sf-host-agent` at `/usr/local/sbin/sf-host-agent`. It prepa
 storage and generates the host delivery identity, without fetching a release.
 The agent never creates or replaces the delivery key. It needs Python 3 and the
 image's Git, Bash and cloud-init, plus the pinned age and Tailscale packages and explicit disk tools in the template.
-There is no configuration file or repository input: the fixed source is
-`https://github.com/agenticcodingops/software-factory.git`, shared with
-`kit-control.py`. Changing either constant requires reviewing both fetch paths.
+It fetches from one repository, which cloud-init writes to `/etc/software-factory-source` when the VM is
+created: one line, `owner/name`, in a root-owned file that nobody else can write. See
+[Source repository](#source-repository).
 
 The template also creates the local account `admin`, because Tailscale SSH signs in to an
 existing account and the tailnet policy allows the operator only that name. It has a
@@ -45,7 +45,7 @@ targets and parent directories must pass ownership/mode checks.
 | 6 | Data disk is not mounted | recovery-required |
 | 7 | Preparation failed or timed out | prepare-failed |
 | 8 | Lock busy | retry-later |
-| 10 | Not root, or unsafe executable/directory | unsafe-host |
+| 10 | Not root, or unsafe executable, directory or source file | unsafe-host |
 
 The agent never returns 127. The `runtime_outcome` map also defines 127 (absent
 agent) and unknown exits as **agent-unavailable**. Consumers stop on
@@ -54,6 +54,7 @@ to deliveries or activation. Recovery-required routes to approved restore or
 operator recovery; unsafe-host stops and alerts. Retry-later permits a bounded
 retry. A failed recipient conversion (exit 3) means agent-unavailable; no failed
 invocation may pin a recipient.
+Status `source` is the content of the source file, or null when the file is missing or unsafe.
 A status `cloud_init` other than `done` means not ready. Compare
 status `agent_sha256` with the contract before invoking the agent for deployment.
 `cloud-init status --format json` is parsed even on exit 1 or 2: degraded, error
@@ -78,8 +79,8 @@ unsafe tool still causes exit 10. Recipient requires age-keygen; fetch requires
 Git and adds Bash and blkid for preparation. All commands check the agent and interpreter.
 
 Preparation requires `/data` to be a mount whose `st_dev` matches the block
-device `st_rdev` resolved by `/usr/sbin/blkid -L sf-data`; a foreign mount or an
-unavailable label returns exit 6 before Bash runs. The label probe is bounded to
+device `st_rdev` of the only device that `/usr/sbin/blkid` lists with the label `sf-data`; a foreign
+mount, a missing label or [two labelled disks](#two-disks-labelled-sf-data) return exit 6 before Bash runs. The label probe is bounded to
 ten seconds. Status's `data_mount` field reports only whether `/data` is mounted.
 Preparation runs in a new session and discards stdout and stderr directly, so
 exit 7 carries no cause: kit and third-party tools print output the agent cannot
@@ -243,7 +244,7 @@ The root-only `/var/lib/sf-host-agent/data-disk.json` (0600 in a 0700 directory)
 records `outcome` (`formatted`, `mounted-existing`, `refused`) and a bounded
 `reason`: `blank`, `label`, `signature`, `partition`, `nonzero`, `not-whole-disk`,
 `missing-device`, `scan-timeout`, `partial-init`, `device-changed`, `probe-error`
-or `too-small`, plus `mount-failed`. Status requires a root-owned regular 0600
+or `too-small`, plus `mount-failed` and `duplicate-label`. Status requires a root-owned regular 0600
 status file, checked on the same open descriptor used to read it, and exposes the validated record as `data_disk`, or null
 when missing or unsafe. A `partial-init` record is kept across later boots, but
 only while it is a trusted root-owned 0600 file; any other previous status is
@@ -276,6 +277,38 @@ template deliberately uses no `disk_setup` or `fs_setup`, and the tests assert
 that both are absent. Do not reintroduce them: their `overwrite: false` does not
 protect a retained disk whose filesystem blkid cannot detect, and
 `partition: none` can format even with overwrite false.
+
+### Two disks labelled sf-data
+
+Attach only one disk with the label `sf-data`. Two of them, for example the data disk and a copy of it, are
+not supported: Ubuntu and the initializer could each take a different one. The initializer then refuses with
+`duplicate-label` before it mounts or writes anything, and preparation returns exit 6 (`recovery-required`
+in the workflow). If the second disk appears only after that check, the result can be `mount-failed`, also
+with exit 6. The `/data` entry in `/etc/fstab` is separate: Ubuntu may already have mounted one of the
+disks there at boot, so do not trust the content of `/data` until this is solved.
+
+To solve it:
+
+1. On the host, as root, list the disks with the label, then their size, LUN and serial number:
+
+   ```bash
+   blkid -c /dev/null -t LABEL=sf-data -o device
+   lsblk -o NAME,SIZE,HCTL,SERIAL,LABEL,MOUNTPOINT
+   ```
+
+   The last number of `HCTL` is the LUN. The Terraform data disk is LUN 0.
+2. Find out which disk is the right one. Compare the LUN with the data disks of the VM in Azure. If the LUN
+   does not decide it, mount each disk read-only (`mount -o ro,noload <device> <empty-directory>`) and compare
+   the content.
+3. Detach the other disk in Azure. If it must stay attached, change its label, and only after you confirmed
+   that it is the copy: `e2label <device> sf-data-copy`.
+4. Restart the host. `sf-host-agent status` must show `"outcome":"mounted-existing"` in `data_disk`.
+
+See [blkid](https://man7.org/linux/man-pages/man8/blkid.8.html),
+[lsblk](https://man7.org/linux/man-pages/man8/lsblk.8.html) and
+[e2label](https://man7.org/linux/man-pages/man8/e2label.8.html).
+
+### Package pins
 
 The age pin is `1.1.1-1ubuntu0.24.04.3` from noble-security (also in updates).
 See [package metadata](https://packages.ubuntu.com/noble/age) and the
@@ -347,10 +380,19 @@ of kit-control.py checkout with this tag check and Git hardening, and Tailscale
 update policy. A later dependency-maintenance PR owns a Renovate regex manager
 with the deb datasource for these `.tftpl` pins; renovate is outside this change.
 
-Decision 13's **configurable source repository** follow-up is jointly owned by
-the agent, kit and receipt maintainers. It must introduce a receipt source field
-and keep both fetch paths aligned under the same reviewed provenance policy.
-Tracking: [issue 22](https://github.com/agenticcodingops/software-factory/issues/22).
-The source is set once per instance; a mismatch between the receipt and the
-configured source must refuse fetching. Until that change lands, both source
-constants remain fixed and identical.
+### Source repository
+
+The setting is `source_repo` in the instance's `bootstrap.json`, which bootstrap writes into the caller
+workflows. The workflows take the repository from their own verified job context and pass it to Terraform as
+`source_repository`, after the host settings, so no host or instance file can change it. Cloud-init writes it to
+`/etc/software-factory-source`, never into the agent, because `contract.json` pins the agent's digest.
+
+- `sf-host-agent` refuses to fetch (exit 10) when the file is missing, malformed or unsafe.
+- `kit-control.py` makes the same checks before `sfctl upgrade` fetches a kit. Without the file it uses
+  `agenticcodingops/software-factory`, so a kit that was installed by hand keeps working.
+- Before each fetch and each upgrade, the workflows compare `source` in the agent's status with their own
+  repository, and refuse with `source-mismatch`.
+
+The custom data in the install receipt holds the same line, so the receipt records the source too. The file is
+written once per VM: to change the repository of a host, rebuild the host. The host fetches over HTTPS without
+credentials, so the repository must be public.

@@ -157,3 +157,21 @@ run "reject_windows_timezone" {
   variables { timezone = "GMT Standard Time" }
   expect_failures = [var.timezone]
 }
+run "reject_source_repository_url" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { source_repository = "https://github.com/example-fork/software-factory" }
+  expect_failures = [var.source_repository]
+}
+run "reject_source_repository_dot_component" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { source_repository = "example-fork/.." }
+  expect_failures = [var.source_repository]
+}
+run "reject_source_repository_second_line" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { source_repository = "example-fork/software-factory\nmounts: []" }
+  expect_failures = [var.source_repository]
+}

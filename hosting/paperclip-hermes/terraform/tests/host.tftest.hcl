@@ -169,6 +169,23 @@ run "actual100_subscription_email_only_fallback" {
   }
 }
 
+run "fork_source_reaches_new_vm" {
+  command = plan
+  variables {
+    bootstrap_custom_data       = null
+    bootstrap_render_for_new_vm = true
+    source_repository           = "example-fork/software-factory"
+  }
+  assert {
+    condition     = strcontains(base64decode(output.invariants.custom_data), "- path: /etc/software-factory-source\n    owner: root:root\n    permissions: '0644'\n    content: |\n      example-fork/software-factory\nmounts:") && !strcontains(base64decode(output.invariants.custom_data), "agenticcodingops/software-factory")
+    error_message = "A new VM fetches its kit from the configured repository only."
+  }
+  assert {
+    condition     = output.invariants.agent_sha256 == filesha256("../../modules/host/bootstrap/sf-host-agent")
+    error_message = "The source must not change the agent, whose digest contract.json pins."
+  }
+}
+
 run "rendered_bootstrap_for_new_vm" {
   command = plan
   module { source = "../../modules/host" }

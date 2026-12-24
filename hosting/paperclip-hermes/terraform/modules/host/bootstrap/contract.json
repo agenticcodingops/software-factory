@@ -1,6 +1,6 @@
 {
   "path": "/usr/local/sbin/sf-host-agent",
-  "agent_sha256": "df8b10a02d46368e2cc84fae1793d84337e977a181bfa19eed126a356b43235c",
+  "agent_sha256": "a5a5a3f50c3105b6fc6c973b3908d22701e44f3a3f9d9002a13c6d32ef1a239b",
   "commands": {
     "recipient": {
       "argv": [
@@ -80,7 +80,8 @@
       "device-changed",
       "probe-error",
       "too-small",
-      "mount-failed"
+      "mount-failed",
+      "duplicate-label"
     ],
     "scan": "whole-device; first and last MiB first",
     "scan_timeout_seconds": 2700,
@@ -105,6 +106,6 @@
       "condition": "temporary-directory cleanup failed after activation directory sync completed; normal prepared result is preserved"
     },
     "preparation_cleanup_failure": "preserve preparation Failure exits 3, 6 and 7 across temporary-directory cleanup errors; empty stdout; original exit in last.json",
-    "data_mount": "before Bash, require ismount and st_dev matching st_rdev of the block device resolved by /usr/sbin/blkid -L sf-data with a ten-second timeout; otherwise exit 6; status data_mount remains a mount-point check"
+    "data_mount": "before Bash, require ismount and st_dev matching st_rdev of the only block device that /usr/sbin/blkid lists with the label sf-data, with a ten-second timeout; otherwise exit 6; status data_mount remains a mount-point check"
   }
 }
