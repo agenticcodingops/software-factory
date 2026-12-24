@@ -129,10 +129,11 @@ has not finished. A newer run that failed or was cancelled, the weekly one
 included, replaces an older green one. The CI run for the
 tag itself never counts, because it does not require the vulnerability scan or `kit-e2e`; v0.9.0 was
 published while its `main` run was red. If the gate refuses, re-run CI for that commit until it is
-green, then run `gh workflow run release.yml -f tag=<tag>`. The gate refuses a draft whose commit is
+green, then run `gh run rerun <run-id> --failed` for the refused Release run, or, if that is no longer
+possible, `gh workflow run release.yml -f tag=<tag>`. The gate refuses a draft whose commit is
 from before `kit-e2e` was part of CI. Re-running CI cannot help there: cut a new release.
 
-The workflow has three jobs, so the job that can publish never runs code from the archive:
+The workflow has four jobs, so the jobs that can sign or publish never run code from the archive:
 
 1. `release` checks out the tag, builds the kit tarball and its SHA-256 checksum file, and uploads both to
    the draft. The tarball carries the commit's own time, so anyone can rebuild its contents byte for byte.
@@ -140,7 +141,10 @@ The workflow has three jobs, so the job that can publish never runs code from th
 2. `test-archive` has a read-only token, which cannot read a draft. It rebuilds the archive from the same
    commit, requires the digest of the uploaded one, unpacks it and runs the kit's tests from it. Two tests
    that read the repository around the kit are left out; the job summary names them.
-3. `publish` runs the CI gate again, because a newer CI run may have failed since. It reads the draft by id
+3. `attest` signs a [build provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+   for the digest of that archive with [actions/attest](https://github.com/actions/attest). It is the only job with
+   `id-token: write` and `attestations: write`. It has no other permission, checks nothing out and reads no secret.
+4. `publish` runs the CI gate again, because a newer CI run may have failed since. It reads the draft by id
    and requires both assets with the GitHub `sha256:` digests of the files that were built. The tag on GitHub
    and the draft's target must still name the tested commit; Release Please sets the target. Only then does it
    publish the draft, by its id.
@@ -150,6 +154,15 @@ published, is not a prerelease, still carries both assets, and that the tag stil
 It does this even when the publish request reports an error, because GitHub may have applied it.
 A failure before publishing leaves an unpublished draft, which consumers cannot see: bootstrap,
 `trust` and `ref-bump-check` accept only a published, non-draft, non-prerelease `vX.Y.Z` release.
+
+`publish` needs `attest`, so a failed attestation also leaves only the draft, and the run is red. Repeat it
+with `gh run rerun <run-id> --failed`, which runs `attest` and then `publish` again. GitHub allows this for
+30 days, and [a re-run keeps the commit of the first run](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs).
+Prefer it to a new dispatch: the attestation names the commit that the run started from, so only the original
+run, or a run started while `main` is still at the release commit, names the release commit. Any other run
+that finishes the draft signs its own commit instead, and the `attest` job says so in a warning.
+An attestation can exist for a draft that was never published. It proves who built a file, not that the
+file was released.
 
 One gap remains: someone who can push tags could move the tag in the moment between the last check
 and publishing. The workflow then fails, but the release is already public, so do not use it until
@@ -176,6 +189,71 @@ published the release before uploading its assets, so the upload for v0.7.1 fail
 `HTTP 422: Cannot upload assets to an immutable release` and
 `paperclip-hermes-kit-v0.7.1.tar.gz` and its checksum can never be attached. Use the next release's
 kit, or build the archive from the `v0.7.1` tag with the same `git archive` command.
+
+### Verify a kit archive
+
+You do not need the archive to install the product: the install uses a checkout of the release commit
+([first install, step A1](operator/first-install.md#a1-check-out-the-release)). Use these checks when you
+download the archive. They need Linux, a current GitHub CLI that is signed in (`gh auth login`), and a clone
+of this repository with its tags. Run them in that clone.
+
+1. Download the archive and its checksum, and compare them:
+
+   ```sh
+   tag=<release-tag>
+   repo=agenticcodingops/software-factory
+   kit="paperclip-hermes-kit-$tag.tar.gz"
+   gh release download "$tag" --repo "$repo" --pattern "$kit" --pattern "$kit.sha256"
+   sha256sum --check --strict "$kit.sha256"
+   ```
+
+   Expected: `<file>: OK`. Both files come from the same place, so this finds a damaged download, not a
+   replaced archive.
+
+2. Check that GitHub recorded this file in the immutable release
+   ([gh release verify-asset](https://cli.github.com/manual/gh_release_verify-asset)):
+
+   ```sh
+   gh release verify-asset "$tag" "$kit" --repo "$repo"
+   ```
+
+   Expected: `Verification succeeded!`. v0.8.0 is the first immutable release with an archive, so this finds
+   nothing for older ones.
+
+3. Check who built it, and from which commit
+   ([gh attestation verify](https://cli.github.com/manual/gh_attestation_verify)):
+
+   ```sh
+   sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+   gh attestation verify "$kit" --repo "$repo" \
+     --signer-workflow "$repo/.github/workflows/release.yml" \
+     --source-ref refs/heads/main --source-digest "${sha:?}" --deny-self-hosted-runners
+   ```
+
+   Expected: exit code 0 and, in a terminal, `Verification succeeded!`. The command refuses a changed file,
+   another workflow, another branch and another commit. `--repo` alone would accept any workflow of the
+   repository. If your clone does not have the tag, `${sha:?}` stops the command: `gh` would accept an empty
+   commit and then not check it. The source ref is `refs/heads/main`, because the release workflow runs on
+   `main`, not on the tag.
+
+4. Rebuild the content from the release commit, and compare the two hashes:
+
+   ```sh
+   gzip -dc "$kit" | sha256sum
+   git -C hosting/paperclip-hermes/kit archive --format=tar --prefix=paperclip-hermes-kit/ "$sha" | sha256sum
+   ```
+
+   Expected: the same hash twice, and no error message. This compares the tar inside the archive, because
+   another version of the compression library can give other compressed bytes for the same content.
+
+If step 3 stops with `expected SourceRepositoryDigest to be <release commit>, got <another commit>`, a later
+run finished the draft (see above). Then run step 3 without `--source-digest "${sha:?}"`, and rely on step 4 for
+the commit. Do not use the archive if either of them fails.
+
+Steps 3 and 4 work for releases after v0.9.0. v0.9.0 and earlier have no attestation, so step 3 finds none,
+and their archives carry the time of the build, so step 4 gives two different hashes.
+
+### Release token and rulesets
 
 Release Please requires an operator-provisioned **machine-user** `RELEASE_PLEASE_TOKEN` with repository contents
 and pull-request write access. A machine-user token lets the release PR trigger CI, as required by

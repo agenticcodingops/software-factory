@@ -89,7 +89,8 @@ def gate(repo, tag, wait, interval, expected=""):
     if state != "success":
         raise ReleaseError(
             f"{tag} is not published: CI on main for {sha} is {state}, not success. Re-run CI for that commit "
-            f"until it passes, then run: gh workflow run release.yml -f tag={tag}")
+            f"until it passes, then re-run the failed jobs of this Release run, or if that is no longer possible run: "
+            f"gh workflow run release.yml -f tag={tag}")
     # The run's conclusion alone would accept a run whose aggregate job was skipped, or one from
     # before kit-e2e joined ci.yml, when it was a separate workflow that could fail on its own.
     jobs = gh_json(f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100")["jobs"]

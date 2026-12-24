@@ -161,6 +161,19 @@ which.
    command must be this checkout's script: `init` copies the callers from the checkout that holds
    the script (`bootstrap.py` finds it from its own path, not from your current directory).
 
+3. Check that GitHub recorded this tag and commit when the release was published
+   ([gh release verify](https://cli.github.com/manual/gh_release_verify)):
+
+   ```sh
+   gh release verify <release-tag> --repo <source-repo>
+   ```
+
+   Expected: `Resolved tag <release-tag> to sha1:<release-sha>`, with the SHA from item 2, and then
+   `Release <release-tag> verified!`. Stop if the SHA differs or the command fails.
+
+   The install uses this checkout, not the kit archive on the release page. If you also want the archive,
+   check its checksum and its provenance first: [Verify a kit archive](../ci.md#verify-a-kit-archive).
+
 ### A2. Create the instance directory
 
 1. Create a private directory outside the public checkout:

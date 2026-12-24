@@ -1,5 +1,6 @@
 """Exercise release selection, asset creation and publishing from the actual workflow scripts."""
 
+import gzip
 import json
 import os
 from pathlib import Path
@@ -22,8 +23,11 @@ GATE = next(step for step in STEPS if step.get("id") == "gate")
 ATTACH = next(step for step in STEPS if step.get("id") == "attach")
 TEST_JOB = WORKFLOW["jobs"]["test-archive"]
 TEST = TEST_JOB["steps"][-1]
+ATTEST_JOB = WORKFLOW["jobs"]["attest"]
+WARN, SIGN, REPEAT = ATTEST_JOB["steps"]
 PUBLISH_JOB = WORKFLOW["jobs"]["publish"]
 PUBLISH = PUBLISH_JOB["steps"][-1]
+GUIDE = (ROOT / "docs/ci.md").read_text(encoding="utf-8").split("### Verify a kit archive\n")[1].split("\n### ")[0]
 RELEASE_ID = 42
 IMMUTABLE = "Cannot upload assets to an immutable release"
 
@@ -343,23 +347,26 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
     def test_only_the_read_only_job_runs_the_archives_code(self):
         jobs = WORKFLOW["jobs"]
-        self.assertEqual(set(jobs), {"release", "test-archive", "publish"})
+        self.assertEqual(set(jobs), {"release", "test-archive", "attest", "publish"})
         write = {"contents": "write", "actions": "read"}
         self.assertEqual({name: job["permissions"] for name, job in jobs.items()},
-                         {"release": write, "test-archive": {"contents": "read"}, "publish": write})
+                         {"release": write, "test-archive": {"contents": "read"}, "publish": write,
+                          "attest": {"id-token": "write", "attestations": "write"}})
         self.assertNotIn("${{ github.token }}", json.dumps(TEST_JOB))
         self.assertNotIn("secrets.", json.dumps(TEST_JOB))
         users = {name: [step for step in job["steps"] if re.search(r"release_assets\.py\"? test ", step.get("run", ""))]
                  for name, job in jobs.items()}
-        self.assertEqual(users, {"release": [], "test-archive": [TEST], "publish": []})
+        self.assertEqual(users, {"release": [], "test-archive": [TEST], "attest": [], "publish": []})
         writers = {word: [name for name, job in jobs.items() for step in job["steps"] if word in step.get("run", "")]
                    for word in ("release upload", "draft=false")}
         self.assertEqual(writers, {"release upload": ["release"], "draft=false": ["publish"]})
 
     def test_later_jobs_use_the_outputs_of_the_first(self):
         self.assertEqual(TEST_JOB["needs"], "release")
-        self.assertEqual(PUBLISH_JOB["needs"], ["release", "test-archive"])
-        for job in (TEST_JOB, PUBLISH_JOB):
+        self.assertEqual(PUBLISH_JOB["needs"], ["release", "test-archive", "attest"])
+        self.assertEqual(ATTEST_JOB["needs"], ["release", "test-archive"])
+        # Without always(), failure() or cancelled() here, a failed or skipped attestation stops the publication.
+        for job in (TEST_JOB, ATTEST_JOB, PUBLISH_JOB):
             self.assertEqual(job["if"], "needs.release.outputs.tag != ''")
         self.assertEqual(WORKFLOW["jobs"]["release"]["outputs"], {
             "tag": "${{ steps.assets.outputs.tag }}", "id": "${{ steps.assets.outputs.id }}",
@@ -369,7 +376,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(ATTACH["env"]["RELEASE_SHA"], "${{ steps.gate.outputs.sha }}")
         names = {"RELEASE_TAG": "tag", "RELEASE_ID": "id", "RELEASE_SHA": "sha", "KIT_DIGEST": "kit-digest",
                  "SUM_DIGEST": "sum-digest"}
-        for step in (TEST, PUBLISH):
+        for step in (TEST, WARN, REPEAT, PUBLISH):
+            # run_step supplies these values, so a variable that the step forgets would only fail on GitHub.
+            used = {name for name in names if re.search(r"\$\{?" + name + r"\b", step["run"])}
+            self.assertLessEqual(used, set(step["env"]))
             for name, value in step["env"].items():
                 if name in names:
                     self.assertEqual(value, "${{ needs.release.outputs." + names[name] + " }}")
@@ -377,6 +387,82 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertLessEqual(set(names), set(PUBLISH["env"]))
         checkouts = [step for step in TEST_JOB["steps"] if step.get("uses", "").startswith("actions/checkout@")]
         self.assertEqual([step["with"].get("ref") for step in checkouts], [None, "${{ needs.release.outputs.sha }}"])
+
+    def test_the_tested_archive_is_attested(self):
+        self.assertRegex(SIGN["uses"], r"^actions/attest@[0-9a-f]{40}$")
+        asset = "paperclip-hermes-kit-${RELEASE_TAG}.tar.gz"
+        self.assertIn(f'asset="{asset}"', ATTACH["run"])
+        self.assertEqual(SIGN["with"], {
+            "subject-name": asset.replace("${RELEASE_TAG}", "${{ needs.release.outputs.tag }}"),
+            "subject-digest": "${{ needs.release.outputs.kit-digest }}"})
+        self.assertNotIn("if", SIGN)
+        # The job that can get an OIDC token runs no repository code and reads no secret.
+        self.assertEqual([step["uses"] for step in ATTEST_JOB["steps"] if "uses" in step], [SIGN["uses"]])
+        for word in ("secrets.", "github.token", "release_assets"):
+            self.assertNotIn(word, json.dumps(ATTEST_JOB))
+
+    def test_an_attestation_that_names_another_commit_is_reported(self):
+        for started_from, warned in (("a" * 40, False), ("b" * 40, True)):
+            with self.subTest(started_from=started_from):
+                result = self.run_step(WARN, "v1.2.3", "a" * 40, GITHUB_SHA=started_from)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIs(result.stdout.startswith("::warning::"), warned, result.stdout)
+                self.assertIs(f"names {started_from}, not the release commit {'a' * 40}" in result.stdout, warned)
+
+    def test_a_failed_attestation_says_how_to_repeat_it(self):
+        self.assertEqual(REPEAT["if"], "failure()")
+        result = self.run_step(REPEAT, "v1.2.3", "a" * 40, GITHUB_RUN_ID="77")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertRegex(result.stdout, r"^::error::v1\.2\.3 is not published, .* gh run rerun 77 --failed\n$")
+
+    def test_documented_provenance_check_matches_the_workflow(self):
+        command = re.search(r"gh attestation verify (?:.*\\\n)*.*", GUIDE)[0]
+        self.assertIn('--signer-workflow "$repo/.github/workflows/release.yml"', command)
+        self.assertEqual(WORKFLOW["jobs"]["release"]["if"], "github.ref == 'refs/heads/main'")
+        for flag in ('--repo "$repo"', "--source-ref refs/heads/main", '--source-digest "${sha:?}"', "--deny-self-hosted-runners"):
+            self.assertIn(flag, command)
+
+    def test_documented_provenance_check_needs_the_release_commit(self):
+        # gh accepts an empty --source-digest and then checks no commit at all.
+        block = next(block for block in re.findall(r"```sh\n(.*?)```", GUIDE, re.S) if "gh attestation verify" in block)
+        script = 'repo=example/repo\nkit="paperclip-hermes-kit-$tag.tar.gz"\n' + block
+        self.state.write_text("{}")
+        sha = self.git("rev-parse", "refs/tags/v1.2.3").stdout.strip()
+        with tempfile.TemporaryDirectory() as outside:
+            for where, tag, started in ((self.root, "v1.2.3", True), (self.root, "v9.9.9", False), (outside, "v1.2.3", False)):
+                with self.subTest(where=where, tag=tag):
+                    self.calls.write_text("")
+                    result = subprocess.run(["bash", "-c", script], cwd=where, env=dict(self.env, tag=tag), capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)  # the fake gh signs nothing
+                    calls = [json.loads(line) for line in self.calls.read_text().splitlines()]
+                    self.assertEqual(calls, [["attestation", "verify", f"paperclip-hermes-kit-{tag}.tar.gz", "--repo", "example/repo",
+                                              "--signer-workflow", "example/repo/.github/workflows/release.yml", "--source-ref",
+                                              "refs/heads/main", "--source-digest", sha, "--deny-self-hosted-runners"]] if started else [])
+
+    def test_documented_commands_find_a_changed_or_other_archive(self):
+        tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+        self.upload(tag)
+        asset = self.root / "paperclip-hermes-kit-v1.2.3.tar.gz"
+        name, check, commit, content, rebuild = (
+            re.search(pattern, GUIDE, re.M)[0].strip() for pattern in (
+                "^ *kit=.*", "^ *sha256sum --check .*", "^ *sha=.*", "^ *gzip -dc .*", r"^ *git -C .*"))
+
+        def hashes():
+            script = "\n".join(("set -euo pipefail", "tag=v1.2.3", name, commit, content, rebuild))
+            result = subprocess.run(["bash", "-c", script], cwd=self.root, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.splitlines()
+
+        def checksum():
+            return subprocess.run(["bash", "-c", f"tag=v1.2.3\n{name}\n{check}"], cwd=self.root, capture_output=True).returncode
+
+        first, second = hashes()
+        self.assertEqual(first, second)
+        self.assertEqual(checksum(), 0)
+        asset.write_bytes(gzip.compress(gzip.decompress(asset.read_bytes()) + b"changed"))
+        first, second = hashes()
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(checksum(), 0)
 
     def test_ci_that_fails_later_blocks_the_publication(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")

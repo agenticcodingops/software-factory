@@ -25,7 +25,7 @@ Status of this tree. [version.txt](version.txt) is `0.9.0`, and the changelog's 
 | Compose kit: Paperclip, PostgreSQL, Hermes, Caddy and an isolated tool sandbox, with Tailscale-only ingress, metadata-service firewalling, encrypted backups to Azure Blob and fenced restore | Implemented | [hosting/paperclip-hermes/kit/](hosting/paperclip-hermes/kit/README.md) |
 | Kit end-to-end test (container upgrade rollback and cross-version restore) | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml) (`kit-e2e` job), [ci/kit-e2e.sh](ci/kit-e2e.sh) |
 | CI: unit tests, ShellCheck, Bats, actionlint, zizmor, gitleaks, Markdown lint, Terraform validate and test, TFLint, Checkov and vulnerability scans | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml), [ci/check.sh](ci/check.sh), [docs/ci.md](docs/ci.md) |
-| Release automation (Release Please, kit tarball and SHA-256 checksum) | Implemented; v0.1.0 published | [.github/workflows/release.yml](.github/workflows/release.yml), [CHANGELOG.md](CHANGELOG.md) |
+| Release automation (Release Please, kit tarball, SHA-256 checksum and provenance attestation) | Implemented; v0.1.0 published | [.github/workflows/release.yml](.github/workflows/release.yml), [CHANGELOG.md](CHANGELOG.md) |
 | Deny-list of identifiers that must not appear in the public tree | Implemented | [deny-list/](deny-list/README.md) |
 | Renovate presets and the upstream release-notes gate | Implemented | [renovate/](renovate/README.md), [.github/workflows/release-notes-gate.yml](.github/workflows/release-notes-gate.yml) |
 | Terraform modules (using Azure Verified Modules) and the `trust`, `host` and `tailnet` stacks | Pilot: mock-provider tests only, never applied from this repository | [hosting/paperclip-hermes/terraform/](hosting/paperclip-hermes/terraform/README.md) |
@@ -61,7 +61,8 @@ testing and exceptions, see [CI, local checks and releases](docs/ci.md#local-che
 
 Releases use conventional commits and Release Please. Each `vX.Y.Z` release carries a kit tarball and
 its SHA-256 checksum, attached while the release is a draft and before it is published as an immutable
-release; v0.7.1 is the one exception and has no kit asset. For the token, recovery and ruleset details, see
+release; v0.7.1 is the one exception and has no kit asset. Releases after v0.9.0 also have a signed build
+provenance attestation: see [Verify a kit archive](docs/ci.md#verify-a-kit-archive). For the token, recovery and ruleset details, see
 [CI, local checks and releases](docs/ci.md#releases-and-protection).
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting and public-tree identifier rules,

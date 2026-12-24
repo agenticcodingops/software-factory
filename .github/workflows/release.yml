@@ -207,8 +207,42 @@ jobs:
           KIT_DIGEST: ${{ needs.release.outputs.kit-digest }}
         run: python3 "$RUNNER_TEMP/release_assets.py" test --tag "$RELEASE_TAG" --sha "$RELEASE_SHA" --digest "$KIT_DIGEST"
 
-  publish:
+  # Sign the build provenance before publishing, so a failure leaves only a draft. This job runs no repository code.
+  # The action needs these two permissions; artifact-metadata is only for images that it pushes to a registry:
+  # https://github.com/actions/attest/blob/v4.2.2/README.md#usage
+  attest:
     needs: [release, test-archive]
+    if: needs.release.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      # Mint the OIDC token for the short-lived signing certificate, and store the attestation.
+      id-token: write
+      attestations: write
+    steps:
+      # GitHub puts the commit that this run started from in the certificate, not the commit in RELEASE_SHA.
+      - name: Warn when the attestation will not name the release commit
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+          RELEASE_SHA: ${{ needs.release.outputs.sha }}
+        run: |
+          if [[ "$GITHUB_SHA" != "$RELEASE_SHA" ]]; then
+            echo "::warning::This run finishes the draft of $RELEASE_TAG later: its attestation names $GITHUB_SHA, not the release commit $RELEASE_SHA, so --source-digest $RELEASE_SHA does not accept it. See docs/ci.md, \"Verify a kit archive\""
+          fi
+      - name: Attest the archive that was tested
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: paperclip-hermes-kit-${{ needs.release.outputs.tag }}.tar.gz
+          subject-digest: ${{ needs.release.outputs.kit-digest }}
+      - name: Say how to repeat a failed attestation
+        if: failure()
+        env:
+          RELEASE_TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          echo "::error::$RELEASE_TAG is not published, because its archive has no attestation from this run; it stays a draft. Try again with: gh run rerun $GITHUB_RUN_ID --failed"
+
+  publish:
+    needs: [release, test-archive, attest]
     if: needs.release.outputs.tag != ''
     runs-on: ubuntu-24.04
     # The gate runs again here, and may wait up to 60 minutes for a newer CI run.
