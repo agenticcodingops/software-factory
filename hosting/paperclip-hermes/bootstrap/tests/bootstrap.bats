@@ -2922,6 +2922,169 @@ PY
   [ ! -s "$CALLS" ]
 }
 
+# policy_state SCENARIO...: change the fake source repository's Actions policies and gate runs.
+policy_state() {
+  python3 - "$BATS_TEST_DIRNAME/../../actions-policies/release-notes-gate-pull-request-target.json" "$@" <<'PY'
+import copy,json,os,sys
+from pathlib import Path
+p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); body=json.loads(Path(sys.argv[1]).read_text())
+events=lambda policy: policy['rules'][0]['parameters']
+runs=lambda *results: [{'status':s,'conclusion':c,'html_url':f'https://github.com/sample/source/actions/runs/{i}'} for i,(s,c) in enumerate(results,1)]
+for scenario in sys.argv[2:]:
+ policy=dict(copy.deepcopy(body),id=1,source_type='Repository',source='sample/source',target='actions')
+ if scenario=='present': pass
+ elif scenario=='drift': events(policy)['allowed_events'].append('push')
+ elif scenario=='extra-rule': policy['rules'].append({'type':'require_lockfile'})
+ elif scenario=='disabled': policy['enforcement']='disabled'
+ elif scenario=='equivalent': policy.update(name='hand-made')
+ elif scenario=='equivalent-disabled': policy.update(name='hand-made',enforcement='disabled')
+ elif scenario=='inherited': policy.update(name='hand-made',source_type='Organization',source='sample')
+ elif scenario=='inherited-name':
+  policy.update(source_type='Organization',source='sample'); events(policy)['allowed_events']=['push']
+ elif scenario=='broad':
+  policy.update(name='hand-made',conditions={}); events(policy)['allowed_events']=['push','pull_request_target']
+ elif scenario=='unrelated': policy.update(name='hand-made',rules=[{'type':'require_lockfile'}])
+ else:
+  policy=None
+  if scenario=='forbidden': d['forbidden']=['repos/sample/source/actions/policies']
+  elif scenario=='forbidden-full': d['forbidden']=['repos/sample/source/actions/policies/1']
+  elif scenario=='forbidden-runs': d['forbidden']=['repos/sample/source/actions/workflows/']
+  elif scenario=='duplicate': d['actions_policies']['2']=dict(d['actions_policies']['1'],id=2)
+  elif scenario=='hundred': d['actions_policies']={str(i):dict(body,id=i,name=f'other-{i}',source_type='Repository') for i in range(1,101)}
+  elif scenario=='bad-readback': d['policy_readback']={'enforcement':'disabled'}
+  elif scenario=='bad-id': d['policy_post_response']={'id':True}
+  elif scenario=='runs-none': d['notes_runs']=runs(('in_progress',None))
+  elif scenario=='runs-ok': d['notes_runs']=runs(('in_progress',None),('completed','failure'),('completed','startup_failure'))
+  elif scenario=='runs-stopped': d['notes_runs']=runs(('queued',None),('completed','startup_failure'),('completed','success'))
+  else: raise SystemExit('unknown scenario '+scenario)
+ if policy: d['actions_policies']={'1':policy}
+p.write_text(json.dumps(d))
+PY
+}
+policy_boot() {
+  forget_source
+  boot actions-policies --source-repo sample/source "$@"
+}
+
+@test 'actions-policies dry-run writes nothing; apply creates the committed policy, reads it back and repeats without a write' {
+  before=$(sha256sum "$FAKE_DB")
+  run policy_boot
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'APPLY gh api --method POST repos/sample/source/actions/policies '* ]]
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY' "$CALLS"
+  [ "$(sha256sum "$FAKE_DB")" = "$before" ]
+  : > "$CALLS"
+  run policy_boot --apply
+  [ "$status" -eq 0 ]
+  grep -F -- '--method GET repos/sample/source/actions/policies/1 ' "$CALLS"
+  python3 - "$BATS_TEST_DIRNAME/../../actions-policies/release-notes-gate-pull-request-target.json" <<'PY'
+import json,os,sys
+from pathlib import Path
+body=json.loads(Path(sys.argv[1]).read_text())
+sent=[json.loads(l.removeprefix('GH_BODY ')) for l in Path(os.environ['CALLS']).read_text().splitlines() if l.startswith('GH_BODY ')]
+assert sent==[body], sent
+PY
+  : > "$CALLS"
+  run policy_boot --apply
+  [ "$status" -eq 0 ]
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY' "$CALLS"
+}
+
+@test 'actions-policies adopts an equivalent policy, repairs its own and adds the narrow one beside a broader one' {
+  for scenario in equivalent inherited; do
+    policy_state "$scenario"
+    : > "$CALLS"
+    run policy_boot --apply
+    [ "$status" -eq 0 ]
+    [[ "$output" == *'NOTICE software-factory-release-notes-gate-event: an equivalent active policy'* ]]
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY' "$CALLS"
+  done
+  for scenario in drift extra-rule disabled; do
+    policy_state "$scenario"
+    : > "$CALLS"
+    run policy_boot --apply
+    [ "$status" -eq 0 ]
+    grep -F -- '--method PUT repos/sample/source/actions/policies/1 ' "$CALLS"
+    refute_match -- '--method POST' "$CALLS"
+  done
+  for scenario in broad unrelated equivalent-disabled inherited-name; do
+    policy_state "$scenario"
+    python3 -c "import json,os; print(json.load(open(os.environ['FAKE_DB']))['actions_policies']['1'])" > "$BATS_TEST_TMPDIR/other-before"
+    : > "$CALLS"
+    run policy_boot --apply
+    [ "$status" -eq 0 ]
+    grep -F -- '--method POST repos/sample/source/actions/policies ' "$CALLS"
+    refute_match -- '--method (PUT|PATCH|DELETE)' "$CALLS"
+    python3 -c "import json,os; print(json.load(open(os.environ['FAKE_DB']))['actions_policies']['1'])" | cmp - "$BATS_TEST_TMPDIR/other-before"
+  done
+}
+
+@test 'actions-policies apply refuses unreadable, duplicate and unpaged listings, a bad readback and an external source' {
+  for scenario in forbidden forbidden-full duplicate hundred; do
+    python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    policy_state drift "$scenario"
+    : > "$CALLS"
+    run policy_boot --apply
+    [ "$status" -eq 1 ]
+    case "$scenario" in
+      duplicate) [[ "$output" == *'Duplicate managed Actions policy name'* ]] ;;
+      hundred) [[ "$output" == *'Actions policy listing needs pagination'* ]] ;;
+    esac
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY' "$CALLS"
+  done
+  for scenario in bad-readback bad-id; do
+    python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    policy_state "$scenario"
+    run policy_boot --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Actions policy readback mismatch'* ]]
+  done
+  python3 - <<'PY'
+import json,os
+from pathlib import Path
+p=Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json'; c=json.loads(p.read_text()); c['external_source']=True; p.write_text(json.dumps(c))
+PY
+  for mode in --dry-run --apply --check; do
+    : > "$CALLS"
+    run policy_boot "$mode"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"The source repository's owner manages its Actions policy"* ]]
+    [ ! -s "$CALLS" ]
+  done
+}
+
+@test 'actions-policies check is read-only and reports match, drift, missing, unreadable and a gate that did not start' {
+  policy='software-factory-release-notes-gate-event'
+  while read -r state runs verdict startup code; do
+    python3 "$BATS_TEST_DIRNAME/fixture.py" init
+    read -ra states <<< "${state//,/ }"
+    [ "${states[0]}" = none ] || policy_state "${states[@]}"
+    policy_state "$runs"
+    : > "$CALLS"
+    run policy_boot --check
+    [ "$status" -eq "$code" ]
+    [[ "$output" == *"$policy: $verdict"* ]]
+    [[ "$output" == *"release-notes-gate startup: ${startup//_-_/ }"* ]]
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)|GH_BODY|github.com user' "$CALLS"
+  done <<'CASES'
+present runs-ok match ok_-_(https://github.com/sample/source/actions/runs/2) 0
+equivalent runs-ok match ok_-_(https://github.com/sample/source/actions/runs/2) 0
+present runs-stopped match startup_failure_-_(https://github.com/sample/source/actions/runs/2) 1
+present runs-none match no_-_completed_-_run 1
+present forbidden-runs match unreadable 1
+drift runs-ok drift ok 1
+broad runs-ok drift ok 1
+none runs-ok missing ok 1
+unrelated runs-ok missing ok 1
+present,forbidden runs-ok unreadable ok 1
+present,forbidden-full runs-stopped unreadable startup_failure 1
+CASES
+  : > "$CALLS"
+  run policy_boot --check --apply
+  [ "$status" -eq 1 ]
+  [ ! -s "$CALLS" ]
+}
+
 @test 'rulesets port the by-hand apply safeguards' {
   for scenario in listing full duplicate hundred; do
     ruleset_reset

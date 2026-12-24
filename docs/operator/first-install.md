@@ -582,6 +582,9 @@ skip step 7.
 commands are:
 
 ```sh
+"$B" actions-policies
+"$B" actions-policies --apply
+"$B" actions-policies --check
 "$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --release-team <team-slug>
 "$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --release-team <team-slug> --apply
 "$B" rulesets --check
@@ -590,6 +593,17 @@ commands are:
 
 Without a machine user, leave out `--machine-user <machine-user>`: run `"$B" init --apply`, here
 and everywhere below in this step. Bootstrap then uses the `operator-only` merge mode.
+
+`actions-policies` needs admin of `<source-repo>`. GitHub blocks `pull_request_target` workflows in
+public repositories by default, so without this policy the release-notes gate cannot start. Do not
+run `rulesets --apply` until its `--check` passes: that step makes the gate required, and a required
+gate that cannot start blocks every merge. Expected:
+`software-factory-release-notes-gate-event: match` and
+`release-notes-gate startup: ok (<run URL>)`. If the second line says `startup_failure` or
+`no completed run`, open or edit a pull request to `main` of `<source-repo>`, wait until its
+"Release notes gate" run ends, and check again. These commands have not run against the live GitHub
+API yet; the [policy README](../../hosting/paperclip-hermes/actions-policies/README.md) lists what
+is assumed.
 
 Expected: `rulesets --check` reports five `match` lines. Without `--release-team` the
 `public-release-tags` ruleset is skipped: `--check` then prints `public-release-tags: skipped`
