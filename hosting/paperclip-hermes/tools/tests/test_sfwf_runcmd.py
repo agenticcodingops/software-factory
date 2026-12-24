@@ -1,9 +1,12 @@
 """Managed run-command resource lifetime, command boundaries and host evidence."""
 
 from datetime import datetime, timezone
+import importlib.machinery
+import importlib.util
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -102,6 +105,46 @@ else:
                 self.assertEqual((kit / "received").read_bytes(), ciphertext.data)
                 if canary:
                     self.assertEqual((kit / "canary").read_text(), "canary")
+
+    def test_kit_scripts_run_from_the_link_the_agent_activates(self):
+        loader = importlib.machinery.SourceFileLoader("host_agent", str(TOOLS.parent / "terraform/modules/host/bootstrap/sf-host-agent"))
+        agent = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(agent)
+        install = self.root.resolve() / "install"
+        kit = install / ("kit-" + "a" * 40) / agent.KIT
+        # copytree keeps the Git file modes: the workflows execute these scripts directly.
+        shutil.copytree(TOOLS.parent / "kit", kit)
+        agent.activate(install, kit)
+        for name in ("sfctl", "bootstrap.sh", "backup.sh", "restore.sh"):
+            self.assertTrue((install / "current" / name).is_file(), name)
+        unit = (kit / "systemd/paperclip-hermes-backup.service").read_text()
+        self.assertIn("WorkingDirectory=" + runcmd.KIT + "\n", unit)
+        self.assertIn("ExecStart=/bin/bash " + runcmd.KIT + "/backup.sh\n", unit)
+        # The wrappers end in `exec python3 <kit>/<file>.py ...`; record that call instead of running host code.
+        python = self.root / "python3"
+        python.write_text('#!/bin/sh\n[ -t 0 ] || cat > /dev/null\nprintf "%s\\n" "$1" >> "$PYTHON_LOG"\n')
+        python.chmod(0o755)
+        ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
+        versioned = "/opt/software-factory/kit-" + "a" * 40 + "/hosting/paperclip-hermes/kit/sfctl"
+        staged = [versioned, "fetch-staged", "--account", "abc", "--name", "demo-1-1", "--sha256", "0" * 64]
+        control, recovery = str(kit / "kit-control.py"), str(kit / "backup-restore.py")
+        cases = ((["sfctl", "status"], "normal", None, False, [control]),
+                 (["backup.sh", "--reason", "nightly"], "normal", None, False, [recovery]),
+                 (RESTORE, "normal", None, False, [recovery]),
+                 (["sfctl", "set-backup-credential"], "recovery", ciphertext, True, [control, recovery]),
+                 (staged, "normal", ciphertext, False, [control]))
+        for argv, mode, protected, canary, expected in cases:
+            with self.subTest(argv=argv):
+                self.log.write_text("")
+                runcmd.RunCommand("demo", "sf-fixture", mode).run(argv, protected=protected, canary=canary)
+                create = self.calls()[0]
+                script = create[create.index("--script") + 1].replace("/opt/software-factory", str(install))
+                log = self.root / "python-calls"
+                log.write_text("")
+                env = dict(os.environ, PYTHON_LOG=str(log), ciphertext="Zml4dHVyZQ==")
+                result = subprocess.run(["bash", "-c", script], env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(log.read_text().splitlines(), expected)
 
     def test_cleanup_failure_preserves_completed_result(self):
         def run(*args, **kwargs):

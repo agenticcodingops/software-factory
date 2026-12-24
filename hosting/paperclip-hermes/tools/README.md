@@ -226,8 +226,8 @@ or unknown cloud-init to retry-later; error, missing key or unavailable agent
 to agent-unavailable; a digest mismatch refuses. Recipient reads always use the
 agent. No delivery-recipient kit entry exists in this runtime.
 
-All kit commands use `/opt/software-factory/current/hosting/paperclip-hermes/kit`
-and validated argv, never downloaded scripts. Full initialization is exactly
+All kit commands use `/opt/software-factory/current` (`$KIT` below), the link to the
+active kit directory, and validated argv, never downloaded scripts. Full initialization is exactly
 `bash $KIT/bootstrap.sh --non-interactive /data`. Timer configuration is exactly
 `$KIT/sfctl configure-host`. Neither accepts --prepare-only; preparation belongs
 to the agent's fetch. The remaining allowlist mirrors the merged sfctl,
