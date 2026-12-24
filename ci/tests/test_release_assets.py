@@ -86,7 +86,7 @@ class GateTests(unittest.TestCase):
 
     def test_a_later_merge_does_not_cancel_the_release_commit_run(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
-        self.assertRegex(workflow, r"(?m)^  group: .*github\.ref == 'refs/heads/main' && github\.sha")
+        self.assertRegex(workflow, r"(?m)^  group: .*github\.ref == 'refs/heads/main' .*&& github\.run_id")
 
     def test_tag_must_resolve_to_a_commit(self):
         self.refused("does not resolve", [ci_run()], sha="main")
