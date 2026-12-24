@@ -21,7 +21,7 @@ import pytest
 STORAGE = tempfile.TemporaryDirectory()
 os.environ.setdefault('HYPOTHESIS_STORAGE_DIRECTORY', STORAGE.name)
 
-from hypothesis import given, settings, strategies as st
+from hypothesis import example, given, settings, strategies as st
 
 spec = importlib.util.spec_from_file_location('control', Path(__file__).parents[1] / 'kit-control.py')
 c = importlib.util.module_from_spec(spec)
@@ -114,6 +114,7 @@ def bundle(sandbox, changes):
     entries = {name: (name, 'file', '') for name in BUNDLE_NAMES}
     extra = []
     for what, where, value in changes:
+        value = copy.deepcopy(value)  # sampled_from returns the same object every time; the hash change writes into it
         if what == 'member':
             extra.append((where, value))
         elif what == 'omit':
@@ -133,8 +134,12 @@ def bundle(sandbox, changes):
             add(archive, sandbox.base, *entry, data=data)
 
 
+SHARED = {}
+
+
 @BOUNDED
 @given(st.lists(EXTRA_MEMBERS, max_size=2), st.lists(BUNDLE_CHANGES, max_size=2))
+@example([], [('field', 'files', SHARED), ('hash', 'config.tar', SHARED)])
 def test_bundle_is_refused_after_any_change_and_never_writes_outside(extra, changes):
     changes = extra + changes
     with Sandbox() as sandbox:
