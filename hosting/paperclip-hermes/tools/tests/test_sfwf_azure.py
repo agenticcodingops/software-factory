@@ -596,6 +596,11 @@ class AzureBaseTests(unittest.TestCase):
         with mock.patch.object(config, "instance", return_value={"vault_subscription_id": guid(1), "vault_tenant_id": guid(2)}), mock.patch.object(context, "trusted", return_value="a" * 40), mock.patch.object(claims, "request_token", return_value="fixture"), mock.patch.object(azure.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, b"", b"")):
             directories = [azure.login(identity, side) for identity, side in (("deploy", "target"), ("ops", "target"), ("deploy", "vault"))]
             self.assertEqual(len(set(directories)), 3)
+            for call in azure.subprocess.run.call_args_list:
+                argv = call.args[0]
+                self.assertNotIn("fixture", argv)  # the assertion goes to stdin, never to the process list
+                self.assertEqual(argv[argv.index("--federated-token") + 1], "@-")
+                self.assertEqual(call.kwargs["input"], b"fixture")
             with self.assertRaises(context.WorkflowError):
                 azure.login("mint", "vault")
 

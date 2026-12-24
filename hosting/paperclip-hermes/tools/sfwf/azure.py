@@ -87,10 +87,12 @@ def login(identity, side):
     context.stamp()
     directory = tempfile.mkdtemp(prefix="sf-azure-" + identity + "-" + side + "-", dir=os.environ.get("RUNNER_TEMP"))
     env = dict(os.environ, AZURE_CONFIG_DIR=directory)
-    # The CLI accepts federation on argv; suppress all diagnostics and never log argv.
+    # @- makes the CLI read the assertion from stdin, as azure/login does, so no process list shows it.
+    # https://learn.microsoft.com/en-us/cli/azure/use-azure-cli-successfully-tips
     result = subprocess.run(["az", "login", "--service-principal", "--username", client,
-        "--tenant", tenant, "--federated-token", claims.request_token(), "--allow-no-subscriptions",
-        "--output", "none", "--only-show-errors"], env=env, capture_output=True, timeout=120)
+        "--tenant", tenant, "--federated-token", "@-", "--allow-no-subscriptions",
+        "--output", "none", "--only-show-errors"], env=env, input=claims.request_token().encode("ascii"),
+        capture_output=True, timeout=120)
     if result.returncode:
         raise context.WorkflowError("login-failed")
     LOGINS[(target, identity, side)] = {"directory": directory, "client_id": client, "tenant": tenant}
