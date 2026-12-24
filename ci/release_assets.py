@@ -6,6 +6,7 @@ Published releases are immutable, so these checks run while the release is still
 
 import argparse
 import gzip
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -69,8 +70,10 @@ def newest_main_run(repo, sha):
     return max(runs, key=lambda run: run["id"], default=None)
 
 
-def gate(repo, tag, wait, interval):
+def gate(repo, tag, wait, interval, expected=""):
     sha = tag_commit(repo, tag)
+    if expected and sha != expected:
+        raise ReleaseError(f"{tag} now names {sha}, not the verified commit {expected}")
     deadline = time.monotonic() + wait
     while True:
         run = newest_main_run(repo, sha)
@@ -103,6 +106,10 @@ def build_tar(sha):
     return subprocess.check_output(["git", "-C", KIT, "archive", "--format=tar", "--prefix=" + PREFIX, sha])
 
 
+def build(sha):
+    return gzip.compress(build_tar(sha), mtime=0)
+
+
 def safe_extract(archive, destination):
     with tarfile.open(archive) as stream:
         for member in stream.getmembers():
@@ -121,15 +128,17 @@ def run_kit_tests(kit):
     # Run outside the checkout, so a test cannot pass by finding the repository.
     result = subprocess.run(command, cwd=kit, stdout=subprocess.PIPE, text=True, check=False)
     print(result.stdout)
-    if result.returncode:
+    lines = result.stdout.strip().splitlines()
+    if result.returncode or not lines:
         raise ReleaseError("the kit tests fail from the unpacked archive")
-    return result.stdout.strip().splitlines()[-1]
+    return lines[-1]
 
 
-def verify(tag, sha, kit_tests=run_kit_tests):
+def verify(tag, sha):
+    """Download the draft's assets and compare them with the commit. Runs none of the archive's code."""
     asset = f"paperclip-hermes-kit-{tag}.tar.gz"
-    work = Path(tempfile.mkdtemp(prefix="release-verify-"))
-    try:
+    with tempfile.TemporaryDirectory(prefix="release-verify-") as temp:
+        work = Path(temp)
         subprocess.run(["gh", "release", "download", tag, "--dir", str(work),
                         "--pattern", asset, "--pattern", asset + ".sha256"], check=True)
         if sorted(path.name for path in work.iterdir()) != [asset, asset + ".sha256"]:
@@ -140,11 +149,23 @@ def verify(tag, sha, kit_tests=run_kit_tests):
         subprocess.run(["sha256sum", "--check", "--strict", asset + ".sha256"], cwd=work, check=True)
         if gzip.decompress((work / asset).read_bytes()) != build_tar(sha):
             raise ReleaseError(f"the archive differs from the kit at {sha}")
+
+
+def test_archive(tag, sha, digest, kit_tests=run_kit_tests):
+    """Rebuild the archive, require the uploaded one's digest, and run the kit's tests from it."""
+    data = build(sha)
+    actual = "sha256:" + hashlib.sha256(data).hexdigest()
+    if actual != digest:
+        raise ReleaseError(f"the rebuilt archive has {actual}, not the uploaded {digest}")
+    work = Path(tempfile.mkdtemp(prefix="release-test-"))
+    try:
+        archive = work / "kit.tar.gz"
+        archive.write_bytes(data)
         unpacked = work / "unpacked"
         unpacked.mkdir()
-        safe_extract(work / asset, unpacked)
+        safe_extract(archive, unpacked)
         counts = kit_tests(unpacked / PREFIX)
-        summary = (f"## Release {tag}\n\n- Commit: `{sha}`\n- SHA-256: `{checksum.split()[0]}`\n"
+        summary = (f"## Release {tag}\n\n- Commit: `{sha}`\n- Archive: `{digest}`\n"
                    f"- Kit tests from the archive: {counts}\n- Not run from the archive: "
                    + ", ".join(f"`{name}`" for name in DESELECTED) + "\n")
         print(summary)
@@ -160,25 +181,27 @@ def verify(tag, sha, kit_tests=run_kit_tests):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("gate", "build", "verify", "check-tag"))
+    parser.add_argument("command", choices=("gate", "build", "verify", "test", "check-tag"))
     parser.add_argument("--tag", required=True)
     parser.add_argument("--sha", default="")
+    parser.add_argument("--digest", default="")
     args = parser.parse_args(argv)
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", args.tag):
         parser.error("--tag must be vX.Y.Z")
-    if args.command != "gate" and not re.fullmatch(r"[0-9a-f]{40}", args.sha):
+    if (args.command != "gate" or args.sha) and not re.fullmatch(r"[0-9a-f]{40}", args.sha):
         parser.error("--sha must be a full commit SHA")
     try:
         if args.command == "gate":
             sha = gate(os.environ["GH_REPO"], args.tag, float(os.environ.get("GATE_WAIT_SECONDS", "3600")),
-                       float(os.environ.get("GATE_POLL_SECONDS", "30")))
+                       float(os.environ.get("GATE_POLL_SECONDS", "30")), args.sha)
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
                 output.write(f"sha={sha}\n")
         elif args.command == "build":
-            data = gzip.compress(build_tar(args.sha), mtime=0)
-            Path(f"paperclip-hermes-kit-{args.tag}.tar.gz").write_bytes(data)
+            Path(f"paperclip-hermes-kit-{args.tag}.tar.gz").write_bytes(build(args.sha))
         elif args.command == "check-tag":
             check_tag(os.environ["GH_REPO"], args.tag, args.sha)
+        elif args.command == "test":
+            test_archive(args.tag, args.sha, args.digest)
         else:
             verify(args.tag, args.sha)
     except (ReleaseError, subprocess.CalledProcessError, KeyError, TypeError, ValueError, OSError,

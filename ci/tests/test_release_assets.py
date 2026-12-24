@@ -152,7 +152,7 @@ class ArchiveTests(unittest.TestCase):
         data = gzip.compress(tar, mtime=0)
         self.served = {ASSET: data, ASSET + ".sha256": f"{digest or hashlib.sha256(data).hexdigest()}  {name}\n".encode()}
 
-    def verify(self, kit_tests=lambda kit: "1 passed"):
+    def verify(self):
         real = subprocess.run
 
         def run(command, **options):
@@ -161,12 +161,20 @@ class ArchiveTests(unittest.TestCase):
                 for name, data in self.served.items():
                     (directory / name).write_bytes(data)
                 return subprocess.CompletedProcess(command, 0)
-            if command[0] == "sudo":
-                return subprocess.CompletedProcess(command, 0)
             return real(command, **options)
 
         with patch.object(release.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
-            release.verify(TAG, self.sha, kit_tests)
+            release.verify(TAG, self.sha)
+
+    def run_archive(self, kit_tests, sha=None):
+        digest = "sha256:" + hashlib.sha256(gzip.compress(release.build_tar(self.sha), mtime=0)).hexdigest()
+        real = subprocess.run
+
+        def run(command, **options):
+            return subprocess.CompletedProcess(command, 0) if command[0] == "sudo" else real(command, **options)
+
+        with patch.object(release.subprocess, "run", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            release.test_archive(TAG, sha or self.sha, digest, kit_tests)
 
     def test_archive_is_reproducible_and_carries_the_commit_time(self):
         first = release.build_tar(self.sha)
@@ -176,8 +184,11 @@ class ArchiveTests(unittest.TestCase):
             self.assertEqual({member.mtime for member in stream}, {1767323045})
             self.assertEqual(stream.extractfile(release.PREFIX + "file.txt").read(), b"one\n")
 
-    def test_matching_asset_passes_and_tests_run_from_the_archive(self):
+    def test_matching_asset_passes(self):
         self.serve(release.build_tar(self.sha))
+        self.verify()
+
+    def test_kit_tests_run_from_the_archive(self):
         seen = []
 
         def kit_tests(kit):
@@ -185,15 +196,11 @@ class ArchiveTests(unittest.TestCase):
             self.assertNotIn(self.root, kit.resolve().parents)
             return "1 passed"
 
-        self.verify(kit_tests)
+        self.run_archive(kit_tests)
         self.assertEqual(seen, ["one\n"])
 
     def test_bad_assets_are_refused(self):
         good = release.build_tar(self.sha)
-
-        def never(kit):
-            self.fail("kit tests ran for a bad asset")
-
         for label, options in (("another commit", {"tar": release.build_tar(self.other)}),
                                ("other name", {"tar": good, "name": "other.tar.gz"}),
                                ("path name", {"tar": good, "name": "./" + ASSET}),
@@ -201,20 +208,31 @@ class ArchiveTests(unittest.TestCase):
             with self.subTest(label=label), contextlib.redirect_stderr(io.StringIO()):
                 self.serve(**options)
                 with self.assertRaises((release.ReleaseError, subprocess.CalledProcessError)):
-                    self.verify(never)
+                    self.verify()
         self.serve(good)
         del self.served[ASSET + ".sha256"]
         with self.assertRaisesRegex(release.ReleaseError, "exactly the archive and its checksum"):
-            self.verify(never)
+            self.verify()
+
+    def test_an_archive_with_another_digest_is_not_tested(self):
+        with self.assertRaisesRegex(release.ReleaseError, "not the uploaded"):
+            self.run_archive(lambda kit: self.fail("kit tests ran for another archive"), sha=self.other)
+
+    def test_silent_or_failing_kit_test_run_is_refused(self):
+        for returncode, stdout in ((0, ""), (0, " \n"), (1, "1 failed\n")):
+            with (self.subTest(returncode=returncode, stdout=stdout),
+                  patch.object(release.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], returncode, stdout)),
+                  contextlib.redirect_stdout(io.StringIO()),
+                  self.assertRaisesRegex(release.ReleaseError, "kit tests fail")):
+                release.run_kit_tests(self.root)
 
     def test_failing_kit_tests_are_refused(self):
-        self.serve(release.build_tar(self.sha))
-
         def fails(kit):
             raise release.ReleaseError("the kit tests fail")
 
         with self.assertRaisesRegex(release.ReleaseError, "kit tests fail"):
-            self.verify(fails)
+            self.run_archive(fails)
 
     def test_unsafe_members_are_refused_before_extraction(self):
         for name, kind in (("../escape", tarfile.REGTYPE), ("/absolute", tarfile.REGTYPE), ("other/file", tarfile.REGTYPE),
@@ -243,7 +261,7 @@ class ArchiveTests(unittest.TestCase):
 
     def test_command_line_rejects_bad_input(self):
         for argv in (["gate", "--tag", "../x"], ["build", "--tag", TAG], ["verify", "--tag", TAG, "--sha", "main"],
-                     ["check-tag", "--tag", TAG]):
+                     ["check-tag", "--tag", TAG], ["test", "--tag", TAG], ["gate", "--tag", TAG, "--sha", "main"]):
             with self.subTest(argv=argv), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 release.main(argv)
 
