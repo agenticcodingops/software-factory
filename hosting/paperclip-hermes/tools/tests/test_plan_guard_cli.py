@@ -61,6 +61,7 @@ class PlanGuardCliTests(unittest.TestCase):
             ("missing.json", None, "missing.json"),
             ("bad-json.json", "{", "Expecting property name"),
             ("bad-shape.json", '{"resource_changes":[{"change":{"actions":null}}]}', "NoneType"),
+            ("bad-body.json", '{"resource_changes":[{"type":"azurerm_linux_virtual_machine","change":{"actions":["update"],"after":{"body":"text"}}}]}', "no attribute 'get'"),
         )
         with tempfile.TemporaryDirectory() as tmp:
             for filename, content, diagnostic in invalid_plans:
