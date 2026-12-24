@@ -284,6 +284,20 @@ def test_running_details_never_fail(tmp_path):
         assert r.running_details(stack, 'caddy') == 'state unavailable'
 
 
+def test_a_signal_while_a_surviving_service_is_inspected_ends_the_operation(tmp_path):
+    stack = StubbornStack(tmp_path, 'paperclip', 1)
+    with patch.object(r, 'hold_signals') as held, patch.object(c, 'volume_map') as volumes, \
+         patch.object(r, 'kit_commit', return_value='unknown'), \
+         patch.object(r, 'run', side_effect=lambda *args, **kwargs: r.interrupted(r.signal.SIGTERM, None)), \
+         pytest.raises(r.RecoveryError, match='Recovery interrupted'):
+        c.rollback_point('create', tmp_path/'rollback', stack)
+    held.assert_called()
+    assert len([args for args in stack.calls if args[0] == 'stop']) == 1
+    volumes.assert_not_called()
+    assert not any('pg_dump' in args for args in stack.calls)
+    assert stack.running == set(stack.installed)
+
+
 def test_dump_restart_failure_alerts(tmp_path, capsys):
     stack = Stack(tmp_path)
     stack.fail_dump = stack.fail_restart = True

@@ -93,6 +93,10 @@ class RecoveryError(Exception):
     pass
 
 
+class Interrupted(RecoveryError):
+    """Raised by the signal handler: never handle it like a failed command."""
+
+
 def fail(message):
     raise RecoveryError(message)
 
@@ -966,6 +970,8 @@ def running_details(compose, service):
     try:
         state = json.loads(run(['docker', 'inspect', '--format', '{{json .State}}', compose.container(service)]))
         return ' '.join(key + '=' + str(state.get(key)) for key in ('Status', 'Restarting', 'StartedAt', 'FinishedAt'))
+    except Interrupted:
+        raise
     except Exception:
         return 'state unavailable'
 
@@ -1867,7 +1873,7 @@ def interrupted(signum, frame):
     # One signal starts cleanup; later ones must not interrupt it (rmtree,
     # service restart), so every handled signal is ignored from here on.
     hold_signals()
-    raise RecoveryError('Recovery interrupted; cleaning private staging')
+    raise Interrupted('Recovery interrupted; cleaning private staging')
 
 
 @contextmanager
