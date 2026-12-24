@@ -10,7 +10,6 @@ from pathlib import Path
 import re
 import secrets
 import shutil
-import stat
 import sys
 import tempfile
 import urllib.request
@@ -738,23 +737,61 @@ def fetch_staged(account, name, sha256):
     return result
 
 
+def superseded_point(path, completed, before):
+    # Issue 126: true only when the point's own manifest binds it to another
+    # upgrade of this project and was written before the completed one's.
+    try:
+        r.private_directory(path)
+        record = read_point(path, project='paperclip-hermes')
+        binding = record['operation']
+        return (binding['run_id'] == path.name and re.fullmatch(r'[A-Za-z0-9_-]{1,255}', path.name) is not None
+                and all(re.fullmatch(r'[a-f0-9]{40}', binding[key]) for key in ('previous_sha', 'candidate_sha'))
+                and re.fullmatch(r'[a-f0-9]{64}', binding['operation_id']) is not None
+                and binding['operation_id'] != completed['operation_id']
+                and record['kit_commit'] == binding['previous_sha']
+                and record['running'] == binding['previous_running']
+                and (path / 'rollback.json').lstat().st_mtime_ns < before)
+    except Exception:
+        return False
+
+
+def remove_point(path):
+    # The manifest goes last, so a retry still recognises a half-deleted point.
+    for entry in path.iterdir():
+        if entry.name == 'rollback.json':
+            continue
+        if entry.is_dir() and not entry.is_symlink():
+            shutil.rmtree(entry)
+        else:
+            entry.unlink()
+    r.sync_directory(path)
+    shutil.rmtree(path)
+
+
 def prune_rollback_points(record):
-    # Issue 126: the journal is complete, so no operation refers to an older point.
     # The completed upgrade's own point stays until the next upgrade completes.
     # Never fails the completion; running complete-upgrade again retries.
     try:
         keep = Path(record['rollback_point'])
-        if keep.parent != ROLLBACK_ROOT or not stat.S_ISDIR(keep.lstat().st_mode):
+        if keep.parent != ROLLBACK_ROOT:
             r.fail('the completed upgrade has no rollback point')
         r.private_directory(ROLLBACK_ROOT)
+        r.private_directory(keep)
+        read_point(keep, record, 'paperclip-hermes')
+        before = (keep / 'rollback.json').lstat().st_mtime_ns
+        unproven = 0
         for path in sorted(ROLLBACK_ROOT.iterdir()):
-            info = path.lstat()
-            if (path.name != keep.name and re.fullmatch(r'[A-Za-z0-9_-]{1,255}', path.name)
-                    and stat.S_ISDIR(info.st_mode) and info.st_uid == 0):
-                shutil.rmtree(path)
+            if path.name == keep.name:
+                continue
+            if superseded_point(path, record, before):
+                remove_point(path)
                 print('Removed older rollback point ' + path.name, file=sys.stderr)
+            else:
+                unproven += 1
         r.sync_directory(ROLLBACK_ROOT)
-    except (r.RecoveryError, OSError, KeyError, TypeError) as failure:
+        if unproven:
+            print(f'Kept {unproven} other entries in {ROLLBACK_ROOT}: not proven to belong to an older upgrade', file=sys.stderr)
+    except Exception as failure:
         print('ops-alert: older rollback points were not pruned: ' + type(failure).__name__, file=sys.stderr)
 
 
