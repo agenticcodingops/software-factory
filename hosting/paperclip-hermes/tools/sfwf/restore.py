@@ -260,25 +260,29 @@ def read_inputs(phase, *, dispatch_phase=None, blob_pattern=BLOB):
 
 def prepare(job, vm):
     """deploy.prepare, then clear job.power at once so cleanup never runs restore_power (mint)."""
+    # Taken before the tag is written, here and below, so that it is never later than the deadline in the tag.
+    until = now() + timeguard.MAINTENANCE_CAP
     try:
         deploy.prepare(job, vm)
     finally:
         initial, job.power = job.power, None
-    job.until = now() + timeguard.MAINTENANCE_CAP
+    job.until = until
     return initial
 
 
 def set_maintenance(job):
     azure_set = deploy.azure.set_maintenance
+    until = now() + timeguard.MAINTENANCE_CAP
     azure_set(job.target, now() + timeguard.MAINTENANCE_CAP, now=now())
     job.maintenance = True
-    job.until = now() + timeguard.MAINTENANCE_CAP
+    job.until = until
 
 
 def refresh(job):
     """Issue 58: renew the 2 h maintenance deadline before each long command."""
+    until = now() + timeguard.MAINTENANCE_CAP
     deploy.refresh_maintenance(job)
-    job.until = now() + timeguard.MAINTENANCE_CAP
+    job.until = until
 
 
 def command_seconds(job, wanted):

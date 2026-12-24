@@ -382,7 +382,12 @@ else:
                  ({"last-backup": dict(backup, completed_at=before)}, created, None), ({"last-backup": dict(backup, vm_id=RESOURCE + "-other")}, created, None), ({"last-op": dict(restore, completed_at=before)}, created, None),
                  ({"last-op": dict(restore, phase="failed")}, created, None), ({"last-op": dict(restore, phase="running")}, created, None), ({"last-op": dict(restore, operation="backup"), "last-backup": None}, created, None),
                  ({"last-op": dict(restore, operation="backup"), "last-backup": dict(backup, completed_at=before)}, created, None), ({"last-op": dict(restore, operation="upgrade"), "last-backup": dict(backup, completed_at=before)}, created, None),
-                 (None, created, None), ("not json", created, None), ({"last-backup": backup}, None, None)]
+                 (None, created, None), ("not json", created, None), ({"last-backup": backup}, None, None),
+                 # Until its journal completes, recovery undoes a restore that is already recorded.
+                 ({"last-op": restore, "service-op": dict(operation="restore", phase="running")}, created, None),
+                 ({"last-op": restore, "service-op": dict(operation="restore", phase="complete")}, created, "restore"),
+                 ({"last-op": restore, "service-op": dict(operation="backup", phase="running")}, created, "restore"),
+                 ({"last-op": restore, "service-op": None}, created, "restore")]
         for status, timestamp, expected in cases:
             with self.subTest(status=status, timestamp=timestamp):
                 self.assertEqual(runcmd.host_initialized(status, RESOURCE, timestamp), expected)

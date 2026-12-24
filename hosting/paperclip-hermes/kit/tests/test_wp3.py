@@ -2737,7 +2737,8 @@ class ActivatedHost:
 
     def leftovers(self):
         used = [path for path in (self.key, self.archive) if path.exists()]
-        return used + [*self.kit.glob('.secrets-*'), *self.target.glob('*'), *(self.root / 'work').iterdir()]
+        return used + [*self.kit.glob('.secrets-*'), *self.target.glob('*'), *(self.root / 'work').iterdir(),
+                       *self.state.glob('restore-cleanup.json')]
 
     def assert_restored(self):
         assert self.secrets() == {'restored'}
@@ -2846,6 +2847,11 @@ def test_activated_restore_killed_at_any_change_is_settled_by_running_it_again(a
                 outcomes.add('complete')
                 host.assert_restored()
                 assert (host.read('last-op'), host.read('last-restore')) == proof
+                # The next backup replaces the journal; the copies can still be found and deleted.
+                r.atomic_json(host.state / 'service-op.json', {'protocol': 1, 'operation': 'backup', 'phase': 'complete'})
+                with patch.multiple(r, KIT=host.kit, STATE_DIR=host.state):
+                    r.remove_activation_copies()
+                assert host.secrets() == {'restored'} and not [p for p in host.leftovers() if p not in (host.key, host.archive)], die_at
                 continue
             outcomes.add('reversed')
             assert host.secrets() == {'prepared'}, die_at
@@ -2903,14 +2909,45 @@ def test_recover_refuses_the_restore_of_another_installed_kit(tmp_path):
     assert any(target.iterdir())
 
 
-def test_restore_abort_removes_leftover_copies_of_a_complete_activation(tmp_path):
+@pytest.mark.parametrize('journal', [
+    {'phase': 'complete'}, {'operation': 'backup', 'phase': 'complete'}, {'operation': 'backup', 'phase': 'running'}])
+@pytest.mark.parametrize('upgraded', [False, True])
+def test_restore_abort_removes_leftover_copies_of_a_complete_activation(tmp_path, journal, upgraded):
     kit, target = interrupted_activation(tmp_path)
     (kit / '.secrets-previous').mkdir(mode=0o700)
-    path = c.STATE / 'service-op.json'
-    r.atomic_json(path, {**json.loads(path.read_text()), 'phase': 'complete'})
-    with patch.object(c, 'KIT', kit), patch.object(r, 'KIT', kit):
+    stage = tmp_path / 'paperclip-hermes-recovery-old'
+    stage.mkdir(mode=0o700)
+    (stage / 'bundle.tar').write_text('plaintext')
+    r.atomic_json(c.STATE / 'restore-cleanup.json',
+                  {'protocol': 1, 'installed_kit': str(kit), 'target': str(target), 'stage': str(stage)})
+    # A later backup replaced the journal of the restore.
+    r.atomic_json(c.STATE / 'service-op.json', {'protocol': 1, 'operation': 'restore', **journal})
+    current = tmp_path / 'next-kit' if upgraded else kit
+    current.mkdir(exist_ok=True)
+    with patch.object(c, 'KIT', current), patch.object(r, 'KIT', current):
         assert abort_restore(tmp_path) == 0
     assert [entry.name for entry in kit.iterdir()] == ['.secrets'] and not any(target.iterdir())
+    assert not stage.exists() and not (c.STATE / 'restore-cleanup.json').exists()
+
+
+@pytest.mark.parametrize('record', [
+    {}, {'installed_kit': '/kit', 'target': '/target'}, {'installed_kit': 'kit', 'target': '/target', 'stage': '/stage'}])
+def test_restore_abort_refuses_an_invalid_cleanup_record(tmp_path, record):
+    r.atomic_json(c.STATE / 'restore-cleanup.json', record)
+    with patch.object(r, 'remove_tree') as remove, pytest.raises(r.RecoveryError, match='Invalid restore cleanup record'):
+        abort_restore(tmp_path)
+    remove.assert_not_called()
+    assert (c.STATE / 'restore-cleanup.json').exists()
+
+
+def test_restore_check_does_not_trust_a_restore_whose_journal_is_open(activated_host):
+    host = activated_host('host')
+    host.restore()
+    journal = host.read('service-op')
+    r.atomic_json(host.state / 'service-op.json', {**journal, 'phase': 'running'})
+    assert host.sfctl('restore-check') == {'restored': False}
+    r.atomic_json(host.state / 'service-op.json', {'protocol': 1, 'operation': 'backup', 'phase': 'running'})
+    assert host.sfctl('restore-check') == {'restored': True}
 
 
 @pytest.mark.parametrize('commit, modified, verify, project', [

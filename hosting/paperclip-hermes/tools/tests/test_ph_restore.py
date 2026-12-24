@@ -538,7 +538,9 @@ class RestorePhaseTests(RestoreTestCase):
 
         def set_maintenance(target, until, *, now):
             lease[0] = until
-            return write(target, until, now=now)
+            result = write(target, until, now=now)
+            self.now += timedelta(minutes=5)  # the write itself uses up part of the lease
+            return result
 
         def record(*args, **kwargs):
             if args[:3] == ("vm", "run-command", "create"):
@@ -702,7 +704,7 @@ class RestorePhaseTests(RestoreTestCase):
             self.assertEqual(self.reason(error), "staging-timeout")
             # The run removed its key, so the operator only dispatches again.
             self.assertNotIn("sudo rm", error.guidance)
-            self.command_index("sfctl", "restore-abort", start=self.index(lambda e: e[0] == "staging-list"))
+            self.assertGreaterEqual(self.command_index("sfctl", "restore-abort", start=self.index(lambda e: e[0] == "staging-list")), 0)
             self.assertEqual(self.polls, 60)
             first = self.index(lambda e: e[0] == "staging-list")
             last = max(i for i, e in enumerate(self.log) if e[0] == "staging-list")

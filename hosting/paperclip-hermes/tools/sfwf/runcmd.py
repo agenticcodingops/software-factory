@@ -331,6 +331,10 @@ def host_initialized(status, vm_resource_id, vm_time_created):
                     return "backup"
             except (ValueError, TypeError):
                 pass
+        # The kit records a restore just before its journal completes; until then its recovery undoes the restore.
+        service = status.get("service-op")
+        if isinstance(service, dict) and service.get("operation") == "restore" and service.get("phase") != "complete":
+            return None
         operation = status.get("last-op")
         if isinstance(operation, dict) and operation.get("operation") == "restore" and operation.get("phase") == "complete" and timeguard.instant(operation.get("completed_at")) >= created:
             return "restore"

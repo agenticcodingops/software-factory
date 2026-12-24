@@ -350,7 +350,7 @@ Other commands:
 - `restore-key-ephemeral`: a one-use identity in `/run/paperclip-hermes/restore.key`;
   returns only its recipient and refuses to overwrite an existing restore key.
 - `restore-abort`: deletes that identity, every staged archive and, after a complete
-  activated restore, any copy of the secrets that it left. It refuses while a backup,
+  activated restore, any plaintext copy that it left. It refuses while a backup,
   restore or upgrade is running. Safe to repeat.
 - `restore-check`: one JSON line, `{"restored":true}` when the last restore was made with
   `--activate` and named its backup, and the project still has exactly the volumes it had

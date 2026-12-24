@@ -1052,6 +1052,8 @@ def recover_restore(record):
     if target is not None and (activated or unchanged) and Path(target).exists():
         private_directory(target)
         empty_target(Path(target))
+    if activated:
+        drop_cleanup_record()
     if not unchanged:
         drop_restore_evidence()
     path = STATE_DIR / 'last-op.json'
@@ -1519,13 +1521,35 @@ def reverse_secrets():
         remove_tree(restored)
 
 
-def remove_activation_copies(target=None):
+def drop_cleanup_record():
+    path = STATE_DIR / 'restore-cleanup.json'
+    if path.exists():
+        path.unlink()
+        sync_directory(STATE_DIR)
+
+
+def remove_activation_copies():
     # Plaintext that a complete activated restore no longer needs. Never while a restore is unresolved.
-    for path in secret_directories()[1:]:
-        remove_tree(path)
-    if target is not None and Path(target).exists():
-        private_directory(target)
-        empty_target(Path(target))
+    # restore-cleanup.json names what is left to delete: the next backup replaces the restore's journal, and it
+    # clears stale staging only in its own work directory.
+    kits, path = [KIT], STATE_DIR / 'restore-cleanup.json'
+    record = json.loads(read_private(path)) if path.exists() else None
+    if record is not None:
+        if any(not isinstance(record.get(key), str) or not Path(record[key]).is_absolute()
+               for key in ('installed_kit', 'target', 'stage')):
+            fail('Invalid restore cleanup record')
+        kits.append(Path(record['installed_kit']))
+    for kit in kits:
+        for name in ('.secrets-restored', '.secrets-previous'):
+            remove_tree(kit / name)
+    if record is not None:
+        if Path(record['stage']).exists():
+            private_directory(record['stage'])
+            remove_tree(Path(record['stage']))
+        if Path(record['target']).exists():
+            private_directory(record['target'])
+            empty_target(Path(record['target']))
+        drop_cleanup_record()
 
 
 def abandon(compose):
@@ -1748,6 +1772,9 @@ def restore(args):
             # Only short writes are left. The outcome is recorded before the journal completes: a crash in between
             # leaves an unresolved restore, never restored data without a record.
             hold_signals()
+            if activate:
+                atomic_json(STATE_DIR / 'restore-cleanup.json',
+                            {'protocol': 1, 'installed_kit': str(KIT.resolve()), 'target': str(target), 'stage': str(stage)})
             getattr(args, '_record_outcome', lambda: None)()
             finish_service_operation(args)
         except BaseException:
@@ -1773,17 +1800,19 @@ def restore(args):
                     if activate:
                         reverse_secrets()
                         empty_target(target)
+                        drop_cleanup_record()
             raise
-        if activate:
-            # The running containers mount this kit now: these copies hold only second sets of plaintext secrets.
-            try:
-                remove_activation_copies(target)
-            except (OSError, RecoveryError):
-                print('ops-alert: plaintext copies of the secrets remain; run sfctl restore-abort', file=sys.stderr)
-        # The manifest was checked before applications started.
-        print('Restore complete; messaging is off until you remove KIT_MESSAGING_OFF. '
-              'Recovery point: ' + record['completed_at'])
-        print('Reauthenticate OAuth logins and reconcile in-flight run IDs before submitting work.')
+    if activate:
+        # The running containers mount this kit now: these copies hold only second sets of plaintext secrets. The
+        # staging is already gone here; the record names it for a run that was killed before that.
+        try:
+            remove_activation_copies()
+        except (OSError, RecoveryError):
+            print('ops-alert: plaintext copies of the secrets remain; run sfctl restore-abort', file=sys.stderr)
+    # The manifest was checked before applications started.
+    print('Restore complete; messaging is off until you remove KIT_MESSAGING_OFF. '
+          'Recovery point: ' + record['completed_at'])
+    print('Reauthenticate OAuth logins and reconcile in-flight run IDs before submitting work.')
 
 
 def interrupted(signum, frame):

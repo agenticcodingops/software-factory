@@ -786,18 +786,23 @@ def restore_abort():
         r.sync_directory(r.STAGED_DIR)
     path = STATE / 'service-op.json'
     record = json.loads(r.read_private(path)) if path.exists() else {}
-    if record.get('phase') == 'complete' and record.get('installed_kit') == str(KIT.resolve()):
-        r.remove_activation_copies(record.get('target'))
+    # Recovery of an unresolved restore still needs the previous secrets, and removes the copies itself.
+    if record.get('operation') != 'restore' or record.get('phase') == 'complete':
+        r.remove_activation_copies()
     print(json.dumps({'restore': 'discarded'}, separators=(',', ':')))
 
 
 def restore_check():
     # Read-only. ph-restore asks before it continues after an import: starting services without the restored volumes
-    # would create empty ones.
+    # would create empty ones. The records are written just before the journal completes; until then recovery still
+    # undoes the restore.
+    path = STATE / 'service-op.json'
+    service = json.loads(r.read_private(path)) if path.exists() else {}
+    settled = service.get('operation') != 'restore' or service.get('phase') == 'complete'
     path = STATE / 'last-restore.json'
     record = json.loads(r.read_private(path)) if path.exists() else {}
     recorded = record.get('volumes_sha256')
-    restored = record.get('activated') is True and recorded is not None and recorded == r.volumes_digest(r.PROJECT)
+    restored = settled and record.get('activated') is True and recorded is not None and recorded == r.volumes_digest(r.PROJECT)
     print(json.dumps({'restored': restored}, separators=(',', ':')))
 
 
