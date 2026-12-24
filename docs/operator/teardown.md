@@ -10,7 +10,10 @@ Use this when you want to stop paying for the host. Placeholders are the ones in
 | `park` | the VM, its OS disk, NIC, public IP, network security group and network | the data disk (protected), every backup, the vault |
 | `destroy` | everything `park` deletes, plus the data disk, after a fresh verified final backup | every backup, the vault |
 
-Neither mode deletes the vault resource group `rg-<prefix>-vault` (state, backups, Key Vault).
+A third mode, `probe-device`, deletes nothing. It is a check for
+[`DEVICE_DELETE`](before-flags.md#125-device_delete).
+
+Neither `park` nor `destroy` deletes the vault resource group `rg-<prefix>-vault` (state, backups, Key Vault).
 Backups are under a 30-day write-once retention and cannot be deleted early. No workflow removes
 the vault, and this guide does not cover deleting it by hand. Storage in the vault still costs a
 little each month.
@@ -230,6 +233,9 @@ hold the Terraform state lock: stop and report it.
 While `DEVICE_DELETE` is off in `hosting/paperclip-hermes/tools/sfwf/teardown.py` (it is off in
 this release), the destroy never deletes the host's tailnet device; its receipt says
 `operator-pending`. A parked host's device also stays.
+
+When a line says `Already deleted, do not look for: ...`, the run itself deleted those machines. Remove only
+the machine that the line names after `remove the tailnet device by hand`.
 
 1. Open the [Machines page](https://console.tailscale.com/admin/machines) of the Tailscale admin console.
 2. Find the machine that the run named after `remove the tailnet device by hand`. If the run printed

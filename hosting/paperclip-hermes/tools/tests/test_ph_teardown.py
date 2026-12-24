@@ -831,7 +831,7 @@ class DestroyTests(TeardownTestCase):
         with self.subTest("patched seam"):
             self.fresh()
             self.destroy_inputs()
-            self.patch(mock.patch.object(teardown, "delete_device", lambda target, vm_guid: True))
+            self.patch(mock.patch.object(teardown, "delete_device", lambda target, vm_guid: ("deleted", ())))
             self.assertIsNone(self.run_teardown(), self.stdout)
             self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "deleted")
             self.assertNotIn(("teardown-failed", w.TARGET, "device-" + KEY), self.alerts)
@@ -849,7 +849,7 @@ class DestroyTests(TeardownTestCase):
             self.fresh()
             self.destroy_inputs()
             self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
-            helper = mock.patch("sfwf.tailscale.delete_recorded", return_value="deleted")
+            helper = mock.patch("sfwf.tailscale.delete_recorded", return_value=("deleted", ("example.example.ts.net",)))
             called = self.patch(helper)
             self.assertIsNone(self.run_teardown(), self.stdout)
             self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "deleted")
@@ -862,7 +862,7 @@ class DestroyTests(TeardownTestCase):
                 self.fresh()
                 self.destroy_inputs()
                 self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
-                self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value=reason))
+                self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value=(reason, ())))
                 self.assertIsNone(self.run_teardown(), self.stdout)
                 self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
                 self.assertIn("NOTICE the tailnet device of demo needs deletion by the operator (device delete: " + reason + ")",
@@ -883,7 +883,7 @@ class DestroyTests(TeardownTestCase):
             self.fresh()
             self.destroy_inputs()
             self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
-            self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value="token fixture-secret"))
+            self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value=("token fixture-secret", ("fixture-secret",))))
             self.assertIsNone(self.run_teardown(), self.stdout)
             self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
             self.assertIn("NOTICE the tailnet device of demo needs deletion by the operator (P-U follow-up)", self.stdout)
@@ -913,6 +913,56 @@ class DestroyTests(TeardownTestCase):
                 switched(*copies)
                 self.assertEqual(self.reason(self.run_teardown()), "backup-hash-mismatch")
                 self.assert_no_protection_change()
+
+    def test_partial_device_delete_names_what_is_gone(self):
+        """Issue 125: the operator must not look for a device that this run deleted, and must check the VM's own."""
+        key, record = ("teardown-failed", w.TARGET, "device-" + KEY), "tailnet-node-" + w.GUID + ".json"
+        gone = "Already deleted, do not look for: old.example.ts.net"
+        for reason, deleted, own in (("no-node-record", ("old.example.ts.net", "fixture-secret"), False),
+                                     ("delete-refused", ("old.example.ts.net",), True),
+                                     ("delete-unverified", ("old.example.ts.net", "example.example.ts.net"), True)):
+            with self.subTest(reason):
+                self.fresh()
+                self.destroy_inputs()
+                if own:
+                    self.records[record] = {"vm_id": w.GUID, "node_id": "nExample", "dns_name": "example.example.ts.net"}
+                self.patch(mock.patch.object(teardown, "DEVICE_DELETE", True))
+                self.patch(mock.patch("sfwf.tailscale.delete_recorded", return_value=(reason, deleted)))
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "operator-pending")
+                notice = next(line for line in self.stdout.splitlines() if line.startswith("NOTICE the tailnet device"))
+                for text in (notice, self.alerts[key]["text"]):
+                    self.assertIn(gone, text)
+                    self.assertEqual("has no record of its own and still needs a check" in text, reason == "no-node-record")
+                # The device to remove by hand is never one that is gone.
+                self.assertEqual("admin/machines): example.example.ts.net (node ID nExample)" in self.alerts[key]["text"], reason == "delete-refused")
+                self.assertNotIn("fixture-secret", self.stdout + str(self.alerts))
+
+    def test_probe_device_only_reads(self):
+        """Issue 125: the probe runs under the identity of a destroy, with DEVICE_DELETE off, and changes nothing."""
+        def dispatch(**inputs):
+            self.fresh()
+            self.inputs = {"target": w.TARGET, "mode": "probe-device", "confirm": "rg-example", **inputs}
+        calls = []
+        self.patch(mock.patch.object(teardown.tailscale, "probe", lambda target, vm_guid, line: (calls.append((target, vm_guid)), line("probed"))))
+        for present in (True, False):
+            with self.subTest(vm=present):
+                dispatch()
+                self.vm_present, self.power = present, "deallocated"
+                self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual(calls.pop(), (w.TARGET, w.GUID if present else None))
+                self.assertIn("probed", self.stdout)
+                self.assertLessEqual(set(self.names()), {"vm_show", "status-update"})
+        for inputs in ({"confirm": "rg-other"}, {"confirm_destroy": "DESTROY demo"}, {"backup_receipt": "1" * 32}):
+            with self.subTest(inputs):
+                dispatch(**inputs)
+                self.assertEqual(self.reason(self.run_teardown()), "invalid-input")
+                self.assertEqual(calls, [])
+        with self.subTest("a failed probe says that nothing was changed"):
+            dispatch()
+            self.patch(mock.patch.object(teardown.tailscale, "probe", side_effect=deploy.refused("tailnet-probe-failed", "x")))
+            self.assertEqual(self.reason(self.run_teardown()), "tailnet-probe-failed")
+            self.assertIn("nothing was changed", self.alerts[("teardown-failed", w.TARGET, "teardown")]["text"])
 
     def test_run_destroy_protocol_is_reusable(self):
         parameters = list(inspect.signature(teardown.run_destroy_protocol).parameters.values())
@@ -956,7 +1006,7 @@ class DestroyTests(TeardownTestCase):
             # PR12 (P-K): the same destroy world succeeds under ph-move exactly as under ph-teardown.
             self.fresh()
             self.workflow, self.job_id = "ph-move.yml", "decommission"
-            self.patch(mock.patch.object(teardown, "delete_device", lambda target, vm_guid: True))
+            self.patch(mock.patch.object(teardown, "delete_device", lambda target, vm_guid: ("deleted", ())))
             self.assertIsNone(protocol(confirm="rg-example", confirm_destroy="DESTROY demo"))
             self.assertEqual(self.records["destroy-" + KEY + ".json"]["tailnet_device"], "deleted")
             self.assertFalse([a for a in self.alerts if a[0] == "teardown-failed"], self.alerts)

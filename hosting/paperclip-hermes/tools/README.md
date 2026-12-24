@@ -744,11 +744,19 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   of `tailscale status --json`): a first install records the joined node as
   `tailnet-node-<vmGuid>` (best effort; never fails the join), and with
   `teardown.DEVICE_DELETE` True a destroy deletes exactly the recorded nodes
-  through `sfwf/tailscale.py` after verifying each one's node ID, tag and DNS
-  name, and reads each back absent. While the flag is False, and for a VM with
+  through `sfwf/tailscale.py` after verifying each one's node ID, tag, DNS
+  name and host name, and reads each back absent. A record holds what a host reported about itself, so the
+  host name comes from the reviewed `name` in `config/host-<t>.tfvars.json`: the live `hostname` must equal
+  it, the DNS name must start with it (a number that Tailscale adds is allowed), and no other target may have the
+  same name. Otherwise nothing is deleted (`device-unverified`). A run that deleted only some
+  nodes names the ones that are gone. While the flag is False, and for a VM with
   no node record (a rebuilt VM, or one joined before this release), the destroy
   reports the device as `operator-pending` and raises `teardown-failed` with the recorded name and node ID
-  and the address of the Machines page.
+  and the address of the Machines page. `mode=probe-device` is the live probe (`tailscale.probe`): under the
+  same identity, and with the flag False, it runs the exchange, reads each recorded node, and prints only
+  status codes, field names and the result of each check. It starts nothing, runs no host command or Terraform, writes no
+  receipt and never deletes. It refuses `tailnet-probe-failed`, or `tailnet-probe-inconclusive` when no
+  VM runs or the VM has no node record.
 - P-B: VM replacement is park then rebuild until plan-guard allows a
   single-run replacement.
 - Destroy resume: a destroy interrupted after the data disk was deleted is

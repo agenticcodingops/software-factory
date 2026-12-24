@@ -1,6 +1,7 @@
 """ph-teardown: park and destroy (WF-ph-teardown).
 
-mode=park deletes the VM, its OS disk, NIC, public IP, NSG and network and keeps
+mode=probe-device only reads: it is the live probe that DEVICE_DELETE needs first
+(issue 125). mode=park deletes the VM, its OS disk, NIC, public IP, NSG and network and keeps
 the protected data disk, after a final backup when the host is initialized.
 mode=destroy also deletes the data disk, only after a typed confirmation, a
 fresh verified final backup, a zero-delete preparatory apply in a tree rendered
@@ -51,7 +52,7 @@ from . import alerts, config, context, deploy, ops, plan, receipts, restore, run
 from . import vaultmove
 
 WORKFLOW = "ph-teardown.yml"
-MODES = ("park", "destroy")
+MODES = ("park", "destroy", "probe-device")
 DESTROY_JOBS = (("ph-teardown.yml", "host", "production"), ("ph-move.yml", "decommission", "production"))
 BACKUP_ID = restore.BACKUP_ID
 DIGEST = restore.DIGEST
@@ -124,17 +125,19 @@ DEVICE_DELETE = False
 
 
 def delete_device(target, vm_guid):
-    """P-U seam: None while DEVICE_DELETE is off (the operator deletes the device).
+    """P-U seam: (outcome, DNS names that were deleted). The outcome is None while DEVICE_DELETE is off (the operator
+    deletes the device).
 
     Otherwise "deleted" or one fixed tailscale.REASONS value. It never raises: after the destroy apply an exception
     would reach protect() and its disk-gone branch.
     """
     if DEVICE_DELETE is not True:
-        return None
+        return None, ()
     try:
-        return tailscale.delete_recorded(target, vm_guid)
+        outcome, deleted = tailscale.delete_recorded(target, vm_guid)
+        return outcome, tuple(name for name in deleted if re.fullmatch(deploy.TAILNET_DNS_NAME, name))
     except Exception:
-        return "helper-failed"
+        return "helper-failed", ()
 
 
 def device_name(target, vm_guid):
@@ -160,7 +163,8 @@ class TeardownJob(deploy.Job):
         name = deploy.reason_of(exc)
         kind = ALERTS.get(name, "teardown-failed")
         prefix = "ph-teardown" if self.workflow == WORKFLOW else "ph-move phase=decommission"
-        self.alert(kind, prefix + " stopped with " + name + "; see the run's job summary.")
+        self.alert(kind, prefix + " stopped with " + name + "; see the run's job summary."
+                   + (" The probe only reads: nothing was changed." if name.startswith("tailnet-probe-") else ""))
         self.line("refused: " + str(exc))
 
 
@@ -1099,21 +1103,30 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
         deploy.apply_tailnet(job)
         if progress["device_name"] is None:
             # Issue 133: no join ever started, so no device exists. Asking for its deletion could later hit a reinstall.
-            outcome, device = None, "never-joined"
+            outcome, gone, device = None, (), "never-joined"
         else:
-            outcome = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
-            device = "deleted" if outcome is True or outcome == "deleted" else "operator-pending"
+            outcome, gone = delete_device(t, guid)  # the destroyed VM's own node must be among the deleted
+            device = "deleted" if outcome == "deleted" else "operator-pending"
         if device == "operator-pending":
             reason = outcome if outcome in tailscale.REASONS else None
             run_id, attempt = job.stamp()
-            find = "It is on the " + MACHINES + progress["device_name"]
+            own = any(progress["device_name"].startswith(name + " ") for name in gone)
+            find = "It is on the " + MACHINES + (
+                "an older machine of this host with tag:pcpilot; the tailnet-node records in receipts/" + t + "/ name it" if own
+                else progress["device_name"])
+            told = ""
+            if reason == "no-node-record":
+                told = " The device of the destroyed VM has no record of its own and still needs a check."
+            if gone:
+                told += " Already deleted, do not look for: " + ", ".join(gone)
+            find += "." + told if told else ""
             if reason is None:
                 print("NOTICE the tailnet device of " + t + " needs deletion by the operator (P-U follow-up)", flush=True)
                 job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: no device-delete helper exists "
                           "(P-U). Remove it by hand. " + find, key="device-" + run_id + "-" + attempt)
             else:
-                print("NOTICE the tailnet device of " + t + " needs deletion by the operator (device delete: " + reason + ")",
-                      flush=True)
+                print("NOTICE the tailnet device of " + t + " needs deletion by the operator (device delete: " + reason + ")"
+                      + ("." + told if told else ""), flush=True)
                 job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: the recorded device delete "
                           "stopped (" + reason + "). Remove it by hand. " + find, key="device-" + run_id + "-" + attempt)
             job.line("remove the tailnet device by hand. " + find)
@@ -1198,10 +1211,14 @@ def _main(job):
     confirm = text_input("confirm")
     check_confirm(t, confirm)
     confirm_destroy, backup_receipt = text_input("confirm_destroy"), text_input("backup_receipt")
+    if mode != "destroy" and (confirm_destroy or backup_receipt):
+        raise deploy.refused("invalid-input", mode + " takes no confirm_destroy or backup_receipt")
     job.sha = selfref.verify()["workflow_sha"]
+    if mode == "probe-device":
+        vm = deploy.azure.vm_show(t)
+        tailscale.probe(t, vm["vmId"] if vm else None, job.line)
+        return
     if mode == "park":
-        if confirm_destroy or backup_receipt:
-            raise deploy.refused("invalid-input", "park takes no confirm_destroy or backup_receipt")
         park(job)
         return
     # The same body as run_destroy_protocol, inside this job's run_job.
