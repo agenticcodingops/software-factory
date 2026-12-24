@@ -142,6 +142,7 @@ class Job:
         self.lines, self.maintenance, self.cancelled = [], False, False
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
+        self.booted = False  # prepare started the VM: Docker keeps stopped what a pre-stop backup stopped
         self.unused_disk = None  # set by select_path (issue 137)
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
@@ -263,7 +264,10 @@ def restore_power(job):
 
 
 def prepare(job, vm):
-    """6.5 step 1 / 6.7: remember power, set maintenance, start if deallocated."""
+    """6.5 step 1 / 6.7: remember power, set maintenance, start if deallocated.
+
+    The containers stay as the last stop left them: a run that needs them calls start_services after its refusals.
+    """
     t = job.target
     job.vm = vm
     job.power = azure.power_state(t)
@@ -271,16 +275,19 @@ def prepare(job, vm):
     job.maintenance = True
     if job.power in ("deallocated", "stopped"):
         azure.start(t)
-        start_services(job, vm)
+        job.booted = True
 
 
 def start_services(job, vm):
     """Start what the last pre-stop backup stopped, as ph-power does (ops.start_services); the kit decides.
 
-    Docker keeps those containers stopped after a boot. Nothing here refuses: a kit without the command, one that keeps
-    its services stopped, or a host that does not answer must not block a deploy or a rollback. What follows decides.
+    Only after prepare started the VM: Docker keeps those containers stopped after a boot. Nothing here refuses: a kit
+    without the command, one that keeps its services stopped, or a host that does not answer must not block a deploy or a
+    rollback. What follows decides.
     """
     t, tags = job.target, vm["tags"]
+    if not job.booted:
+        return
     if job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
         return  # recovery mode (opscheck.decide): sfctl rollback starts the services
     try:
@@ -1089,6 +1096,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         return finalize(job, entries, approved, source)
     if mode == "rollback":
         return rollback(job, opts, vm, entries, source, tag, last)
+    start_services(job, vm)
     if mode in ("upgrade", "reapply"):
         facts = deliver(job, vm, canary=proof != "restore")
         sas_receipt(job, vm, facts)
@@ -1274,6 +1282,7 @@ def finalize(job, entries, approved, source):
     t = job.target
     if any(value != approved for value in entries.values()):
         raise refused("handoff-unresolved", "the four ops caller entries are not all at sf-approved-sha on main")
+    start_services(job, job.vm)
     status_value = runcmd.kit_status(t)
     if not isinstance(status_value, dict):
         # An unreadable status is not "no upgrade journal": that branch would report success over a journal still
@@ -1356,6 +1365,7 @@ def rollback(job, opts, vm, entries, source, tag, last):
                       "merge the rollback manifest via sf-handoff.py --manifest FILE, then re-dispatch ph-deploy at the "
                       "recovery SHA to clear the recovery tags (allowed after sf-recovery-until because it only removes "
                       "authority)")
+    start_services(job, vm)
     clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
     close_rollback_alerts(job, sha, (runcmd.kit_status(t) or {}).get("last-op") or {})
     job.line("rollback: complete")
@@ -1682,6 +1692,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
             raise refused("deploy-failed", "kit bootstrap failed; to see the error, run on the host: sudo bash " + runcmd.KIT
                           + "/bootstrap.sh --non-interactive /data")
         write_phase(job, guid, "initialized")
+    start_services(job, vm)
     check_health(job)
     job.line(port_scan(public_ip(t, vm)))
     if "backed-up" not in done:
@@ -1734,6 +1745,7 @@ def reauthorize(job, opts, vm, names, source, tag):
     if current is None:
         raise refused("deploy-failed", "the agent reports no active kit")
     job.line("re-authorize: callers, recipient and restored host verified")
+    start_services(job, vm)
     if not own:
         facts = deliver(job, vm, canary=False)
         sas_receipt(job, vm, facts)

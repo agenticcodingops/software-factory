@@ -733,9 +733,8 @@ class UpgradeTests(DeployTestCase):
                 begin = self.index(lambda e: e[0] == "plan" and e[1] == "host")
                 touched = [e[0] if e[0] != "command" else e[1][:2] for e in self.log[begin + 1:]
                            if e[0] in ("start", "tags", "sas", "command", "pin", "encrypt", "write", "apply", "deallocate")]
-                # The first status is start_services': an uninitialized host has nothing to start.
-                self.assertEqual(touched[:5], ["tags", "start", ("sfctl", "status"), ("sfctl", "status"), ("sfctl", "health")], self.log)
-                self.assertEqual(touched[5:], ["tags", "deallocate", "write"])  # lapse write, power restore, stop record
+                self.assertEqual(touched[:4], ["tags", "start", ("sfctl", "status"), ("sfctl", "health")], self.log)
+                self.assertEqual(touched[4:], ["tags", "deallocate", "write"])  # lapse write, power restore, stop record
                 self.assertEqual(self.protocol_writes(), [])
                 self.absent("sas")
                 self.absent("command", "backup.sh")
@@ -2040,7 +2039,7 @@ class InstallStateTests(DeployTestCase):
 
 
 class StartServicesTests(DeployTestCase):
-    """deploy.prepare starts what a pre-stop backup stopped: Docker keeps those containers stopped after a boot."""
+    """A deploy path starts what a pre-stop backup stopped, after its refusals: Docker keeps those containers stopped after a boot."""
 
     def setUp(self):
         super().setUp()
@@ -2049,10 +2048,41 @@ class StartServicesTests(DeployTestCase):
     def test_stopped_services_run_before_the_upgrade(self):
         self.services_stopped = True
         self.ok(self.run_deploy())
-        order = [self.at("start"), self.at("command", "sfctl", "status"), self.at("command", "sfctl", "start-services"),
-                 self.at("command", "sfctl", "health"), self.at("command", "backup.sh"), self.at("command", "sfctl", "upgrade")]
+        order = [self.at("start"), self.at("command", "sfctl", "health"), self.at("command", "sfctl", "start-services"),
+                 self.at("command", "backup.sh"), self.at("command", "sfctl", "upgrade")]
         self.assertEqual(order, sorted(order), self.log)
         self.assertNotIn("host services:", self.stdout)
+
+    def test_every_deploy_path_that_reads_health_starts_them(self):
+        def finalize():
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.entries = {caller: w.NEW for caller in self.entries}
+            self.inputs["finalize_handoff"] = True
+
+        def finished_rollback():
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.tags.update({"sf-approved-sha": w.OLD, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+
+        def resume():
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        for change in (finalize, finished_rollback, resume):
+            with self.subTest(change.__name__):
+                self.fresh()
+                self.power, self.services_stopped = "deallocated", True
+                change()
+                self.ok(self.run_deploy())
+                self.at("command", "sfctl", "start-services")
+
+    def test_a_refused_run_starts_nothing(self):
+        self.services_stopped = True
+        self.entries["ph-power.yml"] = w.OLD
+        self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)})
+        self.inputs["finalize_handoff"] = True
+        self.refused(self.run_deploy(), "handoff-unresolved")
+        self.at("start")
+        self.absent("command", "sfctl", "start-services")
+        self.assertTrue(self.services_stopped)
 
     def test_a_running_vm_starts_nothing(self):
         self.power = "running"

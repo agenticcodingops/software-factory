@@ -844,6 +844,13 @@ class FenceTests(MoveTestCase):
                 self.assertNotIn("FENCE MANIFEST", self.stdout)
                 self.assertEqual(self.power, power)
 
+    def test_fence_starts_a_stopped_source_for_its_final_backup(self):
+        self.ready_fence()
+        self.power, self.services_stopped = "deallocated", True
+        self.assertIsNone(self.run_phase("fence"), self.stdout)
+        self.assert_order(self.command_index("sfctl", "health"), self.command_index("sfctl", "start-services"),
+                          self.command_index("sfctl", "messaging", "off"), self.command_index("backup.sh", "--reason", "pre-stop"))
+
     def test_fence_order_and_manifest(self):
         self.ready_fence()
         self.assertIsNone(self.run_phase("fence"), self.stdout)

@@ -91,6 +91,7 @@ class RotateAgeTestCase(World, unittest.TestCase):
         order += [lapse, at("command", "backup.sh", "--reason", "pre-stop", start=lapse), at("deallocate")]
         self.assertEqual(order, sorted(order), self.log)
         self.assertNotIn(-1, order)
+        self.assertNotIn(("sfctl", "start-services"), self.commands())  # the canary needs no application
         delivery = self.log[at("command", "sfctl", "set-backup-credential")]
         self.assertEqual(delivery[2], {"protected": True, "canary": True, "name": "sf-set-backup-credential"})
         receipt = self.records[first]

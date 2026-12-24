@@ -151,6 +151,7 @@ class ParkTests(TeardownTestCase):
             with self.subTest(initial=initial):
                 self.fresh()
                 self.power = initial
+                self.services_stopped = initial == "deallocated"  # as its last pre-stop backup left them
                 self.assertIsNone(self.run_teardown(), self.stdout)
                 maintenance = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1])
                 status = self.command_index("sfctl", "status")
@@ -184,10 +185,11 @@ class ParkTests(TeardownTestCase):
         for name in ("well-formed status, no backup since timeCreated", "status fails, agent current null"):
             with self.subTest(name):
                 self.fresh()
-                self.kit = dict(uninitialized)
+                self.kit, self.power = dict(uninitialized), "deallocated"
                 if name.startswith("status fails"):
                     self.status_mode, self.agent_current = "fail", None
                 self.assertIsNone(self.run_teardown(), self.stdout)
+                self.assertEqual(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sfctl", "start-services")), -1)
                 self.assertEqual(self.backups(), [])
                 self.assertIn("final backup skipped: host uninitialized", self.stdout)
                 self.assertIsNone(self.records["park-" + KEY + ".json"]["backup_id"])

@@ -278,6 +278,7 @@ class FenceTests(VaultMoveTestCase):
         self.assertEqual(set(self.accounts()), {v.DESTINATION}, self.log)
         self.assertTrue(self.records[self.fence_name()]["power_restored"])
         self.assertEqual(self.power, "deallocated")
+        self.assertNotIn(("sfctl", "start-services"), self.commands())  # the canary needs no application
 
     def test_fence_refuses_uninitialized_host(self):
         self.power = "deallocated"
