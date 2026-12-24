@@ -111,6 +111,27 @@ Expected: four lines, each `uses: <source-repo>/.github/workflows/<file>@<sha> #
 same `<sha>`. A re-authorization refuses `reauthorize-release-mismatch` unless all four name the
 SHA of the `ph-deploy` caller that runs it.
 
+### Keep the four entries until the re-authorization is complete
+
+This applies once the flag is on. From the first `ph-deploy` run that re-authorizes the host until a run
+prints `re-authorization complete`, do not move the four entries or the `ph-deploy` caller to another release. If
+the run stops, dispatch `ph-deploy` again at the same release: it continues.
+
+If the entries did move from release A to release B in between, both releases can refuse:
+
+| Run | Refusal |
+| --- | --- |
+| release A | `reauthorize-release-mismatch`: `main` no longer names A |
+| release B | `previous-upgrade-unresolved`: the host still has A's unfinished upgrade |
+
+The host stays as it is, and nothing is approved. To recover:
+
+1. Open a PR that sets the four entries and the `ph-deploy` caller back to release A: the same `@<sha>` and
+   `# <tag>` as before. [Review and merge](first-install.md#review-and-merge) it.
+2. Dispatch `ph-deploy` for the target and approve it. Expected: it ends with `re-authorization complete`.
+3. Only then move to release B, as a normal [upgrade](live-checks.md#c2-upgrade-to-r2): the `ph-deploy` caller first, the
+   four entries at the handoff.
+
 > **Report back (#124):** approve or reject main's four caller entries as the approval source.
 
 Then a reviewed PR sets `deploy.REAUTHORIZE_RESTORED = True`.
