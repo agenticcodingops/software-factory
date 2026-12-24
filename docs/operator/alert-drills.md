@@ -13,7 +13,7 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
 
 | Drill | What fires | VM | Safe on the pilot target? |
 | --- | --- | --- | --- |
-| [D1](#d1-worker-token-close-to-expiry) | `token-expiry` | running | Yes, no downtime, if the drill token has the same repository and permissions as the normal one |
+| [D1](#d1-worker-token-close-to-expiry) | `token-expiry` | running | Yes, in a quiet window, if the drill token has the same repository and permissions as the normal one |
 | [D2](#d2-stop-without-a-backup-dead-man) | `dead-man` | running, then stopped by hand | Yes, but it stops the host without a backup. Do it **only right after a good backup** |
 | [D3](#d3-cancelled-run) | `host-run-cancelled` | deallocated | Yes, while the VM is deallocated: `ph-ops` then sends no command to the host |
 
@@ -21,6 +21,8 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
 - Use your normal target, after [C1](live-checks.md#c1-finalize-the-first-install). The `drill`
   target of `ph-move` is something else; do not use it here.
 - Do not start during an upgrade that is not finalized, a restore, a move or a teardown.
+- Choose a quiet window. Each `ph-power` start takes a data backup, which stops the apps for a few
+  minutes, also when the VM is already running.
 - Start early in the day, so that the automatic stop does not end a drill halfway.
 - Repeat all three each quarter, and after an upgrade that changes `ph-ops`, `ph-power` or
   `ph-host-monitor`. D1 fits well with a planned renewal of the worker token.
@@ -39,15 +41,14 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
 
    ```sh
    KIND=token-expiry
-   gh issue list --repo <org>/<instance-repo> --label ops-alert --state all --limit 200 \
-     --json number,state,title,body \
+   gh api --paginate "repos/<org>/<instance-repo>/issues?labels=ops-alert&state=all&per_page=100" \
      --jq '.[] | select(.title == "'"$KIND"': <target>") | [.number, .state, .body] | @tsv'
    ```
 
    Each line has the number, the state and the body. The body starts with a hidden marker,
    `<!-- sf-alert kind=... target=... key=... -->`; "the key" below is its `key=` value. Run the
    command now for `token-expiry`, `dead-man` and `host-run-cancelled`. If
-   one is already `OPEN`, solve that first: it is a real alert.
+   one is already `open`, solve that first: it is a real alert.
 3. Start the target and wait for the run to finish. Do this also when the VM is already running:
    D2 needs the start record that only this workflow writes.
 
@@ -95,15 +96,24 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    ```
 
    Expected: this alert does not make the run red.
-5. Read the issue with `KIND=token-expiry`. Expected: one `OPEN` issue titled
+5. Read the issue with `KIND=token-expiry`. Expected: one `open` issue titled
    `token-expiry: <target>`, with the key `ops` and the text
    `Worker token expires within seven days or no longer matches the recorded token.`
    If there was a closed one from an earlier drill, the same issue is open again.
 6. Clean up. Create a new normal token that expires well after 7 days, for example in 30 days, and
-   repeat steps 2 to 4 with it. Expected: the issue is `CLOSED`, with the text
+   repeat steps 2 to 4 with it. Expected: the issue is `closed`, with the text
    `Resolved by the workflow's authoritative state check.`
-7. The running services keep the token they started with. Delete the drill token and the old normal
-   token on GitHub only after the next green `ph-power` start (D2 has one).
+7. The running services keep the token they started with, and a closed alert does not prove that they
+   use the new one. Restart them with the `ph-power` start of D2, then check that every app container
+   started after you installed the new token:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> sudo docker ps --format "'{{.Names}} {{.Status}}'"
+   ```
+
+   Expected: for the containers of `paperclip`, `hermes` and `sandbox`, the `Up` time is shorter than the time since
+   step 6. Only then delete the drill token and the old normal token on GitHub. If a container is
+   older, keep both tokens and report it.
 
 > **Report back (D1):** both `ph-ops` run URLs, the issue URL, its key, and whether GitHub sent you
 > a notification for it.
@@ -151,7 +161,7 @@ backup. Deallocating keeps that disk, but treat this stop like a power cut.
    `ops-failed: one or more duties failed; see Status` in the `host` job. That is correct: a
    dead-man alert always fails the run. Every `ph-ops` run stays red until step 6, the scheduled
    ones too.
-5. Read the issue with `KIND=dead-man`. Expected: one `OPEN` issue titled `dead-man: <target>`, with
+5. Read the issue with `KIND=dead-man`. Expected: one `open` issue titled `dead-man: <target>`, with
    the text `Stop has no correlated data backup.` and a key that starts with `stop-observed-`,
    followed by the ID and the attempt number of the `ph-ops` run that saw the stop first. That can
    be a scheduled run instead of yours.
@@ -167,7 +177,7 @@ backup. Deallocating keeps that disk, but treat this stop like a power cut.
    gh workflow run ph-ops.yml --repo <org>/<instance-repo> --ref main -f target=<target>
    ```
 
-   Expected: `ph-ops` is green, the issue is `CLOSED`, and the `ph-ops` section of `Status` says
+   Expected: `ph-ops` is green, the issue is `closed`, and the `ph-ops` section of `Status` says
    `dead-man history: older unmatched stops superseded`. That line stays for about 47 days, because
    the record of the drill's stop is kept. It is not an alert.
 
@@ -194,8 +204,13 @@ requests the cancelled `ph-ops` run again (`cancellations` and `redispatch` in
 
    ```sh
    gh workflow run ph-ops.yml --repo <org>/<instance-repo> --ref main -f target=<target>
-   gh run list --repo <org>/<instance-repo> --workflow ph-ops.yml --limit 1
+   gh run list --repo <org>/<instance-repo> --workflow ph-ops.yml --limit 5 \
+     --json databaseId,displayTitle,event,status --jq '.[] | [.databaseId, .displayTitle, .event, .status] | @tsv'
    ```
+
+   Use the ID of the newest line that says `ph-ops <target> run` and `workflow_dispatch`. **Never cancel
+   a run named `ph-ops all run`**: that is a scheduled run for every target, and it may be working on
+   another host.
 
 3. Cancel it while its `host` job runs. The job is short on a stopped VM, so let the shell wait for
    it:
@@ -225,7 +240,7 @@ requests the cancelled `ph-ops` run again (`cancellations` and `redispatch` in
    ```
 
    Here `<run-id>` is the monitor's run.
-6. Read the issue with `KIND=host-run-cancelled`. Expected: one `OPEN` issue titled
+6. Read the issue with `KIND=host-run-cancelled`. Expected: one `open` issue titled
    `host-run-cancelled: <target>`, with the key `run-` followed by the ID of the cancelled run, and
    the text `<URL of the cancelled run>; requested run`.
 7. List the `ph-ops` runs. Expected: a new run after the cancelled one. The monitor starts it unless
