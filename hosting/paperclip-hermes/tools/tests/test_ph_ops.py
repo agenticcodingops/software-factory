@@ -452,6 +452,42 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertIs(stopped["initialized"],initialized)
                 self.assertEqual("dead-man" in self.alert_kinds(),initialized)
 
+    def test_stop_of_a_silent_host_that_held_data_reports_the_missing_backup(self):
+        # The host does not answer at all, so its state is unknown, but a receipt shows that this VM held data.
+        old=self.backup(completed_at=(self.now-timedelta(hours=20)).isoformat())
+        earlier_vm=self.backup(completed_at=(self.now-timedelta(days=3)).isoformat())
+        for record,failure,initialized in ((old,runcmd.RunCommandTransportError,True),(old,context.WorkflowError("azure-error"),True),
+                                           (earlier_vm,runcmd.RunCommandTransportError,False),(None,runcmd.RunCommandTransportError,False)):
+            with self.subTest(record=record and record["completed_at"],failure=failure):
+                self.log.clear();self.writes=[];self.power_state="running";self.started=self.now-timedelta(hours=15)
+                self.records=[(record["backup_id"]+".json",record)] if record else []
+                with mock.patch.object(runcmd,"kit_status",side_effect=failure):self.run_ops()
+                self.assertIn(("deallocate",),self.log)
+                stopped,=[v for n,v in self.writes if "/stop-" in n]
+                self.assertIs(stopped["initialized"],initialized)
+                self.assertEqual(any(v[0]=="alert" and v[1][:3]==("dead-man","primary","stop-100-1") for v in self.log),initialized)
+        with self.subTest("the receipts cannot be read either"):
+            self.log.clear();self.writes=[];self.power_state="running"
+            with mock.patch.object(runcmd,"kit_status",side_effect=runcmd.RunCommandTransportError),mock.patch.object(ops,"read_receipts",side_effect=RuntimeError):
+                self.run_ops()
+            # A first install without data must stay repeatable (deploy.never_held_data).
+            self.assertIs([v for n,v in self.writes if "/stop-" in n][0]["initialized"],False)
+
+    def test_deallocated_vm_closes_the_unconfirmed_stop_alert(self):
+        resolved=("resolve",("stop-outstanding","primary","ops"))
+        self.run_ops();self.assertNotIn(resolved,self.log)
+        self.log.clear();self.power_state="deallocated"
+        self.run_ops();self.assertIn(resolved,self.log)
+        self.log.clear()
+        ops.stop(self.stop_run(power="deallocated"));self.assertIn(resolved,self.log)
+
+    def test_invalid_backup_threshold_does_not_hide_the_start(self):
+        self.values["backup_runtime_threshold_hours"]="24"
+        begin=self.now-timedelta(hours=13)
+        self.records=[("start-80-1.json",dict(target="primary",vm_id=RESOURCE,started_at=begin.isoformat(),stop_due_at=(begin+timedelta(hours=12)).isoformat()))]
+        with mock.patch.object(azure,"start_time",side_effect=RuntimeError):self.assertIsNone(self.run_ops())
+        self.assertIn(("deallocate",),self.log)
+
     def test_due_stop_recovers_an_interrupted_service_journal_first(self):
         # last-op says failed, but the kit refuses a backup until recover closes service-op.
         for recovered in (True,False):
@@ -816,6 +852,27 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         listing.assert_called_once()
         self.assertLessEqual(len(downloads),48)
         self.assertGreater(len(downloads),0)
+
+    def test_hung_receipt_downloads_do_not_block_a_due_stop(self):
+        # Every older download hangs. The current start is read first, and the rest ends at the time limit.
+        begin=self.now-timedelta(hours=13)
+        start=dict(target="primary",vm_id=RESOURCE,started_at=begin.isoformat(),stop_due_at=(begin+timedelta(hours=12)).isoformat())
+        def item(name,created):
+            return {"name":"receipts/primary/"+name,"properties":{"contentLength":100,"creationTime":created.isoformat()}}
+        items=[item(f"stop-{n}-1.json",self.now-timedelta(days=40,minutes=n)) for n in range(1,201)]+[item("start-900-1.json",begin)]
+        spent=[0]
+        def download(*args,**kw):
+            if "receipts/primary/start-900-1.json" not in args:
+                spent[0]+=120;raise subprocess.TimeoutExpired("az",120)
+            Path(args[args.index("--file")+1]).write_text(json.dumps(start))
+        with (mock.patch.object(ops,"read_receipts",REAL_READ_RECEIPTS),mock.patch.object(azure,"blob_list",return_value=items),
+              mock.patch.object(azure,"az",side_effect=download),mock.patch.object(azure,"start_time",side_effect=RuntimeError),
+              mock.patch.object(ops.time,"monotonic",side_effect=lambda:spent[0])):
+            run=ops.Run("primary","ph-ops.yml",lambda:self.now,self.sleep);run.vm=self.vm;run.power="running"
+            self.assertTrue(ops.stop_due(run))
+            self.assertTrue(ops.unreadable(run))
+        self.assertEqual(len(run.records()),201)
+        self.assertLessEqual(spent[0],ops.RECEIPT_SECONDS)
 
     def test_backup_receipts_reach_one_window_further_back(self):
         horizon=self.now-timedelta(days=47)

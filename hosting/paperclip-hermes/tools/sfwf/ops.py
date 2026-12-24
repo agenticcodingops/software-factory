@@ -159,6 +159,23 @@ def write_receipt(target, kind, key, record):
     return azure.blob_write(target, account(target), "backups", receipts.naming(target, kind, key), record, identity="ops")
 
 
+# A hung download costs 120 s and a horizon can hold over 200 receipts, but the host job has 285 minutes and
+# ph-backup-verify has 30. After this many seconds, the receipts not read yet count as unreadable.
+RECEIPT_SECONDS = 20 * 60
+
+
+def _listed_at(item):
+    props = item["properties"]
+    return timeguard.instant(props.get("creationTime") or props.get("lastModified"))
+
+
+def _newest_first(item):
+    try:
+        return _listed_at(item)
+    except (KeyError, ValueError, TypeError, AttributeError):
+        return datetime.min.replace(tzinfo=timezone.utc)
+
+
 def read_receipts(target, *, now=None, days=47):
     """Filter listing metadata BEFORE downloading; receipts have no lifecycle.
 
@@ -166,6 +183,8 @@ def read_receipts(target, *, now=None, days=47):
     receipts are read one correlation window further back than stop receipts, so
     the oldest stop keeps its backup (the 5 minutes cover the receipt writes). Missing
     service timestamps fail closed without downloading an unbounded history.
+    The newest are read first, because the current start and stop decide whether
+    a host is due (issue 58), and all downloads together end at RECEIPT_SECONDS.
     The trust/vault owner may separately add receipts/ retention in Terraform.
     """
     now = timeguard.instant(now or _utcnow())
@@ -180,7 +199,8 @@ def read_receipts(target, *, now=None, days=47):
     with vault_session(target):
         # Trusted configuration is fixed for the run; load the account once.
         storage_account = account(target)
-        for item in azure.blob_list(target, storage_account, "backups", prefix, identity="ops"):
+        end = time.monotonic() + RECEIPT_SECONDS
+        for item in sorted(azure.blob_list(target, storage_account, "backups", prefix, identity="ops"), key=_newest_first, reverse=True):
             name = item.get("name", "")
             if not isinstance(name, str) or not name.startswith(prefix):
                 continue
@@ -190,7 +210,7 @@ def read_receipts(target, *, now=None, days=47):
             try:
                 stored = receipts.resolve(name, mapping)
                 props = item["properties"]
-                created = timeguard.instant(props.get("creationTime") or props.get("lastModified"))
+                created = _listed_at(item)
                 horizon = timedelta(days=7 if short.startswith("sas-") else days)
                 if not short.startswith(("sas-", "start-", "stop-")):
                     horizon += timedelta(minutes=window + 5)
@@ -199,6 +219,8 @@ def read_receipts(target, *, now=None, days=47):
                 size = props["contentLength"]
                 if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
                     raise ValueError("invalid listing")
+                if time.monotonic() >= end:
+                    raise ValueError("receipt download time used up")
                 with tempfile.TemporaryDirectory() as directory:
                     path = Path(directory) / "receipt.json"
                     azure.az("storage", "blob", "download", "--account-name", storage_account,
@@ -382,7 +404,11 @@ class Run:
 
     def records(self):
         if self.receipt_cache is None:
-            hours = configured(self.target, "backup_runtime_threshold_hours", 24)
+            try:
+                hours = configured(self.target, "backup_runtime_threshold_hours", 24)
+            except Exception:
+                # The receipts also hold the start time that stop_due needs; dead_man reports the setting.
+                hours = 24
             self.receipt_cache = read_receipts(self.target, now=self.now(), days=max(47, hours/24+2))
         return self.receipt_cache
 
@@ -681,10 +707,17 @@ def deallocate(run):
     return None if completed is not None and state is None else False, completed
 
 
+def held_data(run):
+    """True when this VM has a data backup receipt since its creation, whatever its host answers now."""
+    backups, _, _ = run.groups()
+    return any(timeguard.instant(v["completed_at"]) >= timeguard.instant(run.vm["timeCreated"]) for v in backups)
+
+
 def stop(run, reason="pre-stop"):
     """ARM stop survives backup/transport errors; maintenance has a bounded wait."""
     if run.power == "deallocated":
         run.lines.append("stop: already deallocated")
+        run.duty("stop alert resolution", lambda: run.clear("stop-outstanding"))
         return
     end = run.now() + timedelta(minutes=20)
     # transport() resets the state, but a host that was initialized still needs a backup for this stop.
@@ -785,6 +818,13 @@ def stop(run, reason="pre-stop"):
         run.lines.append("stop: power state unreadable after the completed deallocation; the receipt relies on the request")
     else:
         run.duty("stop alert resolution", lambda: run.clear("stop-outstanding"))
+    if not initialized and run.mode != "refuse":
+        # A host that did not answer looks uninitialized. Its receipts can still show that this stop needed a backup.
+        try:
+            initialized = held_data(run)
+        except Exception:
+            run.failed = True
+            run.lines.append("stop: backup receipts unavailable; the stop is recorded as of a host without data")
     record = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, stopped_at=stopped_at.isoformat(),
                   initialized=initialized, mode=run.mode)
     run.save_receipt("stop", op, record)
@@ -912,7 +952,8 @@ def observe_start(run):
     """Give a running VM with no known start one start receipt, so that its runtime limits apply (issue 58).
 
     ARM may give no start time, and a VM that ph-power did not start has no receipt. The clock then begins at
-    first sight. Later passes find this receipt and write no other. Its name has the ph-power form, which
+    first sight (the sample response has no time for PowerState/running:
+    https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/instance-view). Later passes find this receipt and write no other. Its name has the ph-power form, which
     deploy.PRE_DATA_RECORD accepts for a target that never held data.
     """
     if run.power != "running":
@@ -1142,7 +1183,7 @@ def session_stop(run, session):
     start opened it later and has its own stop request.
     """
     if run.power == "deallocated":
-        run.lines.append("stop: already deallocated")
+        stop(run)
         return
     state, deadline, attempt = session_state(run, session)
     if state == "superseded":
@@ -1302,6 +1343,9 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             inside = duty_window(run)
             due_values = []
             run.duty("stop due", lambda: due_values.append(stop_due(run)))
+            if run.power == "deallocated":
+                # A deallocation that was not confirmed in time can still end, or the operator stopped the VM.
+                run.duty("stop alert resolution", lambda: run.clear("stop-outstanding"))
             due = due_values == [True]
             if run.proof == "restore" and run.mode == "recovery" and (due or not inside):
                 run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))

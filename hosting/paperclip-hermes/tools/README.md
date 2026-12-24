@@ -148,17 +148,22 @@ limits. If the host is due within 45 minutes, the start may have booted it and l
 then stops the host or fails with `session-not-due`, and the monitor's next attempts stop it. It fails
 with `session-unverified` when a start or stop receipt is unreadable or invalid. If the VM booted more
 than 45 minutes after its start job began and the receipt was lost, the stop run ends green while the
-host still runs, and the `ph-ops` backstop stops it.
+host still runs, and the `ph-ops` backstop stops it. The same happens when ARM gives no start time and
+`ph-ops` first saw that VM more than 45 minutes after the start job began.
 
 `ph-ops` writes one start receipt with `observed: true` for a running VM when ARM gives no start time and
 no start receipt of this VM is open, for example after a start in the portal. The runtime limits then
 count from that first sight. An observed start opens no session, and an earlier `ph-power` receipt goes
 before it, so it never postpones a stop.
 
+Receipts are read newest first, for at most 20 minutes. Those not read by then count as unreadable, so a
+slow vault does not use up the time that a stop needs.
+
 A stop sends a failed deallocation request once more and reads the power state for up to 5 minutes. If
 the VM is still not deallocated, the run fails and opens `stop-outstanding`. The alert says when the
-applications are already stopped. If the request completed but no read worked, the run writes the stop
-receipt and ends red.
+applications are already stopped, and the next run that finds the VM deallocated closes it. If the
+request completed but no read worked, the run writes the stop receipt and ends red. A stop of a host that
+did not answer is still reported as a stop without a backup if a receipt shows an earlier one of this VM.
 
 A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
 monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for
