@@ -6,6 +6,7 @@ It scans all tracked and non-ignored untracked files, including dotfiles, withou
 Files must decode as UTF-8 (with or without a BOM), BOM-marked UTF-16/UTF-32, or NUL-interleaved UTF-16/UTF-32 detected from byte patterns. Decoding is strict: unsupported, malformed or remaining NUL-containing content fails closed with a file-level finding. Convert such files to UTF-8 before committing them.
 
 The patterns reject GUIDs, e-mail addresses and hostnames ending in `.ts.net`, including wildcard-prefixed names.
+Each line is checked as written and again after percent-decoding it up to three times, so `%40` for `@` or `%2D` for `-` does not hide a value. The reported line is always the line in the file.
 These public forms pass:
 
 - The organization name `agenticcodingops` and GitHub handles in CODEOWNERS.

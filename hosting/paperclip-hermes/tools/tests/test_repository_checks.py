@@ -298,6 +298,33 @@ class RepositoryChecks(unittest.TestCase):
                 self.assertNotIn(value, result.stdout + result.stderr)
                 path.unlink()
 
+    def test_tailnet_before_an_underscore_or_letter_is_rejected(self):
+        for name, suffix in (("underscore", "_"), ("letter", "\u00e9")):
+            with self.subTest(name):
+                (self.root / "suffix.txt").write_text("host.tail123abc" + ".ts.net" + suffix, encoding="utf-8")
+                self.assertIn("suffix.txt:1: denied tailnet", self.run_check("deny-list.py", 1).stdout)
+
+    def test_percent_encoded_identifiers_are_rejected_on_their_own_line(self):
+        guid = "12345678" + "-1234" * 3 + "-123456789abc"
+        for name, value, kind in (
+                ("email", "private-operator" + "%40" + "real-mail.invalid", "email"),
+                ("guid", guid.replace("-", "%2d"), "guid"),
+                ("quoted", "%22" + guid + "%22", "guid"),
+                ("tailnet", "host.tail123abc" + "%2Ets%2Enet", "tailnet"),
+                ("twice", "private-operator" + "%2540" + "real-mail.invalid", "email")):
+            with self.subTest(name):
+                (self.root / "encoded.txt").write_text("%0A%0Apublic\n%0A" + value + "\n")
+                result = self.run_check("deny-list.py", 1)
+                self.assertEqual(result.stdout, f"encoded.txt:2: denied {kind}\ndeny-list: 1 finding(s)\n")
+
+    def test_percent_encoded_public_and_private_forms(self):
+        (self.root / "encoded.txt").write_text("operator%40example.com pilot.example%2Ets%2Enet 100% %zz\n")
+        self.run_check("deny-list.py", 0)
+        private = self.root / "hashes"
+        private.write_text(hashlib.sha256(b"private-organization").hexdigest())
+        (self.root / "encoded.txt").write_text("PRIVATE%2DORGANIZATION")
+        self.run_check("deny-list.py", 1, "--private-hashes", str(private))
+
     def test_utf16le_tailnet_is_rejected(self):
         self.check_encoded_tailnet("utf-16-le")
 
