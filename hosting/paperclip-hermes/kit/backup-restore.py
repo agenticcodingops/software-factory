@@ -917,10 +917,10 @@ def config_backup(stage):
          '-C', KIT, *names])
 
 
-def wait_stack(compose):
+def wait_stack(compose, expected=None):
     # Persistent timers can fire while the daemon is still restoring containers.
     # Wait for existing services; never start a deliberately stopped project.
-    expected = set(compose.services())
+    expected = set(compose.services() if expected is None else expected)
     for attempt in range(61):
         running = compose('ps', '--services', '--status', 'running').split()
         if set(running) == expected:
@@ -936,18 +936,30 @@ def wait_stack(compose):
          + ('; not running: ' + ', '.join(missing) if missing else '; some are not healthy'))
 
 
-def restart_for_same_stop(args, compose):
+def stopped_for_same_stop(args, compose):
     # Issue 56: a successful pre-stop backup leaves the writers stopped. When the
-    # same stop operation asks again (its first backup is too old by now), start
-    # what that backup stopped; the new backup stops it again. Any other stopped
-    # project was stopped on purpose and is never started here.
-    path = STATE_DIR / 'last-backup.json'
-    if not path.exists():
-        return
-    last = json.loads(read_private(path))
-    if (last.get('success') is True and last.get('reason') == 'pre-stop' and last.get('target') == args.target
-            and last.get('vm_id') == args.vm_id and last.get('stop_operation_id') == args.stop_operation_id):
-        restart_services(compose, [service for service in SERVICES if service in compose.services()])
+    # same stop operation asks again (its first backup is too old by now), return
+    # the services that backup captured: the new one reads them stopped and never
+    # starts a writer, so no write can follow the first receipt. The proof is that
+    # receipt, its completed journal and the journal's own containers. None means
+    # no proof or a running writer: the backup then needs the whole running stack.
+    paths = [STATE_DIR / name for name in ('last-backup.json', 'service-op.json')]
+    if not all(path.exists() for path in paths):
+        return None
+    last, operation = (json.loads(read_private(path)) for path in paths)
+    services = compose.services()
+    captured = operation.get('previous_running')
+    if not (last.get('success') is True and last.get('reason') == 'pre-stop' and last.get('target') == args.target
+            and last.get('vm_id') == args.vm_id and last.get('stop_operation_id') == args.stop_operation_id
+            and operation.get('operation') == 'backup' and operation.get('phase') == 'complete'
+            and operation.get('kit_path') == str(compose.kit.resolve()) and operation.get('project') == compose.name
+            and isinstance(captured, list) and sorted(captured) == sorted(services)
+            and operation.get('containers') == {service: compose.container(service) for service in services}):
+        return None
+    if set(compose('ps', '--services', '--status', 'running').split()) & set(SERVICES):
+        return None
+    wait_stack(compose, [service for service in services if service not in SERVICES])
+    return captured
 
 
 def service_operation(args, compose, running=None, stage=None):
@@ -1038,9 +1050,9 @@ def data_backup(args):
     compose = Compose(KIT, args.project)
     if container:
         compose.require_host_only(args.env_file)
-    if reason == 'pre-stop':
-        restart_for_same_stop(args, compose)
-    running = wait_stack(compose)
+    stopped = stopped_for_same_stop(args, compose) if reason == 'pre-stop' else None
+    # The services to capture; after stopped_for_same_stop only the database runs.
+    running = wait_stack(compose) if stopped is None else stopped
     started = utc()
     work_dir = args.work_dir.resolve()
     if work_dir == KIT or KIT in work_dir.parents:
@@ -1054,7 +1066,8 @@ def data_backup(args):
         try:
             service_operation(args, compose, running, stage)
             if reason in ('pre-stop', 'final'):
-                args._restart_services = (compose, [s for s in SERVICES if s in running])
+                # A failed retake leaves the writers as it found them: stopped.
+                args._restart_services = (compose, [s for s in SERVICES if s in running] if stopped is None else [])
             compose('stop', '--timeout', '90', *(s for s in SERVICES if s in running))
             schema = schema_state(compose) if 'postgres' in running else {}
             with open(stage / 'database.dump', 'wb') as stream:

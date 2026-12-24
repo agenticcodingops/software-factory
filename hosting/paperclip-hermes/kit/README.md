@@ -917,7 +917,8 @@ has already landed.
 
 `--reason pre-stop` and `--reason final` require `--stop-operation-id`. They mark
 `pre_stop=true` and keep writers stopped after successful publication, including
-while encrypting and uploading. A failed backup restarts the old writers. The
+while encrypting and uploading. A failed backup restarts the old writers, except
+when it repeats a pre-stop backup that already stopped them. The
 workflow must persist the matching observed-stop receipt and enforce the
 15-minute window; WP3 does not perform ARM deallocation or receipt reconciliation.
 
@@ -1064,9 +1065,10 @@ and SIGTERM, SIGINT, SIGHUP or SIGQUIT remove any one-off Hermes CLI container
 and delete staged plaintext first, then restart the originally running writers;
 further signals are ignored until cleanup ends. Ordinary backups restart writers
 after capture, before encryption/upload, so upload failures leave them running.
-Successful pre-stop/final backups keep writers stopped through publication; only
-a repeat of the same pre-stop operation starts them again, to take a newer backup;
-a failure after stopping them restarts them with a health wait. Restarts use
+Successful pre-stop/final backups keep writers stopped through publication;
+a failure after stopping them restarts them with a health wait. A repeat of the
+same pre-stop operation takes a newer backup from the stopped stack: it never
+starts a writer, and if it fails the writers stay stopped. Restarts use
 `compose up --no-recreate --no-build --pull never --wait`, which also works
 with Compose 2.38 (whose `start` command has no `--wait` option). Restore failures
 instead remove the partial project's containers as described above. Transient
