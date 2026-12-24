@@ -5,6 +5,7 @@ from datetime import timedelta, datetime, timezone
 import email.utils
 import gzip
 import hashlib
+import hmac
 import json
 import os
 from pathlib import Path
@@ -18,6 +19,7 @@ import urllib.parse
 import urllib.request
 import zlib
 import uuid
+import xml.etree.ElementTree
 
 from . import claims, config, context, envelope, timeguard
 
@@ -34,6 +36,7 @@ PIN_JOBS = {("ph-deploy.yml", "deploy", "production"): "first-install",
 RECOVERY_REMOVER_JOBS = {("ph-deploy.yml", "deploy", "production")}
 RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
 PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until")
+SAS_VERSION = "2023-11-03"  # The kit's sas_url and read_sas_url refuse every other version.
 
 
 def _login_entry(target, identity=None, side="target"):
@@ -242,27 +245,59 @@ def set_maintenance(target, until, *, now):
     return _write_tags(target, {"sf-maintenance-until": timeguard.maintenance(until, now=now)})
 
 
+def _sign_delegation_sas(target, account, container, blob, permissions, expiry, *, now, identity):
+    """Sign a user-delegation SAS here, at the one service version the kit accepts.
+
+    The Azure CLI signs with the newest version of its storage library, which the kit refuses. The key starts 5 minutes
+    ago, for hosts with a slow clock, and lives at most 7 days, so a 7-day SAS ends 5 minutes before the time asked for.
+    Neither the token, the key nor the SAS may reach argv, an exception or a log.
+    """
+    # https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas
+    # https://learn.microsoft.com/en-us/rest/api/storageservices/get-user-delegation-key
+    start = timeguard.instant(now).replace(microsecond=0) - timedelta(minutes=5)
+    begin, end = (value.strftime("%Y-%m-%dT%H:%M:%SZ") for value in (start, min(expiry, start + timedelta(days=7))))
+    # --scope, not --resource: the CLI turns the resource into another scope than its storage commands use.
+    token = az("account", "get-access-token", "--scope", "https://storage.azure.com/.default",
+               target=target, identity=identity, side="vault")
+    try:
+        request = urllib.request.Request("https://" + account + ".blob.core.windows.net/?restype=service&comp=userdelegationkey",
+            data=("<KeyInfo><Start>" + begin + "</Start><Expiry>" + end + "</Expiry></KeyInfo>").encode(), method="POST",
+            headers={"Authorization": "Bearer " + token["accessToken"], "x-ms-version": SAS_VERSION,
+                     "x-ms-date": email.utils.format_datetime(datetime.now(timezone.utc), usegmt=True)})
+        with urllib.request.urlopen(request, timeout=30) as response:
+            key = xml.etree.ElementTree.fromstring(response.read())
+        skoid, sktid, skt, ske, sks, skv, value = fields = [key.findtext("Signed" + name) for name in
+            ("Oid", "Tid", "Start", "Expiry", "Service", "Version")] + [key.findtext("Value")]
+        if not all(fields) or sks != "b" or skv != SAS_VERSION:
+            raise ValueError()
+        resource = "/blob/" + account + "/" + container + ("/" + blob if blob else "")
+        scope = "b" if blob else "c"
+        # Empty: start; authorized and unauthorized object ID, correlation ID, IP; snapshot, encryption scope and the
+        # five response headers.
+        text = "\n".join([permissions, "", end, resource, skoid, sktid, skt, ske, sks, skv, "", "", "", "",
+                          "https", SAS_VERSION, scope, "", "", "", "", "", "", ""])
+        signature = hmac.new(base64.b64decode(value, validate=True), text.encode(), hashlib.sha256).digest()
+        return urllib.parse.urlencode({"sv": SAS_VERSION, "sr": scope, "sp": permissions, "se": end, "spr": "https",
+            "skoid": skoid, "sktid": sktid, "skt": skt, "ske": ske, "sks": sks, "skv": skv,
+            "sig": base64.b64encode(signature).decode("ascii")})
+    except Exception:
+        raise context.WorkflowError("azure-error", "user delegation key request failed") from None
+
+
 def user_delegation_sas(target, account, container, *, expires, now, permissions="acw", identity=None):
-    # Azure CLI accepts UTC minute precision here; tag values retain ISO offsets.
-    # https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas
-    expiry = timeguard.instant(timeguard.capped(expires, timedelta(days=7), now=now)).strftime("%Y-%m-%dT%H:%MZ")
+    expiry = timeguard.instant(timeguard.capped(expires, timedelta(days=7), now=now))
     if permissions not in ("acw", "cw", "r", "rl") or not re.fullmatch(r"[a-z0-9]{3,24}", account) or not re.fullmatch(r"[a-z0-9-]{3,63}", container):
         raise ValueError("SAS scope refused")
-    return az("storage", "container", "generate-sas", "--account-name", account, "--name", container,
-              "--auth-mode", "login", "--as-user", "--https-only", "--permissions", permissions,
-              "--expiry", expiry, target=target, identity=identity, side="vault")
+    return _sign_delegation_sas(target, account, container, None, permissions, expiry, now=now, identity=identity)
 
 
 def blob_read_sas(target, account, blob, *, expires, now, identity):
     """Issue 83 P-S: a read-only user-delegation SAS for one restore-staging blob, at most 1 h."""
-    # https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-generate-sas
-    expiry = timeguard.instant(timeguard.capped(expires, timedelta(hours=1), now=now)).strftime("%Y-%m-%dT%H:%MZ")
+    expiry = timeguard.instant(timeguard.capped(expires, timedelta(hours=1), now=now))
     if (not isinstance(account, str) or not re.fullmatch(r"[a-z0-9]{3,24}", account)
             or not isinstance(blob, str) or not re.fullmatch(r"restore/[a-z0-9][a-z0-9-]{0,30}-[0-9]{1,20}-[0-9]{1,6}", blob)):
         raise ValueError("SAS scope refused")
-    return az("storage", "blob", "generate-sas", "--account-name", account, "--container-name", "restore-staging", "--name", blob,
-              "--auth-mode", "login", "--as-user", "--https-only", "--permissions", "r",
-              "--expiry", expiry, target=target, identity=identity, side="vault")
+    return _sign_delegation_sas(target, account, "restore-staging", blob, "r", expiry, now=now, identity=identity)
 
 
 def delegation_key_probe():

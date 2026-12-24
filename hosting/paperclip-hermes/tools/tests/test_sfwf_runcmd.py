@@ -1,5 +1,6 @@
 """Managed run-command resource lifetime, command boundaries and host evidence."""
 
+import base64
 from datetime import datetime, timezone
 import importlib.machinery
 import importlib.util
@@ -22,6 +23,13 @@ from sfwf import azure, config, context, envelope, runcmd
 BLOB = "backups/paperclip-hermes-20261130T100000Z-" + "1" * 32 + ".tar.age"
 RESTORE = ["restore.sh", "--fenced", "--archive", "/run/archive.age", "--identity", "/run/restore.key", "--target", "/data/new"]
 EVIDENCE = ["--backup-id", "1" * 32, "--blob", BLOB, "--vm-id", RESOURCE]
+
+
+def protected_parameters(create):
+    """The recorded --protected-parameters items as Azure CLI 2.93.0 reads them: name=value, else named argN."""
+    rest = create[create.index("--protected-parameters") + 1:]
+    items = rest[:next((index for index, value in enumerate(rest) if value.startswith("--")), len(rest))]
+    return {(item.split("=", 1)[0] if "=" in item else "arg%d" % (index + 1)): item.split("=", 1)[-1] for index, item in enumerate(items)}
 
 
 class RunCommandTests(unittest.TestCase):
@@ -87,7 +95,7 @@ else:
         kit.mkdir()
         (kit / "sfctl").write_text("#!/bin/sh\ncat > received\n")
         (kit / "sfctl").chmod(0o755)
-        (kit / "backup.sh").write_text("#!/bin/sh\nprintf canary > canary\n")
+        (kit / "backup.sh").write_text("#!/bin/sh\nprintf '%s\\n' \"$@\" > canary\n")
         (kit / "backup.sh").chmod(0o755)
         cases = ((["sfctl", "set-backup-credential"], "normal", False),
                  (["sfctl", "join-tailnet", "--policy-receipt", "/run/policy.json"], "normal", False),
@@ -98,13 +106,25 @@ else:
                 runcmd.RunCommand("demo", "sf-fixture", mode).run(argv, protected=ciphertext, canary=canary)
                 create = self.calls()[0]
                 script = create[create.index("--script") + 1].replace(runcmd.KIT, str(kit))
-                parameters = json.loads(create[create.index("--protected-parameters") + 1])
-                env = dict(os.environ, **{item["name"]: item["value"] for item in parameters})
+                env = dict(os.environ, **protected_parameters(create))
                 result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((kit / "received").read_bytes(), ciphertext.data)
                 if canary:
-                    self.assertEqual((kit / "canary").read_text(), "canary")
+                    # A host without a config.json yet cannot name itself.
+                    self.assertEqual((kit / "canary").read_text().splitlines(), ["--canary", "--target", "demo", "--vm-id", RESOURCE])
+        for size in range(3):  # 0, 1 and 2 base64 padding characters
+            with self.subTest(size=size):
+                self.log.write_text("")
+                ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\n" + bytes(range(250, 252 + size)))
+                runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "set-backup-credential"], protected=ciphertext)
+                create = self.calls()[0]
+                self.assertEqual(protected_parameters(create), {"ciphertext": base64.b64encode(ciphertext.data).decode()})
+                script = create[create.index("--script") + 1].replace(runcmd.KIT, str(kit))
+                result = subprocess.run(["bash", "-c", script], env=dict(os.environ, **protected_parameters(create)),
+                                        capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((kit / "received").read_bytes(), ciphertext.data)
 
     def test_kit_scripts_run_from_the_link_the_agent_activates(self):
         loader = importlib.machinery.SourceFileLoader("host_agent", str(TOOLS.parent / "terraform/modules/host/bootstrap/sf-host-agent"))
@@ -408,8 +428,7 @@ else:
                 script = create[create.index("--script") + 1]
                 self.assertTrue(script.startswith("set -eu\nKIT=" + runcmd.shlex.quote(home) + '\ncd "$KIT"\n'), script)
                 self.assertTrue(script.endswith(" | base64 --decode | " + runcmd.shlex.join([head if head != "sfctl" else runcmd.KIT + "/sfctl", *staged]) + "\n"), script)
-                parameters = json.loads(create[create.index("--protected-parameters") + 1])
-                env = dict(os.environ, **{item["name"]: item["value"] for item in parameters})
+                env = dict(os.environ, **protected_parameters(create))
                 result = subprocess.run(["bash", "-c", script.replace(home, str(kit))], env=env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((kit / "received").read_bytes(), ciphertext.data)

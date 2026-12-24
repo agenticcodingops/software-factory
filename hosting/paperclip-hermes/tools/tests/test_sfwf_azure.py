@@ -2,17 +2,21 @@
 
 import ast
 import base64
+import contextlib
 import copy
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import gzip
+import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest import mock
 import urllib.error
@@ -605,53 +609,79 @@ class AzureBaseTests(unittest.TestCase):
                     run.return_value = values
                     azure.vm_show("demo")
 
+    # The fake key service: the signed fields of a user delegation key, by element name.
+    DELEGATION_KEY = {"SignedOid": guid(7), "SignedTid": guid(2), "SignedStart": None, "SignedExpiry": None, "SignedService": "b",
+                      "SignedVersion": "2023-11-03", "Value": base64.b64encode(bytes(range(32))).decode()}
+    SAS_NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+
+    @contextlib.contextmanager
+    def delegation(self, answer=None, **changes):
+        """Yield the recorded az calls and key requests; the service echoes the requested times unless changed."""
+        requests = []
+
+        def urlopen(request, timeout=None):
+            requests.append(request)
+            if isinstance(answer, Exception):
+                raise answer
+            times = dict(zip(("SignedStart", "SignedExpiry"), re.findall(r">([^<>]+Z)<", request.data.decode())))
+            fields = {**self.DELEGATION_KEY, **times, **changes}
+            return io.BytesIO(answer if answer is not None else ('<?xml version="1.0" encoding="utf-8"?><UserDelegationKey>' + "".join(
+                "<%s>%s</%s>" % (name, value, name) for name, value in fields.items() if value is not None) + "</UserDelegationKey>").encode())
+
+        with mock.patch.object(azure, "az", return_value={"accessToken": "fixture-token"}) as run, \
+                mock.patch.object(azure.urllib.request, "urlopen", side_effect=urlopen):
+            yield run, requests
+
     def test_sas_exact_permission_allowlist_includes_kit_cw(self):
-        now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        now = self.SAS_NOW
         for permissions in ("cw", "acw", "r", "rl"):
-            with self.subTest(permissions=permissions), mock.patch.object(azure, "az", return_value="sas") as run:
-                self.assertEqual(azure.user_delegation_sas("demo", "exampleaccount", "backups",
-                                 expires=now + timedelta(days=7), now=now, permissions=permissions, identity="ops"), "sas")
-                args = run.call_args.args
-                self.assertEqual(args[args.index("--permissions") + 1], permissions)
-                self.assertIn("--as-user", args)
-                self.assertIn("--https-only", args)
-                self.assertEqual(run.call_args.kwargs, {"target": "demo", "identity": "ops", "side": "vault"})
+            with self.subTest(permissions=permissions), self.delegation() as (run, requests):
+                sas = azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=7), now=now,
+                                                permissions=permissions, identity="ops")
+                query = urllib.parse.parse_qs(sas, strict_parsing=True)
+                self.assertEqual((query["sp"], query["sr"], query["spr"]), ([permissions], ["c"], ["https"]))
+                run.assert_called_once_with("account", "get-access-token", "--scope", "https://storage.azure.com/.default",
+                                            target="demo", identity="ops", side="vault")
+                self.assertEqual(len(requests), 1)
+                self.assertEqual(requests[0].full_url, "https://exampleaccount.blob.core.windows.net/?restype=service&comp=userdelegationkey")
+                self.assertEqual(requests[0].get_method(), "POST")
+                self.assertEqual(requests[0].headers["X-ms-version"], "2023-11-03")
         for permissions in ("", "w", "c", "wc", "rcw", "acwr", "cwl", "CW", "cw ", None):
-            with self.subTest(permissions=permissions), mock.patch.object(azure, "az") as run:
+            with self.subTest(permissions=permissions), self.delegation() as (run, requests):
                 with self.assertRaises(ValueError):
                     azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=1),
                                               now=now, permissions=permissions)
                 run.assert_not_called()
+                self.assertEqual(requests, [])
 
-    def test_sas_expiry_is_azure_cli_utc_minute_format(self):
+    def test_sas_expiry_has_seconds(self):
         now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
-        expires = datetime(2026, 12, 1, 14, 35, 49, tzinfo=timezone(timedelta(hours=2)))
-        with mock.patch.object(azure, "az", return_value="sas") as run:
-            azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=expires, now=now)
-        args = run.call_args.args
-        self.assertEqual(args[args.index("--expiry") + 1], "2026-12-01T12:35Z")
+        expires = datetime(2026, 12, 1, 14, 35, 49, 700, tzinfo=timezone(timedelta(hours=2)))
+        with self.delegation() as (_, requests):
+            sas = azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=expires, now=now)
+        self.assertEqual(urllib.parse.parse_qs(sas)["se"], ["2026-12-01T12:35:49Z"])
+        self.assertEqual(requests[0].data, b"<KeyInfo><Start>2026-11-30T09:55:00Z</Start><Expiry>2026-12-01T12:35:49Z</Expiry></KeyInfo>")
         with mock.patch.object(azure, "_write_tags") as write:
             azure.set_maintenance("demo", now + timedelta(hours=1), now=now)
         self.assertEqual(write.call_args.args[1]["sf-maintenance-until"], "2026-11-30T11:00:00+00:00")
 
     def test_sas_and_maintenance_caps(self):
-        now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
-        with mock.patch.object(azure, "az") as run, self.assertRaises(ValueError):
+        now = self.SAS_NOW
+        with self.delegation() as (run, requests), self.assertRaises(ValueError):
             azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=8), now=now)
         run.assert_not_called()
+        self.assertEqual(requests, [])
         with self.assertRaises(ValueError):
             azure.set_maintenance("demo", now + timedelta(hours=3), now=now)
 
     def test_blob_read_sas_is_one_staging_blob_read_only(self):
         # Issue 83 P-S: a read SAS for exactly one restore-staging blob, at most 1 h.
-        now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
-        with mock.patch.object(azure, "az", return_value="sas") as run:
-            self.assertEqual(azure.blob_read_sas("demo", "examplestaging", "restore/demo-100-1", expires=now + timedelta(hours=1),
-                                                 now=now, identity="restore"), "sas")
-        self.assertEqual(run.call_args.args, ("storage", "blob", "generate-sas", "--account-name", "examplestaging",
-                                              "--container-name", "restore-staging", "--name", "restore/demo-100-1",
-                                              "--auth-mode", "login", "--as-user", "--https-only", "--permissions", "r",
-                                              "--expiry", "2026-11-30T13:00Z"))
+        now = self.SAS_NOW
+        with self.delegation() as (run, _):
+            sas = azure.blob_read_sas("demo", "examplestaging", "restore/demo-100-1", expires=now + timedelta(hours=1),
+                                      now=now, identity="restore")
+        query = urllib.parse.parse_qs(sas, strict_parsing=True)
+        self.assertEqual((query["sp"], query["sr"], query["se"]), (["r"], ["b"], ["2026-11-30T13:00:00Z"]))
         self.assertEqual(run.call_args.kwargs, {"target": "demo", "identity": "restore", "side": "vault"})
         refused = {
             "over 1 h": ("examplestaging", "restore/demo-100-1", now + timedelta(hours=1, seconds=1)),
@@ -668,9 +698,59 @@ class AzureBaseTests(unittest.TestCase):
             "not a string": ("examplestaging", None, now + timedelta(hours=1)),
         }
         for case, (account, blob, expires) in refused.items():
-            with self.subTest(case=case), mock.patch.object(azure, "az") as run, self.assertRaises(ValueError):
+            with self.subTest(case=case), self.delegation() as (run, requests), self.assertRaises(ValueError):
                 azure.blob_read_sas("demo", account, blob, expires=expires, now=now, identity="restore")
             run.assert_not_called()
+            self.assertEqual(requests, [])
+
+    def test_sas_signature_vectors(self):
+        # Computed with azure-storage-blob 12.19.1 from the same fields and key.
+        now = self.SAS_NOW
+        with self.delegation():
+            container = azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=now + timedelta(days=7), now=now,
+                                                  permissions="cw", identity="mint")
+            blob = azure.blob_read_sas("demo", "examplestaging", "restore/demo-100-1", expires=now + timedelta(hours=1), now=now,
+                                       identity="restore")
+        for name, sas, end, signature in (
+                ("container", container, "2026-12-07T11:55:00Z", "s3nLuPyZHkJN1FF6ikUVI6iqjgVx2P9CowR/XrxI1+A="),
+                ("blob", blob, "2026-11-30T13:00:00Z", "vQQflOu5ne9X0VmqtBj5VRS9LdnYnDBxSGmzo/ql7+Y=")):
+            with self.subTest(name=name):
+                query = dict(urllib.parse.parse_qsl(sas, strict_parsing=True))
+                self.assertEqual(query, dict(sv="2023-11-03", sr=name[0], sp="cw" if name == "container" else "r", se=end, spr="https",
+                                             skoid=guid(7), sktid=guid(2), skt="2026-11-30T11:55:00Z", ske=end, sks="b",
+                                             skv="2023-11-03", sig=signature))
+
+    def test_the_kit_accepts_both_signed_urls(self):
+        spec = importlib.util.spec_from_file_location("sas_kit_recovery", TOOLS.parent / "kit/backup-restore.py")
+        kit = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(kit)
+        now = self.SAS_NOW + timedelta(microseconds=5)
+        with self.delegation(Value=base64.b64encode(os.urandom(32)).decode()):
+            container = "https://exampleaccount.blob.core.windows.net/backups?" + azure.user_delegation_sas(
+                "demo", "exampleaccount", "backups", expires=now + timedelta(days=7), now=now, permissions="cw", identity="mint")
+            blob = "https://examplestaging.blob.core.windows.net/restore-staging/restore/demo-100-1?" + azure.blob_read_sas(
+                "demo", "examplestaging", "restore/demo-100-1", expires=now + timedelta(hours=1), now=now, identity="restore")
+        for minutes in (-4, 0, 4):  # the host's clock against the runner's
+            with self.subTest(minutes=minutes), mock.patch.object(kit, "_utcnow", return_value=now + timedelta(minutes=minutes)):
+                self.assertEqual(kit.sas_url(container).geturl(), container)
+                self.assertEqual(kit.read_sas_url(blob, "examplestaging", "demo-100-1"), blob)
+
+    def test_sas_key_failures_name_no_token_key_or_signature(self):
+        cases = {"denied": dict(answer=urllib.error.HTTPError("fixture", 403, "denied", {}, None)),
+                 "unreachable": dict(answer=urllib.error.URLError("fixture")),
+                 "malformed": dict(answer=b"<UserDelegationKey>"), "empty": dict(answer=b""),
+                 "service": dict(SignedService="f"), "version": dict(SignedVersion="2099-01-01"), "key": dict(Value="not base64"),
+                 **{"no " + name: {name: None} for name in self.DELEGATION_KEY}}
+        for case, change in cases.items():
+            with self.subTest(case=case), self.delegation(**change) as (run, requests), self.assertNoLogs(level="DEBUG"), \
+                    self.assertRaises(context.WorkflowError) as error:
+                azure.user_delegation_sas("demo", "exampleaccount", "backups", expires=self.SAS_NOW + timedelta(days=1), now=self.SAS_NOW)
+            self.assertEqual(error.exception.outcome, "azure-error")
+            shown = "".join(traceback.format_exception(error.exception)) + repr(run.call_args_list) + requests[0].full_url
+            for secret in ("fixture-token", self.DELEGATION_KEY["Value"], "sig="):
+                self.assertNotIn(secret, shown)
+
 
 class ClearRecoveryTagsTests(unittest.TestCase):
     """Issue 83 P-L: the writer-checked recovery-tag remover over a stubbed Azure CLI."""

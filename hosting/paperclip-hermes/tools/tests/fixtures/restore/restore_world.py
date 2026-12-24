@@ -385,7 +385,9 @@ class RestoreWorld(w.DeployWorld):
             argv[0] = "sf-host-agent" if argv[0] == contract else argv[0][len(runcmd.KIT) + 1:] if argv[0].startswith(runcmd.KIT + "/") else argv[0]
             protected = None
             if "--protected-parameters" in args:
-                protected = envelope.Ciphertext(base64.b64decode(json.loads(option(args, "--protected-parameters"))[0]["value"]))
+                parameter, _, value = option(args, "--protected-parameters").partition("=")
+                assert parameter == "ciphertext", parameter
+                protected = envelope.Ciphertext(base64.b64decode(value))
             self.log.append(("command", tuple(argv), {"protected": protected is not None, "canary": False, "name": name}))
             self.runs[name] = self.host_command(argv, protected)
             return {}

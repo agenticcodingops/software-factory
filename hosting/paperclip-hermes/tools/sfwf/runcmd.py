@@ -213,14 +213,16 @@ class RunCommand:
         if protected:
             script += 'printf \'%s\' "$ciphertext" | base64 --decode | ' + shlex.join(command) + "\n"
             if canary:
-                script += shlex.join([KIT + "/backup.sh", "--canary"]) + "\n"
+                # The host may have no config.json with its identity yet.
+                script += shlex.join([KIT + "/backup.sh", "--canary", "--target", self.target, "--vm-id", vm["id"]]) + "\n"
         else:
             script += "exec " + shlex.join(command) + "\n"
         # https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
         args = ["vm", "run-command", "create", *common, "--script", script,
                 "--timeout-in-seconds", str(timeout), "--async-execution", "false"]
         if protected:
-            args += ["--protected-parameters", json.dumps([{"name": "ciphertext", "value": base64.b64encode(protected.data).decode("ascii")}])]
+            # name=value, never JSON: the CLI splits each item at its first "=" and names an item without one argN.
+            args += ["--protected-parameters", "ciphertext=" + base64.b64encode(protected.data).decode("ascii")]
         completed = None
         failure = "managed run-command produced no result"
         try:
