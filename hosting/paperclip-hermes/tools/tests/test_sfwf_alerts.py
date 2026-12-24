@@ -185,6 +185,9 @@ class AlertTests(FakeAPITestCase):
         self.assertEqual(state, {1: "closed", 2: "closed", 3: "open", 4: "open", 5: "open", 9: "open", 10: "closed"})
         self.assertEqual(len([c for c in self.calls if c[0] == "PATCH"]), 2)
         self.assertEqual(self.issues[0]["body"].split("\n")[0], alerts._marker("stop-outstanding", "demo", "session-1"))
+        alerts.open_or_update("stop-outstanding", "demo", "session-2", "stop-outstanding: demo", "open again")
+        alerts.resolve_superseded("stop-outstanding", "demo", "session-", "session-2", "session-3")
+        self.assertEqual([self.issues[index]["state"] for index in (1, 2)], ["open", "open"])
         with self.assertRaises(ValueError):
             alerts.resolve_superseded("stop-outstanding", "demo", "session-", "bad key")
 

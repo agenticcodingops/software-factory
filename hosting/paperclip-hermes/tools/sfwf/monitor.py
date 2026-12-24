@@ -318,14 +318,15 @@ class Monitor:
             result.append((run, outcome, (name[3] == session or not self.power_session) and not cancelled))
         return result
 
-    def stop_session(self, target, start):
+    def stop_session(self, target, start, since):
+        """Stop one start's session; only failures after since, the newest start, use its attempts."""
         session = str(start["id"])
         fresh = self.fresh_runs()
         bound = self.stop_runs(fresh, target, session, instant(start["created_at"]))
         key = "session-" + session
         active = [run for run, outcome, _ in bound if outcome == "active"]
         verified = [run for run, outcome, _ in bound if outcome == "verified"]
-        attempts = sum(outcome == "failed" and counted for _, outcome, counted in bound)
+        attempts = sum(outcome == "failed" and counted and instant(run["created_at"]) > since for run, outcome, counted in bound)
         if verified:
             self.lines.append(f"{target}: session-{session} stop verified run-{verified[0]['id']}")
             self.notify("stop-outstanding", target, key, "", resolve=True)
@@ -391,14 +392,24 @@ class Monitor:
                   and any(j.get("conclusion") == "success" and target in mapped(r, j, self.targets) for j in self.accepted[r["id"]])]
         if not starts:
             return
-        start = max(starts, key=lambda r: instant(r["run_started_at"]))
-        # A later start ends every earlier session; close their stop-outstanding
-        # alerts (attempt notices and exhausted ones alike), even when the earlier
-        # start has left the runs window.
+        starts.sort(key=lambda r: instant(r["run_started_at"]))
+        since = instant(starts[-1]["run_started_at"])
+        # A start of a VM that already runs opens no new session (issue 58), and run
+        # metadata cannot tell it from a new boot. So every start keeps its own
+        # deadline until a stop is verified for it: ph-power skips the stop of a
+        # session that is over, and that run verifies it. A caller that predates
+        # session binding would stop the host for any of them: newest start only.
+        if not self.power_session:
+            starts = starts[-1:]
+        # Close the stop-outstanding alerts of sessions no longer tracked here.
         try:
-            alerts.resolve_superseded("stop-outstanding", target, "session-", "session-" + str(start["id"]))
+            alerts.resolve_superseded("stop-outstanding", target, "session-", *("session-" + str(r["id"]) for r in starts))
         except Exception:
             self.failed("notification stop-outstanding")
+        for start in starts:
+            self.duty(f"scheduled stop {target} session-{start['id']}", lambda: self.scheduled_session(target, start, since))
+
+    def scheduled_session(self, target, start, since):
         # The host job start is nearer the receipt's stop_due_at than the run
         # start, which can precede a long wait in the concurrency queue.
         basis = instant(start["run_started_at"])
@@ -418,7 +429,7 @@ class Monitor:
             hours = 14
             self.lines.append(target + ": invalid daily_run_hours; using hard cap 14")
         if self.current >= basis + timedelta(hours=hours):
-            self.stop_session(target, start)
+            self.stop_session(target, start, since)
 
     def reaper(self):
         for target in self.targets:

@@ -55,14 +55,30 @@ class PowerTests(Fixture, unittest.TestCase):
 
     def test_start_of_a_running_vm_keeps_its_runtime_clock(self):
         started = self.now - timedelta(hours=9)
-        old = self.start_receipt("80-1", started, started + timedelta(hours=12))
-        unavailable = mock.patch.object(azure, "start_time", side_effect=context.WorkflowError("azure-error"))
-        for name, records, written in (("clock known", [old], 0), ("no clock evidence", [], 1)):
-            with self.subTest(name), unavailable:
+        old = self.start_receipt("80-1", started, started + timedelta(hours=10))
+        ended = self.start_receipt("70-1", started - timedelta(hours=9), started + timedelta(hours=1))
+        stopped = self.stop_receipt("75-1", started - timedelta(hours=1))
+        arm = self.now - timedelta(hours=3)
+        # The receipt repeats the running session's clock, also when ARM shows a later restart outside ph-power.
+        cases = (("session receipt", [ended, stopped, old], arm, (started, started + timedelta(hours=10))),
+                 ("session receipt, no ARM time", [ended, stopped, old], None, (started, started + timedelta(hours=10))),
+                 ("ARM start only", [ended, stopped], arm, (arm, arm + timedelta(hours=12))),
+                 ("no clock evidence", [ended, stopped], None, None))
+        for name, records, observed, clock in cases:
+            unavailable = context.WorkflowError("azure-error")
+            with self.subTest(name), mock.patch.object(azure, "start_time", side_effect=[observed] * 9 if observed else unavailable):
                 self.writes.clear()
                 self.power_state, self.records = "running", list(records)
+                begun = ops.timeguard.instant(self.now)
                 self.power()
-                self.assertEqual(len([1 for blob, _ in self.writes if "/start-" in blob]), written)
+                receipt, = [value for blob, value in self.writes if "/start-" in blob]
+                begin, due = (ops.timeguard.instant(receipt[key]) for key in ("started_at", "stop_due_at"))
+                if clock is None:
+                    self.assertGreaterEqual(begin, begun)
+                    self.assertEqual(due - begin, timedelta(hours=12))
+                else:
+                    self.assertEqual((begin, due), tuple(ops.timeguard.instant(value) for value in clock))
+                    self.assertIn("its runtime clock is unchanged", self.status_text())
 
     def test_refuse_start_and_stop(self):
         self.sha="b"*40
@@ -194,6 +210,19 @@ class SessionStopTests(Fixture, unittest.TestCase):
         self.assertIsNotNone(self.power())
         self.assertIn(("deallocate",),self.log)
         self.assertIn("stop: deallocated: session 100 due",self.status_text())
+
+    def test_repeated_start_leaves_both_sessions_the_original_deadline(self):
+        # Issue 58: start 200 met the VM of session 100 and repeated its clock.
+        self.started=self.now-timedelta(hours=13)
+        clock=(self.started, self.now-timedelta(hours=1))
+        for session in ("100", "200"):
+            with self.subTest(session=session):
+                self.log.clear();self.writes.clear();self.power_state="running"
+                self.records=[self.start_receipt("100-1", *clock), self.start_receipt("200-1", *clock)]
+                self.action("stop", session)
+                self.assertIsNotNone(self.power())
+                self.assertIn(("deallocate",),self.log)
+                self.assertIn(f"stop: deallocated: session {session} due",self.status_text())
 
     def test_session_not_due(self):
         with self.subTest("beyond the grace period"):

@@ -840,6 +840,22 @@ def current_start(run, started):
     return max(current, key=lambda item: timeguard.instant(item[1]["started_at"]))
 
 
+def running_session(run, hours):
+    """Return (started_at, stop_due_at) of a VM that already runs, for the receipt of a repeated start (issue 58).
+
+    The newest start receipt that no stop receipt follows owns the host, as in
+    session_state, also after a restart outside ph-power; without one, the ARM
+    start counts. Raises when neither proves when the VM started.
+    """
+    stopped = latest_stop(run)
+    owners = [v for _, v in named_starts(run) if stopped is None or timeguard.instant(v["started_at"]) > stopped]
+    if owners:
+        record = max(owners, key=lambda v: timeguard.instant(v["started_at"]))
+        return timeguard.instant(record["started_at"]), timeguard.instant(record["stop_due_at"])
+    started = timeguard.instant(azure.start_time(run.target))
+    return started, started + timedelta(hours=hours)
+
+
 def recorded_deadline(run, started):
     """Return stop_due_at from this boot's ph-power start receipt, or None (current_start)."""
     found = current_start(run, started)
@@ -1197,14 +1213,14 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             hours = 14
             run.failed = True
             run.lines.append("start: invalid daily_run_hours; using 14 h hard cap")
-        # Issue 58: starting a VM that already runs must not restart its runtime clock with a new receipt.
-        started, known, failed, lines = [], False, run.failed, len(run.lines)
+        # Issue 58: starting a VM that already runs must not restart its runtime clock. The receipt then repeats the
+        # running session's start and deadline, so a stop bound to this start also finds the original limit.
+        started, session_clock = [], None
         try:
-            known = azure.power_state(target) == "running" and running_start(run) is not None
+            if azure.power_state(target) == "running":
+                session_clock = running_session(run, hours)
         except Exception:
-            pass  # without this evidence the receipt is written, as for any start
-        run.failed = failed
-        del run.lines[lines:]
+            pass  # without this evidence the clock starts now, as for any start
         def start_and_wait():
             azure.start(target)
             started.append(run.now())
@@ -1220,12 +1236,12 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                 run.sleep(10)
             raise context.WorkflowError("start-failed", "VM did not become running")
         run.duty("start", start_and_wait)
-        if started and known:
-            run.lines.append("start: the VM was already running; its runtime clock is unchanged")
-        elif started:
+        if started:
+            if session_clock is not None:
+                run.lines.append("start: the VM was already running; its runtime clock is unchanged")
+            begin, due = session_clock or (started[0], started[0] + timedelta(hours=hours))
             run.duty("start receipt", lambda: write_receipt(target, "start", operation(), dict(target=target,
-                vm_id=run.vm["id"], started_at=started[0].isoformat(),
-                stop_due_at=(started[0]+timedelta(hours=hours)).isoformat())))
+                vm_id=run.vm["id"], started_at=begin.isoformat(), stop_due_at=due.isoformat())))
         run.duty("power observation", lambda: setattr(run, "power", azure.power_state(target)))
         run.duty("host status", run.observe_host)
         if host_initialized(run.state):
