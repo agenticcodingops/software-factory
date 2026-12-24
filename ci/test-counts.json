@@ -1,5 +1,6 @@
 {
   "ci-tests": {"floor": 83, "must_run": []},
+  "risk-map": {"floor": 20, "must_run": []},
   "tools": {"floor": 1447, "must_run": []},
   "journal-compat": {
     "floor": 6,

@@ -27,6 +27,7 @@ Status of this tree. [version.txt](version.txt) is `0.9.0`, and the changelog's 
 | CI: unit tests, ShellCheck, Bats, actionlint, zizmor, gitleaks, Markdown lint, Terraform validate and test, TFLint, Checkov and vulnerability scans | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml), [ci/check.sh](ci/check.sh), [docs/ci.md](docs/ci.md) |
 | Release automation (Release Please, kit tarball, SHA-256 checksum and provenance attestation) | Implemented; v0.1.0 published | [.github/workflows/release.yml](.github/workflows/release.yml), [CHANGELOG.md](CHANGELOG.md) |
 | Deny-list of identifiers that must not appear in the public tree | Implemented | [deny-list/](deny-list/README.md) |
+| Risk map: the risk tier of each path, and a checker that classes a change. It reports and blocks no merge | Implemented | [risk-map/](risk-map/README.md), [risk-map.json](risk-map.json) |
 | Renovate presets and the upstream release-notes gate | Implemented | [renovate/](renovate/README.md), [.github/workflows/release-notes-gate.yml](.github/workflows/release-notes-gate.yml) |
 | Terraform modules (using Azure Verified Modules) and the `trust`, `host` and `tailnet` stacks | Pilot: mock-provider tests only, never applied from this repository | [hosting/paperclip-hermes/terraform/](hosting/paperclip-hermes/terraform/README.md) |
 | Operator bootstrap and OIDC probe | Pilot: Bats tests with fail-closed cloud CLI stubs | [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |

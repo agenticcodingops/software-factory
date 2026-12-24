@@ -148,6 +148,13 @@ artifact of the run shows which lines are not covered. To raise a floor, take th
 Do not take it from a local run that skips the kit tests that need root. Lower a floor only when you remove
 covered code, and say so in the pull request.
 
+### Risk map
+
+[risk-map.json](../risk-map.json) gives every tracked file a risk tier. CI fails when a file has no rule or a rule matches
+no file. When you add a folder, add it to the rule that fits: see
+[Change the map of this repository](../risk-map/README.md#change-the-map-of-this-repository). The tier of a change is not
+part of a required status yet.
+
 ### Backup and restore times
 
 A backup stops the applications while it reads their data, and the restore time decides how long a recovery

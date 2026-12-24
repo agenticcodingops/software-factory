@@ -42,6 +42,8 @@ python3 ci/check-tree.py
 python3 hosting/paperclip-hermes/tools/check-workflows.py
 python3 hosting/paperclip-hermes/tools/deny-list.py
 python3 -m ci.count_tests ci-tests discover -s ci/tests -v
+python3 -m ci.count_tests risk-map discover -s risk-map/tests -v
+python3 risk-map/risk_map.py --check-map --require-full-cover
 
 coverage_data="$reports/coverage"
 mkdir "$coverage_data"

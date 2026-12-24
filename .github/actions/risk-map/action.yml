@@ -1,0 +1,40 @@
+name: Risk map
+description: Class a change by risk tier from the paths it touches. See risk-map/README.md in this repository.
+inputs:
+  map:
+    description: Path of the risk map in the calling repository. It is read from the base commit.
+    default: risk-map.json
+  base:
+    description: Commit before the change. On pull_request, use HEAD^1 of a checkout with fetch-depth 2.
+    required: true
+  head:
+    description: Commit with the change. On pull_request, use HEAD.
+    required: true
+outputs:
+  effective-tier:
+    description: T0, T1, T2 or T3.
+    value: ${{ steps.classify.outputs.effective-tier }}
+  evidence:
+    description: JSON list of the evidence ids that the change owes.
+    value: ${{ steps.classify.outputs.evidence }}
+  result:
+    description: Path of a file with the full JSON result.
+    value: ${{ steps.classify.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - id: classify
+      shell: bash
+      env:
+        MAP: ${{ inputs.map }}
+        BASE: ${{ inputs.base }}
+        HEAD: ${{ inputs.head }}
+      # GitHub downloads the whole repository of an action, so the checker has the same commit as this file:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/variables
+      run: |
+        classify=(python3 -I "$GITHUB_ACTION_PATH/../../../risk-map/risk_map.py" "--map=$MAP" "--base=$BASE" "--head=$HEAD")
+        "${classify[@]}"
+        result=$(mktemp "$RUNNER_TEMP/risk-map.XXXXXX")
+        "${classify[@]}" --json > "$result"
+        jq -r '"effective-tier=" + .effective_tier, "evidence=" + (.evidence_owed | tojson)' "$result" >> "$GITHUB_OUTPUT"
+        echo "result=$result" >> "$GITHUB_OUTPUT"
