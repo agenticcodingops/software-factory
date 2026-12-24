@@ -1157,6 +1157,8 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         return finalize(job, entries, approved, source)
     if mode == "rollback":
         return rollback(job, opts, vm, entries, source, tag, last)
+    if mode == "upgrade":
+        runcmd.require_source(t)  # before anything changes; _run checks again just before the fetch
     start_services(job, vm)
     if mode in ("upgrade", "reapply"):
         facts = deliver(job, vm, canary=proof != "restore")

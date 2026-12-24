@@ -446,11 +446,28 @@ class PushResolutionTestCase(unittest.TestCase):
 
 class UpgradeTests(DeployTestCase):
     def test_host_of_another_source_repository_refuses_before_the_upgrade(self):
-        self.agent_source = "example-fork/software-factory"
-        self.refused(self.run_deploy(), "source-mismatch")
-        self.absent("command", "sfctl", "upgrade")
-        self.assertEqual(self.protocol_writes(), [])
-        self.at("alert", "deploy-failed", w.NEW)
+        fork = "example-fork/software-factory"
+        with self.subTest("before anything changes"):
+            self.agent_source = fork
+            self.refused(self.run_deploy(), "source-mismatch")
+            for change in (("command", "sfctl", "start-services"), ("command", "sfctl", "set-backup-credential"),
+                           ("command", "backup.sh"), ("command", "sfctl", "upgrade"), ("sas",), ("apply",), ("write",)):
+                self.absent(*change)
+            self.assertEqual(self.protocol_writes(), [])
+            self.at("alert", "deploy-failed", w.NEW)
+        with self.subTest("again just before the fetch"):
+            self.fresh()
+            self.hooks["apply-host"] = lambda: setattr(self, "agent_source", fork)
+            self.refused(self.run_deploy(), "source-mismatch")
+            self.at("apply", "host")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a re-apply fetches no kit"):
+            self.fresh()
+            self.agent_source = fork
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.ok(self.run_deploy())
+            self.assertIn("mode: reapply", self.stdout)
 
     def test_upgrade_sequence_order(self):
         self.power = "deallocated"
