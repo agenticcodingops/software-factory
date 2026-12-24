@@ -131,7 +131,9 @@ class DeployWorld:
         self.values = dict(prefix="example", age_recipient=RECIPIENT, age_fingerprint=envelope.fingerprint(RECIPIENT), timezone="UTC",
                            shutdown_time="2300", billing_period_start_day=1, monthly_credit=1000, headroom=100,
                            default_target=TARGET, mode="hardening", hardening_applied=True,
-                           tailnet_operator_login="operator@example.com")
+                           tailnet_operator_login="operator@example.com",
+                           fixture_repository="example-org/fixture", hermes_model="example-model")
+        self.host_values = {"vm_size": "Standard_B2as_v2", "shutdown_time": "2300", "timezone": "UTC"}
         self.target_status = "active"
         self.spent, self.forecast, self.cost_error = 100.0, 200.0, None
         self.failing = set()
@@ -172,6 +174,12 @@ class DeployWorld:
         self.ips = [IP]
         self.open_ports, self.scan_mode = [], None
         self.pin_modes, self.cloud_init_modes = [], []
+        # The secrets a person set on the host; tests of the planned stop take them away before the first run.
+        self.host_secrets = {"github-token", "openai-api-key"}
+        self.tailnet_name = "example.example.ts.net"  # what the joined node reports; None: no usable status
+        self.configure_result = None  # a canned (exit code, stdout) of sfctl configure-install
+        self.start_exit, self.services_stopped = 0, False  # services_stopped: a pre-stop backup left the containers so
+        self.new_host()
         self.created = 0
         self.patch_world()
 
@@ -222,6 +230,10 @@ class DeployWorld:
         for owner, name, value in patches:
             self.patch(mock.patch.object(owner, name, value))
 
+    def new_host(self):
+        """The host state a first install builds up: gone with the VM, kept over the runs of one install."""
+        self.install_settings, self.install_hostname, self.joined = None, None, False
+
     def write_event(self):
         os.environ["GITHUB_EVENT_NAME"] = self.event_name
         Path(os.environ["GITHUB_EVENT_PATH"]).write_text(json.dumps({"inputs": self.inputs, "repository": {"default_branch": "main"}}))
@@ -244,7 +256,7 @@ class DeployWorld:
 
     def config_load(self, path):
         if path == "config/host-" + TARGET + ".tfvars.json":
-            return {"vm_size": "Standard_B2as_v2"}
+            return copy.deepcopy(self.host_values)
         if path == "config/instance.tfvars.json":
             return copy.deepcopy(self.values)
         raise config.ConfigError("missing fixture")
@@ -339,6 +351,8 @@ class DeployWorld:
         mode = self.pin_modes.pop(0) if self.pin_modes else None
         if mode == "retry-later":
             raise context.WorkflowError("retry-later", "agent lock busy")
+        if mode == "watermark-missing":
+            raise context.WorkflowError("refused", "read-watermark-missing", "leave the host intact")
         if mode == "unproven":
             raise context.WorkflowError("recipient-unproven", "foreign-creator")
         guid = self.vm["vmId"]
@@ -486,6 +500,7 @@ class DeployWorld:
                 self.power = "running"
                 self.agent_current, self.data_disk = None, "formatted"
                 self.kit = {"last-op": None, "last-backup": None, "service-op": None}
+                self.new_host()
                 if not self.disks:
                     self.disks.append({"name": "example-data", "id": DISK_ID.replace("example-data", "Example-Data"), "uniqueId": DISK_UNIQUE})
             self.hook("applied-" + kind)
@@ -529,7 +544,10 @@ class DeployWorld:
             return self.result(0, json.dumps(self.kit) + "\n")
         if argv[:2] == ["sfctl", "health"]:
             self.hook("health")
-            return self.result(0, json.dumps(self.health) + "\n")
+            return self.result(0, json.dumps({"healthy": False} if self.services_stopped else self.health) + "\n")
+        if argv == ["sfctl", "start-services"]:
+            self.services_stopped = self.services_stopped and self.start_exit != 0
+            return self.result(self.start_exit)
         if head == "sf-host-agent":
             self.hook("agent-" + argv[1])
             if not self.agent_present:
@@ -552,7 +570,7 @@ class DeployWorld:
                 self.kit["last-op"] = journal(phase, candidate=argv[2], previous=self.tags.get("sf-approved-sha"))
                 return self.result(self.upgrade_exit, "", "ops-alert: fixture rollback failed\n" if self.rollback_fails else "")
             self.kit["last-op"] = journal("healthy-awaiting-handoff", candidate=argv[2], previous=self.tags.get("sf-approved-sha"))
-            self.agent_current = argv[2]
+            self.agent_current, self.services_stopped = argv[2], False
             return self.result(0)
         if argv[:2] == ["sfctl", "complete-upgrade"]:
             self.hook("complete")
@@ -572,7 +590,7 @@ class DeployWorld:
             return self.result(self.rollback_exit)
         if head == "backup.sh":
             self.hook("backup")
-            if "backup" in self.failing:
+            if "backup" in self.failing or self.services_stopped:
                 return self.result(1)
             self.now += timedelta(seconds=1)
             record = self.backup(self.now, vm=self.vm["id"])
@@ -604,10 +622,26 @@ class DeployWorld:
         if argv == ["sfctl", "tailnet-node"]:
             self.hook("tailnet-node")
             return self.result(0, self.node_stdout)
+        if argv[:2] == ["sfctl", "configure-install"]:
+            self.hook("configure-install")
+            if self.configure_result is not None:
+                return self.result(*self.configure_result)
+            self.install_settings = dict(zip(argv[2::2], argv[3::2]))
+            if self.joined and self.tailnet_name:
+                self.install_hostname = self.tailnet_name
+            missing = [name for name in ("github-token", "openai-api-key") if name not in self.host_secrets
+                       and (name == "github-token" or "hermes" in self.install_settings["--apps"])]
+            return self.result(0, json.dumps({"hostname": self.tailnet_name if self.joined else None, "missing": missing}) + "\n")
         if argv[:2] == ["sfctl", "join-tailnet"]:
+            self.hook("join")
+            self.joined = True
+            self.hook("joined")
             return self.result(0, self.join_stdout)
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):
-            return self.result(0)
+            self.hook("bootstrap")
+            # host-config.py validate_env refuses a host without its settings, its tailnet name or a secret.
+            needed = {"github-token"} | ({"openai-api-key"} if "hermes" in (self.install_settings or {}).get("--apps", "") else set())
+            return self.result(0 if self.install_settings and self.install_hostname and needed <= self.host_secrets else 1)
         raise AssertionError("unexpected run command " + " ".join(argv))
 
     def check_recipient(self, tag, vm_guid, recipient):

@@ -301,6 +301,30 @@ class PinRecipientTests(unittest.TestCase):
             self.refuses("recipient-unproven", "foreign-event")
         self.assertEqual(reads, 2)
 
+    def test_b2_waits_for_a_late_watermark(self):
+        self.resume()
+        for last, foreign, outcome in ((10, None, "pinned"), (azure.WATERMARK_READS, None, "pinned"), (azure.WATERMARK_READS + 1, None, "missing"),
+                                       (azure.WATERMARK_READS, 10, "foreign")):
+            with self.subTest(last=last, foreign=foreign), mock.patch.object(azure.time, "sleep") as sleep:
+                self.vm["tags"] = {}
+                self.log.clear()
+                self.read_events.clear()
+                reads = 0
+
+                def activity(*args):
+                    nonlocal reads
+                    reads += 1
+                    return (self.events + (self.read_events if reads >= last else [])
+                            + ([self.event("runCommand/action", caller=guid(99))] if reads == foreign else []))
+                with mock.patch.object(azure, "activity_log", side_effect=activity):
+                    if outcome == "pinned":
+                        self.assertEqual(self.pin()["outcome"], "pinned-resume")
+                    else:
+                        self.refuses(*(("recipient-unproven", "foreign-event") if outcome == "foreign" else ("refused", "read-watermark-missing")))
+                expected = foreign or min(last, azure.WATERMARK_READS)
+                self.assertEqual(reads, expected)
+                self.assertEqual(sleep.call_args_list, [mock.call(azure.WATERMARK_INTERVAL)] * (expected - 1))
+
     def test_b2_watermarks_must_be_successful_deploy_reads(self):
         self.resume()
         for variant in ("caller", "status", "operation"):

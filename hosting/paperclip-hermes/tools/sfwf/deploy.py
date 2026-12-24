@@ -55,7 +55,9 @@ SCANS = ((("-Pn", "-sT", "--top-ports", "1000", "-oX", "-"), 1000),
          (("-Pn", "-sT", "-p", "22,443,9443", "-oX", "-"), 3))
 LAPSE = timedelta(seconds=60)
 FIRST_BACKUP_REASON = "nightly"  # kit/backup.sh: the scheduled full backup; pre-upgrade needs a previous release
-PIN_POLLS = 5
+PIN_POLLS = 45  # one a minute: on the first boot cloud-init may check the whole data disk
+SECRETS = ("github-token", "openai-api-key")  # the names sfctl configure-install may report as missing
+SAS_MARGIN = timedelta(hours=72)  # a resumed first install delivers a new SAS when the last one ends sooner
 ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-failed", "public-ip-unavailable": "deploy-failed",
           "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
           "port-scan-open": "port-scan-open", "rollback-failed": "rollback-failed", "recipient-mismatch": "recipient-mismatch",
@@ -63,7 +65,8 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "host-uninitialized": "host-uninitialized", "credential-delivery-failed": "deploy-failed",
           "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed",
           "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed",
-          "reauthorize-release-mismatch": "deploy-failed"}
+          "reauthorize-release-mismatch": "deploy-failed", "install-settings-refused": "deploy-failed",
+          "tailnet-hostname-unknown": "deploy-failed"}
 # Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
 COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
 # Issue 83 P-F: how the applied tailnet policy is read back (Q-D live probe, tailscale provider 0.30.0). "bytes" requires
@@ -268,6 +271,26 @@ def prepare(job, vm):
     job.maintenance = True
     if job.power in ("deallocated", "stopped"):
         azure.start(t)
+        start_services(job, vm)
+
+
+def start_services(job, vm):
+    """Start what the last pre-stop backup stopped, as ph-power does (ops.start_services); the kit decides.
+
+    Docker keeps those containers stopped after a boot. Nothing here refuses: a kit without the command, or one that
+    keeps its services stopped, must not block a deploy or a rollback, and the later health check still decides.
+    """
+    t, tags = job.target, vm["tags"]
+    if job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
+        return  # recovery mode (opscheck.decide): sfctl rollback starts the services
+    if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) is None:
+        return
+    result = _run(t, "sf-start-services", ["sfctl", "start-services"])
+    alerts.from_kit_stderr(t, result.stderr)
+    if result.exit_code == 2:  # argparse: an unknown command, refused before the kit does anything
+        job.line("host services: the installed kit has no start-services command")
+    elif result.exit_code:
+        job.line("host services: not started; the kit refused")
 
 
 def host_guard(job, vm, *, allow_restore=True):
@@ -1397,7 +1420,9 @@ def select_path(job, vm, directory):
                      + ("was never attached" if disks else "is gone"))
         return "fresh", names
     guid = vm["vmId"]
-    if backups and "install-phase-" + guid + "-backed-up.json" not in names:
+    # A joined record of this VM means this install wrote the backups: the nightly timer runs from bootstrap.sh on, and a
+    # run can stop between the first backup and its backed-up record.
+    if backups and not any("install-phase-" + guid + "-" + phase + ".json" in names for phase in ("joined", "backed-up")):
         raise refused("restore-required", guidance)
     if "install-" + guid + ".json" in names or any(re.fullmatch(r"render-[A-Za-z0-9_-]+\.json", name) for name in names):
         return "resume", names
@@ -1488,7 +1513,73 @@ def record_rebuilt_node(job, guid):
     record_tailnet_node(job, {"vmId": guid}, result)
 
 
-def first_install(job, opts, vm, names, directory, variables, source, tag, path):
+def install_settings(target, variables):
+    """The configure-install flags that come from configuration, checked before anything changes in Azure.
+
+    apps and the schedule are the host variables, with the defaults of terraform/stacks/host/variables.tf. The fixture
+    repository and the model are in the instance file only: Terraform does not know them.
+    """
+    instance = config.instance()
+    apps, shutdown, zone = (variables.get(key, default) for key, default in
+                            (("apps", ["paperclip", "hermes"]), ("shutdown_time", "2200"), ("timezone", "UTC")))
+    values = {"--timezone": zone,
+              "--shutdown-time": shutdown[:2] + ":" + shutdown[2:] if isinstance(shutdown, str) else None,
+              # Reversed: the allowlist takes paperclip,hermes in this order only.
+              "--apps": ",".join(sorted(set(map(str, apps)), reverse=True)) if isinstance(apps, list) else None,
+              "--fixture-repository": instance.get("fixture_repository"), "--hermes-model": instance.get("hermes_model")}
+    for flag, value in values.items():
+        if not isinstance(value, str) or not re.fullmatch(runcmd.INSTALL_SETTINGS[flag], value):
+            raise context.WorkflowError("instance-setting-missing", flag[2:].replace("-", "_"))
+    # Azure and the host follow the host file; the guards and ph-ops read the instance file first.
+    if (ops.setting(target, "shutdown_time", default="2200"), ops.setting(target, "timezone", default="UTC")) != (shutdown, zone):
+        raise refused("schedule-mismatch", "shutdown_time and timezone must be the same in config/instance.tfvars.json and "
+                      "config/host-" + target + ".tfvars.json")
+    return values
+
+
+def configure_install(job, vm, settings):
+    """Write the host settings (safe to repeat). Returns {"hostname": the tailnet name or None, "missing": secret names}."""
+    argv = ["sfctl", "configure-install", "--target", job.target, "--vm-id", vm["id"]]
+    for flag, value in settings.items():
+        argv += [flag, value]
+    line = runcmd.json_line(_run(job.target, "sf-configure-install", argv))
+    if (line is None or set(line) != {"hostname", "missing"}
+            or line["hostname"] is not None and not (isinstance(line["hostname"], str) and re.fullmatch(TAILNET_DNS_NAME, line["hostname"]))
+            or not isinstance(line["missing"], list) or any(name not in SECRETS for name in line["missing"])):
+        raise refused("install-settings-refused", "the host did not accept its settings; check that Ubuntu knows the timezone "
+                      "name, then re-run the approved deployment")
+    return line
+
+
+def sas_due(target, vm_guid, names):
+    """True unless a readable SAS receipt of this VM is valid for longer than SAS_MARGIN."""
+    for name in names:
+        if name.startswith("sas-"):
+            try:
+                value = read_record(target, name)
+                if value.get("vm_guid") == vm_guid and timeguard.instant(value.get("expires_at")) > now() + SAS_MARGIN:
+                    return False
+            except (context.WorkflowError, ValueError, TypeError):
+                continue
+    return True
+
+
+def require_operator_input(job, host):
+    """The planned stop of a first install: a person sets the secrets on the joined host, then dispatches again."""
+    if host["hostname"] is None:
+        raise refused("tailnet-hostname-unknown", "the host does not report a running tailnet node with tag:pcpilot; check it in "
+                      "the Tailscale admin console, then re-run the approved deployment")
+    if not host["missing"]:
+        return
+    job.line("The host is ready for its secrets. Run these commands on a computer in the tailnet, then approve the new run:")
+    for name in host["missing"]:
+        job.line("tailscale ssh admin@" + host["hostname"] + " -t sudo " + runcmd.KIT + "/sfctl secret set " + name)
+    job.line("gh workflow run " + job.workflow + " --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + job.target)
+    raise refused("operator-secrets-required", "set " + " and ".join(host["missing"]) + " on the host, then dispatch again; "
+                  "this stop is planned and the VM stays on")
+
+
+def first_install(job, opts, vm, names, directory, variables, source, tag, path, settings):
     t, sha = job.target, job.sha
     if opts["stacks"] != STACKS:
         raise refused("invalid-input", "first install requires stacks=tailnet,host")
@@ -1524,6 +1615,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
     job.line("step-3 receipt recorded")
     outcome = pin(job, result, digest)
     job.line("recipient pin: " + outcome["outcome"])
+    refresh_maintenance(job)  # the pin may have waited for most of an hour
     names = record_names(t)
     done = phases_done(t, guid, sha, names)
     if "pinned" not in done:
@@ -1537,33 +1629,49 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path)
         if fetched.get("prepared") is not True:
             raise refused("deploy-failed", "fetch --prepare-only did not prepare")
         write_phase(job, guid, "fetched")
-    if "delivered" not in done:
+    # Before the SAS and the join key exist: a host that refuses its settings gets neither.
+    host = configure_install(job, vm, settings) if not {"joined", "initialized"} <= done else None
+    if "delivered" not in done or sas_due(t, guid, names):
         facts = deliver(job, vm, canary=False)
         sas_receipt(job, vm, facts)
-        write_phase(job, guid, "delivered")
+        if "delivered" not in done:
+            write_phase(job, guid, "delivered")
     recipient = runcmd.agent(t, "recipient")
     live = azure.vm_show(t) or {}
     try:
         envelope.check_recipient(live.get("tags", {}).get("sf-delivery-recipient"), guid, recipient)
     except envelope.RecipientMismatch:
         raise refused("recipient-mismatch", "approved rebuild required") from None
-    if "joined" not in done:
+    joining = dict(vm_guid=guid, sha=sha, run_id=run, attempt=attempt)
+    if "joined" not in done and host["hostname"] is not None:
+        # An earlier run joined this host and stopped before its record: no new key.
+        write_record(t, "install-joining", guid, joining, compare=("vm_guid",))
+        write_phase(job, guid, "joined")
+        record_rebuilt_node(job, guid)
+    elif "joined" not in done:
         # Issue 83 P-F: the receipt before the key, so a failed writer leaves no unusable preauthorized key in state.
         receipt_path = join_receipt(job)
         if receipt_path is None:
             raise refused("tailnet-join-receipt-unavailable", "the host receipt writer failed; the install is resumable")
         # Issue 133: from here on the host can be reached and used even if this run dies before the joined checkpoint.
-        write_record(t, "install-joining", guid, dict(vm_guid=guid, sha=sha, run_id=run, attempt=attempt), compare=("vm_guid",))
+        write_record(t, "install-joining", guid, joining, compare=("vm_guid",))
         key = join_key(job, recipient)
         result_join = _run(t, "sf-join-tailnet", ["sfctl", "join-tailnet", "--policy-receipt", receipt_path], protected=key)
         if result_join.exit_code:
             raise refused("deploy-failed", "join-tailnet failed")
         write_phase(job, guid, "joined")  # the joined checkpoint never waits on the best-effort node record
         record_tailnet_node(job, vm, result_join)
+        host = configure_install(job, vm, settings)  # stores the tailnet name
+    # The operator needs the joined host on, and ph-power refuses it until it is approved: leave it on until the daily
+    # shutdown, also when this run started it.
+    job.power = "running"
     if "initialized" not in done:
+        require_operator_input(job, host)
+        refresh_maintenance(job)
         result_init = _run(t, "sf-bootstrap", ["bash", runcmd.KIT + "/bootstrap.sh", "--non-interactive", "/data"])
         if result_init.exit_code:
-            raise refused("deploy-failed", "kit bootstrap failed")
+            raise refused("deploy-failed", "kit bootstrap failed; to see the error, run on the host: sudo bash " + runcmd.KIT
+                          + "/bootstrap.sh --non-interactive /data")
         write_phase(job, guid, "initialized")
     check_health(job)
     job.line(port_scan(public_ip(t, vm)))
@@ -1702,6 +1810,7 @@ def main():
                 raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
             if path not in ("upgrade", "reauthorize") and opts["stacks"] != STACKS:
                 raise refused("invalid-input", "first install requires stacks=tailnet,host")
+            settings = install_settings(job.target, variables) if path in ("fresh", "resume") else None
             guard_plan(job, opts, vm, names, directory, variables, path)
             for line in lines:
                 job.line(line)
@@ -1711,7 +1820,7 @@ def main():
             elif path == "reauthorize":
                 reauthorize(job, opts, vm, names, source, tag)
             else:
-                first_install(job, opts, vm, names, directory, variables, source, tag, path)
+                first_install(job, opts, vm, names, directory, variables, source, tag, path, settings)
     run_job(job, body)
 
 

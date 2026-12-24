@@ -36,6 +36,7 @@ PIN_JOBS = {("ph-deploy.yml", "deploy", "production"): "first-install",
 RECOVERY_REMOVER_JOBS = {("ph-deploy.yml", "deploy", "production")}
 RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
 PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until")
+WATERMARK_READS, WATERMARK_INTERVAL = 40, 30  # 20 minutes, as teardown.py waits for the same Activity Log
 SAS_VERSION = "2023-11-03"  # The kit's sas_url and read_sas_url refuse every other version.
 
 
@@ -577,15 +578,15 @@ def _pin_recipient_attempt(target, host_apply, *, now):
             # A foreign event may arrive after the creating event. Wait for this
             # invocation's final status and recipient reads, not an earlier run.
             # Ordering/completeness of this watermark remains an L-pin assumption.
-            for attempt in range(3):
+            for attempt in range(WATERMARK_READS):
                 query_end = max(now, _utcnow())
                 events = activity_log(host["subscription_id"], host["resource_group_name"], created - timedelta(minutes=5), query_end)
                 valid, reason = provenance(events, vm, principals, op)
                 if not valid or _read_watermarks(events, vm, principals["deploy"], read_ids):
                     break
                 valid, reason = False, "read-watermark-missing"
-                if attempt < 2:
-                    time.sleep(2)
+                if attempt < WATERMARK_READS - 1:
+                    time.sleep(WATERMARK_INTERVAL)
         except context.WorkflowError:
             raise
         except Exception:
