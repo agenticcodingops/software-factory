@@ -52,7 +52,7 @@ of that deployment has been run against a live subscription from this repository
 
 ## Local checks
 
-CI runs `bash ci/check.sh` on every push and pull request, with read-only repository access and
+CI runs `bash ci/check.sh` on every pull request and push to `main`, with read-only repository access and
 no secrets. You can run the same entry point locally.
 The kit unit tests need Docker Compose v2.33.1 or later to render the profile matrix (no daemon needed). For prerequisites, the vulnerability scan, mutation
 testing and exceptions, see [CI, local checks and releases](docs/ci.md#local-checks).

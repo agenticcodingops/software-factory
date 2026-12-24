@@ -625,7 +625,7 @@ The static check reads the committed non-secret example directly; bootstrap
 refuses to deploy it. Live commands use the root-only `.secrets/compose.env`
 explicitly, including `sudo docker compose --env-file .secrets/compose.env config -q`.
 Do not keep a second host `.env` in the checkout.
-CI is the authority. On every push and pull request, `ci.yml` runs `bash ci/check.sh`,
+CI is the authority. On every pull request and push to `main`, `ci.yml` runs `bash ci/check.sh`,
 including all kit unit tests. Its `kit-e2e` job runs the Docker end-to-end tests in
 `e2e/` on an Ubuntu 24.04 runner: on every pull request that changes more than prose,
 on pushes to `main` and weekly. A Windows Docker CLI can parse Compose without an engine;
