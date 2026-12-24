@@ -853,13 +853,13 @@ class VerifyTests(VaultMoveTestCase):
         properties = self.at("blob-show", "backups", v.MIGRATED, "restore")
         inventory = self.at("inventory", "restore", v.DESTINATION)
         maintenance = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1])
-        meta = self.index(lambda e: e[:3] == ("blob-show", "backups", v.MIGRATED) and e[3] == "restore", maintenance)
-        check = self.index(lambda e: e[0] == "check_recipient", meta)
+        meta = self.index(lambda e: e[:3] == ("blob-show", "backups", v.MIGRATED) and e[3] == "restore", inventory)
+        check = self.index(lambda e: e[0] == "check_recipient", maintenance)
         poll = self.index(lambda e: e[0] == "staging-list" and e[1] == "restore" and e[2] == v.DESTINATION_STAGING)
         sas = self.index(lambda e: e[:5] == ("sas", "r", "restore", v.DESTINATION_STAGING, v.rw.STAGING))
         deliver = self.at("deliver")
         restored = self.index(lambda e: e[0] == "command" and e[1][0] == "restore.sh")
-        order = [properties, inventory, maintenance, meta, check, poll, sas, deliver, restored]
+        order = [properties, inventory, meta, maintenance, check, poll, sas, deliver, restored]
         self.assertNotIn(-1, order, self.log)
         self.assertEqual(order, sorted(order), self.log)
         shows = [e for e in self.log if e[0] == "account" and e[3] == "backups"]

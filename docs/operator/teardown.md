@@ -250,7 +250,9 @@ until the restore work of #123 and #124 ships (see [Before a flag is turned on](
 
 - `ph-restore phase=rebuild target=<target>` creates a new VM and rejoins the tailnet, but it
   restores no data and no service: the new OS disk has no kit checkout and the VM has no backup
-  since its creation, so the workflows treat it as uninitialized (`restore.py` module notes).
+  since its creation, so the workflows treat it as uninitialized (`restore.py` module notes). The old
+  Docker state on the data disk is renamed to `/data/retained-<UTC time>`, not deleted. It is still your
+  data, although `sfctl status` on the new VM no longer shows it.
 - `ph-restore phase=restore` refuses `restore-fetch-unavailable` while `restore.STAGED_FETCH` is
   off (#123, `_restore` in `hosting/paperclip-hermes/tools/sfwf/restore.py`).
 - `ph-deploy` refuses `restore-required` on a rebuilt VM while

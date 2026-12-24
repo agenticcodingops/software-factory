@@ -379,7 +379,7 @@ class RestorePhaseTests(RestoreTestCase):
         status = self.command_index("sfctl", "status", start=restored)
         off = self.command_index("sfctl", "messaging", "off")
         health = self.command_index("sfctl", "health", start=off)
-        self.assert_order(maintenance, meta, check, fetch, ephemeral, poll, sas, recheck, encrypt, deliver, refresh, restored, status, off, health)
+        self.assert_order(meta, maintenance, check, fetch, ephemeral, poll, sas, recheck, encrypt, deliver, refresh, restored, status, off, health)
         self.assertEqual(self.commands()[self.commands().index(argv)], argv)
         commands = self.commands()
         for forbidden in (("sfctl", "upgrade"), ("backup.sh",), ("sfctl", "set-backup-credential"), ("sfctl", "join-tailnet")):
@@ -601,7 +601,8 @@ class RestorePhaseTests(RestoreTestCase):
         start = self.index(lambda e: e == ("start",))
         ready = self.command_index("sf-host-agent", "status", start=start)
         meta = self.index(lambda e: e[0] == "blob-show")
-        self.assert_order(maintenance, start, ready, meta)
+        recheck = self.index(lambda e: e[0] == "check_recipient")
+        self.assert_order(meta, maintenance, start, ready, recheck)
 
     def test_restore_refuses_recipient_mismatch(self):
         cases = {"STALE": lambda: self.tags.update({"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}),
@@ -641,6 +642,22 @@ class RestorePhaseTests(RestoreTestCase):
                 self.assertNotIn("sas", self.names())
                 if expected in ("rebuild-required", "invalid-input"):
                     self.assertEqual(self.maintenance_writes(), [])
+
+    def test_an_unusable_archive_changes_neither_the_vm_nor_its_maintenance(self):
+        cases = {"another target's archive": lambda: self.blob_props["metadata"].update(target="other"),
+                 "no such version": lambda: self.blob_props.pop("versionId"),
+                 "malformed metadata": lambda: self.blob_props["metadata"].update(kit_commit="not-a-sha")}
+        for power in ("deallocated", "stopped", "running"):
+            for name, change in cases.items():
+                with self.subTest(name, power=power):
+                    self.fresh()
+                    self.restore_ready()
+                    self.power = power
+                    change()
+                    self.assertEqual(self.reason(self.run_deploy(restore.restore)), "blob-metadata-invalid")
+                    self.assertEqual(self.power, power)
+                    self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
+                    self.assertIn("restore-failed", self.alert_kinds())
 
     def test_restore_phase_fail_closed(self):
         """6.4 steps 6, 7 and 12: the kit re-read after the fetch, the ephemeral key's one-line output, the recorded restore."""
@@ -1077,10 +1094,11 @@ class RestorePhaseTests(RestoreTestCase):
         self.assertIsNone(self.restore_version(rw.VERSION_ID), self.stdout)
         self.fresh()
         self.restore_ready()
+        self.power = "deallocated"
         error = self.restore_version("2026-11-30T10:00:00.7654321Z")
         self.assertEqual(self.reason(error), "blob-metadata-invalid")
         self.assertIn("not the version that was checked", error.guidance)
-        self.assertEqual(self.commands(), [])
+        self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
 
 
 class RestoreSourceTests(unittest.TestCase):

@@ -17,7 +17,7 @@ record, pin receipt or other receipt. It fetches its own verified workflow SHA
 through the host agent (P-H) before any sfctl call, then rejoins the tailnet.
 
 phase=restore (job restore, environment restore, identities deploy and restore)
-sets maintenance, starts a deallocated VM, reads the backup's metadata, checks
+reads the backup's metadata, sets maintenance, starts a deallocated VM, checks
 the pin, checks out the backup's kit commit, generates an ephemeral key, stages
 the re-encrypted backup (operator or vault custody), encrypts a 1 h read SAS to
 the pinned recipient and runs restore.sh --fenced. It never runs an upgrade, a
@@ -683,6 +683,13 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
     # already hold this backup and then needs no delivery.
     if deliver is None and deploy.azure.power_state(t) in ("deallocated", "stopped"):
         raise deploy.refused("restore-fetch-unavailable", FETCH_UNAVAILABLE)
+    # Step 4 comes before the first change, so an archive that cannot be used leaves the VM and its maintenance as they are.
+    meta = metadata(t, name, source_target=source_target)
+    if expected_version is not None and meta["version"] != expected_version:
+        raise deploy.refused("blob-metadata-invalid", "the backup blob's current version is not the version that was checked")
+    if name != blob:
+        job.line("the vault move stored this backup as " + name)
+    job.line("backup " + meta["backup_id"] + " at kit " + meta["kit_commit"])
     # Step 2.
     set_maintenance(job)
     # Step 3: the unbounded gap may leave the rebuilt host deallocated (gap 20).
@@ -690,13 +697,6 @@ def _restore(job, *, dispatch_phase="restore", blob_pattern=BLOB, source_target=
         deploy.azure.start(t)
         wait_ready(t, sleep, "re-run the approved restore")
         job.line("VM started for the restore")
-    # Step 4.
-    meta = metadata(t, name, source_target=source_target)
-    if expected_version is not None and meta["version"] != expected_version:
-        raise deploy.refused("blob-metadata-invalid", "the backup blob's current version is not the version that was checked")
-    if name != blob:
-        job.line("the vault move stored this backup as " + name)
-    job.line("backup " + meta["backup_id"] + " at kit " + meta["kit_commit"])
     # Step 5.
     recipient = runcmd.agent(t, "recipient")
     check_pin(t, vm, recipient)

@@ -475,8 +475,8 @@ the merged pin protocol, fetches the job's own verified workflow SHA through the
 host agent before any sfctl call (P-H: the backup's kit commit is checked out by
 the restore phase), and rejoins the tailnet with a production join key.
 `phase=restore` (job `restore`, environment `restore`, identities deploy and
-restore) sets maintenance, starts a deallocated VM, reads the backup blob's
-metadata, re-checks the pin, checks out the backup's `kit_commit`, generates an
+restore) reads the backup blob's metadata, sets maintenance, starts a deallocated
+VM, re-checks the pin, checks out the backup's `kit_commit`, generates an
 ephemeral key, stages the re-encrypted backup under the instance's custody,
 encrypts a 1 h read SAS to the pinned recipient only, runs
 `restore.sh --fenced` with the host's own tailnet name (`sfctl tailnet-node`;
