@@ -333,9 +333,10 @@ def head_inputs(base, head, targets):
             if tree.get("truncated") is not False or not isinstance(tree.get("tree"), list):
                 raise context.WorkflowError("invalid-state", "configuration tree unavailable")
             inventories.append({e["path"] for e in tree["tree"] if re.fullmatch(r"config/(targets/[^/]+\.json|host-[^/]+\.tfvars\.json)", e["path"])})
-        if inventories[0] != inventories[1]:
+        # A pull request may add the missing host file of an active target: that repairs the base.
+        if inventories[0] != inventories[1] - ({f"config/host-{t}.tfvars.json" for t in targets} - inventories[0]):
             raise context.WorkflowError("untrusted-context", "target file set changed")
-        paths = sorted(set(paths) | inventories[0])
+        paths = sorted(set(paths) | inventories[1])
     for path in paths:
         try:
             old = json.loads(read_file(base, path))
@@ -343,17 +344,17 @@ def head_inputs(base, head, targets):
             if path == "bootstrap.json":
                 # P-C absence affects only stacks needing bootstrap settings.
                 old = {}
-            elif not head and path.startswith("config/host-"):
-                # P-C: a missing host variables file affects that stack alone.
-                result[path] = None
-                continue
             else:
-                raise context.WorkflowError("instance-setting-missing", path) from None
+                old = None
         if not isinstance(old, dict):
-            if not head and path.startswith("config/host-"):
+            if not path.startswith("config/host-"):
+                raise context.WorkflowError("instance-setting-missing", path)
+            # P-C: a missing or malformed base host file affects that stack alone.
+            # Its protected values have no trusted source, so the host is not planned.
+            old = None
+            if not head or path not in inventories[1]:
                 result[path] = None
                 continue
-            raise context.WorkflowError("instance-setting-missing", path)
         try:
             new = json.loads(read_file(head, path)) if head else old
         except Exception:
@@ -361,9 +362,9 @@ def head_inputs(base, head, targets):
                 new = {}
             else:
                 raise context.WorkflowError("instance-setting-missing", path) from None
-        if not isinstance(new, dict) or _protected_changes(old, new):
+        if not isinstance(new, dict) or old is not None and _protected_changes(old, new):
             raise context.WorkflowError("untrusted-context", "credential configuration changed: " + path)
-        result[path] = _trusted_values(old, new)
+        result[path] = None if old is None else _trusted_values(old, new)
     return result
 
 
@@ -503,8 +504,12 @@ def release_lines(base, head, files, inputs, targets):
                     lines.append(f"release notes: {left[5]} -> {right[5]} https://github.com/{callers.SOURCE}/releases/tag/{right[5]}")
         except Exception:
             lines.append("release notes unavailable: " + path)
+    lines.extend("no base values: " + path + " is missing or malformed on the base; the host is not planned"
+                 for path, value in sorted(inputs.items()) if value is None)
     for target in targets:
         path = f"config/host-{target}.tfvars.json"
+        if inputs[path] is None:
+            continue
         old = json.loads(read_file(base, path))
         if old.get("apps") != inputs[path].get("apps"):
             lines.append(target + ": apps " + json.dumps(inputs[path].get("apps"), sort_keys=True))

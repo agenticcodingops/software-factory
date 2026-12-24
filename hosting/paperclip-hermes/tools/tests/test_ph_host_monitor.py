@@ -213,13 +213,86 @@ class HostMonitorTests(ReadonlyTestCase):
                 self.runs.clear()
                 self.add_run(1)
                 self.run_jobs[1][0].pop("started_at", None)
-                for index in range(count):self.add_run(index + 10, "ph-plan.yml", state="queued", job_id="plan")
+                for index in range(count):self.add_run(index + 10, state="queued")
                 self.assertEqual(self.run_monitor(), 0, self.error)
                 self.assertEqual(len(self.writes("/dispatches")), int(count == 99))
                 self.assertTrue(self.alerts_of("host-run-cancelled"))
                 if count == 100:
                     self.assertTrue(self.alerts_of("queue-overflow"))
                     self.assertIn("stop outstanding", self.status_text)
+                    # A free queue lets the retry through, and that closes both alerts.
+                    self.assertEqual(self.alert_states("queue-overflow", "stop-outstanding"), ["open", "open"])
+                    del self.runs[1:]
+                    self.assertEqual(self.run_monitor(), 0, self.error)
+                    self.assertEqual(len(self.writes("/dispatches")), 1)
+                    self.assertEqual(self.alert_states("queue-overflow", "stop-outstanding"), ["closed", "closed"])
+
+    def alert_states(self, *kinds):
+        return [issue["state"] for kind in kinds for issue in self.alerts_of(kind)]
+
+    def job_reads(self):
+        return [int(c[1].split("/")[-2]) for c in self.calls if c[1].split("?")[0].endswith("/jobs")]
+
+    def test_unrelated_queue_does_not_block_a_stop(self):
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        for index in range(100):self.add_run(index + 10, "ph-plan.yml", state="queued", job_id="plan")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+        self.assertEqual(self.alerts_of("queue-overflow"), [])
+        self.assertIn("a: accepted 1, ignored 100, pending 0", self.status_text)
+        self.assertEqual(set(self.job_reads()), {1})
+
+    def test_overflow_alert_stays_while_another_request_waits(self):
+        # The cancelled stop is covered, the cancelled ops run still meets a full queue.
+        self.add_run(1)
+        self.add_run(2, "ph-power.yml", action="stop")
+        self.add_run(3, "ph-power.yml", action="stop", conclusion="success", created="2026-12-01T10:00:00Z")
+        for index in range(100):self.add_run(index + 10, "ph-deploy.yml", state="queued", job_id="deploy")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertEqual(self.alert_states("queue-overflow"), ["open"])
+
+    def test_covered_request_resolves_its_alerts(self):
+        for key, kind in (("ph-ops.yml", "stop-outstanding"), ("queue", "queue-overflow")):
+            monitor.alerts.open_or_update(kind, "a", key, kind + ": a", "older")
+        self.add_run(1)
+        self.add_run(2, conclusion="failure", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        # A failed ph-ops run still counts: the monitor does not retry ph-ops failures.
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertEqual(self.alert_states("queue-overflow", "stop-outstanding"), ["closed", "closed"])
+
+    def test_refused_dispatch_leaves_the_alert_open(self):
+        self.add_run(1)
+        self.overrides["/repos/example-org/example-instance/actions/workflows/ph-ops.yml/dispatches"] = (500, {})
+        self.autodispatch = False
+        self.assertEqual(self.run_monitor(), 1)
+        self.assertEqual(self.alert_states("stop-outstanding"), ["open"])
+
+    def test_one_listing_unless_a_write_follows(self):
+        def listings():
+            return sum("/actions/runs?" in c[1] and "status=completed" in c[1] for c in self.calls)
+        self.add_run(1, "ph-power.yml", action="stop")
+        self.add_run(2, "ph-power.yml", action="stop", conclusion="success", created="2026-12-01T10:00:00Z")
+        self.start_run(3, "2026-12-01T06:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual((listings(), sorted(self.job_reads())), (1, [1, 2, 3]))
+        self.assertEqual(self.writes("/dispatches"), [])
+        # The listing before the write is a new one: a stop that arrived meanwhile prevents a second.
+        for basename, title in (("ph-power.yml", None), ("ph-power.yml", "ph-power a stop session-3"), ("ph-ops.yml", None)):
+            with self.subTest(basename=basename, title=title):
+                self.reset()
+                self.runs.clear()
+                if title:
+                    self.start_run(3, "2026-12-01T06:00:00Z")
+                else:
+                    self.add_run(1, basename, action="stop" if basename == "ph-power.yml" else "run")
+                arrive = lambda _: len(self.runs) == 1 and self.add_run(9, basename, action="stop" if basename == "ph-power.yml" else "run",
+                                                                      title=title, state="queued", created="2026-12-01T11:59:00Z")
+                with mock.patch.object(monitor.Monitor, "cancellations", arrive):
+                    self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(listings(), 2)
+                self.assertEqual(self.writes("/dispatches"), [])
 
     def test_scheduled_stop_once(self):
         self.add_run(1, "ph-power.yml", action="start", conclusion="success", created="2026-12-01T08:00:00Z")
@@ -313,6 +386,163 @@ class HostMonitorTests(ReadonlyTestCase):
             self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="2")])
 
+    def failed_start(self, number, created, conclusion="failure", **job):
+        run = self.add_run(number, "ph-power.yml", action="start", conclusion=conclusion, created=created)
+        self.run_jobs[number][0].update(job)
+        return run
+
+    def test_failed_start_gets_its_stop_at_its_own_deadline(self):
+        # The start booted the VM and then failed (daily_run_hours is 2, CLOCK 12:00); ph-power reads its receipt.
+        for conclusion in ("failure", "timed_out", "cancelled"):
+            for created, due in (("2026-12-01T10:00:00Z", True), ("2026-12-01T10:01:00Z", False)):
+                with self.subTest(conclusion=conclusion, due=due):
+                    self.reset()
+                    self.runs.clear()
+                    self.failed_start(1, created, conclusion, runner_id=7, steps=[dict(name="power", conclusion=conclusion)])
+                    self.assertEqual(self.run_monitor(), 0, self.error)
+                    self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")] * due)
+        with self.subTest("the job start counts, not the run start"):
+            self.reset()
+            self.runs.clear()
+            self.failed_start(1, "2026-12-01T08:00:00Z", runner_id=7, started_at="2026-12-01T11:00:00Z")
+            self.assertEqual(self.run_monitor(), 0, self.error)
+            self.assertEqual(self.stop_inputs(), [])
+
+    def test_failed_start_then_success_stops_at_the_first_deadline(self):
+        self.failed_start(1, "2026-12-01T09:30:00Z", runner_id=7)
+        self.start_run(2, "2026-12-01T11:20:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+        # The stop run succeeds, also when ph-power finds no session for start 1: no retry and no alert is left.
+        self.conclude(self.created_id, "success")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [])
+        self.assertEqual(self.alert_states("stop-outstanding"), ["closed"])
+        with mock.patch.object(monitor, "now", return_value=CLOCK + timedelta(hours=2)):
+            self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="2")])
+
+    def repeat(self, number, started, conclusion="success", **job):
+        """GitHub's re-run of a start: the same run id and created_at, a new attempt with its own job."""
+        run = next(r for r in self.runs if r["id"] == number)
+        run.update(run_attempt=2, run_started_at=started, status="completed" if conclusion else "in_progress", conclusion=conclusion)
+        self.run_jobs[number].append(dict(self.run_jobs[number][0], run_attempt=2, status=run["status"], conclusion=conclusion,
+                                          created_at=started, started_at=started, **job))
+
+    def test_stop_of_an_earlier_attempt_does_not_cover_a_later_one(self):
+        # daily_run_hours is 2: attempt 1 is due at 07:00, attempt 2 at 11:00.
+        for title in ("ph-power a stop session-1", "ph-power a stop"):
+            for hour, inputs in ((10, []), (11, [dict(target="a", action="stop", session="1")])):
+                with self.subTest(title=title, hour=hour):
+                    self.reset()
+                    self.runs.clear()
+                    self.failed_start(1, "2026-12-01T05:00:00Z", runner_id=7)
+                    self.add_run(2, "ph-power.yml", title=title, conclusion="success", created="2026-12-01T07:00:00Z")
+                    self.repeat(1, "2026-12-01T09:00:00Z")
+                    with mock.patch.object(monitor, "now", return_value=CLOCK.replace(hour=hour)):
+                        self.assertEqual(self.run_monitor(), 0, self.error)
+                    self.assertEqual(self.stop_inputs(), inputs)
+        # A stop after the deadline of attempt 2 verifies it.
+        self.conclude(self.created_id, "success")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [])
+        self.assertEqual(self.alert_states("stop-outstanding"), ["closed"])
+
+    def test_every_attempt_of_a_start_keeps_its_deadline(self):
+        # Attempt 1 is due at 11:30, also while attempt 2 runs, failed or never got a runner. CLOCK is 12:00.
+        for conclusion, job in (("success", {}), ("failure", {}), (None, {}), ("cancelled", dict(runner_id=0, steps=[]))):
+            with self.subTest(conclusion=conclusion):
+                self.reset()
+                self.runs.clear()
+                self.failed_start(1, "2026-12-01T09:30:00Z")
+                self.repeat(1, "2026-12-01T11:00:00Z", conclusion, **job)
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+                # That stop can be one for a session that attempt 2 opened later, so attempt 2 gets its own.
+                self.conclude(self.created_id, "success")
+                self.calls.clear()
+                with mock.patch.object(monitor, "now", return_value=CLOCK + timedelta(hours=2)):
+                    self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(len(self.stop_inputs()), int(conclusion in ("success", "failure")))
+        with self.subTest("attempt 1 never got a runner"):
+            self.reset()
+            self.runs.clear()
+            self.failed_start(1, "2026-12-01T09:30:00Z", "cancelled", runner_id=0, steps=[])
+            self.repeat(1, "2026-12-01T11:00:00Z", runner_id=7)
+            self.assertEqual(self.run_monitor(), 0, self.error)
+            self.assertEqual(self.stop_inputs(), [])
+
+    def test_copied_job_of_an_all_target_start_keeps_its_deadline(self):
+        # "Re-run failed jobs" repeats b only. GitHub copies the job of a into attempt 2 with its old started_at.
+        self.add_target_b()
+        self.add_run(1, "ph-power.yml", title="ph-power all start", conclusion="success", created="2026-12-01T09:30:00Z")
+        self.runs[0].update(run_attempt=2, run_started_at="2026-12-01T11:00:00Z")
+        first, second = "2026-12-01T09:30:00Z", "2026-12-01T11:00:00Z"
+        job = lambda target, attempt, conclusion, created, started: dict(name=f"target-{target} / host", status="completed", runner_id=7,
+            run_attempt=attempt, conclusion=conclusion, created_at=created, started_at=started)
+        self.run_jobs[1] = [job("a", 1, "success", first, first), job("b", 1, "failure", first, first),
+                            job("a", 2, "success", second, first), job("b", 2, "success", second, second)]
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target=t, action="stop", session="1") for t in "ab"])
+        # The copy is no new start of a: only b gets a second stop.
+        for run in self.runs[1:]:self.conclude(run["id"], "success")
+        self.calls.clear()
+        with mock.patch.object(monitor, "now", return_value=CLOCK + timedelta(hours=2)):
+            self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="b", action="stop", session="1")])
+
+    def test_unreadable_earlier_attempts_keep_the_newest_deadline(self):
+        self.failed_start(1, "2026-12-01T06:00:00Z")
+        self.repeat(1, "2026-12-01T09:00:00Z")
+        read = monitor.Monitor.read_jobs
+        def refuse(instance, run_id, attempts="latest"):
+            if attempts == "all":raise ValueError()
+            return read(instance, run_id, attempts)
+        with mock.patch.object(monitor.Monitor, "read_jobs", refuse):
+            self.assertEqual(self.run_monitor(), 1)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+        self.assertIn("earlier attempts run-1: evidence unavailable", self.status_text)
+
+    def test_session_stop_does_not_cover_a_cancelled_operator_stop(self):
+        # A session stop can succeed and leave the host running, because its session is over or was never opened.
+        self.add_run(1, "ph-power.yml", action="stop")
+        self.add_run(2, "ph-power.yml", title="ph-power a stop session-7", conclusion="success", created="2026-12-01T10:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
+        self.runs[2:] = []
+        for number in (3, 4, 5):
+            self.add_run(number, "ph-power.yml", action="stop", conclusion="failure", created="2026-12-01T09:30:00Z")
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [])
+        self.assertEqual(self.alert_states("stop-outstanding"), ["open"])
+
+    def test_start_that_never_ran_dispatches_nothing(self):
+        # GitHub reports runner_id 0 or null and no steps for a job that never got a runner.
+        for conclusion, runner in (("cancelled", 0), ("cancelled", None), ("skipped", None), ("failure", 0)):
+            with self.subTest(conclusion=conclusion, runner=runner):
+                self.reset()
+                self.runs.clear()
+                self.failed_start(1, "2026-12-01T06:00:00Z", conclusion, runner_id=runner, steps=[])
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.stop_inputs(), [])
+                self.assertEqual(self.alerts_of("stop-outstanding"), [])
+                # It does not hide the start before it either.
+                self.start_run(2, "2026-12-01T05:00:00Z")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="2")])
+
+    def test_failed_start_closes_no_alert_of_an_older_session(self):
+        monitor.alerts.open_or_update("stop-outstanding", "a", "session-7", "stop-outstanding: a", "older")
+        self.failed_start(8, "2026-12-01T11:00:00Z", runner_id=7)
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.alert_states("stop-outstanding"), ["open"])
+        self.start_run(9, "2026-12-01T11:30:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.alert_states("stop-outstanding"), ["closed"])
+
     def test_later_start_retries_an_exhausted_session(self):
         # Review of issue 107: a later start gives an exhausted session new, bounded attempts,
         # and closes the alert of a session whose start left the runs window.
@@ -366,6 +596,109 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
 
+    def test_failed_stop_not_equivalent(self):
+        # A cancelled operator stop is requested again until a stop succeeds, at most three failures.
+        self.add_run(1, "ph-power.yml", action="stop")
+        self.add_run(2, "ph-power.yml", action="stop", created="2026-12-01T09:30:00Z")
+        self.add_run(3, "ph-power.yml", action="stop", conclusion="failure", created="2026-12-01T10:00:00Z")
+        for conclusion in ("failure", "timed_out"):
+            self.calls.clear()
+            self.assertEqual(self.run_monitor(), 0, self.error)
+            self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
+            self.conclude(self.created_id, conclusion)
+        self.calls.clear()
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertIn("failed 3 times", self.alerts_of("stop-outstanding")[0]["body"])
+        self.assertEqual(self.alert_states("stop-outstanding"), ["open"])
+        self.add_run(4, "ph-power.yml", action="stop", conclusion="success", created="2026-12-01T12:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertEqual(self.alert_states("stop-outstanding"), ["closed"])
+
+    def test_failed_stop_of_another_target_still_covers(self):
+        self.add_target_b()
+        self.add_run(1, "ph-power.yml", action="stop")
+        self.add_run(2, "ph-power.yml", title="ph-power all stop", conclusion="failure", created="2026-12-01T10:00:00Z")
+        self.run_jobs[2] = [dict(name=f"target-{t} / host", status="completed", conclusion=c) for t, c in (("a", "success"), ("b", "failure"))]
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+
+    def test_later_start_supersedes_a_cancelled_stop(self):
+        # The retry of an old stop must not end the session of a start requested after it.
+        self.add_run(1, "ph-power.yml", action="stop")
+        self.add_run(2, "ph-power.yml", action="stop", conclusion="failure", created="2026-12-01T10:00:00Z")
+        monitor.alerts.open_or_update("stop-outstanding", "a", "ph-power.yml", "stop-outstanding: a", "older")
+        # The start can run for hours, and one that failed can leave the VM running.
+        for state, conclusion, alert in (("queued", None, "open"), ("in_progress", None, "open"), ("completed", "failure", "open"),
+                                         ("completed", "cancelled", "open"), ("completed", "success", "closed")):
+            with self.subTest(state=state, conclusion=conclusion):
+                self.runs[2:] = []
+                self.add_run(3, "ph-power.yml", action="start", state=state, conclusion=conclusion, created="2026-12-01T11:55:00Z")
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.writes("/dispatches"), [])
+                self.assertEqual(self.alert_states("stop-outstanding"), [alert])
+                self.assertEqual("a later start is in flight" in self.status_text, state != "completed")
+        # A stop requested after the failed start is asked for again.
+        self.runs[2:] = []
+        self.add_run(3, "ph-power.yml", action="start", conclusion="failure", created="2026-12-01T10:30:00Z")
+        self.add_run(4, "ph-power.yml", action="stop", created="2026-12-01T11:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
+
+    def test_failed_start_opens_the_alert(self):
+        self.add_run(1, "ph-power.yml", action="stop")
+        self.add_run(2, "ph-power.yml", action="start", conclusion="failure", created="2026-12-01T11:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertIn("host may be running", self.alerts_of("stop-outstanding")[0]["body"])
+
+    def test_start_seen_only_in_the_fresh_listing_holds_the_stop(self):
+        fresh_runs = monitor.Monitor.fresh_runs
+        for state, conclusion in (("in_progress", None), ("completed", "failure"), ("completed", "success")):
+            with self.subTest(state=state, conclusion=conclusion):
+                self.reset()
+                self.runs.clear()
+                self.add_run(1, "ph-power.yml", action="stop")
+                def arrive(instance):
+                    self.add_run(2, "ph-power.yml", action="start", state=state, conclusion=conclusion, created="2026-12-01T11:59:00Z")
+                    return fresh_runs(instance)
+                with mock.patch.object(monitor.Monitor, "fresh_runs", arrive):
+                    self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(len(self.runs), 2)
+                self.assertEqual(self.writes("/dispatches"), [])
+
+    def test_new_cancelled_stop_gets_new_attempts(self):
+        self.add_run(1, "ph-power.yml", action="stop", created="2026-12-01T01:00:00Z")
+        for number in (2, 3, 4):
+            self.add_run(number, "ph-power.yml", action="stop", conclusion="failure", created=f"2026-12-01T0{number}:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+        self.assertIn("failed 3 times", self.alerts_of("stop-outstanding")[0]["body"])
+        self.add_run(5, "ph-power.yml", action="stop", created="2026-12-01T11:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
+        self.assertEqual(self.alert_states("stop-outstanding"), ["closed"])
+
+    def test_scheduled_stop_after_all_target_start(self):
+        self.add_target_b()
+        for state, conclusion in (("completed", "success"), ("completed", "failure"), ("in_progress", None)):
+            with self.subTest(state=state, conclusion=conclusion):
+                self.reset()
+                self.runs.clear()
+                self.add_run(1, "ph-power.yml", title="ph-power all start", state=state, conclusion=conclusion, created="2026-12-01T08:00:00Z")
+                self.run_jobs[1] = [dict(name="target-a / host", status="completed", conclusion="success", created_at="2026-12-01T08:00:00Z"),
+                                    dict(name="target-b / host", status=state, conclusion=conclusion and "failure", created_at="2026-12-01T08:00:00Z")]
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                # The host job of b ran and failed, so it can have booted its VM too.
+                self.assertEqual(self.stop_inputs(), [dict(target=t, action="stop", session="1") for t in ("ab" if conclusion else "a")])
+        # A job of a target that is no longer active starts no session for the active ones.
+        self.reset()
+        self.runs.clear()
+        self.add_run(1, "ph-power.yml", "old", title="ph-power all start", conclusion="success", created="2026-12-01T08:00:00Z")
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.writes("/dispatches"), [])
+
     def test_operator_stop_counts_only_when_successful(self):
         cases = (("success", "2026-12-01T10:00:00Z", 0), ("success", "2026-12-01T07:00:00Z", 1),
                  ("failure", "2026-12-01T10:00:00Z", 1), ("startup_failure", "2026-12-01T10:00:00Z", 1))
@@ -397,6 +730,8 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertEqual(self.writes("/dispatches"), [])
         self.runs.clear()
         self.start_run(1, "2026-12-01T08:00:00Z")
+        # A failed start gets no unbound stop, and it does not postpone the stop of the successful one.
+        self.failed_start(2, "2026-12-01T11:00:00Z", runner_id=7)
         self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop")])
         self.assertIn("ph-power caller predates session binding", self.status_text)
@@ -583,7 +918,7 @@ class HostMonitorTests(ReadonlyTestCase):
                 self.assertEqual(bool(self.alerts_of("latch-write-failed")), conclusion in ("failure", "moving-ref"))
                 if conclusion in ("unreadable", "status-error"):
                     self.assertIn("latch evidence unavailable: runner or evidence error", self.status_text)
-                if conclusion is None:self.assertEqual(self.sleep.call_count, 20)
+                if conclusion is None:self.assertEqual(self.sleep.call_count, 4)
                 self.sleep.reset_mock()
                 self.overrides["/repos/example-org/example-instance/rules/branches/main"] = (200, [])
         self.alerts_of("merge-gate-missing")[0]["body"] += "\noperator injected display"
@@ -606,3 +941,8 @@ class HostMonitorTests(ReadonlyTestCase):
             self.assertEqual(self.run_monitor(), 1)
         self.assertEqual(len(self.writes("/cancel")), 1)
         self.assertIn("merge gate window closed", self.status_text)
+
+    def test_failed_status_update_is_reported(self):
+        with mock.patch.object(status, "update", side_effect=ValueError("fixture")):
+            self.assertEqual(self.run_cli("monitor"), 1)
+        self.assertIn("status update", self.error)

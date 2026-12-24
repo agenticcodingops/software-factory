@@ -145,6 +145,9 @@ def main():
         plan.login(home, "vault")
         baseline = live_read(target=home)
         lines.extend(plan.plan_lines(baseline.data))
+        # The two policy arguments are the same text on purpose: the import publishes
+        # the live policy itself. The lint still checks the plan against it, and
+        # ph-plan compares the committed file with a new live read.
         lines.append(lint(baseline.policy, baseline.data, baseline.policy, plan.tailnet_operator()))
         files = {"config/tailnet/policy.hujson": baseline.policy,
                  "config/tailnet/import.json": json.dumps(baseline.manifest, indent=2, sort_keys=True) + "\n"}

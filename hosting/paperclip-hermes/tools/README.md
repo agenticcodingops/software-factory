@@ -129,6 +129,46 @@ when a waiting job resolves to the blocked target (`monitor.resolved`: a `target
 `ph-move all run`, it only reports the run in the Status issue.
 The monitor runs every 15 minutes and on dispatch instead of on `workflow_run` (PR6 deviation P-E):
 the trusted-context table accepts only schedule, dispatch and push for it.
+Its queue count holds only runs of the ops and production files that take a host group, and it reads
+jobs only for those. A pending run of such a file whose target is unknown counts for every target.
+It uses one run listing per pass to find what is already covered, and always lists the runs again
+just before a dispatch. A cancelled `ph-power` stop without a session is requested again until a
+later stop without a session succeeds, at most 3 failed attempts since the newest cancelled one. A
+session stop does not count, because it can succeed and leave the host running. A start of the target
+requested after it prevents the retry: a successful start closes the alert, a start still in flight
+only holds the retry back, and one that did not succeed leaves a `stop-outstanding` alert, because the
+host may be running. `ph-ops` and `ph-cost-guard` runs that failed are not retried.
+
+The monitor requests a session stop for every `ph-power` start whose host job ran, also when the start
+failed, at `daily_run_hours` after that job began. So a start that fails after the boot is still stopped
+on time, and a repeated start does not postpone the stop. A start cancelled in the queue or refused
+before its host job ran gets no stop. `ph-power` then reads the receipts: a start that wrote none owns
+no session, so its stop run ends green with `session-unopened`, unless the host is due by its own
+limits. If the host is due within 45 minutes, the start may have booted it and lost its receipt: the run
+then stops the host or fails with `session-not-due`, and the monitor's next attempts stop it. It fails
+with `session-unverified` when a start or stop receipt is unreadable or invalid.
+
+A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
+monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for
+deadlines before it was requested, and an operator stop only for attempts that began before it. When the
+stop for an earlier attempt finds that a later one opened the session, and more than 45 minutes are left,
+it ends green with `session-repeated`, and the monitor asks again at the later deadline. With 15 to 45
+minutes left the run fails with `session-not-due`, and the monitor's next attempts stop the host.
+
+Squat detection covers every workflow, not only the `ph-*` callers, because a concurrency group is
+repository-wide and any workflow can name an `sf-host-*` group. So a PR that adds or edits another
+workflow gets a red advisory ph-plan and a `group-squat-suspect` alert, and so does an active run of
+such a workflow from a branch. This is by design: review the file, then close the alert.
+
+ph-plan reads `mode`, `hardening_applied`, `tailnet_operator_login`, `non_operator_login` and
+`isolation_destinations` from the trusted base, also on a pull request. A PR that changes one of them
+does not show the effect in its tailnet plan; the first plan after the merge does. The policy text and
+`config/tailnet/import.json` do come from the PR head. A missing or malformed host file on the base
+leaves that host unplanned with a `no base values` line; the other stacks are still planned.
+
+ph-tailnet-import writes the live policy and the tailnet settings unredacted to its job summary, so
+that you can copy them into the two files. It assumes a private instance repository: in a public one,
+anyone could read them.
 
 `templates/instance/optional/claude.yml` repeats the pinned `uses:` lines of this repository's
 `.github/workflows/claude.yml`; `test_instance_fixture.py` ties them, so a Renovate bump of the root
@@ -1098,9 +1138,9 @@ permissions refuse non-ops logins in carve-out mode. PR6 latch jobs must retain
 rule r's exact contents-read/statuses-write permissions and use gate-latch; the
 monitor must never interpret its latched=false as permission to log in. PR6 must
 report exit 2 as an evidence/runner error, reserving latch-write-failed for exit 1.
-`sf-approve.py` verifies mechanical bumps, the exact source/pin's newest successful
+`sf-approve.py --repo OWNER/REPO --pr NUMBER` verifies mechanical bumps, the exact source/pin's newest successful
 completed run, gate job and verdict, files/uses context, current head and live
-refuses_login immediately before machine approval; dry-run is default. A green
+refuses_login immediately before machine approval; dry-run is default, `--apply` approves. A green
 gate from before a latch is stale. The merger refreshes ops evidence before
 merging; after an ops handoff or other ops evidence change, start a fresh
 pull_request event (close and reopen the PR, or push), because a re-run keeps

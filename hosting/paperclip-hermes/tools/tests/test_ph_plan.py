@@ -295,7 +295,11 @@ class ReadonlyTestCase(FakeAPITestCase):
             return 200, dict(workflow_runs=page(runs))
         if route.endswith("/jobs"):
             run_id = int(route.split("/")[-2])
-            return 200, dict(jobs=page(self.run_jobs.get(run_id, [])))
+            jobs = self.run_jobs.get(run_id, [])
+            if query.get("filter") == ["latest"]:
+                newest = max((j.get("run_attempt", 1) for j in jobs), default=1)
+                jobs = [j for j in jobs if j.get("run_attempt", 1) == newest]
+            return 200, dict(jobs=page(jobs))
         if route.endswith("/dispatches") and method == "POST":return 204, b""
         if route.endswith("/cancel") and method == "POST":return 202, {}
         if route == "/graphql":return 200, {"data": {"pinIssue": {"issue": {"id": "fixture"}}}}
@@ -622,6 +626,38 @@ class PlanTests(ReadonlyTestCase):
                 self.assertEqual(self.run_cli(), 1)
                 self.assertIn("instance-setting-missing", self.output)
                 self.assertEqual({Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"}, remaining)
+
+    def test_unusable_base_host_file_skips_only_that_host_on_a_pull_request(self):
+        path = "config/host-a.tfvars.json"
+        instance = self.value("config/instance.tfvars.json")
+        instance["targets"]["b"] = dict(instance["targets"]["a"], resource_group_name="rg-b")
+        bootstrap = self.value("bootstrap.json")
+        bootstrap["backends"]["host-b"] = dict(bootstrap["backends"]["host-a"], key="host-b.tfstate")
+        for sha in (BASE, HEAD):
+            self.put(sha, "config/instance.tfvars.json", instance)
+            self.put(sha, "bootstrap.json", bootstrap)
+            self.put(sha, "config/targets/b.json", dict(self.value("config/targets/a.json"), resource_group_name="rg-b"))
+            self.put(sha, "config/host-b.tfvars.json", dict(self.value(path), name="b", resource_group_name="rg-b"))
+        self.event_name("pull_request")
+        self.pr_files = [dict(filename=path, status="modified")]
+        good, original = self.files[HEAD][path], copy.deepcopy(self.files)
+        # (base, head, planned): a head file must be an object, also when the base has none.
+        for base, head, planned in ((None, good, True), (None, None, True), (b"{", good, True), (b"[]", good, True),
+                                    (b"{", None, False), (good, None, False), (None, b"{", False), (b"{", b"{", False), (b"{", b"[]", False), (good, b"{", False)):
+            with self.subTest(base=base, head=head):
+                self.files = copy.deepcopy(original)
+                self.reset()
+                for sha, value in ((BASE, base), (HEAD, head)):
+                    if value is None:
+                        self.files[sha].pop(path)
+                    else:
+                        self.files[sha][path] = value
+                self.assertEqual(self.run_cli(), 1)
+                plans = [r for r in self.records("terraform") if r["argv"][0] == "plan"]
+                self.assertEqual([r["variables"]["name"] for r in plans if Path(r["directory"]).name == "host"], ["b"] if planned else [])
+                self.assertEqual({Path(r["directory"]).name for r in plans}, {"tailnet", "host", "trust"} if planned else set())
+                self.assertEqual("no base values: " + path in self.output, planned)
+                self.assertIn("host a: " if planned else "head configuration refused", self.output)
 
     def test_tailnet_operator_login_is_separate_from_the_github_login(self):
         """Issue 130: the tailnet gets instance tailnet_operator_login (name@domain), never bootstrap.json operator_login."""
