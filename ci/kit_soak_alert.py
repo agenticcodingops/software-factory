@@ -1,7 +1,7 @@
 """Open the ops-alert issue of the weekly soak run after a failure, and close it after a success.
 
-GitHub mails a failed scheduled run only to the account that last changed the schedule, which can be a machine
-user. So this uses the same issue as the other scheduled workflows of the product:
+GitHub mails a failed scheduled run only to the account that created the workflow or last changed its schedule,
+which can be a machine user. So this uses the same kind of issue as the other scheduled workflows of the product:
 https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs
 """
 

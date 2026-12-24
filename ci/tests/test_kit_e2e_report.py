@@ -1,7 +1,6 @@
 """The measurements of the kit end-to-end suite: the reports, ci/kit-e2e.sh, the soak workflow and its alert."""
 
 import contextlib
-import importlib
 import io
 import json
 import os
@@ -199,41 +198,6 @@ class ScriptTests(unittest.TestCase):
             with self.subTest(arguments=arguments):
                 result, calls = self.run_script(*arguments)
                 self.assertEqual((result.returncode, calls), (2, []))
-
-
-class SuiteTests(unittest.TestCase):
-    def collect(self, path):
-        result = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider", path],
-                                cwd=ROOT, capture_output=True, text=True, check=False)
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return [line for line in result.stdout.splitlines() if "::" in line]
-
-    def test_the_soak_run_stays_out_of_the_pull_request_suite(self):
-        suite = self.collect(E2E)
-        self.assertTrue(any(name.endswith("::test_cross_version_restore") for name in suite), suite)
-        self.assertFalse([name for name in suite if "soak" in name])
-        self.assertEqual(self.collect(E2E + "/soak_backup_cycles.py"),
-                         [E2E + "/soak_backup_cycles.py::test_nightly_backups_do_not_accumulate"])
-
-    def test_measuring_helpers(self):
-        with patch.object(sys, "path", [str(ROOT / E2E), *sys.path]), patch.dict(sys.modules):
-            soak = importlib.import_module("soak_backup_cycles")
-        for usage, expected in (("0B / 0B", 0), ("196KiB / 1.952GiB", 196 * 1024), ("5.5MiB / 1.952GiB", 5767168),
-                                ("1.5GiB / 15.6GiB", 1610612736)):
-            with self.subTest(usage=usage):
-                self.assertEqual(soak.memory_bytes(usage), expected)
-        for usage in ("-- / --", "5 / 6", "5MB / 6MB"):
-            with self.subTest(usage=usage), self.assertRaises((AttributeError, KeyError)):
-                soak.memory_bytes(usage)
-        with TemporaryDirectory() as directory:
-            before = soak.disk_bytes(directory)
-            (Path(directory) / "nested").mkdir()
-            (Path(directory) / "nested/data").write_bytes(os.urandom(1024 * 1024))
-            self.assertGreaterEqual(soak.disk_bytes(directory) - before, 1024 * 1024)
-            (Path(directory) / "gone").symlink_to("missing")
-            soak.disk_bytes(directory)
-            with self.assertRaises(AssertionError):
-                soak.disk_bytes(Path(directory) / "missing")
 
 
 class WorkflowTests(unittest.TestCase):

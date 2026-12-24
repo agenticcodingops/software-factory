@@ -162,10 +162,11 @@ and runs the nightly backup 30 times. You can also start it by hand and choose t
 The job summary shows the numbers of each cycle. When a run on `main` fails, the workflow opens an issue with the label
 `ops-alert` in this repository, and the next run that passes closes it. The issue is needed because GitHub
 [mails a failed scheduled run](https://docs.github.com/en/actions/concepts/workflows-and-actions/notifications-for-workflow-runs)
-only to the account that last changed the schedule. Watch the repository to get a message about the issue.
+only to the account that created the workflow or last changed its schedule. Watch the repository to get a message about the issue.
 
 The run has limits. It starts the backup command directly, so it does not test the systemd timer. It writes the
 backup to a local directory, not to Azure. Its stack has Paperclip, PostgreSQL and Caddy, but not Hermes.
+As on a host, each backup restarts Paperclip and Caddy, so a memory leak in them does not add up over the cycles.
 The workflow is separate from CI, so a failed soak run does not block a release.
 
 To run it yourself, use a disposable Linux host as root: `sudo env "PATH=$PATH" bash ci/kit-e2e.sh --soak`. The
