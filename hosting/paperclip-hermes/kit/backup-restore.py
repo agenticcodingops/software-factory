@@ -1302,9 +1302,12 @@ def canary(args, public_key, container):
 def unpack_bundle(bundle, stage):
     expected = PAYLOADS | {'manifest.json'}
     seen = set()
+    # A sparse member can declare any size and would fill the disk with zeros; the kit never writes one.
+    limit = Path(bundle).stat().st_size
     with tarfile.open(bundle, 'r:') as archive:
         for member in archive:
-            if member.name not in expected or member.name in seen or not member.isfile():
+            if (member.name not in expected or member.name in seen or not member.isfile()
+                    or member.issparse() or member.size > limit):
                 fail('Invalid recovery bundle member')
             seen.add(member.name)
             with archive.extractfile(member) as source, (stage / member.name).open('xb') as target:
@@ -1391,7 +1394,7 @@ def restore_config(archive, destination, commit='unknown', modified=False):
                         ('.secrets', *('.secrets/' + name for name in SECRET_FILES)))):
                 fail('Unsafe configuration archive')
             if member.isfile():
-                if member.name in contents or member.size > MEMBER_LIMIT:
+                if member.name in contents or member.issparse() or member.size > MEMBER_LIMIT:
                     fail('Unsafe configuration archive')
                 with source.extractfile(member) as stream:
                     contents[member.name] = stream.read()

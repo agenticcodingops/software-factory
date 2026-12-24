@@ -161,7 +161,6 @@ def oversized_member(name, size):
     return info.tobuf(tarfile.GNU_FORMAT) + b'\0' * tarfile.BLOCKSIZE
 
 
-@pytest.mark.xfail(strict=True, reason='unpack_bundle does not check the declared size')
 @pytest.mark.parametrize('member', [sparse_member, oversized_member])
 def test_bundle_member_larger_than_the_bundle_is_refused_before_writing(member):
     with Sandbox() as sandbox:
@@ -171,7 +170,6 @@ def test_bundle_member_larger_than_the_bundle_is_refused_before_writing(member):
         assert list(sandbox.target.iterdir()) == []
 
 
-@pytest.mark.xfail(strict=True, reason='restore_config reads a sparse member into memory')
 def test_sparse_configuration_member_is_refused():
     with Sandbox() as sandbox:
         sandbox.archive.write_bytes(sparse_member('README.md', 1 << 20) + b'\0' * 2 * tarfile.BLOCKSIZE)
@@ -243,7 +241,6 @@ JSON = st.recursive(st.none() | st.booleans() | st.integers(0, 2) | st.sampled_f
                     max_leaves=6)
 
 
-@pytest.mark.xfail(strict=True, raises=(AttributeError, TypeError), reason='read_point does not check every type')
 @BOUNDED
 @given(JSON | st.dictionaries(st.sampled_from(sorted(POINT)), JSON, max_size=3).map(lambda changes: {**POINT, **changes}),
        st.sampled_from((None, OPERATION)))
