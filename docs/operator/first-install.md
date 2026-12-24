@@ -35,22 +35,65 @@ dispatch the workflows yourself, so:
 - two or more reviewers: a reviewer **other than the login that started the run** approves. If
   only you are available, the run waits; ask another reviewer.
 
-**Pull requests need a second account too.** From step A11 on, a ruleset protects `main` of the
-instance repository. Every pull request then needs an approval from somebody other than its author. If it
-changes a file in `.github/` or `config/`, that must be a login in `<reviewer-login>`. One exception: when
-`init` prints `MERGE MODE required-workflow`, `<machine-user>` can approve a pull request that only moves
-the workflow callers to another release. Nobody can bypass the rule. Bootstrap and your own pushes open pull requests as
-`<operator-login>`, and GitHub does not let an author approve their own pull request. So
-`<reviewer-login>` must contain at least one login that is not `<operator-login>`. With only
-`<operator-login>` the install stops at A11 and cannot go on. That second login:
+**Pull requests need a decision too. Make it before you start.** From step A11 on, a ruleset protects
+`main` of the instance repository. Every pull request then needs an approval from somebody other than its
+author. If it changes a file in `.github/` or `config/`, `bootstrap.json` or `renovate.json`, that must be
+a login in `<reviewer-login>`. One exception: when `init` prints `MERGE MODE required-workflow`,
+`<machine-user>` can approve a pull request that only moves the workflow callers to another release.
+Bootstrap and your own pushes open pull requests as
+`<operator-login>`, and
+[GitHub does not let an author approve their own pull request](https://docs.github.com/en/pull-requests/how-tos/review-pull-requests/approving-a-pull-request-with-required-reviews).
+Choose one of these two ways:
 
-- needs the **Write** role on the instance repository. Give it as soon as A3 has created the
-  repository; an organization owner has it already. If `init` in A3 stops while it sets the reviewers,
-  give the role and run the same command again;
-- must not be `<machine-user>`. The agents hold a token of that account, and bootstrap refuses a
-  reviewer as `--machine-user`.
+- **With a second person (recommended, and the right choice for a team).** `<reviewer-login>` contains
+  at least one login that is not `<operator-login>`. Nobody can bypass the rule. That second login:
+  - needs the **Write** role on the instance repository. Give it as soon as A3 has created the
+    repository; an organization owner has it already. If `init` in A3 stops while it sets the reviewers,
+    give the role and run the same command again;
+  - must not be `<machine-user>`. The agents hold a token of that account, and bootstrap refuses a
+    reviewer as `--machine-user`.
+- **If you work alone.** `<reviewer-login>` is exactly `<operator-login>`, and in A11 you add
+  `--solo-operator`. You can then merge pull requests in the instance repository without an approval.
+  Nobody else can: a change to `.github/`, `config/`, `bootstrap.json` or `renovate.json` by
+  `<machine-user>` or any other account still needs your approval.
 
-From A11 on, "review and merge" in this guide means: that login approves, then you merge.
+**What you give up if you work alone.** With `--solo-operator` you can merge your own pull request
+without a second person. So a mistake, or somebody who controls your GitHub login, can change the
+deployment configuration and nobody else has to agree. You still approve every `production` and
+`restore` run yourself. Never give an agent your own GitHub login: it could merge too. If a second
+person can review, do not use this option. You can
+[change to two people later](#when-a-second-person-joins).
+
+With only `<operator-login>` as reviewer and without `--solo-operator`, the install stops at A11 and
+cannot go on.
+
+### Review and merge
+
+This is what "review and merge" means in the whole guide. Before A11 you can merge every pull request
+yourself. From A11 on:
+
+- **With a second person:** a login in `<reviewer-login>` that is not the author and did not push the
+  last commit approves, then you merge.
+- **If you work alone:** for a pull request that you or bootstrap opened, note its last commit, read the
+  changes, resolve every conversation, then merge exactly that commit. If the pull request changes a
+  file that the step does not name, stop: any account with the Write role can push to its branch.
+
+  ```sh
+  gh pr view <number> --repo <org>/<instance-repo> --json headRefOid --jq .headRefOid
+  gh pr diff <number> --repo <org>/<instance-repo>
+  gh pr merge <number> --repo <org>/<instance-repo> --squash --admin --match-head-commit <commit-sha>
+  ```
+
+  `--admin` uses your bypass, which skips every check of the ruleset, not only the approval. Always keep
+  `--squash`. `--match-head-commit` refuses the merge if somebody pushed after you looked. When a step
+  says that `ph-plan` must pass, wait for it: the bypass does not wait. If GitHub refuses the merge,
+  stop and report the message; do not change the ruleset by hand.
+
+  A pull request that another account opened, for example Renovate or `<machine-user>`, needs no
+  bypass: note its last commit and read the changes in the same way, approve it, then run the merge
+  command without `--admin`. Keep `--match-head-commit`: your account has the bypass, so do not count on
+  the ruleset to stop a commit that is pushed after your approval. Do not push to such a pull request
+  yourself, because the account that pushed last cannot approve it.
 
 ## Values you will use
 
@@ -61,7 +104,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<org>` | GitHub organization that will own the private instance repository | Your GitHub Enterprise organization |
 | `<instance-repo>` | Name of the private instance repository, for example `sf-instance` | You choose it; `init` creates it |
 | `<operator-login>` | Your own GitHub login | `gh api user --jq .login` |
-| `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose. At least one must not be `<operator-login>`; see [Who approves a review](#who-approves-a-review). With two or more, nobody can approve their own run |
+| `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose. Include at least one login that is not `<operator-login>`, or use only `<operator-login>` if you work alone; see [Who approves a review](#who-approves-a-review). With two or more, nobody can approve their own run |
 | `<machine-user>` | A separate GitHub account that owns the agents' token (required). It can also open pull requests in the instance repository (optional, step A11) | You create it; see [Application accounts](#application-accounts) |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
 | `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
@@ -116,7 +159,8 @@ command argument, an issue or a workflow input.
 1. **A second GitHub account**, `<machine-user>`. The agents act as the account that owns their token, so
    this must not be your own account. With your own token, the agents could do in the fixture repository
    what you may do, including any ruleset bypass that you have, and GitHub would not let you approve
-   their pull requests, because they would be yours. There is no safe way to install with one account.
+   their pull requests, because they would be yours. There is no safe way to install with one account,
+   also not if you work alone.
 2. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
    Use one that holds nothing you cannot lose.
    - Create it in an organization, and make `<machine-user>` a member of that organization. A
@@ -646,15 +690,51 @@ It saves the receipt only after all of them are written and read back. If the dr
 reading an organization's rulesets, add the organization scope to your `gh` login
 (`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
 
-**Before you add `--apply`**, check that `<reviewer-login>` contains a login that is not
-`<operator-login>` and that this login has the Write role on the instance repository
-([Who approves a review](#who-approves-a-review)). `"reviewer"` in `<instance-dir>/bootstrap.json`
-shows the logins in use. To change them, run the A3 `init ... --apply` command again with all logins
-in `--reviewer`, and merge its pull request before you go on here. The ruleset has no bypass, so
-afterwards you cannot merge your own pull requests alone.
+**Before you add `--apply`**, look at `"reviewer"` in `<instance-dir>/bootstrap.json`. It shows the
+logins in use ([Who approves a review](#who-approves-a-review)):
+
+- With a second person, it contains a login that is not `<operator-login>`, and that login has the
+  Write role on the instance repository. The ruleset has no bypass, so afterwards you cannot merge your
+  own pull requests alone.
+- If you work alone, it is exactly `<operator-login>`, and you use the commands under "If you work
+  alone" below.
+
+To change the logins, run the A3 `init ... --apply` command again with all logins in `--reviewer`, and
+merge its pull request before you go on here.
+
+**If you work alone**, use these commands, also when you own `<source-repo>`:
+
+```sh
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source --solo-operator
+"$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source --solo-operator --apply
+"$B" rulesets --check
+"$B" init --apply
+```
+
+Expected: `EXTERNAL SOURCE: only instance-repo is managed; ...` and
+`SOLO OPERATOR: <operator-login> can merge pull requests in <org>/<instance-repo> without an approval; nobody else can`.
+Then `--check` prints `instance-repo: match` and `solo-operator: match`. The last `init` ends with the
+"Merge bootstrap pull request" refusal: that is step 1 of the list below.
+
+- Bootstrap records the choice in `bootstrap.json` and in `config/receipts/rulesets.json`. Later runs
+  need no flag, and `rulesets --check` reports `drift` if somebody adds, removes or changes the bypass.
+  If a later `rulesets` run refuses `record different solo operator choices`, find out who changed
+  `bootstrap.json` before you add a flag.
+- Bootstrap refuses the option without `--external-source`. The organization-wide merge gate asks for
+  an approval too, and nobody can bypass that gate. If you own `<source-repo>`, protect it by hand: see
+  the [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md#applying-the-public-repository-payloads-by-hand).
+- The two notes under the next heading, on the merge mode and on the source's owner, are true for you
+  too.
+
+Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
+skip step 7.
+
+**If you see** `rulesets --solo-operator --apply` fail while it writes the ruleset, that is, after a line
+that starts with `APPLY gh api --method`: stop and report it, and do not add a bypass by hand. No live
+install has used this option yet.
 
 **If you do not own `<source-repo>`** (you install from the public repository of another
-organization, which is the normal case), use `--external-source`:
+organization, which is the normal case) and a second person reviews, use `--external-source`:
 
 ```sh
 "$B" rulesets --source-repo <source-repo> --release-sha <release-sha> --external-source
@@ -669,8 +749,8 @@ line from `--check`. Bootstrap records the choice, so later runs need no flag. T
 from owning the source:
 
 - The merge mode is always `operator-only`: a login in `<reviewer-login>` other than the author must
-  approve every change to the workflow callers. The organization-wide merge gate needs a workflow from
-  your own organization.
+  approve every change to the workflow callers, unless you chose `--solo-operator`. The
+  organization-wide merge gate needs a workflow from your own organization.
 - The source's owner protects its branches and release tags, not you. Your callers pin a full
   commit SHA, so a tag that moves later cannot change what you run. Read the release notes before
   each upgrade.
@@ -678,7 +758,7 @@ from owning the source:
 Then go on at "The last `init` does more" below, leave out `--machine-user <machine-user>`, and
 skip step 7.
 
-**If you own `<source-repo>`**, follow the
+**If you own `<source-repo>`** and a second person reviews, follow the
 [rulesets rollout](../../hosting/paperclip-hermes/rulesets/README.md#rollout), steps 4 to 9. The
 commands are:
 
@@ -721,11 +801,11 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
 
 1. `"$B" init --machine-user <machine-user> --apply`. Expected: it stages
    `config/receipts/rulesets.json` and `.github/CODEOWNERS` and ends with the
-   "Merge bootstrap pull request" refusal. The other login in `<reviewer-login>` approves that pull
-   request, then you merge it.
+   "Merge bootstrap pull request" refusal. [Review and merge](#review-and-merge) that pull
+   request.
 2. Run the same command again. Expected: it stages the initial probe caller
    `.github/workflows/sf-bootstrap-probe.yml` again (A6 replaced it on `main`) and ends with the
-   same refusal. Have it approved and merge it the same way.
+   same refusal. Review and merge it the same way.
 3. Run the same command again. Expected: `Probe dispatched on main. ...`, then
    `REFUSED: Setup incomplete: rerun init --probe-run RUN after both production and restore are waiting for review`.
 4. Find the run ID and wait until it shows **Waiting**, as in A3 step 6. Do not approve it yet.
@@ -770,6 +850,30 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
 
 If step 5 says `Harmless probe did not wait for both reviewer gates`, stop and report, as in A3.
 A12 then commits the new `config/receipts/bootstrap.json` with the rest of the configuration.
+
+#### When a second person joins
+
+Do this only if you used `--solo-operator` and somebody else can now review. Keep the order: the first
+pull request makes the new person a code owner, and you still need the bypass to merge it.
+
+1. Give the new person the **Write** role on the instance repository. It must not be `<machine-user>`.
+2. Run `"$B" init --reviewer <operator-login>,<other-login> --apply`.
+   Expected: a `NOTICE the operator can still merge without an approval: ...` line, then the "Merge
+   bootstrap pull request" refusal. [Review and merge](#review-and-merge) it as a person who works alone.
+3. Turn the option off, and check it:
+
+   ```sh
+   "$B" rulesets --no-solo-operator --apply
+   "$B" rulesets --check
+   ```
+
+   Expected: one `instance-repo: match` line and no `solo-operator` line.
+4. Run `"$B" init --apply` and follow the list in [A11](#a11-rulesets-and-the-merge-gate-rulesets)
+   again from step 1. From now on the other person approves your pull requests and every `production` or
+   `restore` run that you started.
+5. Commit `bootstrap.json` and `config/receipts/` as in [A12](#a12-commit-the-instance-configuration),
+   steps 4 to 6, on a new branch, for example `chore/second-reviewer`. Until this is merged, `main` still
+   records you as the only reviewer, and a later `init` from a fresh copy would use that.
 
 ### A12. Commit the instance configuration
 
@@ -905,7 +1009,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
    Before committing, check that `git status` lists no ledger file from A4 and no `deleted:` line. If
    it lists a deleted file, stop: run `git restore --staged --worktree -- <file>` for it first.
 
-5. Have it approved by the other login, as in A11, and merge it. `ph-plan` runs on the PR; it may fail
+5. [Review and merge](#review-and-merge) it. `ph-plan` runs on the PR; it may fail
    until the tailnet baseline exists (A13); read its job summary for the reason. The merge starts a push `ph-deploy` run that
    refuses `default-target-missing` as in A3: close the new alert issue.
 
@@ -932,7 +1036,8 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 1. Import the live baseline. Follow
    [Importing the tailnet baseline](../../templates/instance/README.md#importing-the-tailnet-baseline)
    exactly: dispatch `ph-tailnet-import`, recreate the two files on branch `sf/tailnet-import`,
-   check both SHA-256 hashes, open the PR, let `ph-plan` pass, merge.
+   check both SHA-256 hashes, open the PR, let `ph-plan` pass, then
+   [review and merge](#review-and-merge) it.
 
    Expected: `ph-plan` on that PR reports no resource diff and lists policy-lint findings
    without failing.
@@ -970,7 +1075,7 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    Terraform README's "attestation" refers to; the join key is issued only after it.
 
 4. Open the PR. `ph-plan` must pass policy-lint in **enforcing** mode. Fix every finding it
-   lists, then merge.
+   lists, then [review and merge](#review-and-merge) it.
 
 5. If the enforcing lint reports `unknown or unsupported selector`,
    `tagOwners: tag:pc-deployer requires exactly [...]` or

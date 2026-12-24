@@ -279,7 +279,7 @@ def publish(session, *, default, head, branch, files, title, message, body, appl
 
 PAIRING = ("Pairing: under last-push approval the account that pushed cannot approve. Either the machine user pushes "
            "this branch with sf-handoff.py and the Owner approves, or the Owner pushes and the machine user approves "
-           "through sf-approve.py. After this merges, start a fresh pull_request event on other open PRs (close and "
+           "through sf-approve.py. An Owner who works alone (rulesets --solo-operator) merges it without an approval. After this merges, start a fresh pull_request event on other open PRs (close and "
            "reopen, or push): a gate re-run keeps the original event's base SHA.")
 
 

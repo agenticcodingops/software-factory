@@ -2659,13 +2659,205 @@ from pathlib import Path
 sys.path.insert(0,sys.argv[1]); from sfwf import gate
 home=Path(os.environ['SF_INSTANCE_DIR'])
 r=gate.load_receipt(json.loads((home/'config/receipts/rulesets.json').read_text()))
-assert set(r['rulesets'])=={'instance-repo'}
+assert set(r['rulesets'])=={'instance-repo'} and 'solo_operator' not in r
 assert json.loads((home/'bootstrap.json').read_text())['external_source'] is True
+assert json.loads(Path(os.environ['FAKE_DB']).read_text())['rulesets']['repos/sample/instance/rulesets']['1']['bypass_actors']==[]
 PY
   # The choice is recorded, so the check needs no flag.
   run ruleset_boot --check
   [ "$status" -eq 0 ]
   [ "$(printf '%s\n' "$output" | grep -c ': match$')" -eq 1 ]
+}
+
+# json_edit FILE CODE: run CODE with the parsed file as d and save it.
+json_edit() {
+  python3 - "$1" "$2" <<'PY'
+import json,sys
+from pathlib import Path
+p=Path(sys.argv[1]); d=json.loads(p.read_text()); exec(sys.argv[2]); p.write_text(json.dumps(d))
+PY
+}
+solo_reviewer() { json_edit "$SF_INSTANCE_DIR/bootstrap.json" "d['reviewer']='$1'"; }
+solo_start() {
+  solo_reviewer operator
+  run ruleset_boot --external-source --solo-operator --apply
+  [ "$status" -eq 0 ]
+}
+solo_assert() {
+  python3 -I - "$1" "$BATS_TEST_DIRNAME/../../rulesets/instance-repo.json" <<'PY'
+import json, os, sys
+from pathlib import Path
+solo=sys.argv[1]=='on'; home=Path(os.environ['SF_INSTANCE_DIR'])
+store=json.loads(Path(os.environ['FAKE_DB']).read_text())['rulesets']
+assert set(k for k,v in store.items() if v)=={'repos/sample/instance/rulesets'}, store
+body=store['repos/sample/instance/rulesets']['1']
+want=dict(json.loads(Path(sys.argv[2]).read_text()),enforcement='active',id=1)
+if solo: want['bypass_actors']=[{'actor_id':1,'actor_type':'User','bypass_mode':'pull_request'}]
+assert body==want, body
+assert json.loads((home/'bootstrap.json').read_text()).get('solo_operator')==(True if solo else None)
+assert json.loads((home/'config/receipts/rulesets.json').read_text()).get('solo_operator')==(1 if solo else None)
+PY
+}
+
+@test 'rulesets --solo-operator adds only the operator as a pull request bypass and records the choice' {
+  solo_reviewer Operator
+  cp "$SF_INSTANCE_DIR/bootstrap.json" "$BATS_TEST_TMPDIR/config-before"
+  run ruleset_boot --external-source
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"NOTICE nobody can approve the operator's own pull requests"* ]]
+  run ruleset_boot --external-source --solo-operator
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'SOLO OPERATOR: operator can merge pull requests in sample/instance without an approval; nobody else can'* ]]
+  [[ "$output" != *'NOTICE nobody can approve'* ]]
+  no_ruleset_write
+  refute_match solo_operator "$SF_INSTANCE_DIR/bootstrap.json"
+  run ruleset_boot --external-source --solo-operator --apply
+  [ "$status" -eq 0 ]
+  solo_assert on
+  # The choice is recorded: later runs need no flag and change nothing.
+  : > "$CALLS"
+  run ruleset_boot --apply
+  [ "$status" -eq 0 ]
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)' "$CALLS"
+  solo_assert on
+  run ruleset_boot --check
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'instance-repo: match'* && "$output" == *'solo-operator: match'* ]]
+}
+
+@test 'rulesets --check reports solo operator drift in either direction' {
+  local config="$SF_INSTANCE_DIR/bootstrap.json" receipt="$SF_INSTANCE_DIR/config/receipts/rulesets.json" scenario line
+  local actors="d['rulesets']['repos/sample/instance/rulesets']['1']['bypass_actors']"
+  solo_start
+  cp "$FAKE_DB" "$BATS_TEST_TMPDIR/applied"
+  cp "$config" "$BATS_TEST_TMPDIR/solo-config"
+  cp "$receipt" "$BATS_TEST_TMPDIR/solo-receipt"
+  for scenario in none removed account mode extra unrecorded receipt-only strict-with-bypass; do
+    cp "$BATS_TEST_TMPDIR/applied" "$FAKE_DB"
+    cp "$BATS_TEST_TMPDIR/solo-config" "$config"
+    cp "$BATS_TEST_TMPDIR/solo-receipt" "$receipt"
+    line='instance-repo: drift'
+    case "$scenario" in
+      removed) json_edit "$FAKE_DB" "$actors=[]" ;;
+      account) json_edit "$FAKE_DB" "${actors}[0]['actor_id']=9" ;;
+      mode) json_edit "$FAKE_DB" "${actors}[0]['bypass_mode']='always'" ;;
+      extra) json_edit "$FAKE_DB" "$actors.append({'actor_id':None,'actor_type':'OrganizationAdmin','bypass_mode':'pull_request'})" ;;
+      unrecorded) json_edit "$config" "d.pop('solo_operator')"; line='solo-operator: drift' ;;
+      receipt-only) json_edit "$receipt" "d.pop('solo_operator')"; line='solo-operator: drift' ;;
+      strict-with-bypass) json_edit "$config" "d.pop('solo_operator')"; json_edit "$receipt" "d.pop('solo_operator')" ;;
+    esac
+    : > "$CALLS"
+    run ruleset_boot --check
+    if [ "$scenario" = none ]; then [ "$status" -eq 0 ]; else
+      [ "$status" -eq 1 ]
+      [[ "$output" == *"$line"* ]]
+    fi
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)' "$CALLS"
+  done
+  # Without the recorded choice, the next apply removes the bypass.
+  run ruleset_boot --apply
+  [ "$status" -eq 0 ]
+  solo_assert off
+}
+
+@test 'rulesets --apply needs a flag when the two records of the solo operator choice differ' {
+  local config="$SF_INSTANCE_DIR/bootstrap.json" receipt="$SF_INSTANCE_DIR/config/receipts/rulesets.json" mode
+  solo_differs() {
+    : > "$CALLS"
+    for mode in '' --apply; do
+      run ruleset_boot $mode
+      [ "$status" -eq 1 ]
+      [[ "$output" == *'record different solo operator choices'* ]]
+    done
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)' "$CALLS"
+  }
+  # A merged pull request can change bootstrap.json without a CODEOWNER, so it must not turn the bypass on.
+  solo_reviewer operator
+  run ruleset_boot --external-source --apply
+  [ "$status" -eq 0 ]
+  json_edit "$config" "d['solo_operator']=True"
+  solo_differs
+  run ruleset_boot --no-solo-operator --apply
+  [ "$status" -eq 0 ]
+  solo_assert off
+  # Nor may a later run silently drop the choice or move it to another account.
+  solo_start
+  json_edit "$config" "d.pop('solo_operator')"
+  solo_differs
+  json_edit "$config" "d['solo_operator']=True"
+  json_edit "$receipt" "d['solo_operator']=9"
+  solo_differs
+  run ruleset_boot --solo-operator --apply
+  [ "$status" -eq 0 ]
+  solo_assert on
+}
+
+@test 'rulesets --solo-operator refuses other setups before any write' {
+  local config="$SF_INSTANCE_DIR/bootstrap.json" reviewer
+  solo_refused() {
+    local message="$1"; shift
+    : > "$CALLS"
+    run ruleset_boot "$@"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$message"* ]]
+    refute_match -- '--method (POST|PUT|PATCH|DELETE)' "$CALLS"
+    refute_match '"solo_operator"' "$config"
+  }
+  # A flag cannot stand in for the reviewers that init recorded and wrote to CODEOWNERS.
+  solo_refused 'the only recorded reviewer' --external-source --solo-operator --reviewer operator --apply
+  for reviewer in first operator,second first,second ''; do
+    solo_reviewer "$reviewer"
+    solo_refused 'the only recorded reviewer' --external-source --solo-operator --apply
+  done
+  solo_reviewer operator
+  solo_refused '--solo-operator needs --external-source' --solo-operator --apply
+  solo_refused 'takes no release team' --external-source --solo-operator --release-team example-release-team --apply
+  solo_refused 'leave out --solo-operator' --external-source --solo-operator --check
+  json_edit "$FAKE_DB" "d['user_id']=None"
+  solo_refused 'Operator account ID is unresolved' --external-source --solo-operator --apply
+  json_edit "$FAKE_DB" "d.pop('user_id')"
+  [ ! -f "$SF_INSTANCE_DIR/config/receipts/rulesets.json" ]
+  run boot init --solo-operator
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'--solo-operator applies to rulesets mode only'* ]]
+  # The merge gate has no bypass, so an instance that uses it cannot opt in.
+  ruleset_team
+  run ruleset_boot --release-team example-release-team --apply
+  [ "$status" -eq 0 ]
+  json_edit "$config" "d.pop('release_team')"
+  solo_refused 'already manages source-side rulesets' --external-source --solo-operator --apply
+}
+
+@test 'rulesets --no-solo-operator restores the strict ruleset when a second person joins' {
+  local config="$SF_INSTANCE_DIR/bootstrap.json"
+  solo_start
+  run carveout_boot --reviewer operator,second
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'then run rulesets --no-solo-operator --apply'* ]]
+  solo_reviewer operator,second
+  : > "$CALLS"
+  for mode in --check --apply; do
+    run ruleset_boot "$mode"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'rulesets --no-solo-operator --apply if a second person reviews now'* ]]
+  done
+  refute_match -- '--method (POST|PUT|PATCH|DELETE)' "$CALLS"
+  # An interrupted opt-out leaves the strict choice on record, so no later run adds the bypass again.
+  export BAD_RULESET=1
+  run ruleset_boot --no-solo-operator --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Full ruleset readback mismatch'* ]]
+  refute_match '"solo_operator"' "$config"
+  unset BAD_RULESET
+  run ruleset_boot --check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'solo-operator: drift'* ]]
+  run ruleset_boot --no-solo-operator --apply
+  [ "$status" -eq 0 ]
+  solo_assert off
+  run ruleset_boot --check
+  [ "$status" -eq 0 ]
+  [[ "$output" != *'solo-operator'* ]]
 }
 
 @test 'rulesets --external-source refuses an instance that already manages source rulesets' {
@@ -3380,7 +3572,7 @@ import base64,json,os,sys
 from pathlib import Path
 d=json.loads(Path(os.environ['FAKE_DB']).read_text()); branch=d['branches'][d['pulls'][-1]['head']]
 text=base64.b64decode(branch['.github/CODEOWNERS']).decode()
-assert text=='.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml'+('' if sys.argv[1]=='carve-out' else ' @first')+'\n', text
+assert text=='.github/** @first\nconfig/** @first\n/bootstrap.json @first\n/renovate.json @first\n.github/workflows/ph-*.yml'+('' if sys.argv[1]=='carve-out' else ' @first')+'\n', text
 assert '.github/CODEOWNERS' not in d['files']
 PY
 }
@@ -3566,7 +3758,7 @@ if s=='shadow': d['env_variables']={'production':[{'name':'SF_MERGE_GATE_CLEARAN
 if s=='latch': d['statuses']={'a'*40:[{'context':'sf/merge-gate-latch'}]}
 if s=='operator-only':
  d['branch_rules']=[]
- d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml @first\n').decode()
+ d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n/bootstrap.json @first\n/renovate.json @first\n.github/workflows/ph-*.yml @first\n').decode()
 p.write_text(json.dumps(d))
 PY
     run carveout_boot --apply
@@ -3718,7 +3910,7 @@ PY
 import base64,json,os,sys
 from pathlib import Path
 p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); d['variables']={}
-if sys.argv[1]=='operator-only': d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml @first\n').decode()
+if sys.argv[1]=='operator-only': d['files']['.github/CODEOWNERS']=base64.b64encode(b'.github/** @first\nconfig/** @first\n/bootstrap.json @first\n/renovate.json @first\n.github/workflows/ph-*.yml @first\n').decode()
 p.write_text(json.dumps(d))
 PY
     fi

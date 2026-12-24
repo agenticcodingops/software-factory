@@ -342,6 +342,18 @@ class GateTests(GateFixture):
             with self.subTest(changes=changes), self.assertRaises(gate.GateError):
                 gate.load_receipt(dict(self.receipt, **changes))
 
+    def test_solo_operator_receipt(self):
+        alone = dict(self.receipt, rulesets={"instance-repo": 7})
+        self.assertEqual(gate.load_receipt(dict(alone, solo_operator=1))["solo_operator"], 1)
+        for value in (True, False, None, 0, -1, "1"):
+            with self.subTest(value=value), self.assertRaises(gate.GateError):
+                gate.load_receipt(dict(alone, solo_operator=value))
+        for rulesets in ({"instance-repo": 7, "org-merge-gate": 42}, {"org-merge-gate": 42}, {}):
+            with self.subTest(rulesets=rulesets), self.assertRaises(gate.GateError):
+                gate.load_receipt(dict(self.receipt, rulesets=rulesets, solo_operator=1))
+        with self.assertRaises(gate.GateError):
+            gate.load_receipt({k: v for k, v in dict(alone, solo_operator=1).items() if k != "rulesets"})
+
     def test_classify(self):
         for suffix in ("refs/pull/7/merge", "refs/heads/main"):
             job = dict(self.job_context(), workflow_repository=INSTANCE, workflow_ref=INSTANCE + "/" + gate.GATE_PATH + "@" + suffix)

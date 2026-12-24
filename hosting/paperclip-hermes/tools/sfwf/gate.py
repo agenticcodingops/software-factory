@@ -98,13 +98,16 @@ def read_blob(instance, sha, path, get):
 
 
 def load_receipt(value):
-    if (not isinstance(value, dict) or set(value) - {"gate_sha", "source_repository_id", "rulesets"}
+    if (not isinstance(value, dict) or set(value) - {"gate_sha", "source_repository_id", "rulesets", "solo_operator"}
             or not valid_sha(value.get("gate_sha")) or not positive(value.get("source_repository_id"))):
         raise GateError("invalid ruleset receipt")
     if "rulesets" in value:
         rules = value["rulesets"]
         if not isinstance(rules, dict) or set(rules) - RULESET_STEMS or any(not positive(v) for v in rules.values()):
             raise GateError("invalid ruleset stems or IDs")
+    # rulesets --solo-operator: the account ID of the one bypass actor. It never goes with the merge gate.
+    if "solo_operator" in value and (not positive(value["solo_operator"]) or set(value.get("rulesets", {})) != {"instance-repo"}):
+        raise GateError("invalid solo operator")
     return value
 
 

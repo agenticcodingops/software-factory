@@ -247,11 +247,11 @@ class BootstrapSecurityTests(unittest.TestCase):
                     self.app.init()
                 text = files['.github/CODEOWNERS']
                 if mode == 'operator-only':
-                    self.assertEqual(text, '.github/** @first\nconfig/** @first\n.github/workflows/ph-*.yml @first\n')
+                    self.assertEqual(text, '.github/** @first\nconfig/** @first\n/bootstrap.json @first\n/renovate.json @first\n.github/workflows/ph-*.yml @first\n')
                     self.assertTrue(all(len(line.split()) == 2 for line in text.splitlines()))
                     self.assertNotIn('config/receipts/rulesets.json', files)
                 else:
-                    self.assertEqual(text.splitlines(), ['.github/** @first', 'config/** @first', '.github/workflows/ph-*.yml'])
+                    self.assertEqual(text.splitlines(), ['.github/** @first', 'config/** @first', '/bootstrap.json @first', '/renovate.json @first', '.github/workflows/ph-*.yml'])
                     self.assertEqual(b.gate.codeowners_mode(text), 'carve-out')
                     self.assertEqual(files['config/receipts/rulesets.json'].encode(), private.read_bytes())
         for mode in ('invalid', '', None):

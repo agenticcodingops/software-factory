@@ -116,8 +116,9 @@ This ADR specifies a reusable deployment for adopters whose private repositories
       - `ops` is unattended and limited to `main`.
       - `plan` is unattended with **no branch restriction**, because its identities are read-only, so PR plans work.
     - **Self-review.** In single-operator mode, `init` leaves "prevent self-review" **off**, because GitHub would otherwise block the operator from approving any run they triggered. It is turned on only when `--reviewer` lists two or more people. The documented convention is that agents, not the operator, trigger the runs the operator approves.
+    - **Working alone.** Pull requests are strict by default: the instance ruleset has no bypass, so an author needs another CODEOWNER. `rulesets --solo-operator` is an explicit opt-in for an operator who is the only reviewer. It adds one bypass actor, the operator's own account, for pull requests only. It needs `--external-source`, so it never goes with `sf-merge-gate`. A change to `.github/**` or `config/**` by the machine user or any other account still needs the operator's approval. The cost is the second look: a mistake or a stolen operator login can merge configuration.
     - **CODEOWNERS** in the instance repo:
-      - The operator owns `.github/**` and `config/**`, including `config/tailnet/**`, and `.github/workflows/ph-*.yml` in operator-only mode.
+      - The operator owns `.github/**`, `config/**`, including `config/tailnet/**`, `bootstrap.json`, `renovate.json`, and `.github/workflows/ph-*.yml` in operator-only mode.
       - In required-workflow mode bootstrap ends CODEOWNERS with the owner-less `.github/workflows/ph-*.yml` line, only after verifying the receipt, full org ruleset readback, branch rules, tag ruleset, instance ruleset and machine-user role. The gate requires current-head CODEOWNER approval for every other `.github/**` change, including caller additions, removals and target-input changes. See [last-match ownership](https://docs.github.com/en/repositories/managing-your-repositorys-settings-and-features/customizing-your-repository/about-code-owners).
     - **`sf-merge-gate`** is an **organisation ruleset "required workflow"**. It comes from a repo the PR cannot change, at a SHA pinned in the ruleset; for agenticcodingops that is `software-factory` at a release SHA. The gate:
       - passes a PR that touches only `ph-*.yml` callers, where each change is only a `uses: …@<sha> # vX.Y.Z` line pointing to a tagged `software-factory` release;
@@ -285,7 +286,7 @@ config/tailnet/policy.hujson       # the whole imported policy (contains logins,
 config/receipts/bootstrap.json     # non-secret receipt
 .github/workflows/*.yml            # thin callers; ops-plane files have one statically pinned job per target
                                    # each job: fixed target input + uses: .../ph-*.yml@<target-sha> # vX.Y.Z
-.github/CODEOWNERS                 # operator owns .github/** and config/**; ph-*.yml owner-less only in required-workflow mode
+.github/CODEOWNERS                 # operator owns .github/**, config/**, bootstrap.json and renovate.json; ph-*.yml owner-less only in required-workflow mode
 optional/claude.yml                 # optional bot review, inactive; copy into .github/workflows/ to enable
 renovate.json                      # extends github>…/software-factory//renovate/instance#vX
 ```

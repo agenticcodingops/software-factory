@@ -35,6 +35,10 @@ class RulesetTests(unittest.TestCase):
         self.assertEqual(hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest(), pin["blob_sha"],
                          "gate workflow changed: review it and update org-release-notes-gate.pin.json")
 
+    def test_instance_ruleset_has_no_committed_bypass(self):
+        # rulesets --solo-operator adds the operator only to the body that it applies.
+        self.assertEqual(json.loads((RULESETS / "instance-repo.json").read_text())["bypass_actors"], [])
+
     def test_same_named_job_is_not_mergeable(self):
         import sys
         sys.path.insert(0, str(ROOT / "hosting/paperclip-hermes/tools"))

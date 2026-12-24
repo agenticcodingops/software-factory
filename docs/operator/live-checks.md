@@ -122,7 +122,8 @@ later release exists yet, do C1 only and report.
 
 **How you choose the release a run uses.** A `ph-deploy` run executes the code at the SHA the
 instance's `.github/workflows/ph-deploy.yml` caller pins on `main`. To run at another release,
-change that caller's one `uses:` line through a reviewed PR, keeping its exact form:
+change that caller's one `uses:` line through a PR, keeping its exact form. Every "merge" on this
+page means [review and merge](first-install.md#review-and-merge):
 
 ```text
     uses: <source-repo>/.github/workflows/ph-deploy.yml@<sha> # <tag>
@@ -264,15 +265,15 @@ during this run.
    If C3 refused `recovery-expired` and you skipped C4, use the C2 upgrade run ID here instead.
 
    Expected: `CHECK manifest ok`, `CHECK target ok`, `CHECK tag ok`, `CHECK recomputed ok`, then
-   `PR <number> <url>` for branch `sf/ops-ref-<target>-<R2-sha>`. Another account approves it
-   (the account that pushed cannot); merge it.
+   `PR <number> <url>` for branch `sf/ops-ref-<target>-<R2-sha>`. [Review and
+   merge](first-install.md#review-and-merge) it. The account that pushed cannot approve it.
 5. Move the monitor the same way:
 
    ```sh
    python3 hosting/paperclip-hermes/tools/sf-handoff.py monitor --repo <org>/<instance-repo> --target <target> --apply
    ```
 
-   Review and merge its PR.
+   [Review and merge](first-install.md#review-and-merge) its PR.
 6. Take the Q-C "before" snapshot.
 7. Dispatch with `-f target=<target> -f finalize_handoff=true` and approve it.
 8. Expected log: `mode: finalize`, `finalize_handoff: callers and host verified`,
