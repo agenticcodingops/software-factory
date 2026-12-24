@@ -19,9 +19,10 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
-      issues: write
       statuses: write
-      pull-requests: read
+      # Labels a pull request; issues: write covers only plain issues:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions
+      pull-requests: write
     steps:
       # Only trusted default-branch code runs with the labeling/status token. PR files are API data.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -13,6 +13,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import yaml
+
 SPEC = importlib.util.spec_from_file_location("gate", Path(__file__).with_name("release-notes-gate.py"))
 gate = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(gate)
@@ -143,6 +145,13 @@ class NotesTests(unittest.TestCase):
         self.assertEqual(self.invoke(api, output=output), 1)
         self.assertIn("could not add needs-operator label: HTTPError 403\n", output.getvalue())
         self.assertNotIn("secret text", output.getvalue())
+
+    def test_job_can_label_a_pull_request_and_nothing_more(self):
+        path = Path(__file__).resolve().parents[2] / ".github/workflows/release-notes-gate.yml"
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertEqual(workflow["permissions"], {})
+        self.assertEqual({name: job["permissions"] for name, job in workflow["jobs"].items()},
+                         {"notes": {"contents": "read", "statuses": "write", "pull-requests": "write"}})
 
     def test_safe_notes_pass(self):
         api = FakeAPI()
