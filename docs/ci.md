@@ -136,9 +136,11 @@ contents byte for byte. It reads the release back by id and requires both assets
 `sha256:` digests of the files it built. It downloads both again, compares the archive with the
 tagged commit, unpacks it and runs the kit's tests from it. Two tests that read the repository
 around the kit are left out; the job summary names them. Just before publishing, it reads the draft
-again by id and checks that the tag on GitHub still names the tested commit. Only then does it publish
+again by id and checks that the tag on GitHub still names the tested commit. The draft's target must
+be that commit too; Release Please sets it. Only then does it publish
 the draft, by its id. It reads the release and the tag back again to confirm that the release is
 published, is not a prerelease, still carries both assets, and that the tag still names that commit.
+It does this even when the publish request reports an error, because GitHub may have applied it.
 A failure before publishing leaves an unpublished draft, which consumers cannot see: bootstrap,
 `trust` and `ref-bump-check` accept only a published, non-draft, non-prerelease `vX.Y.Z` release.
 
@@ -148,13 +150,19 @@ you have checked the tag. Only a tag ruleset on `v*` prevents this. The reposito
 [template for it](../hosting/paperclip-hermes/rulesets/README.md), `public-release-tags.json`. The
 release workflow does not create or check that ruleset; an administrator applies it.
 
+A re-run does not hide a moved tag: while that version is the current one, each later run compares
+the tag with the release's target commit again, and fails if they differ. It checks only the tag. If
+the failed run said that the release is a prerelease or lacks a verified asset, a green re-run does
+not clear that.
+
 Push runs also finish a draft left for the current manifest version by an earlier failed run. To
 finish a draft by hand, dispatch **Release** on `main`, optionally supplying its `vX.Y.Z` tag; the
 default is the current manifest version. Recovery replaces both assets on the draft with `--clobber`
 and publishes it, without invoking Release Please or requiring its machine-user token. A published
 release cannot be repaired: the workflow refuses a published release, and names an immutable one, rather
-than failing on GitHub's upload error. A dispatch or a new release fails with that message; an ordinary
-push run only warns, so `main` stays green until the next release.
+than failing on GitHub's upload error. A dispatch or a new release fails with that message. For a
+release published without its assets, an ordinary push run only warns, so `main` stays green until the
+next release.
 
 **v0.7.1 has no kit asset.** Immutable releases were enabled after v0.7.0, while the workflow still
 published the release before uploading its assets, so the upload for v0.7.1 failed with

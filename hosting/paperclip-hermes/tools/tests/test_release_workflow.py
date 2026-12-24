@@ -25,6 +25,7 @@ IMMUTABLE = "Cannot upload assets to an immutable release"
 
 # A fake gh backed by a JSON state file: it lists releases (drafts included), reads a release
 # by id, uploads assets with GitHub's sha256 digests, resolves the tag and publishes a draft by id.
+# FAIL_PUBLISH reports an error for the publication, whether it was "applied" or "lost".
 # MOVE_TAG and REPLACE_ASSET change the remote state "during" the verification or the publication.
 FAKE_GH = """
 import hashlib
@@ -52,6 +53,8 @@ if args[:3] == ["api", "--method", "PATCH"]:
     match = re.fullmatch(r"repos/example/repo/releases/(\\d+)", args[3])
     if not match or args[4:] != ["-F", "draft=false"]:
         sys.exit("unexpected edit")
+    if os.environ.get("FAIL_PUBLISH") == "lost":
+        sys.exit("HTTP 502")
     release = next(release for release in state["releases"] if release["id"] == int(match[1]))
     release["draft"] = False
     release["immutable"] = True
@@ -59,6 +62,9 @@ if args[:3] == ["api", "--method", "PATCH"]:
         release["prerelease"] = True
     if os.environ.get("MOVE_TAG") == "publish":
         state["tags"][release["tag_name"]] = "0" * 40
+    if os.environ.get("FAIL_PUBLISH"):
+        state_path.write_text(json.dumps(state))
+        sys.exit("HTTP 502")
 elif args[0] == "api":
     if os.environ.get("API_FAILURE"):
         sys.exit(1)
@@ -142,7 +148,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
         (self.bin / "python3").symlink_to(sys.executable)
         runner_temp = self.root / "runner-temp"
         runner_temp.mkdir()
-        shutil.copy(ROOT / "ci/release_assets.py", runner_temp)
+        (self.root / "ci").mkdir()
+        for directory in (runner_temp, self.root / "ci"):
+            shutil.copy(ROOT / "ci/release_assets.py", directory)
         self.state = self.root / "state.json"
         self.calls = self.root / "calls.jsonl"
         self.env = dict(os.environ, PATH=str(self.bin) + os.pathsep + os.environ["PATH"],
@@ -163,15 +171,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         return [call for call in map(json.loads, self.calls.read_text().splitlines()) if call[:len(prefix)] == prefix]
 
     def select(self, assets=(), tag="v1.2.3", draft=True, immutable=False, prerelease=False, extra=(),
-               expected=0, **env):
+               target=None, expected=0, **env):
         self.env.update(env)
+        tags = {name: self.git("rev-parse", "refs/tags/" + name).stdout.strip() for name in ("v1.2.3", "v1.0.0")}
         releases = [{"id": 7, "tag_name": "v8.8.8", "draft": False, "prerelease": False, "assets": []}, *extra]
         if tag:
             releases.append({"id": RELEASE_ID, "tag_name": tag, "draft": draft, "prerelease": prerelease,
-                             "immutable": immutable and not draft,
+                             "immutable": immutable and not draft, "target_commitish": target or tags[tag],
                              "assets": [{"name": name, "state": "uploaded", "digest": None} for name in assets]})
-        tags = {name: self.git("rev-parse", "refs/tags/" + name).stdout.strip() for name in ("v1.2.3", "v1.0.0")}
         self.state.write_text(json.dumps({"releases": releases, "tags": tags}))
+        return self.run_select(expected)
+
+    def run_select(self, expected=0):
         output = self.root / "outputs"
         output.write_text("")
         result = subprocess.run(["bash", "-c", SELECT["run"]], cwd=self.root,
@@ -336,6 +347,28 @@ class ReleaseWorkflowTests(unittest.TestCase):
         release = self.upload(tag, expected=1, MOVE_TAG="publish")
         self.assertIs(release["draft"], False)
         self.assertIn("do not use it until you have checked the tag", self.result.stderr)
+        # Release Please reports no new release to a re-run or a later push.
+        self.env.update(NEW_RELEASE_TAG="", RELEASE_CREATED="false")
+        self.assertEqual(self.run_select(expected=1), "")
+        self.assertIn("do not use it until you have checked the tag", self.result.stderr)
+
+    def test_a_failed_publish_request_is_still_checked(self):
+        for env, expected, draft, message in (
+                (dict(FAIL_PUBLISH="applied"), 0, False, "checking whether GitHub applied it"),
+                (dict(FAIL_PUBLISH="applied", MOVE_TAG="publish"), 1, False, "until you have checked the tag"),
+                (dict(FAIL_PUBLISH="lost"), 1, True, "is not published as a non-prerelease")):
+            with self.subTest(env=env):
+                tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+                self.assertIs(self.upload(tag, expected=expected, **env)["draft"], draft)
+                self.assertIn(message, self.result.stderr)
+
+    def test_a_draft_that_targets_another_commit_is_not_published(self):
+        for target in ("0" * 40, "main"):
+            with self.subTest(target=target):
+                tag = self.select(target=target, NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
+                self.assertIs(self.upload(tag, expected=1)["draft"], True)
+                self.assertIn("does not target", self.result.stderr)
+                self.assertEqual(self.gh_calls("publish"), [])
 
     def test_publication_is_verified(self):
         tag = self.select(NEW_RELEASE_TAG="v1.2.3", RELEASE_CREATED="true")
@@ -355,6 +388,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         asset = "paperclip-hermes-kit-v1.2.3.tar.gz"
         self.assertEqual(self.select(draft=False, immutable=True, assets=(asset, asset + ".sha256")), "")
         self.assertNotIn("::warning::", self.result.stdout)
+        for target in ("0" * 40, "main"):
+            with self.subTest(target=target):
+                self.select(draft=False, immutable=True, assets=(asset, asset + ".sha256"), target=target, expected=1)
+                self.assertIn("its tag is not confirmed", self.result.stderr)
 
     def test_absent_current_release_is_skipped(self):
         self.assertEqual(self.select(tag=None), "")
