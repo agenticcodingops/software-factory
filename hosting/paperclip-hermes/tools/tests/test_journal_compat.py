@@ -2,7 +2,7 @@
 
 A release's ph-deploy writes the upgrade journal with the new kit, and a rollback or
 recovery may run the previous release's kit against it. These tests prove the previous
-kit reads every journal the current kit writes.
+kit reads every journal the current kit writes and can recover from it.
 
 Without SF_REQUIRE_TAGS the previous kit is represented by the committed contract
 fixture fixtures/deploy/journal-contract-v0.1.0.json: RESOLVED_PHASES, RECOVERY_PHASES
@@ -12,8 +12,8 @@ path reads no git history.
 
 With SF_REQUIRE_TAGS=1 (the journal-compat CI job, which fetches the tags) the newest
 v* tag merged into HEAD whose commit differs from HEAD is extracted with git archive
-and its own kit-control.py reads the journals. Standard library only: the CI job
-installs nothing.
+and its own kit-control.py reads the journals and runs recover-locked on them, with a
+fake Compose. Standard library only: the CI job installs nothing.
 """
 
 import ast
@@ -73,6 +73,42 @@ def isolated(control, directory):
         stack.enter_context(mock.patch.object(recovery, "require_no_service_operation"))
         stack.enter_context(mock.patch.object(recovery, "_utcnow", lambda: NOW))
         yield
+
+
+class FakeCompose:
+    """A project with one data volume: which services run and what the database received, no containers."""
+
+    name = "paperclip-hermes"
+
+    def __init__(self, kit, volume):
+        self.kit = Path(kit)
+        self.volume = Path(volume)
+        self.volume.mkdir(parents=True)
+        self.running = set(FIELDS["previous_running"])
+        self.restored = None
+
+    def services(self):
+        return list(FIELDS["previous_running"])
+
+    def images(self):
+        return {}
+
+    def volumes(self, *_):
+        return {"paperclip": {"name": "fixture_paperclip", "mountpoint": str(self.volume)}}
+
+    def fence(self, _):
+        self.running.clear()
+
+    def __call__(self, *args, **kwargs):
+        if args[0] == "stop":
+            self.running -= set(args)
+        elif args[0] == "up":
+            self.running |= set(args) & set(self.services())
+        elif "pg_dump" in args:
+            kwargs["output"].write(b"database dump")
+        elif "pg_restore" in args:
+            self.restored = kwargs["input_file"].read()
+        return ""
 
 
 def written_phases(source):
@@ -216,6 +252,51 @@ class JournalCompatTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--lock-fd", result.stdout)
         self.assertIn("--point", result.stdout)
+        self.assert_kit_recovers(previous, previous_kit)
+
+    def assert_kit_recovers(self, previous, previous_kit):
+        """Issue 86: the previous kit's recover-locked, run on the current kit's journal and rollback point."""
+        cases = [(phase, True) for phase in self.current.RECOVERY_PHASES] + [("creating-rollback-point", False)]
+        for phase, has_point in cases:
+            with self.subTest(phase=phase, has_point=has_point):
+                self.assert_kit_recovers_phase(previous, previous_kit, phase, has_point)
+
+    def assert_kit_recovers_phase(self, previous, previous_kit, phase, has_point):
+        directory = Path(tempfile.mkdtemp(dir=self.temp.name))
+        point = directory / "points" / FIELDS["run_id"]
+        fields = {**FIELDS, "rollback_point": str(point)}
+        compose = FakeCompose(previous_kit, directory / "volume")
+        data = compose.volume / "state"
+        data.write_text("previous data")
+        with isolated(self.current, directory), self.without_docker(self.current, compose):
+            if has_point:
+                self.current.rollback_point("create", point, compose, operation=fields)
+            self.current.journal(phase, **fields)
+        data.write_text("candidate data")
+        compose.running.clear()
+        with isolated(previous, directory), self.without_docker(previous, compose), previous.r.locked() as lock_fd:
+            argv = ["sfctl", "recover-locked", "--point", str(point), "--lock-fd", str(lock_fd)]
+            with mock.patch.object(sys, "argv", argv), mock.patch.object(os, "geteuid", return_value=0), \
+                    mock.patch.object(os, "umask"), mock.patch.object(previous.r.signal, "signal"), \
+                    mock.patch.object(previous, "health", side_effect=lambda expected: compose.running == set(expected)):
+                self.assertEqual(previous.main(), 0)
+        # Once the previous services may have restarted, their data is newer than the point.
+        replayed = has_point and phase not in ("restored-services-started", "preparation-restarting")
+        self.assertEqual(data.read_text(), "previous data" if replayed else "candidate data")
+        self.assertEqual(compose.restored, b"database dump" if replayed else None)
+        self.assertEqual(compose.running, set(FIELDS["previous_running"]))
+        stored = json.loads((directory / "state" / "last-op.json").read_text())
+        prepared = has_point and phase != "preparation-restarting"
+        self.assertEqual(stored["phase"], "rolled-back" if prepared else "prepare-failed")
+        self.assertEqual({key: stored[key] for key in fields}, fields)
+
+    @contextlib.contextmanager
+    def without_docker(self, control, compose):
+        with mock.patch.object(control, "volume_map", side_effect=compose.volumes), \
+                mock.patch.object(control, "fence_project", side_effect=compose.fence), \
+                mock.patch.object(control.r, "Compose", return_value=compose), \
+                mock.patch.object(control.r, "kit_commit", return_value=FIELDS["previous_sha"]):
+            yield
 
     def assert_previous_kit_resolves_complete(self, previous):
         """Issue 83 P-E: a completed journal unblocks the previous kit's upgrade and is not recoverable."""
@@ -234,6 +315,9 @@ class JournalCompatTestCase(unittest.TestCase):
 
     def test_current_kit_resolves_complete(self):
         self.assert_previous_kit_resolves_complete(self.current)
+
+    def test_current_kit_recovers(self):
+        self.assert_kit_recovers(self.current, KIT)
 
     def test_require_tags_fails_without_previous_tag(self):
         head = "e" * 40
