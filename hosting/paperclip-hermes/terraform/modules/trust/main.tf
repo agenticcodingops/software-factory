@@ -223,6 +223,12 @@ resource "terraform_data" "federation_contract" {
       error_message = "primary_environments and identities differ in federation-allowlist.json: ${join(", ", setunion(setsubtract(toset(keys(local.allowlist.identities)), toset(keys(local.allowlist.primary_environments))), setsubtract(toset(keys(local.allowlist.primary_environments)), toset(keys(local.allowlist.identities)))))}. Every identity requires exactly one primary environment; changing it renames credentials."
     }
     precondition {
+      condition = alltrue([for identity, env in local.allowlist.primary_environments :
+        contains(flatten(values(lookup(local.allowlist.identities, identity, {}))), env)
+      if contains(keys(local.allowlist.identities), identity)])
+      error_message = "primary_environments in federation-allowlist.json names an environment that no file of the identity uses: ${join(", ", [for identity, env in local.allowlist.primary_environments : "${identity}/${env}" if contains(keys(local.allowlist.identities), identity) && !contains(flatten(values(lookup(local.allowlist.identities, identity, {}))), env)])}. It would rename every credential of the identity."
+    }
+    precondition {
       condition = alltrue([for identity, refs in var.workflow_refs :
         length(local.federations[identity]) == sum(concat([0], [for ref in values(refs) : length(lookup(local.environments[identity], basename(split("@", ref)[0]), []))]))
       if contains(keys(local.environments), identity)])

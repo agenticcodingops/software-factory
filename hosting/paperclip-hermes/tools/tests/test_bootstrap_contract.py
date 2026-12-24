@@ -83,7 +83,6 @@ class FederationAllowlistTests(unittest.TestCase):
             'plan': 'plan', 'ops': 'ops', 'mint': 'production', 'deploy': 'production', 'restore': 'restore'})
         allow = json.loads((BASE / 'modules/trust/federation-allowlist.json').read_text())
         self.assertEqual(bootstrap.ENV, allow['primary_environments'])
-        self.assertEqual(list(bootstrap.ENV), list(allow['identities']))
 
     def test_expansion_preserves_primary_keys_and_skips_gate_probe(self):
         ref = 'example-org/example-instance/.github/workflows/ph-restore.yml@' + 'a' * 40

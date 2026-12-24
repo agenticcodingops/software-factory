@@ -144,9 +144,23 @@ def allowlist():
     return json.loads((HERE.parent / "terraform/modules/trust/federation-allowlist.json").read_text())
 
 
+def primary_environments():
+    """The checked map; federation_contract in the trust module refuses the same maps with the same messages."""
+    allow = allowlist()
+    primary, identities = allow["primary_environments"], allow["identities"]
+    differ = sorted(set(primary) ^ set(identities))
+    require(not differ, f"primary_environments and identities differ in federation-allowlist.json: {', '.join(differ)}. "
+            "Every identity requires exactly one primary environment; changing it renames credentials.")
+    unused = sorted(f"{identity}/{env}" for identity, env in primary.items()
+                    if not any(env in envs for envs in identities[identity].values()))
+    require(not unused, "primary_environments in federation-allowlist.json names an environment that no file of the "
+            f"identity uses: {', '.join(unused)}. It would rename every credential of the identity.")
+    return primary
+
+
 # A primary environment keeps the short credential key, as in the trust module, so list order never renames one.
 # Primary environments also drive the harmless initial reviewer probe.
-ENV = allowlist()["primary_environments"]
+ENV = primary_environments()
 
 def envs_for(identity, ref):
     file = workflow_file(ref)

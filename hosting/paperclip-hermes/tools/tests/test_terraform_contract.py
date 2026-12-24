@@ -227,21 +227,31 @@ class CredentialKeyTests(unittest.TestCase):
                 added.append((identity, key, "github-" + key, "extra", file))
         self.assert_credentials(self.allow, self.CREDENTIALS + added)
 
-    def test_every_identity_requires_a_primary_environment(self):
+    def test_every_identity_requires_a_primary_environment_that_it_uses(self):
         initialized = self.terraform(self.allow, "init", "-input=false")
         self.assertEqual(initialized.returncode, 0, initialized.stdout + initialized.stderr)
         accepted = self.terraform(self.allow, "plan", "-json", "-input=false")
         self.assertEqual(accepted.returncode, 0, accepted.stdout + accepted.stderr)
         primary = self.allow["primary_environments"]
-        for name, changed in (("mint", {k: v for k, v in primary.items() if k != "mint"}), ("unknown", {**primary, "unknown": "plan"})):
-            with self.subTest(identity=name):
-                result = self.terraform({**self.allow, "primary_environments": changed}, "plan", "-json", "-input=false")
+        differ = ("primary_environments and identities differ in federation-allowlist.json: {}. "
+                  "Every identity requires exactly one primary environment; changing it renames credentials.")
+        unused = ("primary_environments in federation-allowlist.json names an environment that no file of the identity uses: {}. "
+                  "It would rename every credential of the identity.")
+        for message, changed in (
+                (differ.format("mint"), {k: v for k, v in primary.items() if k != "mint"}),
+                (differ.format("unknown"), {**primary, "unknown": "plan"}),
+                (unused.format("deploy/prod, mint/restore"), {**primary, "deploy": "prod", "mint": "restore"})):
+            with self.subTest(message=message):
+                allow = {**self.allow, "primary_environments": changed}
+                # Bootstrap must refuse the same allowlists, because init and the probe run before any Terraform plan.
+                with self.assertRaises(Exception) as refused:
+                    self.bootstrap_entries(allow)
+                self.assertEqual((type(refused.exception).__name__, str(refused.exception)), ("Refusal", message))
+                result = self.terraform(allow, "plan", "-json", "-input=false")
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 messages = [" ".join(json.loads(line)["diagnostic"]["detail"].split())
                             for line in result.stdout.splitlines() if json.loads(line).get("type") == "diagnostic"]
-                self.assertEqual(messages, [
-                    f"primary_environments and identities differ in federation-allowlist.json: {name}. "
-                    "Every identity requires exactly one primary environment; changing it renames credentials."])
+                self.assertEqual(messages, [message])
 
 
 class RendererTests(unittest.TestCase):
