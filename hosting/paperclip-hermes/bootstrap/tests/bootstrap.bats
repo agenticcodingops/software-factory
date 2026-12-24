@@ -2931,10 +2931,11 @@ p=Path(os.environ['FAKE_DB']); d=json.loads(p.read_text()); body=json.loads(Path
 events=lambda policy: policy['rules'][0]['parameters']
 gate='.github/workflows/release-notes-gate.yml'
 only=lambda *include,exclude=(): {'workflow_path':{'include':list(include),'exclude':list(exclude)}}
-runs=lambda *results: [{'status':s,'conclusion':c,'html_url':f'https://github.com/sample/source/actions/runs/{i}'} for i,(s,c) in enumerate(results,1)]
+runs=lambda *results: [{'status':s,'conclusion':c,'created_at':'2026-12-10T08:00:00Z','html_url':f'https://github.com/sample/source/actions/runs/{i}'} for i,(s,c) in enumerate(results,1)]
 for scenario in sys.argv[2:]:
- policy=dict(copy.deepcopy(body),id=1,source_type='Repository',source='sample/source',target='actions')
+ policy=dict(copy.deepcopy(body),id=1,source_type='Repository',source='sample/source',target='actions',updated_at='2026-12-09T08:00:00Z')
  if scenario=='present': pass
+ elif scenario=='changed-later': policy['updated_at']='2026-12-10T01:00:00-08:00'
  elif scenario=='drift': events(policy)['allowed_events'].append('push')
  elif scenario=='extra-rule': policy['rules'].append({'type':'require_lockfile'})
  elif scenario=='disabled': policy['enforcement']='disabled'
@@ -2952,6 +2953,8 @@ for scenario in sys.argv[2:]:
   policy=None
   if scenario=='forbidden': d['forbidden']=['repos/sample/source/actions/policies']
   elif scenario=='forbidden-full': d['forbidden']=['repos/sample/source/actions/policies/1']
+  elif scenario=='forbidden-org': d['forbidden']=['orgs/sample/actions/policies/']
+  elif scenario=='full-listing': d['full_policy_listing']=True
   elif scenario=='forbidden-runs': d['forbidden']=['repos/sample/source/actions/workflows/']
   elif scenario=='duplicate': d['actions_policies']['2']=dict(d['actions_policies']['1'],id=2)
   elif scenario.startswith('beside-'):
@@ -2959,7 +2962,8 @@ for scenario in sys.argv[2:]:
    policies=d['actions_policies']; second=policies['2']=dict(copy.deepcopy(body),id=2,name='org-wide',source_type='Organization',source='sample')
    events(second)['allowed_events']=['push','pull_request']
    second['conditions']={'none':{},'all':only('~ALL'),'empty':only(),'exact':only(gate),'glob':only('.github/workflows/*.yml'),
-                         'other':only('.github/workflows/other.yml'),'excluded':only('~ALL',exclude=[gate]),'evaluate':{},'allows':{}}[scenario[7:]]
+                         'other':only('.github/workflows/other.yml'),'excluded':only('~ALL',exclude=[gate]),'evaluate':{},'allows':{},'enterprise':{}}[scenario[7:]]
+   if scenario=='beside-enterprise': second.update(source_type='Enterprise',source='sample-enterprise')
    if scenario=='beside-evaluate': second['enforcement']='evaluate'
    if scenario=='beside-allows': events(second)['allowed_events'].append('pull_request_target')
   elif scenario=='hundred': d['actions_policies']={str(i):dict(body,id=i,name=f'other-{i}',source_type='Repository') for i in range(1,101)}
@@ -3083,6 +3087,8 @@ present runs-ok match ok_-_(https://github.com/sample/source/actions/runs/2) 0
 equivalent runs-ok match ok_-_(https://github.com/sample/source/actions/runs/2) 0
 present runs-stopped match startup_failure_-_(https://github.com/sample/source/actions/runs/2) 1
 present runs-none match no_-_completed_-_run 1
+changed-later runs-ok match no_-_run_-_since_-_the_-_policy_-_changed 1
+present,full-listing runs-ok match ok 0
 present forbidden-runs match unreadable 1
 drift runs-ok drift ok 1
 broad runs-ok drift ok 1
@@ -3115,6 +3121,16 @@ CASES
     [ "$status" -eq 0 ]
     [[ "$output" != *'blocked by'* ]]
   done
+  # A policy that this login cannot read may block the event, so the check cannot pass.
+  for scenario in beside-enterprise "beside-allows forbidden-org"; do
+    # shellcheck disable=SC2086
+    policy_state present $scenario runs-ok
+    run policy_boot --check
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"NOTICE software-factory-release-notes-gate-event: the active policy 'org-wide' ("*') is not readable with this login'* ]]
+    [[ "$output" == *'software-factory-release-notes-gate-event: match'* ]]
+  done
+  python3 "$BATS_TEST_DIRNAME/fixture.py" init
   policy_state present beside-none
   : > "$CALLS"
   run policy_boot --apply

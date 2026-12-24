@@ -1,5 +1,6 @@
 """Every pull_request_target workflow has a committed Actions policy, and every policy names such a workflow."""
 
+import fnmatch
 import json
 from pathlib import Path
 import tempfile
@@ -28,7 +29,9 @@ def mismatches(root):
         policy = json.loads(path.read_text(encoding="utf-8"))
         if policy["enforcement"] == "active" and policy["rules"] == [
                 {"type": "restrict_action_events", "parameters": {"allowed_events": [EVENT]}}]:
-            allowed.update(policy["conditions"]["workflow_path"]["include"])
+            covered = policy["conditions"]["workflow_path"]
+            allowed.update(name for name in covered["include"]
+                           if not any(fnmatch.fnmatchcase(name, pattern) for pattern in covered["exclude"]))
     # The policies apply to this repository only, so they never cover a workflow under templates/.
     allowed = {path for path in allowed if path.startswith(WORKFLOWS)}
     return sorted(declared ^ allowed)
@@ -57,6 +60,7 @@ class ActionsPolicyTests(unittest.TestCase):
             "no policy": ({policy: None}, [gate]),
             "a disabled policy": ({policy: committed[policy].replace('"active"', '"disabled"')}, [gate]),
             "a policy for another event": ({policy: committed[policy].replace(EVENT, "push")}, [gate]),
+            "a policy that excludes the gate again": ({policy: committed[policy].replace('"exclude": []', '"exclude": ["*/release-*.yml"]')}, [gate]),
             "a missing workflow": ({gate: None}, [gate]),
         }
         for label, (changes, expected) in cases.items():

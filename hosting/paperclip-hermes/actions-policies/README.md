@@ -28,7 +28,11 @@ the second is `ok` and no other policy blocks the event:
   `unreadable` usually means that your login is not an admin of the repository.
 - `release-notes-gate startup: ok|startup_failure (<run URL>)`, from the newest completed run. The API
   does not return the reason for a `startup_failure`: open the URL and read the annotation. After you fix
-  the policy, only a new run changes this line. `no completed run` and `unreadable` also fail.
+  the policy, only a new run changes this line. `no run since the policy changed`, `no completed run` and
+  `unreadable` also fail. `ok` proves that an ordinary run starts. It does not prove that the run of a
+  required-workflow ruleset starts: check that on the first pull request after `rulesets --apply`.
+- `NOTICE ... the active policy '<name>' (<level>) is not readable with this login`: that policy may block the
+  event, so `--check` fails. Ask an owner at that level.
 - `NOTICE ... blocked by the active policy '<name>' (<level>)`: another repository, organization or
   enterprise policy covers the gate and does not allow the event. Policies
   [layer like rulesets](https://docs.github.com/en/actions/how-tos/administer/control-workflow-execution#preparing-to-add-protections),
