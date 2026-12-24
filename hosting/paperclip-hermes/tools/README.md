@@ -232,14 +232,18 @@ active kit directory, and validated argv, never downloaded scripts. Full initial
 `bash $KIT/bootstrap.sh --non-interactive /data`. Timer configuration is exactly
 `$KIT/sfctl configure-host`. Neither accepts --prepare-only; preparation belongs
 to the agent's fetch. The remaining allowlist mirrors the merged sfctl,
-backup.sh and restore.sh interfaces. Recovery allows only status, health,
+backup.sh and restore.sh interfaces. `sfctl configure-install`, which writes the settings of a first
+install, is allowed only in normal mode, with all seven flags in the order of `runcmd.INSTALL_SETTINGS`
+and without ciphertext. `RunCommand.run` also refuses a `--target` that is not its own and a `--vm-id`
+that is not the live VM. A test keeps its patterns equal to the kit's. Recovery allows only status, health,
 set-backup-credential followed by a canary, rollback, recover and the exact
 pre-stop backup with a required stop-operation-id and optional paired target
 and full ARM VM resource ID. Initialization is forbidden in recovery.
 
 [Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
 resources are deleted in finally; protected parameters require Ciphertext.
-Named protected `ciphertext` is read from its environment variable and base64
+The CLI takes the parameter as one `ciphertext=<base64>` item; it does not read JSON there. The named
+protected `ciphertext` is read from its environment variable and base64
 decoded into command stdin. A cleanup failure after an instanceView result keeps
 that command's exit code/output and sets `CommandResult.cleanup_failed`; callers
 must handle the leftover resource without repeating the completed command.
@@ -488,6 +492,29 @@ has no protection left to restore: it resolves the marker and raises
 manifest is written. The operator removes the remaining host resources and the
 tailnet device by hand and records the outcome for review with the run's
 `receipts/<t>/destroy-auth-<run>-<attempt>.json`.
+
+First install in two runs. `deploy.install_settings` checks the settings before anything changes in
+Azure: `instance-setting-missing: <key>` for an absent or malformed value, `schedule-mismatch` when
+`shutdown_time` or `timezone` differs between the instance file and the host file. `fixture_repository`
+and `hermes_model` are read from `config/instance.tfvars.json` only. The run waits up to 45 checks, one a
+minute, for a new host before `retry-later`. After the fetch, `sfctl configure-install` writes the
+settings (`install-settings-refused` when the host does not accept them), before a SAS or a join key
+exists. A resumed run delivers a new SAS only when no `sas-*` receipt of this VM is valid for more than 72
+hours, and mints no second join key for a host that already runs in the tailnet. After the join the run
+stops with `operator-secrets-required` while a secret is missing: it prints one `sfctl secret set` command
+per missing secret and the dispatch command, raises no alert and leaves the VM on. The next approved run
+finishes the install. `tailnet-hostname-unknown` means that the host reports no running node with
+`tag:pcpilot`. The two refusals `install-settings-refused` and `tailnet-hostname-unknown` open
+`deploy-failed`.
+
+When ph-deploy, or another workflow that uses `deploy.prepare`, starts a deallocated VM that is
+initialized, it also runs `sfctl start-services`, because Docker keeps the containers stopped after a
+pre-stop backup. It does not do this in recovery mode, where `sfctl rollback` starts the services. A kit
+without that command, or one that refuses, only gets a line in the log.
+
+A rebuilt or restored VM gets no `configure-install`, so its `/etc/paperclip-hermes/config.json` lacks
+`target` and the new `vm_id`, and its unattended backups refuse. That must be solved before
+`REAUTHORIZE_RESTORED`, `JOIN_RECEIPT_WRITER` or `STAGED_FETCH` is turned on.
 
 Host that never held data (issue 133). The workflow starts the applications, and people can
 reach the host over the tailnet, only after the join. When a first install stops before the join
@@ -794,9 +821,12 @@ Time guards use aware timestamps, the 150-minute shutdown window in the
 instance timezone, a 2-hour maintenance cap and 24-hour recovery cap.
 User-delegation SAS permissions are exactly `acw`, `cw`, `r` or `rl`; `cw`
 matches the kit backup credential contract. All other permission sets refuse.
-SAS CLI expiry is UTC `YYYY-MM-DDTHH:MMZ` (seconds round down); timestamp tags
-retain ISO-8601 offsets. See [generate-sas](https://learn.microsoft.com/en-us/cli/azure/storage/container#az-storage-container-generate-sas).
+`azure.py` signs the SAS itself (`_sign_delegation_sas`), with a
+[user delegation key](https://learn.microsoft.com/en-us/rest/api/storageservices/get-user-delegation-key),
+at service version `2023-11-03`: the kit refuses every other version, and the Azure CLI signs with a
+newer one. SAS times are UTC `YYYY-MM-DDTHH:MM:SSZ`; timestamp tags retain ISO-8601 offsets.
 SAS expires within [7 days](https://learn.microsoft.com/en-us/rest/api/storageservices/create-user-delegation-sas).
+The key starts 5 minutes in the past, for hosts with a slow clock, so a 7-day SAS ends 5 minutes early.
 Cost query/forecast and Retail Prices fail on authorization errors (401/403),
 never treating them as zero. Query/forecast HTTP 204 returns `None` for no data,
 which callers must distinguish from zero spend. Cost requests reject every HTTP
@@ -840,8 +870,8 @@ VM child resourceIds; background writers and event lag. B2 now queries through
 the real clock after S1/recipient/S2 and requires successful deploy runCommands/write
 events for this invocation's recipient and final status reads. Those reads use
 unpredictable per-call resource-name suffixes and explicitly select deploy, so
-old reads and another session cannot satisfy the watermark. The checker makes
-three bounded queries, with two-second waits, then fails closed. Missing read
+old reads and another session cannot satisfy the watermark. The checker makes up to 40 queries,
+30 seconds apart (20 minutes), then fails closed. Missing read
 watermarks return `refused` with reason `read-watermark-missing` at every VM age,
 with guidance to leave the host intact and investigate ingestion latency using
 L-pin. This outcome never prescribes replacement, teardown or automatic re-entry:

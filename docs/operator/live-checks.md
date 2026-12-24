@@ -12,8 +12,14 @@ more:
 
 - `<vm-id>`: the VM's resource ID. Get it with
   `az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv`.
-- `<host-dns-name>`: the host's MagicDNS name, for example `<target>.<tailnet>.ts.net`. It is on
-  the Machines page of the Tailscale admin console (the machine tagged `tag:pcpilot`).
+- `<host-dns-name>`: the host's MagicDNS name, for example `<target>.<tailnet>.ts.net`. It is in the
+  commands that the first run of the install printed
+  ([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)), and on the Machines page of the
+  Tailscale admin console (the machine tagged `tag:pcpilot`).
+
+Until [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) is done, the ops workflows do
+not run for the target, so the results of `ph-host-monitor` are incomplete. Do not read them as a
+check of the host before then.
 
 ## Q-D: tailnet policy read-back
 
@@ -24,11 +30,15 @@ applies, and compares the policy Tailscale returns with the policy it linted. In
 example drops comments or reformats it), the hashes differ and the run stops. That is what this
 check finds out.
 
-**Where it appears.** In the first-install `ph-deploy` run ([B3](first-deploy.md#b3-read-the-log)), in the `deploy` job, step
+**Where it appears.** In run 1 of the first install ([B3](first-deploy.md#b3-read-the-log)), in the `deploy` job, step
 `sf-workflow.py deploy`, and in the job summary:
 
 1. Right after `tailnet applied`.
 2. Again right before `join-tailnet policy receipt written`.
+
+Run 1 ends with the planned stop `operator-secrets-required`
+([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)). That refusal is not a fail of this
+check. Run 2 does not join again, so it prints only the first line.
 
 Steps:
 
@@ -87,8 +97,8 @@ Steps:
      another release. Do not assume the host is empty: an earlier run may have joined it,
      initialized it or backed it up before a later run was refused here. From all runs of this
      install, find the last of these lines that was printed: `recipient pin:`,
-     `join-tailnet policy receipt written`, `tailnet node:`, `health: healthy`,
-     `installation complete`. Report it. To install a fixed release, the host must be removed
+     `join-tailnet policy receipt written`, `tailnet node:`, `operator-secrets-required`,
+     `health: healthy`, `installation complete`. Report it. To install a fixed release, the host must be removed
      first: [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped)
      does that without a backup when the install stopped before the join. After the join it refuses
      and deletes nothing until the kit is initialized. Once the kit is initialized, the destroy

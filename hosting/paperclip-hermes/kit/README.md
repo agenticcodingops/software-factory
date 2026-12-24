@@ -200,7 +200,8 @@ the coding services; the sandbox never receives a model or application key.
 used by unattended backup receipts. Keep this file root-owned 0600. Bootstrap sets the host timezone and renders the
 nightly timer 45 minutes before shutdown, without catch-up persistence. It enables
 the timer only when validated `backup.env` exists; prepare-only always leaves it
-disabled. The future workflow start path must renew credentials before explicitly running
+disabled. On a first install `ph-deploy` writes this file, and the settings in `compose.env`, with
+`sfctl configure-install`; nothing updates them later. The future workflow start path must renew credentials before explicitly running
 its catch-up backup; the systemd timer does not catch up at boot.
 
 ## Prepare the dedicated host
@@ -321,8 +322,11 @@ tailscale ssh admin@host -t sudo /opt/software-factory/current/sfctl secret set 
 pm-cli read key | tailscale ssh admin@host sudo /opt/software-factory/current/sfctl secret set openai-api-key --stdin
 ```
 
-Without `--stdin`, a non-TTY is refused and the interactive prompt never echoes.
-`secret set github-token` obtains and validates the expiry from GitHub's response header.
+Keep `-t` after the host name: `tailscale ssh` passes it on to OpenSSH there, and rejects it before
+the host name. Without `--stdin`, a non-TTY is refused and the interactive prompt never echoes.
+`secret set github-token` obtains and validates the expiry from GitHub's response header. The header
+may end in `UTC` or in a numeric offset such as `+0200`; `github-token.json` always records UTC. A
+token without an expiry, or an expired one, is refused and nothing is stored.
 Status reports an unknown expiry if the receipt does not match the installed token.
 Secret names and the backup allowlist are defined by `SECRET_NAMES` and
 `SECRET_FILES` in `backup-restore.py`. Secrets never become Compose interpolation
@@ -341,7 +345,18 @@ Other commands:
   backup, a restore or an operator stopped them. Each pre-stop backup allows one
   successful start, so a service that you stop by hand afterwards stays stopped. While messaging is off (after a
   restore or a move fence) it refuses; `messaging on` starts the services.
-- `claim-url`: the Paperclip claim URL, for the operator's private terminal.
+- `claim-url`: the Paperclip claim URL, for the operator's private terminal. Paperclip logs one only for
+  an instance that ran in `local_trusted` mode before. A new install has none, and the command says
+  `No claim URL available`: claim it in the browser (see "Private HTTPS and operator sign-in").
+- `configure-install --target <name> --vm-id <ARM ID> --timezone <IANA> --shutdown-time <HH:MM> --apps <apps>
+  --fixture-repository <owner/name> --hermes-model <name>`: the settings of a first install. `ph-deploy`
+  runs it before the join, again after the join and at the start of a resumed run; repeating it is safe.
+  All flags are required, and `--apps` is `paperclip`, `hermes` or `paperclip,hermes`. It writes
+  `/etc/paperclip-hermes/config.json` and `COMPOSE_PROFILES`, `FIXTURE_REPOSITORY` and `HERMES_MODEL` in
+  `compose.env`, sets the time zone and leaves the backup timer off. When the host runs as a tailnet node
+  with `tag:pcpilot`, it also sets the Serve routes and `TAILSCALE_HOSTNAME`. It takes no secret. It prints
+  one JSON line, `{"hostname":<MagicDNS name or null>,"missing":[<names>]}`, with the names of the secrets
+  that the operator still has to set: `github-token`, and `openai-api-key` when Hermes is selected.
 - `delivery-recipient`: the public recipient of the host's 0600 delivery key.
 - `tailnet-node`: one JSON line with this host's tailnet node ID and MagicDNS name,
   or nothing when Tailscale does not report them. It changes nothing.
@@ -442,8 +457,10 @@ never expose port 3100 or its Serve route outside the tailnet.
 
 The operator completes these steps:
 
-1. Claim the Paperclip instance and create the human login through its private
-   URL. Keep the claim link private. Use authenticated/private mode.
+1. Open the private Paperclip URL, create the human login and select **Claim this instance**
+   ([first admin setup](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/doc/DEPLOYMENT-MODES.md)).
+   The first login that claims becomes the administrator, so do it right after the install. Keep
+   authenticated/private mode.
 2. Sign the unmodified Codex CLI in through **Paperclip's OpenAI connector** with
    its subscription/device-code flow after enabling that flow in the account's
    security settings. Paperclip Runner uses session-specific provider homes;

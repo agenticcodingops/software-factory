@@ -1,13 +1,14 @@
 # First install of a Paperclip and Hermes host on Azure
 
 This guide takes you from an empty Azure subscription to one healthy host that has joined your
-tailnet. Follow the steps in order. Each step does one thing, says what you should see and says
-what to do if you see something else.
+tailnet, and to your first sign-in in Paperclip and Hermes. Follow the steps in order. Each step does
+one thing, says what you should see and says what to do if you see something else.
 
-The guide has four parts:
+The guide has these parts:
 
 - This page: prerequisites and the bootstrap.
-- [First deploy](first-deploy.md): the first `ph-deploy` run, its log, and the ops handoff.
+- [First deploy](first-deploy.md): the two `ph-deploy` runs of a first install, the first sign-in and
+  the ops handoff.
 - [Live checks](live-checks.md): checks built into the first install and its first upgrades,
   with what to report back.
 - [Teardown](teardown.md): how to remove the host if you want to stop paying for it.
@@ -46,7 +47,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<reviewer-login>` | One or more GitHub logins that approve `production` and `restore` runs, comma-separated | You choose; with two or more, nobody can approve their own run |
 | `<machine-user>` | A separate GitHub account for agents (optional for the first install) | You create it |
 | `<source-repo>` | The public source repository | `agenticcodingops/software-factory` |
-| `<release-tag>` | The release you install, for example `v0.9.0` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **v0.9.0 or later**: earlier releases cannot pass step A13 |
+| `<release-tag>` | The release you install, in the form `vX.Y.Z` | [Releases page](https://github.com/agenticcodingops/software-factory/releases); must be published, not a pre-release, and **later than v0.9.0**: v0.9.0 and earlier cannot complete a first install |
 | `<release-sha>` | The full commit SHA of that release | Step A1 |
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
 | `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
@@ -56,6 +57,8 @@ Write these down before you start. Every command uses these placeholders.
 | `<target-rg>` | Resource group for the host, for example `rg-<prefix>-<target>` | You choose; never `rg-<prefix>-drill` |
 | `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; globally unique |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
+| `<fixture-repository>` | The one GitHub repository that the agents work in, as `owner/name` | You create it; see [Application accounts](#application-accounts) |
+| `<hermes-model>` | The OpenAI model that Hermes uses, for example `gpt-5-mini` | You choose; see [Application accounts](#application-accounts) |
 | `<tailnet-login>` | Your Tailscale login as it appears in the policy file, in lowercase, for example `<name>@github` or `<name>@example.com` | Tailscale admin console, Users page |
 
 ## Prerequisites
@@ -79,10 +82,37 @@ Write these down before you start. Every command uses these placeholders.
 4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
    turned on (admin console, DNS page). You need the right to create API access tokens and to
    edit the policy file.
+5. **A computer in that tailnet**, signed in as `<tailnet-login>`. Only this login may reach the host,
+   and you need it halfway through the first install and for every sign-in. It can be the machine that
+   you use for the bootstrap. Install the Tailscale client on it and run `sudo tailscale up`.
+   Expected: `tailscale status` lists the computer with your login.
+
+### Application accounts
+
+The first install stops once and asks for two secrets. Prepare these before you dispatch it. Keep the
+two secrets in your password manager: they go only into a prompt on the host, never into a file, a
+command argument, an issue or a workflow input.
+
+1. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
+   Use one that holds nothing you cannot lose. Give its default branch a ruleset that requires a pull
+   request, approval of the latest push and your CI checks, and that lets only you update the branch.
+2. **A GitHub token for that repository.** On GitHub, open **Settings**, **Developer settings**,
+   **Personal access tokens**, **Fine-grained tokens** and create a token with:
+   - the owner of `<fixture-repository>` as the resource owner (an organization may have to approve the
+     token first);
+   - an expiry of 30 days. The host refuses a token that has no expiry;
+   - access to only `<fixture-repository>`;
+   - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
+     **Metadata**: read is added for you.
+3. **An OpenAI API key**, only if you install Hermes. Create an OpenAI API project with a hard spend
+   limit, and a key in that project. A ChatGPT subscription is not an API key.
+4. **A model name**, `<hermes-model>`, that this project may use. The install needs a name even without
+   Hermes. It checks only the form of the name, so a model that the project cannot use fails later, when
+   Hermes answers.
 
 ### Local tools
 
-Use a Linux machine (the bootstrap uses Linux file locking). Install:
+Use a Linux machine for the bootstrap (the bootstrap uses Linux file locking). Install:
 
 | Tool | Version | Used for |
 | --- | --- | --- |
@@ -93,17 +123,24 @@ Use a Linux machine (the bootstrap uses Linux file locking). Install:
 | Terraform | 1.17.2 exactly | trust stack |
 | age (`age`, `age-keygen`) | current | backup key |
 | curl, git, sha256sum, perl, jq | any current | checks in this guide |
-| Tailscale client | current | SSH to the host after the join |
+| Tailscale client | current | SSH to the host after the join, on your computer in the tailnet |
 
 Then sign in:
 
 ```sh
 az login
-gh auth login --hostname github.com
+gh auth login --hostname github.com --git-protocol https --scopes workflow
+gh auth setup-git
 ```
 
-Expected: `gh api user --jq .login` prints `<operator-login>`. The bootstrap refuses any GitHub
-write when the signed-in user is not the operator.
+The `workflow` scope is required: the bootstrap and your own pushes write files under
+`.github/workflows/`. If you are signed in already, add it with
+`gh auth refresh --hostname github.com --scopes workflow`. `gh auth setup-git` lets `git push` use
+this login.
+
+Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists `workflow`
+under the token scopes. The bootstrap refuses any GitHub write when the signed-in user is not the
+operator.
 
 ### The private instance repository
 
@@ -114,7 +151,7 @@ Its main files:
 | File | Written by | Holds |
 | --- | --- | --- |
 | `bootstrap.json` | bootstrap | `org`, `instance_repo`, `operator_login`, `reviewer`, `source_repo`, `release_sha`, vault coordinates and Terraform `backends` |
-| `config/instance.tfvars.json` | you and bootstrap | prefix, region, pilot dates, credit, `workflow_refs`, tailnet settings, targets |
+| `config/instance.tfvars.json` | you and bootstrap | prefix, region, pilot dates, credit, `workflow_refs`, tailnet settings, fixture repository, Hermes model, targets |
 | `config/targets/<target>.json` | `trust` | the target's subscription, tenant, client IDs and status |
 | `config/host-<target>.tfvars.json` | you | the host stack inputs |
 | `config/tailnet/federation.json` | `tailscale` | the Tailscale federated identities |
@@ -310,6 +347,8 @@ Edit `<instance-dir>/config/instance.tfvars.json`. Keep the keys already there a
   "tailnet_operator_login": "<tailnet-login>",
   "non_operator_login": null,
   "isolation_destinations": ["tag:example:22"],
+  "fixture_repository": "<fixture-repository>",
+  "hermes_model": "<hermes-model>",
   "workflow_refs": {
     "plan": {
       "phPlanR1": "<source-repo>/.github/workflows/ph-plan.yml@<release-sha>",
@@ -346,6 +385,11 @@ What each value means:
   `null` if there is none.
 - `isolation_destinations`: a provisional, non-empty list. You replace it in A13 with a sample
   of every other tag, user and `host:port` in your imported policy.
+- `fixture_repository`, `hermes_model`: the values from [Application accounts](#application-accounts).
+  They are not secrets. Every target of the instance uses the same two values. Put them only in this
+  file: `ph-deploy` does not read them from the host file. The first install writes them to the host
+  and refuses `instance-setting-missing` while one is absent or has another form. Later runs do not
+  change them on the host.
 - `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. Entry names must
   start with a letter and contain only letters, digits, `_` and `-`. The ops refs come later
   (step B6). The `ph-teardown` refs are here so that [Teardown](teardown.md) works later.
@@ -728,10 +772,23 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
 
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
-     `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`. The workflows read
-     `shutdown_time` and `timezone` from `config/instance.tfvars.json` first and from this file only
-     when the key is absent there; the instance template already sets `"shutdown_time": "2200"`, so
-     keep the two values equal.
+     `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.
+     Prefer the current name of a zone, for example `Asia/Kolkata` and not `Asia/Calcutta`. Azure
+     accepts some old names that Ubuntu does not have, and the host then refuses the install with
+     `install-settings-refused`.
+   - `shutdown_time` and `timezone` must be the same in this file and in `config/instance.tfvars.json`,
+     or a first install refuses `schedule-mismatch`. The instance template already sets
+     `"shutdown_time": "2200"` there, so change both files together. A `timezone` that only this file
+     has is fine: the workflows read the instance file first and this file when the key is absent
+     there.
+   - `backup_time` must be at least 45 minutes before `shutdown_time`. The host itself does not read
+     it: its nightly backup always starts 45 minutes before `shutdown_time`. Only the first install
+     writes the schedule to the host. If you change it later, Azure follows your change, but the
+     host's backup timer does not. Then also edit `/etc/paperclip-hermes/config.json` on the host and
+     run `sudo /opt/software-factory/current/sfctl configure-host` there.
+   - `apps` is optional. Without it you get both apps. For one app, add `"apps": ["paperclip"]` or
+     `"apps": ["hermes"]` to this file. The `apps` key in `config/instance.tfvars.json` does not
+     change what is installed.
    - `alert_application` describes the Entra app that protects the budget webhook. The host
      stack's action group `<target>-deallocate` calls the deallocator Logic App as a **secure
      webhook**, and the Logic App accepts only tokens whose issuer is

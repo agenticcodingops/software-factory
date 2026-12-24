@@ -76,7 +76,9 @@ it, dispatch `ph-deploy` again instead.
 
 This works only for an install that stopped **before the join**: no run printed
 `join-tailnet policy receipt written`. From then on the host can be reached and used, so it may hold
-data and the destroy refuses `backup-receipt-required`. The same holds if somebody started or
+data and the destroy refuses `backup-receipt-required`. An install at the planned stop
+`operator-secrets-required` has already joined: set the secrets and finish it
+([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)), then destroy it normally. The same holds if somebody started or
 restored the kit by hand on the host, even if that failed: never do that before the join. In that case finish the install at its own
 release, then use the normal destroy, which takes a final backup. If it cannot finish, stop and
 report.

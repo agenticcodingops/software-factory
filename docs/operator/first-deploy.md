@@ -1,7 +1,17 @@
-# First deploy: the first install run
+# First deploy: the first install
 
 This page continues the [bootstrap](first-install.md). Placeholders are the ones in
 [Values you will use](first-install.md#values-you-will-use).
+
+A first install takes **two runs of the same workflow, each with its own approval**:
+
+1. Run 1 creates the host, writes its settings and joins it to your tailnet. Then it stops on purpose,
+   because the host needs two secrets that only you may enter. **This run ends red. That is expected.**
+2. You enter the secrets on the host, over Tailscale SSH.
+3. Run 2 starts the apps, takes the first backup and ends green.
+
+Begin early in the day. Each run must start more than 150 minutes before `shutdown_time`. Nobody has
+measured a real install yet: allow up to two hours for run 1 and one hour for run 2.
 
 ## B1. Before you dispatch
 
@@ -22,6 +32,11 @@ This page continues the [bootstrap](first-install.md). Placeholders are the ones
    "Only a disk exists" [below](#b4-when-the-run-stops).
 3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
    approve within 60 minutes (the default `approval_hold_minutes`).
+4. Confirm that you have the GitHub token, and the OpenAI key if you install Hermes, from
+   [Application accounts](first-install.md#application-accounts), and that `fixture_repository` and
+   `hermes_model` are in `config/instance.tfvars.json` on `main`.
+5. On your computer in the tailnet, run `tailscale status`. It must list this computer with
+   `<tailnet-login>`.
 
 ## B2. Dispatch and approve
 
@@ -41,8 +56,8 @@ This page continues the [bootstrap](first-install.md). Placeholders are the ones
 ## B3. Read the log
 
 Open the `deploy` job and expand the step that runs `sf-workflow.py deploy`. The same lines are
-appended to the run's job summary and to the instance's `Status` issue. A first install prints
-these lines in this order:
+appended to the run's job summary and to the instance's `Status` issue. Run 1 prints these lines in
+this order:
 
 | Line | Meaning |
 | --- | --- |
@@ -53,19 +68,64 @@ these lines in this order:
 | `tailnet applied` | the hardened tailnet policy was applied |
 | `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Live checks](live-checks.md#q-d-tailnet-policy-read-back)); a release that sets `ACL_READBACK = "noop-and-committed-hash"` prints `tailnet policy verified (noop-and-committed-hash)` instead |
 | `step-3 receipt recorded` | the VM exists and its creation record is stored |
-| `recipient pin: <outcome>` | the host's delivery key is pinned |
+| `recipient pin: <outcome>` | the host's delivery key is pinned. The run can wait most of an hour before this line, while the new host checks its data disk |
 | `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
 | `join-tailnet policy receipt written` | the host wrote its join receipt |
 | `tailnet node: recorded` or `tailnet node: unrecorded` | the host's tailnet node was or was not recorded (both are allowed) |
+| `The host is ready for its secrets. ...`, then one `tailscale ssh ...` line per secret and one `gh workflow run ...` line | the commands for [B3a](#b3a-set-the-two-secrets-and-start-run-2) |
+| `refused: refused: operator-secrets-required: ...` | the planned stop |
+| `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
+
+Expected end of run 1: the job **fails** with `operator-secrets-required`, and the VM stays on. The
+stop opens no alert issue. If the run stopped with another reason, go to
+[B4](#b4-when-the-run-stops).
+
+## B3a. Set the two secrets and start run 2
+
+1. On your computer in the tailnet, copy the commands from the end of the log and run them one at a
+   time. They look like this, with your host's real name in place of `<host-dns-name>`. Write that
+   name down: you need it for every sign-in.
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl secret set github-token
+   tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl secret set openai-api-key
+   ```
+
+   The log shows only the secrets that are missing, so without Hermes there is no `openai-api-key`
+   line. Keep `-t` after the host name: `tailscale ssh` rejects an option before it.
+
+   Tailscale may ask you to sign in again: open the link that it prints. Then the prompt `Secret:`
+   appears. Paste the value and press Enter. **The prompt shows nothing while you paste.** Never add
+   the value to the command itself.
+
+   Expected: each command ends without a message. If it prints an error, nothing was stored: run it
+   again. For `github-token` the host asks GitHub when the token expires, and refuses a token that
+   GitHub rejects or that has no expiry. Nothing checks the OpenAI key here. If you stored a wrong value, run the same command again.
+
+2. Dispatch the same workflow again and approve it as in [B2](#b2-dispatch-and-approve). It must again
+   be more than 150 minutes before `shutdown_time`:
+
+   ```sh
+   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target>
+   ```
+
+You can do this on another day. Azure turns the VM off at `shutdown_time`, and `ph-power` cannot start
+it before the install is complete. If the host is off, dispatch `ph-deploy`: it starts the VM and stops
+again at the same point with the host on. Then set the secrets and dispatch once more.
+
+Run 2 prints the first lines of the table above again, with `first install: resume; VM present`, one
+`tailnet policy verified` line and `recipient pin: kept`. It skips the join and goes on:
+
+| Line | Meaning |
+| --- | --- |
 | `health: healthy` | the kit started and passed its health check |
 | `port scan: no open port` | no public port answers |
 | `installation complete` | `sf-approved-sha` is on the VM |
 | `SF_HANDOFF_MANIFEST={...}` then `handoff manifest emitted; owner-trust-step raised` | the four ops caller refs to hand off |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
 
-The run takes up to an hour. Expected end: the job succeeds, an issue titled
-`owner-trust-step: <target>` (label `ops-alert`) is open, and the VM has the tag
-`sf-approved-sha` equal to `<release-sha>`:
+Expected end: the job succeeds, an issue titled `owner-trust-step: <target>` (label `ops-alert`) is
+open, and the VM has the tag `sf-approved-sha` equal to `<release-sha>`:
 
 ```sh
 az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].tags" -o json
@@ -74,10 +134,11 @@ az vm list --resource-group <target-rg> --subscription <target-subscription-id> 
 ## B4. When the run stops
 
 A stopped run prints `refused: <outcome>: <reason>: <guidance>` and, for most reasons, opens an
-issue titled `deploy-failed: <target>`. The install is resumable: after fixing the cause,
+issue titled `deploy-failed: <target>`. Some reasons are the outcome themselves, for example
+`refused: instance-setting-missing: hermes_model`. The install is resumable: after fixing the cause,
 dispatch the same command again; it continues at the recorded phase. A resumed run skips the steps
-of the phases already recorded, so it prints fewer lines than the table in B3: for example, after
-the join it prints only the first `tailnet policy verified` line.
+of the phases already recorded, so it prints fewer lines than the tables in B3 and B3a: for example,
+after the join it prints only the first `tailnet policy verified` line.
 
 Resuming needs the same release. If the fix is in a later release:
 
@@ -85,7 +146,8 @@ Resuming needs the same release. If the fix is in a later release:
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
   the later release as below, then dispatch again.
 - **The VM exists**: remove the stopped host first:
-  [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped).
+  [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). This works
+  only before the join. A host at the planned stop has joined: finish it at its own release.
 - **Only a disk exists**: Azure refused the VM after the data disk was created, for example for
   quota or capacity. Fix the cause, then dispatch the same command again. The run prints
   `first install: continuing after a host apply that created no VM`, and uses the empty disk. It
@@ -103,25 +165,79 @@ B6 included.
 
 | Reason | What to do |
 | --- | --- |
+| `operator-secrets-required` | expected at the end of run 1: do [B3a](#b3a-set-the-two-secrets-and-start-run-2). If you see it again, the log shows the secret that is still missing |
+| `schedule-mismatch` | make `shutdown_time` and `timezone` the same in `config/instance.tfvars.json` and `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Nothing in Azure changed for this reason |
+| `install-settings-refused` | the host did not accept its settings. The usual cause is an old `timezone` name that Ubuntu does not know ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request and dispatch again. If the name is right, dispatch again once, then report it |
+| `tailnet-hostname-unknown` | the host does not report a running tailnet node with `tag:pcpilot`. Look for it on the Machines page of the Tailscale admin console, report what you see, and dispatch again |
+| `read-watermark-missing` | an earlier run stopped while it pinned the host, and Azure's Activity Log did not show this run's reads within 20 minutes. Nothing was delivered to the host. Leave the host as it is and report it |
 | `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
 | `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
 | `shutdown-window` | wait until more than 150 minutes before shutdown, or set `timezone` |
-| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or `tailnet_operator_login` is not `name@domain` ([A12](first-install.md#a12-commit-the-instance-configuration)) |
+| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
 | `merge-gate-missing` | [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets) is not complete |
 | `restore-required` | the target has old data, records or a disk: a first install never runs over them; report it |
 | `tailnet-join-receipt-unavailable` | the host's receipt writer failed; dispatch again |
-| `retry-later` | the new VM was still starting; dispatch again |
+| `retry-later` | the new VM was still starting after about 45 checks, one a minute; dispatch again |
 | `port-scan-open` | a public port answers: stop and report the ports |
+| `deploy-failed` with `kit bootstrap failed` | dispatch again once. If it fails again, the log does not hold the error. The host has joined, so run the bootstrap on it and read the error: `tailscale ssh admin@<host-dns-name> -t sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data`. Report the error. Never run this on a host that has not joined |
 | `deploy-failed` | read the reason after it (for example `host apply: ...`); report it |
 
-> **Report back after B3:** the run URL, the result, every `refused:` line, every
-> `tailnet policy verified` line, the `tailnet node:` line and the `recipient pin:` line.
+> **Report back after run 2:** the URL, the result and the duration of both runs, every `refused:`
+> line, every `tailnet policy verified` line, the `tailnet node:` line, the `recipient pin:` lines, and
+> whether the commands in B3a worked as written.
 
 ## B5. Live check Q-D
 
-Do [Q-D](live-checks.md#q-d-tailnet-policy-read-back) now, from the log of this run.
+Do [Q-D](live-checks.md#q-d-tailnet-policy-read-back) now, from the logs of both runs.
+
+## First sign-in
+
+Do this right after run 2 succeeds. Use a browser on your computer in the tailnet. `<host-dns-name>` is
+the name in the commands of [B3a](#b3a-set-the-two-secrets-and-start-run-2). Skip the app that you did
+not install.
+
+### Paperclip
+
+1. Open `https://<host-dns-name>/`. The first page can take a minute, while Tailscale gets the
+   certificate.
+2. Select **Sign in / Create account** and create your account in this Paperclip. It is a new account:
+   it is not your GitHub or Tailscale login.
+3. On the page **Finish setting up this Paperclip**, select **Claim this instance**. Expected:
+   **You're the instance admin**. The first account that claims becomes the administrator, so do not
+   leave this step for later.
+
+   You need no claim link. `sfctl claim-url` reports `No claim URL available` on a new install, because
+   Paperclip writes such a link only for an instance that ran without sign-in before.
+
+### Hermes
+
+1. Read the generated password and store it in your password manager. The command prints it in your
+   terminal, so clear the screen afterwards:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo cat /opt/software-factory/current/.secrets/hermes-dashboard-basic-auth-password
+   ```
+
+2. Open `https://<host-dns-name>:9443/` and sign in as user `operator` with that password.
+
+### Next steps
+
+You are now signed in. To connect the coding agent, Hermes and GitHub inside Paperclip, follow
+[Private HTTPS and operator sign-in](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in)
+in the kit README, from its step 2.
+
+**If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
+Azure turns it off every day at `shutdown_time`. `ph-power`, which starts and stops it, works only
+after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Until then, start it yourself:
+
+```sh
+az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv)"
+```
+
+> **Report back:** whether each page opened, what Paperclip showed after you created the account, and
+> whether the Hermes sign-in worked. Never the password.
 
 ## B6. Hand off the ops callers (owner trust step)
 
