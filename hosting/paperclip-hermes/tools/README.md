@@ -133,8 +133,10 @@ Its queue count holds only runs of the ops and production files that take a host
 jobs only for those. A pending run of such a file whose target is unknown counts for every target.
 It uses one run listing per pass to find what is already covered, and always lists the runs again
 just before a dispatch. A cancelled `ph-power` stop without a session is requested again until a
-later stop succeeds, at most 3 failed attempts, unless a later start succeeded for the target;
-`ph-ops` and `ph-cost-guard` runs that failed are not retried.
+later stop succeeds, at most 3 failed attempts since the newest cancelled one. A start of the target
+requested after it prevents the retry: a successful start closes the alert, a start still in flight
+only holds the retry back, and one that did not succeed leaves a `stop-outstanding` alert, because the
+host may be running. `ph-ops` and `ph-cost-guard` runs that failed are not retried.
 
 Squat detection covers every workflow, not only the `ph-*` callers, because a concurrency group is
 repository-wide and any workflow can name an `sf-host-*` group. So a PR that adds or edits another

@@ -273,20 +273,27 @@ class Monitor:
         return fresh
 
     def dispatch(self, basename, target, cancelled):
-        """Request one operation again unless a later run covers every cancelled run of it."""
+        """Request one operation again unless a later run covers the newest cancelled run of it."""
         action = "stop" if basename == "ph-power.yml" else None
-        created = sorted(instant(value) for value in cancelled)
-        if action:
-            # A start requested after the cancelled stop wins; its own session has a scheduled stop.
-            starts = [instant(r["created_at"]) for r in self.runs if self.started(r, target)]
-            created = [value for value in created if not starts or value > max(starts)]
+        # What covers the newest covers the older ones. Each cancelled stop is a new
+        # request, so failures before it use none of its attempts.
+        after = max(instant(value) for value in cancelled)
         # The listing of this pass can show that nothing is due; only a fresh one may lead to a write.
         for fresh in (False, True):
             runs = self.fresh_runs() if fresh else self.runs
-            after = next((value for value in created if not self.equivalent(runs, basename, target, value, action)), None)
-            if after is None:
+            # This stop names no session, so it would end whatever a later start began.
+            start = self.start_since(runs, target, after) if action else None
+            if start == "succeeded" or self.equivalent(runs, basename, target, after, action):
                 self.covered.add(target)
                 self.notify("stop-outstanding", target, basename, "", resolve=True)
+                return
+            if start == "active":
+                self.lines.append(f"{target}: cancelled stop {basename} held back; a later start is in flight")
+                return
+            if start == "failed":
+                self.lines.append(f"{target}: cancelled stop {basename} not repeated; a later start did not succeed")
+                self.notify("stop-outstanding", target, basename, "a start requested after the cancelled stop did not succeed, and the host may be running; "
+                            "no automatic stop: request a stop or a start; ph-ops backstop remains")
                 return
             attempts = sum(outcome == "failed" and counted for _, outcome, counted in self.stop_runs(runs, target, None, after)) if action else 0
             if attempts >= MAX_STOP_ATTEMPTS:
@@ -437,7 +444,21 @@ class Monitor:
         for target in self.targets:
             self.duty("scheduled stop " + target, lambda: self.scheduled_target(target))
 
-    def started(self, run, target):
+    def start_since(self, runs, target, after):
+        """The best outcome of the ph-power starts of target created since after: "succeeded", "active", "failed" or None."""
+        outcomes = set()
+        for run in runs:
+            name = run_name(run)
+            if (dynamic(run) or filename(run) != "ph-power.yml" or not name or name[2] != "start" or name[1] not in (target, "all")
+                    or run.get("head_branch") != self.default or run.get("event") not in EVENTS or instant(run["created_at"]) < after):
+                continue
+            if self.started(run, target, expected_jobs(run, self.jobs_of(run))):
+                outcomes.add("succeeded")
+            else:
+                outcomes.add("failed" if run.get("status") == "completed" else "active")
+        return next((outcome for outcome in ("succeeded", "active", "failed") if outcome in outcomes), None)
+
+    def started(self, run, target, jobs):
         """True for a ph-power start whose host job succeeded for this very target."""
         name = run_name(run)
         if filename(run) != "ph-power.yml" or not name or name[2] != "start" or name[1] not in (target, "all"):
@@ -446,10 +467,10 @@ class Monitor:
         # active until the last one ends, so there only the job of target counts.
         if name[1] != "all" and (run.get("status") != "completed" or run.get("conclusion") != "success"):
             return False
-        return any(j.get("conclusion") == "success" and resolved(run, j, self.targets) == target for j in self.accepted.get(run["id"], []))
+        return any(j.get("conclusion") == "success" and resolved(run, j, self.targets) == target for j in jobs)
 
     def scheduled_target(self, target):
-        starts = [r for r in self.runs if self.started(r, target)]
+        starts = [r for r in self.runs if self.started(r, target, self.accepted.get(r["id"], []))]
         if not starts:
             return
         starts.sort(key=lambda r: instant(r["run_started_at"]))
