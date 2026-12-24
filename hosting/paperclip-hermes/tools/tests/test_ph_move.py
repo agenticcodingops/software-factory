@@ -848,8 +848,9 @@ class FenceTests(MoveTestCase):
         self.ready_fence()
         self.power, self.services_stopped = "deallocated", True
         self.assertIsNone(self.run_phase("fence"), self.stdout)
-        self.assert_order(self.command_index("sfctl", "health"), self.command_index("sfctl", "start-services"),
-                          self.command_index("sfctl", "messaging", "off"), self.command_index("backup.sh", "--reason", "pre-stop"))
+        self.assert_order(self.command_index("sfctl", "health"), self.command_index("sfctl", "messaging", "off"),
+                          self.command_index("backup.sh", "--reason", "pre-stop"))
+        self.assertNotIn(("sfctl", "start-services"), self.commands())  # it would start the source with messaging on
 
     def test_fence_order_and_manifest(self):
         self.ready_fence()
