@@ -21,8 +21,8 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
 - Use your normal target, after [C1](live-checks.md#c1-finalize-the-first-install). The `drill`
   target of `ph-move` is something else; do not use it here.
 - Do not start during an upgrade that is not finalized, a restore, a move or a teardown.
-- Choose a quiet window. Each `ph-power` start takes a data backup, which stops the apps for a few
-  minutes, also when the VM is already running.
+- Choose a quiet window. A `ph-power` start normally takes a data backup, which stops the apps for a
+  few minutes, also when the VM is already running.
 - Start early in the day, so that the automatic stop does not end a drill halfway.
 - Repeat all three each quarter, and after an upgrade that changes `ph-ops`, `ph-power` or
   `ph-host-monitor`. D1 fits well with a planned renewal of the worker token.
@@ -58,7 +58,8 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
    ```
 
-   Expected: the run is green. It takes a data backup after the start.
+   Expected: the run is green and its log shows a data backup after the start. If the log says that
+   the backup was skipped, do not start a drill: report the reason it gives.
 
    **If you see** a red run, a `backup-failed` issue or an app that does not answer: stop here and
    report it. A stop through a workflow leaves the app containers stopped, and no live run has yet
@@ -104,8 +105,9 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    repeat steps 2 to 4 with it. Expected: the issue is `closed`, with the text
    `Resolved by the workflow's authoritative state check.`
 7. The running services keep the token they started with, and a closed alert does not prove that they
-   use the new one. Restart them with the `ph-power` start of D2, then check that every app container
-   started after you installed the new token:
+   use the new one. Run the `ph-power` start from [Before you start](#before-you-start), step 3, again.
+   Its backup restarts the app containers, so do not skip it because the VM already runs. When it is
+   green, check that every app container started after you installed the new token:
 
    ```sh
    tailscale ssh admin@<host-dns-name> sudo docker ps --format "'{{.Names}} {{.Status}}'"
@@ -169,11 +171,18 @@ backup. Deallocating keeps that disk, but treat this stop like a power cut.
    In `Status`, the `ph-ops` section says `state: uninitialized; power: deallocated`. That is normal
    for a stopped VM, because `ph-ops` cannot read the host.
 6. Clean up. Start the VM, then stop it through the workflow, so that a backup belongs to the newest
-   stop. Wait for each run to end green before the next command:
+   stop. Run these one at a time. After each one, get the run ID with `gh run list` and wait for a
+   green end with `gh run watch <run-id> --repo <org>/<instance-repo> --exit-status`:
 
    ```sh
    gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
+   ```
+
+   ```sh
    gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=stop
+   ```
+
+   ```sh
    gh workflow run ph-ops.yml --repo <org>/<instance-repo> --ref main -f target=<target>
    ```
 
@@ -221,8 +230,8 @@ requests the cancelled `ph-ops` run again (`cancellations` and `redispatch` in
    gh run cancel <run-id> --repo <org>/<instance-repo>
    ```
 
-   If the loop does not end within a few minutes, press Ctrl+C and look at the run: it may have
-   finished already.
+   If the loop does not end within a few minutes, press Ctrl+C and look at the run. The job is short,
+   so it may finish before the shell sees it. That is normal: go back to step 2.
 4. When the run has ended, check the job:
 
    ```sh
