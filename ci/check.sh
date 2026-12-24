@@ -65,15 +65,18 @@ else
 fi
 python3 -m ci.count_tests kit "$reports/kit.xml"
 python3 -m coverage combine --data-file="$coverage_file"
-python3 -m coverage json --data-file="$coverage_file" --quiet -o - | jq -r '
+python3 -m coverage json --data-file="$coverage_file" --quiet -o "$coverage_data/coverage.json"
+jq -r '
   def row($file):
     [(.percent_statements_covered_display + "%"),
      (if .num_branches == 0 then "N/A" else .percent_branches_covered_display + "%" end),
      $file];
   ["Lines", "Branches", "File"],
   (.files | to_entries[] | .key as $file | .value.summary | row($file)),
-  (.totals | row("TOTAL")) | @tsv'
+  (.totals | row("TOTAL")) | @tsv' "$coverage_data/coverage.json"
 python3 -m coverage html --data-file="$coverage_file" --directory="${COVERAGE_HTML_DIR:-$coverage_data/html}"
+# After the reports, so that they still show the lines that a failure is about.
+python3 -m ci.coverage_floors "$coverage_data/coverage.json"
 
 actionlint -color
 zizmor --offline --strict-collection .

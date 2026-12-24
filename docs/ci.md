@@ -117,7 +117,7 @@ See the [plan guard mutation notes](../ci/plan-guard-mutation.md) for the equiva
 
 A suite that runs no tests can still pass: before Python 3.12, `unittest` exits 0 when it finds none.
 So CI runs each test suite through [ci/count_tests.py](../ci/count_tests.py), which prints a line such as
-`kit: 553 ran, 0 skipped (floor 553)`. It fails the run when a suite:
+`kit: 619 ran, 0 skipped (floor 619)`. It fails the run when a suite:
 
 - ran no tests,
 - ran fewer tests than its `floor`, where a skipped test does not count, or
@@ -131,6 +131,21 @@ such as the kit tests that need root.
 
 The script reads JUnit XML and TAP reports, and runs `unittest` itself. It does not cover the Terraform
 tests, the `kit-e2e` job, the archive test of the release workflow or `ci/renovate/check.cjs`.
+
+### Coverage floors
+
+CI prints a table with the line and branch coverage of every kit and tools script. Five guard scripts also have
+floors: the plan guard, `policy-lint.py`, `deny-list.py`, `check-mock-plans.py` and `backup-restore.py`.
+[ci/coverage_floors.py](../ci/coverage_floors.py) prints both numbers for each of them, such as
+`hosting/paperclip-hermes/kit/backup-restore.py: 93.12% lines (floor 92%)`. It fails the run when a number is
+below its floor, or when a listed file or its number is missing.
+
+The floors are in [ci/coverage-floors.json](../ci/coverage-floors.json), each about one or two points below the
+measured value. If your change takes a guard below its floor, add tests for the new lines: the `python-coverage`
+artifact of the run shows which lines are not covered. To raise a floor, take the number from the table in the
+`Repository checks` log of the newest green run on `main`, and write a whole number about one point lower.
+Do not take it from a local run that skips the kit tests that need root. Lower a floor only when you remove
+covered code, and say so in the pull request.
 
 ### Backup and restore times
 
