@@ -4,6 +4,9 @@ These checks prove, on real Azure and Tailscale, behaviour that the repository's
 fake. Do them during and after the [first install](first-install.md). Each check ends with a
 **Report back** box: send exactly what it asks for.
 
+When the host runs normally, do the [alert drills](alert-drills.md) too. They prove that the
+dead-man, token-expiry and cancelled-run alerts really fire.
+
 Placeholders are the ones in [Values you will use](first-install.md#values-you-will-use). Two
 more:
 
