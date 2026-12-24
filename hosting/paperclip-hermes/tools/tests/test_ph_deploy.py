@@ -2830,13 +2830,13 @@ class HandoffStateTests(DeployTestCase):
 
                 def flaky():
                     calls.append(1)
-                    if len(calls) == 2:  # host_guard's read passes; finalize's read is unreadable
+                    if len(calls) == 3:  # host_guard's and start_services' reads pass; finalize's is unreadable
                         self.failing.add(mode)
                     else:
                         self.failing.discard(mode)
                 self.hooks["status"] = flaky
                 self.refused(self.run_deploy(), "finalize-unverified")
-                self.assertEqual(len(calls), 2)
+                self.assertEqual(len(calls), 3)
                 self.absent("resolve")
                 self.absent("command", "sfctl", "complete-upgrade")
                 self.assertNotIn("finalize_handoff: complete", self.stdout)
