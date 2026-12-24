@@ -6,7 +6,8 @@ mode=destroy also deletes the data disk, only after a typed confirmation, a
 fresh verified final backup, a zero-delete preparatory apply in a tree rendered
 by the merged render-host.py, and a durable disk-unprotected marker. A first
 install that stopped before the host held data has nothing to back up: destroy
-removes it on the install journal's evidence instead (issue 133). Neither
+removes it on the install journal's evidence instead (issue 133), also after the
+join when the host itself proves that nobody ever used it (issue 159). Neither
 mode writes configuration: the destroy emits the config/receipts manifest for
 the operator to commit through review (P-C; workflow_policy rules d and i allow
 no push job after a host job).
@@ -29,6 +30,7 @@ https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-show (-
 https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (--version-id)
 https://learn.microsoft.com/en-us/cli/azure/disk#az-disk-list
 https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-deallocate
+https://tailscale.com/docs/features/access-control/device-management/how-to/remove (the Machines page)
 https://docs.python.org/3/library/hashlib.html
 https://docs.python.org/3/library/importlib.html#importing-a-source-file-directly
 https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands (job summary)
@@ -73,12 +75,13 @@ URGENT = ("URGENT: a destroy of {t} is in progress or was interrupted; its data 
           "operations must not run until an approved ph-teardown re-applies protection or resumes the destroy")
 NOTICE = "NOTICE URGENT: the data disk of {t} may be unprotected"
 UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, then run ph-teardown mode=destroy so it "
-                 "takes a fresh final backup")
+                 "takes a fresh final backup; for a first install that never finished see docs/operator/teardown.md")
 LOG_POLLS, LOG_INTERVAL = 40, 30
 LOG_UNPROVEN = ("Azure's Activity Log did not show within 20 minutes that only the workflows used the host; the VM is "
                 "stopped and nothing was deleted; dispatch the destroy again")
 PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; otherwise restore it to a "
           "fenced host to make a fresh one")
+MACHINES = "Machines page of the Tailscale admin console (https://console.tailscale.com/admin/machines): "
 MOVE_JOB = ("ph-move.yml", "decommission", "production")
 # No workflow resumes a destroy once the data disk is gone: a re-run refuses (no VM and no park receipt, or no data
 # disk in state), so the alert names the operator's steps instead (follow-up: a resume from the destroy-auth record).
@@ -124,6 +127,18 @@ def delete_device(target, vm_guid):
         return tailscale.delete_recorded(target, vm_guid)
     except Exception:
         return "helper-failed"
+
+
+def device_name(target, vm_guid):
+    """How the operator finds this VM's tailnet device: its recorded name and node ID. It never raises, like delete_device."""
+    try:
+        node = deploy.read_record(target, "tailnet-node-" + vm_guid + ".json")
+        if (node["vm_id"] == vm_guid and re.fullmatch(deploy.TAILNET_NODE_ID, node["node_id"])
+                and re.fullmatch(deploy.TAILNET_DNS_NAME, node["dns_name"])):
+            return node["dns_name"] + " (node ID " + node["node_id"] + ")"
+    except Exception:
+        pass
+    return "the offline machine of this host with tag:pcpilot, if there is one (its name was not recorded)"
 
 
 class TeardownJob(deploy.Job):
@@ -235,7 +250,11 @@ def host_proof(job, vm):
 
 
 def final_backup(job, vm):
-    """backup.sh --reason final through the kit's own credential (decision 6); no retry (issue 56)."""
+    """backup.sh --reason final through the kit's own credential (decision 6); no retry (issue 56).
+
+    Issue 159: when an earlier teardown stopped after its final backup, start_services starts nothing and the kit reads
+    the stopped services again.
+    """
     t = job.target
     run, attempt = job.stamp()
     op = run + "-" + attempt
@@ -495,16 +514,22 @@ def check_expected(expected_vm, vm_id, vm_guid):
 HOST_RECORDS = ("last-op", "last-backup", "service-op", "last-restore", "join-started")
 
 
-def never_used(target, vm, status):
+def never_used(target, vm, status, *, joining=False, joined=False):
     """The host proves that nobody restored, started or joined it, also by hand; a missing key proves nothing.
 
+    joining, joined: the receipts say that the install went on to the join, or completed it (issue 159). The host's own
+    join record is then expected, and after a completed join its absence means that this is not the disk of that install.
+    Such a host must answer: people reach it over the tailnet, which the Activity Log does not show.
     docker-volumes covers a stack that was started without a record: all application data is in Docker volumes.
     Without a kit to ask (status None) the Activity Log must prove it: the caller then stops the VM and also needs
     log_shows_stop, because the log read here may be some minutes old.
     """
     if status is None:
-        return clean_log(target, vm) is not None
-    return all(name in status and status[name] is None for name in HOST_RECORDS) and status.get("docker-volumes") is False
+        return not joining and clean_log(target, vm) is not None
+    if joined and not isinstance(status.get("join-started"), dict):
+        return False
+    return (all(name in status and (status[name] is None or joining and name == "join-started") for name in HOST_RECORDS)
+            and status.get("docker-volumes") is False)
 
 
 def clean_log(target, vm):
@@ -548,10 +573,11 @@ def log_shows_stop(job, vm, since):
     return False
 
 
-def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None):
+def uninitialized_proof(target, vm_id, guid, names, unique, disk, owned_at=None, *, joining=False, join_started=False):
     prefix = "install-phase-" + guid + "-"
     return dict(target=target, vm_id=vm_id, vm_guid=guid, verified=True, writers_stopped=True, checked_at=now().isoformat(),
                 data_disk=disk, data_disk_unique_id=unique, data_disk_owned_at=owned_at,
+                join_receipt=joining, join_started=join_started,
                 install_phases=[phase for phase in deploy.PHASES if prefix + phase + ".json" in names])
 
 
@@ -571,13 +597,18 @@ def untouched_disk(job, disk):
     return {"unique_id": found[0][0], "owned_at": found[0][1], "never_used": True}
 
 
-def fresh_install(target, guid, names):
+def no_data_receipts(target, guid, names, joining):
+    """deploy.never_held_data, where the join receipts of this VM are allowed only when its host answers for them."""
+    return deploy.never_held_data(target, names, deploy.removed_after_join(target, names) - {guid} | ({guid} if joining else set()))
+
+
+def fresh_install(target, guid, names, joining=False):
     """The uniqueId of the empty data disk that a first install created together with this VM, else None.
 
     A resumed install did not create the disk and records None. Rebuilt, restored and moved VMs have no step-3 receipt.
     """
     short = "install-" + guid + ".json"
-    if short not in names or not deploy.never_held_data(target, names):
+    if short not in names or not no_data_receipts(target, guid, names, joining):
         return None
     return deploy.read_record(target, short).get("new_data_disk") or None
 
@@ -587,18 +618,26 @@ def live_uninitialized(target, vm, proof, status):
 
     The host must also prove that it was never used. Only a host whose agent was never pinned may be silent: no
     workflow has run the kit on it, and the Activity Log must show that no person did.
+    Issue 159: an install that went on to the join qualifies too, when its receipts are complete and the host agrees.
     """
-    names = deploy.record_names(target)
-    unique = None if "sf-approved-sha" in vm["tags"] else fresh_install(target, vm["vmId"], names)
+    names, guid = deploy.record_names(target), vm["vmId"]
+    receipt = "install-joining-" + guid + ".json"
+    joining = receipt in names
+    if joining and deploy.read_record(target, receipt).get("vm_guid") != guid:
+        return None
+    unique = None if "sf-approved-sha" in vm["tags"] else fresh_install(target, guid, names, joining)
     disk, _ = deploy.data_disks(target).get(unique, (None, None))
     if unique is None or disk is None:
         return None
-    value = uninitialized_proof(target, vm["id"], vm["vmId"], names, unique, disk)
+    value = uninitialized_proof(target, vm["id"], guid, names, unique, disk, joining=joining,
+                                join_started=(status or {}).get("join-started") is not None)
+    if joining and "delivered" not in value["install_phases"]:
+        return None  # ph-deploy records the delivery before every join
     if proof is None and (value["install_phases"] or "sf-delivery-recipient" in vm["tags"]):
         return None
     if status is None:
         value["activity_log_since"] = vm["timeCreated"]
-    return value if never_used(target, vm, status) else None
+    return value if never_used(target, vm, status, joining=joining, joined="joined" in value["install_phases"]) else None
 
 
 def parked_uninitialized(target):
@@ -652,12 +691,19 @@ def evidence(job, receipt, expected_vm=None):
             never = live_uninitialized(t, vm, proof, status) if expected_vm is None else None
             if never is None:
                 raise unready or deploy.refused("backup-receipt-required", UNINITIALIZED)
+            if never["join_started"]:
+                # People can reach this host: record its device while it answers, then ask it again just before the stop.
+                deploy.record_rebuilt_node(job, vm["vmId"])
+                never = live_uninitialized(t, vm, proof, runcmd.kit_status(t))
+                if never is None:
+                    raise deploy.refused("backup-receipt-required", UNINITIALIZED)
             since = now()
             deallocate(job)
             job.started = False
             if status is None and not log_shows_stop(job, vm, since):
                 raise deploy.refused("backup-receipt-required", LOG_UNPROVEN)
-            job.line("deallocated; no final backup: the first install stopped before the join")
+            job.line("deallocated; no final backup: the first install stopped " + (
+                "after the join, and its applications were never started" if never["join_started"] else "before the join"))
             return None, vm, vm["id"], vm["vmId"], never
         kit = final_backup(job, vm)
         # backup.sh --reason final leaves the writers stopped; deallocation keeps anything from restarting them.
@@ -732,7 +778,9 @@ def fresh(target, kit, disk, authorization):
         since = proof.get("activity_log_since")
         if (live is None or live.lower() != disk.lower()
                 or proof["data_disk_owned_at"] is not None and owned_at != proof["data_disk_owned_at"]
-                or not deploy.never_held_data(target, deploy.record_names(target))
+                # No ownership time: the VM exists, and the proof holds only while it stays stopped.
+                or proof["data_disk_owned_at"] is None and deploy.azure.power_state(target) != "deallocated"
+                or not no_data_receipts(target, proof["vm_guid"], deploy.record_names(target), proof["join_receipt"])
                 or since is not None and clean_log(target, {"id": proof["vm_id"], "timeCreated": since}) is None):
             raise deploy.refused("backup-receipt-required", UNINITIALIZED)
         return
@@ -814,7 +862,9 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
     except Exception:
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
-    progress = {"applied": False, "device": " (it never joined the tailnet, so it has no device there)" if kit is None else
+    device = None if kit is None and not never["join_started"] else device_name(t, guid)
+    progress = {"applied": False, "device_name": device,
+                "device": " (it never joined the tailnet, so it has no device there)" if device is None else
                 " and the tailnet device of its deleted VM (vmId " + str(guid) + ")"}
     try:
         device = window(job, kit, vm, guid, disk, variables, data, authorization, run, progress)
@@ -898,7 +948,7 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
         job.line("destroy applied")
         # Step 10.
         deploy.apply_tailnet(job)
-        if kit is None:
+        if progress["device_name"] is None:
             # Issue 133: no join ever started, so no device exists. Asking for its deletion could later hit a reinstall.
             outcome, device = None, "never-joined"
         else:
@@ -907,15 +957,17 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
         if device == "operator-pending":
             reason = outcome if outcome in tailscale.REASONS else None
             run_id, attempt = job.stamp()
+            find = "It is on the " + MACHINES + progress["device_name"]
             if reason is None:
                 print("NOTICE the tailnet device of " + t + " needs deletion by the operator (P-U follow-up)", flush=True)
                 job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: no device-delete helper exists "
-                          "(P-U). Delete it in the tailnet admin console.", key="device-" + run_id + "-" + attempt)
+                          "(P-U). Remove it by hand. " + find, key="device-" + run_id + "-" + attempt)
             else:
                 print("NOTICE the tailnet device of " + t + " needs deletion by the operator (device delete: " + reason + ")",
                       flush=True)
                 job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: the recorded device delete "
-                          "stopped (" + reason + "). Delete it in the tailnet admin console.", key="device-" + run_id + "-" + attempt)
+                          "stopped (" + reason + "). Remove it by hand. " + find, key="device-" + run_id + "-" + attempt)
+            job.line("remove the tailnet device by hand, before you install this target again. " + find)
         job.line("tailnet device: " + device)
         # Step 11.
         if deploy.azure.vm_show(t) is not None:
@@ -950,6 +1002,8 @@ def protect(job, key, variables, data, disk, progress):
             if not present:
                 alerts.resolve("disk-unprotected", t, key)
                 gone = DISK_GONE.format(t=t, key=key, device=progress["device"])
+                if progress["device_name"] is not None:
+                    gone += ". The device is on the " + MACHINES + progress["device_name"]
                 job.alert("teardown-failed", gone, key=key)
                 job.line(gone)
                 return

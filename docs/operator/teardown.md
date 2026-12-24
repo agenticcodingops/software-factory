@@ -41,6 +41,7 @@ The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
    - `destroy applied`
    - `tailnet applied`
    - `NOTICE the tailnet device of <target> needs deletion by the operator (P-U follow-up)`
+   - `remove the tailnet device by hand, before you install this target again. ...`, with the name and node ID of the device
    - `tailnet device: operator-pending`
    - `destroyed: <target>; commit this exact content as config/receipts/destroy-<target>.json through review:`
    - one line of JSON, `{"destroyed":true,"receipt":"receipts/<target>/destroy-<key>.json","run_id":"...","target":"<target>"}`
@@ -57,6 +58,7 @@ If the run stops:
 | `refused: ... invalid-input: confirm` or `confirm_destroy` | retype the confirmation exactly |
 | `refused: ... backup-receipt-required` | nothing was deleted: there is no final backup and the host is not proved empty. Read the guidance on the line; for a stopped first install see [Remove a first install that stopped](#remove-a-first-install-that-stopped) |
 | `refused: ... final-backup-failed` | nothing was deleted; dispatch again |
+| any other stop after the `final backup` line and before `destroy authorized` | nothing was deleted, the VM is off and its applications stay stopped. Dispatch again: the new run takes a new final backup and does not start them |
 | `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, step 4 says which hosts can be retried) |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
 | `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice) |
@@ -71,17 +73,22 @@ target stays registered with no host.
 ## Remove a first install that stopped
 
 Use this when a first install stopped and you cannot or do not want to resume it at the same
-release, for example because the fix is in a later release. If the same release can still finish
+release, for example because the fix is in a later release. **No other release can finish it: to go on
+at a later release, remove this host first, then install again.** If the same release can still finish
 it, dispatch `ph-deploy` again instead.
 
-This works only for an install that stopped **before the join**: no run printed
-`join-tailnet policy receipt written`. From then on the host can be reached and used, so it may hold
-data and the destroy refuses `backup-receipt-required`. An install at the planned stop
-`operator-secrets-required` has already joined: set the secrets and finish it
-([B3a](first-deploy.md#b3a-set-the-two-secrets-and-start-run-2)), then destroy it normally. The same holds if somebody started or
-restored the kit by hand on the host, even if that failed: never do that before the join. In that case finish the install at its own
-release, then use the normal destroy, which takes a final backup. If it cannot finish, stop and
-report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you-wait).
+This works while **no application was ever started** on the host. That includes a host at the planned
+stop `operator-secrets-required`: it has joined the tailnet and waits for its secrets. It does not matter
+if you already set a secret. The run asks the host itself, and deletes nothing unless the host and the
+install records agree that it was never used.
+
+It refuses `backup-receipt-required` once the applications were started, by run 2 or by hand, or once
+somebody restored or backed up the kit, even if that failed. The host may then hold data. Finish the
+install at its own release, then use the normal destroy, which takes a final backup. If it cannot finish,
+stop and report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you-wait).
+
+The check covers application data. Files that you stored on the host yourself are deleted with it. Do not sign
+in to the host while the destroy runs.
 
 1. Dispatch the destroy exactly as in [Destroy the host](#destroy-the-host) step 2, without
    `backup_receipt`, and approve it.
@@ -89,7 +96,9 @@ report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you
    - only if the install stopped before the kit was prepared:
      `deallocated; waiting up to 20 minutes for Azure's Activity Log to show it`. Azure publishes the
      log some minutes late; the run waits so that it does not miss a command by a person
-   - `deallocated; no final backup: the first install stopped before the join`
+   - only after the join: `tailnet node: recorded`, if the install had not recorded the device
+   - `deallocated; no final backup: the first install stopped before the join`, or
+     `... stopped after the join, and its applications were never started`
    - `destroy authorized: <target>; data disk ...; the host never held data (install phases: ...); ...`
    - then the same lines as a normal destroy, ending with
      `to install <target> again instead, skip that commit and command and dispatch ph-deploy`.
@@ -98,13 +107,21 @@ report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you
    install interrupted before its `step-3 receipt recorded` line and then resumed, a run that printed
    `new data disk not recorded`, a host that a `ph-restore` rebuild joined, a host installed by
    v0.9.0 or earlier, a host on which a backup, a restore or the applications were ever started, or
-   Docker not answering. If the install stopped before the kit was prepared, it can also mean that Azure's Activity
+   Docker not answering. To see what a joined host reports, run
+   `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl status`:
+   `docker-volumes` must be `false`, `join-started` must have a value, and `last-op`, `last-backup`,
+   `service-op` and `last-restore` must be `null`. Never delete a Docker volume to get past this refusal: the
+   volumes are the data. If the install stopped before the kit was prepared, it can also mean that Azure's Activity
    Log shows a serial console session or a command by a person on the VM, or that the VM is older
    than 90 days. Nothing was deleted, but a stopped VM may now be running: deallocate it, then
    report. If the message says that the Activity Log `did not show within 20 minutes` that only the
    workflows used the host, the VM is already stopped: dispatch the destroy again after 30 minutes. If it
    refuses again, report.
-3. The run also prints `tailnet device: never-joined`: there is no device to delete.
+3. Before the join, the run prints `tailnet device: never-joined`: there is no device to delete. After the
+   join it prints `tailnet device: operator-pending` and a line that starts with
+   `remove the tailnet device by hand`. That line gives the name and node ID of the device, and the issue
+   `teardown-failed: <target>` repeats them. [Delete that device](#delete-the-tailnet-device-by-hand) now, before you
+   install again: otherwise Tailscale gives the new host another name. Then close the issue.
 4. To install again on the same target, do **not** commit the destroy JSON line and do **not** run
    `trust ... --remove-target`: that would remove the target's access to Azure. If you already
    committed the line, remove it first. Move the instance to the fixed release
@@ -117,7 +134,8 @@ report, and [turn the host off while you wait](#turn-a-joined-host-off-while-you
 ## Turn a joined host off while you wait
 
 Use this for a first install that has joined and cannot be finished yet, for example because it needs a
-fix. No workflow can remove such a host. Azure turns it off at `shutdown_time` every day, but each
+fix. If its applications were never started, you can
+[remove it](#remove-a-first-install-that-stopped) instead. Azure turns it off at `shutdown_time` every day, but each
 `ph-deploy` run turns it on again and leaves it on. To stop paying for compute at once:
 
 ```sh
@@ -166,7 +184,7 @@ checking anything, so it may come before or after the VM and the data disk were 
    disk in the list does not prove that the **data** disk exists. If the run has no
    `destroy authorized` line, or you are unsure which disk is which, stop and report.
 3. **The VM exists.** Dispatch the same destroy again, without `backup_receipt`. It starts the VM,
-   takes a new final backup (none for a first install that stopped before the join) and finishes.
+   takes a new final backup (none for a first install whose applications were never started) and finishes.
 4. **The VM is gone and the data disk exists.** If the host was **parked** before
    this destroy, dispatch the same destroy again. A host parked before its first join takes no
    `backup_receipt`. Any other parked host needs `-f backup_receipt=<backup-id>` again, the final
@@ -207,9 +225,10 @@ While `DEVICE_DELETE` is off in `hosting/paperclip-hermes/tools/sfwf/teardown.py
 this release), the destroy never deletes the host's tailnet device; its receipt says
 `operator-pending`. A parked host's device also stays.
 
-1. Open the Tailscale admin console, **Machines** page.
-2. Find the machine whose tags include `tag:pcpilot` and whose name matches the host (the
-   `<host-dns-name>` you used for SSH). It shows as offline.
+1. Open the [Machines page](https://console.tailscale.com/admin/machines) of the Tailscale admin console.
+2. Find the machine that the run named after `remove the tailnet device by hand`. If the run printed
+   `its name was not recorded`, find the machine whose tags include `tag:pcpilot` and whose name matches
+   the host (the `<host-dns-name>` you used for SSH). It shows as offline.
 3. Make sure it is the right machine: only one should carry `tag:pcpilot` for this target. If
    more than one matches, stop and report.
 4. Select the **...** (ellipsis) menu next to the machine, then select **Remove**. In the
@@ -246,7 +265,8 @@ recorded its new data disk, the park receipt
 attached the disk since. The park prints `the host may hold data` or `parked disk not recorded as
 empty` when it leaves `empty_disk` out.
 Otherwise the destroy refuses `backup-receipt-required` and no workflow can remove the disk. So
-**destroy** a stopped first install; do not park it.
+**destroy** a stopped first install; do not park it. This holds above all after the join: a park of a joined
+first install leaves a disk that no workflow can remove.
 
 **Which to choose.** If you do not need this host back, **destroy** it (above): every backup and
 the vault stay. Park only if you plan to wait for #123 and #124 to bring this host back, and you

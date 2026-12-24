@@ -1221,7 +1221,9 @@ class FirstInstallTests(DeployTestCase):
                 ("the removed VM is another one", lambda: self.records.update({key: {"uninitialized": {"vm_guid": w.NEW_GUID}}
                                                                               for key in ("destroy-auth-110-1.json", "destroy-110-1.json")})),
                 ("a second VM was installed", lambda: self.records.update({"install-00000000-0000-0000-0000-000000000000.json": {}})),
+                # This destroy asked a host that had not joined; it says nothing about what happened after a join.
                 ("a joined phase", lambda: self.records.update({"install-phase-" + w.GUID + "-joined.json": {}})),
+                ("a join of another VM", lambda: self.records.update({"install-joining-" + w.NEW_GUID + ".json": {}})),
                 ("an initialized phase", lambda: self.records.update({"install-phase-" + w.GUID + "-initialized.json": {}})),
                 ("a kit backup receipt", lambda: self.records.update({"a" * 32 + ".json": self.backup(self.now - timedelta(days=3))})),
                 ("the data disk is still in state", lambda: self.state_addresses.append("module.host.azurerm_managed_disk.data")),
@@ -2188,6 +2190,36 @@ class InstallStateTests(DeployTestCase):
                     with self.assertRaises(context.WorkflowError) as caught:
                         deploy.select_path(job, self.current_vm(), self.directory)
                     self.assertEqual(caught.exception.reason, "restore-required")
+
+    def test_reinstall_after_a_joined_host_was_removed(self):
+        """Issue 159: the receipts of the planned stop, and a new install once a destroy proved that host unused."""
+        for host_apply_fails in (False, True):
+            with self.subTest(host_apply_fails=host_apply_fails):
+                self.fresh()
+                self.first_install_world()
+                self.host_secrets = set()
+                self.refused(self.run_deploy(), "operator-secrets-required")
+                names = list(self.records)
+                self.assertTrue({"install-joining-" + w.NEW_GUID + ".json", self.phase("joined")} <= set(names))
+                self.assertFalse(deploy.never_held_data(w.TARGET, names))
+                self.assertFalse(deploy.never_held_data(w.TARGET, names, {w.GUID}))
+                self.assertTrue(deploy.never_held_data(w.TARGET, names, {w.NEW_GUID}))
+                self.assertFalse(deploy.never_held_data(w.TARGET, [*names, self.phase("initialized")], {w.NEW_GUID}))
+                proof = {"uninitialized": {"vm_guid": w.NEW_GUID, "join_receipt": True}}
+                self.records["destroy-auth-150-1.json"] = self.records["destroy-150-1.json"] = proof
+                self.vm_present, self.in_state, self.tags, self.joined = False, False, {}, False
+                self.disks.clear()
+                if host_apply_fails:  # issue 137: only the new empty disk exists
+                    self.disks.append({"id": w.DISK_ID, "name": "example-data", "uniqueId": w.DISK_UNIQUE, "managedBy": None,
+                                       "diskState": "Unattached", "creationData": {"createOption": "Empty"}})
+                    self.state_addresses.append("module.host.azurerm_managed_disk.data")
+                self.host_secrets = {"github-token", "openai-api-key"}
+                self.new_run()
+                self.now += timedelta(minutes=5)
+                self.ok(self.run_deploy())
+                self.assertNotEqual(self.vm["vmId"], w.NEW_GUID)
+                self.assert_installed()
+                os.environ["GITHUB_RUN_ID"] = w.RUN
 
     def test_a_new_vm_reuses_nothing_of_the_old_one(self):
         self.dies_in("join_receipt")
