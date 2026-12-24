@@ -205,11 +205,28 @@ class InstanceFixtureTests(unittest.TestCase):
                     self.assertEqual(text, (WORKFLOWS / name).read_text().replace(
                         f"    uses: {SOURCE}/.github/workflows/{name}@{ZERO} # v0.0.0", uses_line(text)))
                 self.assertEqual(json.loads(files["renovate.json"])["extends"], [f"github>{source}//renovate/instance#v0.1.0"])
-                for unchanged in ("optional/claude.yml", "README.md", "config/instance.tfvars.json"):
+                for unchanged in ("optional/claude.yml", "README.md", "AGENTS.md", "config/instance.tfvars.json", ".vscode/settings.json",
+                                  "schemas/instance.tfvars.schema.json"):
                     self.assertEqual(files[unchanged], (TEMPLATE / unchanged).read_text())
                 for relative, text in files.items():
                     self.assertNotIn(ZERO, text, relative)
                     self.assertNotIn("v0.0.0", text, relative)
+
+    def test_agents_file_is_guidance_with_working_links(self):
+        text = (TEMPLATE / "AGENTS.md").read_text(encoding="ascii")
+        self.assertIn("This file is guidance: it enforces nothing. Enforcement lives in CODEOWNERS, in the rulesets and in the "
+                      "required reviewers of the GitHub environments.", " ".join(text.split()))
+        public = f"https://github.com/{SOURCE}"
+        links = re.findall(r"\]\(([^)]+)\)", text)
+        self.assertIn(public + "/blob/main/docs/operator/first-install.md", links)
+        for link in links:
+            with self.subTest(link=link):
+                if link != public:
+                    # A new instance keeps GitHub's own README.md, so the file must not link to the template's by a relative path.
+                    self.assertTrue(link.startswith(public + "/blob/main/"))
+                    self.assertTrue((ROOT / link.removeprefix(public + "/blob/main/")).is_file())
+        # Issue 9: the schemas describe configuration files only; there is no repository contract or tier file.
+        self.assertEqual([p.relative_to(TEMPLATE).as_posix() for p in TEMPLATE.rglob("*.json") if re.search("contract|tier", p.name)], [])
 
     def test_render_refuses_invalid_input(self):
         caller = (WORKFLOWS / "ph-deploy.yml").read_text()

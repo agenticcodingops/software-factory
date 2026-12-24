@@ -24,6 +24,27 @@ that release. Files that already exist in the instance are never overwritten, so
 never retargets callers. The generated `.github/CODEOWNERS` lands in the same bootstrap PR; it is
 not shipped here.
 
+`AGENTS.md` tells AI agents how to work in the instance. It is guidance and enforces nothing.
+
+## Configuration schemas
+
+`schemas/` holds one JSON Schema (draft 7) for each configuration file:
+
+| File | Schema |
+|---|---|
+| `bootstrap.json` | `schemas/bootstrap.schema.json` |
+| `config/instance.tfvars.json` | `schemas/instance.tfvars.schema.json` |
+| `config/host-<target>.tfvars.json` | `schemas/host.tfvars.schema.json` |
+| `config/targets/<target>.json` | `schemas/target.schema.json` |
+
+VS Code finds them through `.vscode/settings.json`
+([VS Code: JSON schemas](https://code.visualstudio.com/docs/languages/json#_json-schemas-and-settings)).
+Other editors can use the `$schema` key at the top of a file. No workflow reads that key.
+
+A schema checks the form of each value, not the whole configuration: `ph-plan` and `ph-deploy` also
+compare values with each other, with Azure and with GitHub. A key that a schema does not list is
+accepted, because the workflows accept it too. So a misspelled optional key gets no warning.
+
 ## The ten callers
 
 Each caller is a thin wrapper around one reusable workflow of the release: top-level
@@ -157,6 +178,9 @@ Before upgrading from v0.8.0 or earlier, merge `tailnet_operator_login` first
 the nine production callers per release (major and non-major updates stay separate). It never moves
 `ph-host-monitor.yml` or the ops-plane entries: those advance only through the deploy handoff manifest and its follow-up PR, and the merge
 gate verifies a monitor ref only at an ops SHA that has already been handed off.
+
+Renovate does not update `schemas/`, `.vscode/settings.json` or `AGENTS.md`. After an upgrade, copy
+them from `templates/instance/` at the new release tag.
 
 ## Optional bot review
 

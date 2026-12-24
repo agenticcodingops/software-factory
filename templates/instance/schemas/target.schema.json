@@ -1,0 +1,81 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "One target (config/targets/<target>.json)",
+  "description": "Bootstrap writes this file. Edit it only when a guide or a workflow manifest tells you to. Keys that are not listed here are accepted.",
+  "type": "object",
+  "required": ["status"],
+  "properties": {
+    "$schema": {
+      "description": "The schema of this file, for editors. No workflow reads it.",
+      "type": "string"
+    },
+    "status": {
+      "description": "Only an active target is deployed, backed up and monitored.",
+      "type": "string",
+      "enum": ["active", "fenced", "decommissioning", "decommissioned", "removed"]
+    },
+    "subscription_resource_id": {
+      "description": "Subscription of the host.",
+      "type": "string",
+      "pattern": "^/subscriptions/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    },
+    "resource_group_name": {
+      "description": "Resource group of the host.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_().-]{0,89}[A-Za-z0-9_()-]$"
+    },
+    "location": {
+      "description": "Azure region of the host.",
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]+$"
+    },
+    "rg_managed_by": {
+      "description": "Who creates the resource group.",
+      "type": "string",
+      "enum": ["trust", "host"]
+    },
+    "is_drill": {"description": "True only for the drill target.", "type": "boolean", "default": false},
+    "tenant": {
+      "description": "Microsoft Entra tenant of the subscription.",
+      "allOf": [{"$ref": "#/definitions/guid"}]
+    },
+    "client_ids": {
+      "description": "Client IDs of the workflow identities, on the vault side and on the target side.",
+      "type": "object",
+      "required": ["vault", "target"],
+      "properties": {
+        "vault": {
+          "type": "object",
+          "required": ["plan", "ops", "deploy", "restore", "mint"],
+          "properties": {
+            "plan": {"$ref": "#/definitions/guid"},
+            "ops": {"$ref": "#/definitions/guid"},
+            "deploy": {"$ref": "#/definitions/guid"},
+            "restore": {"$ref": "#/definitions/guid"},
+            "mint": {"$ref": "#/definitions/guid"}
+          }
+        },
+        "target": {
+          "type": "object",
+          "required": ["plan", "ops", "deploy", "restore"],
+          "properties": {
+            "plan": {"$ref": "#/definitions/guid"},
+            "ops": {"$ref": "#/definitions/guid"},
+            "deploy": {"$ref": "#/definitions/guid"},
+            "restore": {"$ref": "#/definitions/guid"}
+          }
+        }
+      }
+    }
+  },
+  "if": {"required": ["status"], "properties": {"status": {"const": "removed"}}},
+  "else": {
+    "required": ["subscription_resource_id", "resource_group_name", "location", "tenant", "client_ids"]
+  },
+  "definitions": {
+    "guid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    }
+  }
+}

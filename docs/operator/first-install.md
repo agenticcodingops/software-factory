@@ -286,7 +286,8 @@ which.
    This refusal is expected.
 
 3. Open the pull request it names in `<org>/<instance-repo>`, review the files (ten callers,
-   `renovate.json`, `config/instance.tfvars.json`, `.github/CODEOWNERS`) and merge it.
+   `renovate.json`, `config/instance.tfvars.json`, `.github/CODEOWNERS`, `AGENTS.md`, the editor
+   schemas in `schemas/` with `.vscode/settings.json`, and `optional/claude.yml`) and merge it.
 
    Expected: merging starts a push run of `ph-deploy`. It stops with `default-target-missing`
    (its `push-check` job prints `push-check: default-target-missing`) and opens one issue titled
@@ -380,7 +381,9 @@ which.
 ### A5. Fill in the instance configuration
 
 Edit `<instance-dir>/config/instance.tfvars.json`. Keep the keys already there and add these
-(the values shown are examples):
+(the values shown are examples). If you open `<instance-dir>` as a folder in VS Code, it marks a value
+that has a wrong form while you type. It does not mark a key that you forgot or misspelled, so compare
+the keys with this list:
 
 ```json
 {
@@ -810,6 +813,7 @@ A12 then commits the new `config/receipts/bootstrap.json` with the rest of the c
 
    ```json
    {
+     "$schema": "../schemas/host.tfvars.schema.json",
      "name": "<target>",
      "resource_group_name": "<target-rg>",
      "subscription_resource_id": "/subscriptions/<target-subscription-id>",

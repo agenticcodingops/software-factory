@@ -1083,6 +1083,9 @@ for name in callers:
 assert json.loads(branch['renovate.json'])['extends']==['github>sample/source//renovate/instance#v1.0.0']
 assert branch['optional/claude.yml']==(template/'optional/claude.yml').read_text()
 assert branch['README.md']==(template/'README.md').read_text()
+# Everything in the template is staged, the dot directory for editors too.
+staged={p.relative_to(template).as_posix() for p in template.rglob('*') if p.is_file()}
+assert {'AGENTS.md','.vscode/settings.json','schemas/instance.tfvars.schema.json'}<=staged<=set(branch), staged-set(branch)
 assert branch['.github/CODEOWNERS'].startswith('.github/** @first\n')
 for path,text in branch.items():
  assert '0'*40 not in text and 'v0.0.0' not in text, path
@@ -1114,6 +1117,7 @@ PY
 
 @test 'init substitutes the release SHA, tag and source into the template callers and renovate.json' {
   forget_source
+  rm "$SF_INSTANCE_DIR/config/instance.tfvars.json"
   run boot init --org sample --instance-repo instance --reviewer first --source-repo sample/source --release-sha "$(printf 'a%.0s' {1..40})" --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'Merge bootstrap pull request'* ]]
@@ -1124,6 +1128,14 @@ PY
   [ -n "$env_put" ] && [ -n "$env_get" ] && [ -n "$branch" ]
   [ "$env_put" -lt "$env_get" ] && [ "$env_get" -lt "$branch" ]
   template_branch
+  # The operator's own copy keeps the key that names its schema.
+  python3 - "$SF_INSTANCE_DIR/config/instance.tfvars.json" "$BATS_TEST_DIRNAME/../../../../templates/instance" <<'PY'
+import json,sys
+from pathlib import Path
+value=json.loads(Path(sys.argv[1]).read_text()); template=Path(sys.argv[2])
+assert value==json.loads((template/'config/instance.tfvars.json').read_text())
+assert (template/'config'/value['$schema']).resolve()==(template/'schemas/instance.tfvars.schema.json').resolve()
+PY
 }
 
 @test 'init refuses without a tagged release before any write' {

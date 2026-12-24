@@ -1,0 +1,62 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Bootstrap settings (bootstrap.json)",
+  "description": "Bootstrap writes this file. Bootstrap and the workflows read it. Keys that are not listed here are accepted.",
+  "type": "object",
+  "required": ["org", "instance_repo", "operator_login"],
+  "properties": {
+    "$schema": {
+      "description": "The schema of this file, for editors. No workflow reads it.",
+      "type": "string"
+    },
+    "org": {
+      "description": "GitHub organization of the instance repository.",
+      "type": "string",
+      "minLength": 1
+    },
+    "instance_repo": {"description": "Name of the instance repository.", "type": "string", "minLength": 1},
+    "operator_login": {
+      "description": "Your bare GitHub login. The Tailscale login is tailnet_operator_login in config/instance.tfvars.json.",
+      "type": "string",
+      "minLength": 1
+    },
+    "reviewer": {
+      "description": "GitHub logins that approve production and restore runs, comma-separated.",
+      "type": "string",
+      "minLength": 1
+    },
+    "source_repo": {
+      "description": "Source repository of the release, as owner/name.",
+      "type": "string",
+      "pattern": "^(?!\\.+/)[A-Za-z0-9_.-]+/(?!\\.+$)[A-Za-z0-9_.-]+$"
+    },
+    "release_sha": {
+      "description": "Full commit SHA of the release.",
+      "type": "string",
+      "pattern": "^(?!0{40}$)[0-9a-f]{40}$"
+    },
+    "backends": {
+      "description": "Terraform state per stack: trust, tailnet and host-<target>. Never change a key after its first use.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"],
+        "properties": {
+          "storage_account_name": {"type": "string", "minLength": 1},
+          "resource_group_name": {"type": "string", "minLength": 1},
+          "subscription_id": {"$ref": "#/definitions/guid"},
+          "tenant_id": {"$ref": "#/definitions/guid"},
+          "key": {"type": "string", "minLength": 1},
+          "container_name": {"const": "tfstate"}
+        }
+      }
+    }
+  },
+  "definitions": {
+    "guid": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+    }
+  }
+}
