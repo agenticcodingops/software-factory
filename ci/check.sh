@@ -48,7 +48,8 @@ if [[ $(id -u) == 0 ]]; then
   "${kit_tests[@]}"
 else
   # Shell wrappers in the tests must find the Python with coverage installed.
-  sudo -- env "PATH=$kit_path" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" "${kit_tests[@]}"
+  sudo -- env "PATH=$kit_path" "PYTHONDONTWRITEBYTECODE=$PYTHONDONTWRITEBYTECODE" \
+    "SF_HYPOTHESIS_EXAMPLES=${SF_HYPOTHESIS_EXAMPLES:-}" "${kit_tests[@]}"
   # Coverage data files are private to the UID that wrote them.
   sudo chown -- "$(id -u):$(id -g)" "$coverage_file".*
 fi

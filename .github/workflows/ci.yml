@@ -8,6 +8,10 @@ on:
     branches: [main]
   merge_group:
   workflow_dispatch:
+    inputs:
+      hypothesis_examples:
+        description: Examples for each property test (empty uses the bounded default)
+        default: ''
   schedule:
     - cron: '17 6 * * 1'
 
@@ -74,6 +78,7 @@ jobs:
       - name: Check the entire tree except the bootstrap Bats suite
         env:
           COVERAGE_HTML_DIR: ${{ runner.temp }}/coverage-html
+          SF_HYPOTHESIS_EXAMPLES: ${{ inputs.hypothesis_examples }}
         run: bash ci/check.sh --repository
       - name: Upload Python coverage report
         if: ${{ !cancelled() }}
