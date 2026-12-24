@@ -629,6 +629,14 @@ class AzureBaseTests(unittest.TestCase):
         form = [re.sub(r"[0-9]", "0", request.data.decode()) for _, request in (probe, signer)]
         self.assertEqual(form[0], form[1])
 
+    def test_blob_list_asks_for_every_blob(self):
+        # Without --num-results the CLI returns at most 5000 blobs, with exit code 0.
+        with mock.patch.object(azure, "_login_entry", return_value={"directory": "fixture"}) as login, mock.patch.object(azure.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, '[{"name": "receipts/demo/a.json"}]', "")) as run:
+            self.assertEqual(azure.blob_list("demo", "exampleaccount", "backups", "receipts/demo/", identity="ops"), [{"name": "receipts/demo/a.json"}])
+        self.assertEqual(run.call_args.args[0], ["az", "storage", "blob", "list", "--account-name", "exampleaccount", "--container-name", "backups",
+                                                 "--prefix", "receipts/demo/", "--num-results", "*", "--auth-mode", "login", "--output", "json", "--only-show-errors"])
+        login.assert_called_once_with("demo", "ops", "vault")
+
     def test_tag_allowlist_and_target_guard(self):
         for workflow, tags in (("ph-restore.yml", {"sf-approved-sha": "a" * 40}), ("ph-deploy.yml", {"sf-delivery-recipient": RECIPIENT})):
             with self.subTest(workflow=workflow), mock.patch.object(context, "job", return_value=(workflow, "host", "production")), mock.patch.object(azure, "az") as run, self.assertRaises(context.WorkflowError):

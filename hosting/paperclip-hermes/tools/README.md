@@ -1180,6 +1180,12 @@ Its env is the standard hostless context plus
 expression-bearing run blocks remain refused. PR7 implements both commands;
 static policy does not require a CLI stub.
 
+The guard sets `park` only while `restore.STAGED_FETCH` is True, because without it no workflow can bring a
+parked host back. While it is False, a forecast above 95 % of `monthly_credit` stops the VM instead, with
+the normal pre-stop backup, and opens `cost-forecast`. The guard runs once a day, when the host is normally
+off, so `ph-ops` repeats the forecast check for a VM that is on and stops it again. A forecast that cannot
+be read opens an alert and fails the run in both workflows. It never counts as low.
+
 ### Caller permission union limitation
 
 Residual risk (C6): the permission union uses the called workflow in the supplied

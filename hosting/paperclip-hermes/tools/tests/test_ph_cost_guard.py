@@ -11,7 +11,7 @@ import urllib.error
 
 from test_ph_ops import Fixture, RESOURCE
 from test_sfwf_config import FakeAPITestCase
-from sfwf import alerts, azure, config, context, cost, ops
+from sfwf import alerts, azure, config, context, cost, ops, restore
 
 
 def response(value):
@@ -29,6 +29,62 @@ class CostTests(Fixture,unittest.TestCase):
         try:return ops.cost_guard("primary",sleep=self.sleep)
         except context.WorkflowError as exc:
             self.assertEqual(exc.outcome,"ops-failed");return None
+
+    def staged_fetch(self):
+        """The guard asks for a park only when this release can bring a parked host back."""
+        self.patch(mock.patch.object(restore,"STAGED_FETCH",True))
+
+    def output(self):
+        return Path(os.environ["GITHUB_OUTPUT"]).read_text()
+
+    def forecast_text(self):
+        return next(v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="cost-forecast")
+
+    def test_forecast_stops_the_vm_while_a_park_cannot_be_undone(self):
+        self.forecast=950
+        self.assertIsNotNone(self.guard())  # Exactly 95 % is not above it.
+        self.assertNotIn(("deallocate",),self.log);self.assertNotIn("cost-forecast",self.alert_kinds())
+        self.forecast=951;self.log.clear()
+        self.assertIsNotNone(self.guard())
+        self.assertTrue(any(v[1][:3]==["backup.sh","--reason","pre-stop"] for v in self.commands()))
+        self.assertEqual(self.log.count(("deallocate",)),1);self.assertEqual(self.power_state,"deallocated")
+        backup=next(v for name,v in self.writes if "/backup-" in name)
+        stopped=next(v for name,v in self.writes if "/stop-" in name)
+        self.assertTrue(ops.correlate(backup,stopped,15))
+        self.assertEqual(self.output(),"park=false\n"*2)
+        text=self.forecast_text()
+        for part in ("951.00","(1000.00)","The VM is stopped","Nothing was deleted","monthly_credit in config/instance.tfvars.json",
+                     "the next ph-ops run stops it again","Do not run ph-teardown mode=park"):self.assertIn(part,text)
+        self.assertNotIn("park requested",self.status_text())
+        self.assertFalse(any(v[0]=="resolve" and v[1][0]=="cost-forecast" for v in self.log[self.log.index(("deallocate",)):]))
+
+    def test_forecast_alert_for_a_vm_that_is_already_off(self):
+        self.forecast=951;self.power_state="deallocated"
+        self.assertIsNotNone(self.guard())
+        self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.writes)
+        self.assertIn("The VM is stopped",self.forecast_text());self.assertEqual(self.output(),"park=false\n")
+
+    def test_forecast_stop_survives_a_failed_backup(self):
+        self.forecast=951;self.fail_command="backup.sh"
+        self.assertIsNone(self.guard())
+        self.assertIn("backup-failed",self.alert_kinds());self.assertIn(("deallocate",),self.log)
+        self.assertIn("The VM is stopped",self.forecast_text())
+
+    def test_forecast_and_threshold_stop_once(self):
+        self.rg=100;self.forecast=951
+        self.assertIsNotNone(self.guard())
+        self.assertEqual(self.log.count(("deallocate",)),1);self.assertEqual(self.output(),"park=false\n")
+        self.assertIn("The VM is stopped",self.forecast_text())
+
+    def test_forecast_alert_when_the_stop_is_not_confirmed(self):
+        for case in ("running","unreadable"):
+            with self.subTest(case=case):
+                self.forecast=951;self.log.clear();self.writes.clear()
+                with (mock.patch.object(azure,"deallocate",side_effect=RuntimeError) if case=="running" else
+                      mock.patch.object(azure,"vm_show",side_effect=RuntimeError)):
+                    self.assertIsNone(self.guard())
+                self.assertIn("NOT confirmed stopped",self.forecast_text())
+                self.assertIn("ph-power with action=stop",self.forecast_text())
 
     def test_thresholds(self):
         # Solve subscription actual >= fraction*credit - 4*actual/days.
@@ -98,7 +154,7 @@ class CostTests(Fixture,unittest.TestCase):
                 with self.assertRaises(ValueError):ops.amount({"properties":{"columns":[{"name":n} for n in columns],"rows":[]}})
 
     def test_forecast_park_output(self):
-        self.forecast=951
+        self.staged_fetch();self.forecast=951
         with mock.patch.object(ops,"gate_window_open",return_value=True):self.guard()
         self.assertIn("cost-forecast",self.alert_kinds())
         self.assertIn("park requested",self.status_text())
@@ -143,14 +199,14 @@ class CostTests(Fixture,unittest.TestCase):
 
 
     def test_r3_park_survives_unrelated_stop_failure(self):
-        self.rg=100;self.forecast=951;self.fail_command="backup.sh"
+        self.staged_fetch();self.rg=100;self.forecast=951;self.fail_command="backup.sh"
         self.assertIsNotNone(self.guard())
         self.assertIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())
         self.assertIn("backup-failed",self.alert_kinds())
         self.assertIn("dispatch pending",self.status_text())
 
     def test_r3_deallocated_threshold_has_no_receipt_or_dead_man(self):
-        self.power_state="deallocated";self.rg=100;self.forecast=951
+        self.staged_fetch();self.power_state="deallocated";self.rg=100;self.forecast=951
         self.assertIsNotNone(self.guard())
         self.assertNotIn(("deallocate",),self.log)
         self.assertFalse(self.writes)
@@ -181,7 +237,7 @@ class CostTests(Fixture,unittest.TestCase):
 
 
     def test_r3_park_survives_host_and_notification_outages(self):
-        self.forecast=951
+        self.staged_fetch();self.forecast=951
         with mock.patch.object(azure,"vm_show",side_effect=RuntimeError), mock.patch.object(alerts,"resolve",side_effect=RuntimeError), mock.patch.object(alerts,"open_or_update",side_effect=RuntimeError):
             self.assertIsNotNone(self.guard())
         self.assertIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())
