@@ -74,12 +74,12 @@ class Transport:
     def host_plan(self):
         with deploy.host_stack(self.target) as directory:
             state = json.loads(terraform.tf(directory, "show", "-json", target=self.target, identity="deploy", side="target"))
-            vm = [r for r in _resources(state.get("values", {}).get("root_module", {})) if r.get("address") == terraform.VM_ADDRESS]
+            vm = [r for r in terraform.state_resources(state) if terraform._vm_resource(r)]
             variables = dict(config.load("config/host-" + self.target + ".tfvars.json"), billing_month_verified=True, allow_disk_destroy=False,
                              source_repository=selfref.verify()["workflow_repository"])
             if vm:
                 tags = vm[0].get("values", {}).get("tags") or {}
-                variables.update(bootstrap_custom_data=planmod.custom_data(state), bootstrap_render_for_new_vm=False,
+                variables.update(bootstrap_custom_data=terraform.stored_custom_data(state), bootstrap_render_for_new_vm=False,
                                  protocol_tags=azure.live_tags(tags))
             else:
                 variables.update(bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={})
@@ -94,12 +94,6 @@ class Transport:
 
     def scan(self, vm):
         return deploy.port_scan(deploy.public_ip(self.target, vm))
-
-
-def _resources(module):
-    yield from module.get("resources", [])
-    for child in module.get("child_modules", []):
-        yield from _resources(child)
 
 
 def _speculative(directory, variables, target, identity, side):

@@ -448,21 +448,6 @@ def vm_listing(target):
         raise context.WorkflowError("invalid-state", "missing or malformed VM fields") from None
 
 
-def custom_data(state):
-    # Current AVM state may omit its write-only value. Never guess from a receipt
-    # that Reader cannot read. Probe: values.root_module...resources[VM_ADDRESS]
-    # .values.custom_data. Missing value leaves this host stack unavailable.
-    # https://developer.hashicorp.com/terraform/cli/commands/show
-    def resources(module):
-        yield from module.get("resources", [])
-        for child in module.get("child_modules", []):
-            yield from resources(child)
-    matches = [r for r in resources(state["values"]["root_module"]) if r.get("address") == terraform.VM_ADDRESS]
-    if len(matches) != 1 or not isinstance(matches[0].get("values", {}).get("custom_data"), str):
-        raise context.WorkflowError("invalid-state", "host state custom_data unavailable: values.custom_data")
-    return matches[0]["values"]["custom_data"]
-
-
 def login(target, side):
     with environment(SF_TARGET=target):
         azure.login("plan", side)
@@ -574,7 +559,8 @@ def main():
     instance = os.environ["GITHUB_REPOSITORY"]
     def failure(label, exc):
         failures.append(label)
-        reason = str(exc) if isinstance(exc, context.WorkflowError) else "evidence unavailable"
+        # config.py writes the text of a ConfigError itself. It says which setting to correct.
+        reason = str(exc) if isinstance(exc, (context.WorkflowError, config.ConfigError)) else "evidence unavailable"
         lines.append(label + ": " + reason)
     if touches and gate.window_open(instance, gate.rest_get, ref=gate.trusted_base_sha()):
         if head and before_bootstrap(base):
@@ -700,7 +686,9 @@ def main():
                 tags = vm_listing(target)
                 with stack_copy("host") as directory:
                     init(directory, "host-" + target, target, "target")
-                    raw = None if tags is None else custom_data(json.loads(terraform.tf(directory, "show", "-json", target=target, identity="plan", side="target")))
+                    # The plan identity reads the state, not the receipts. Without proven bytes, the host is not planned.
+                    # https://developer.hashicorp.com/terraform/cli/commands/show
+                    raw = None if tags is None else terraform.stored_custom_data(json.loads(terraform.tf(directory, "show", "-json", target=target, identity="plan", side="target")))
                     variables = dict(inputs[f"config/host-{target}.tfvars.json"], protocol_tags=tags or {}, bootstrap_custom_data=raw,
                                      bootstrap_render_for_new_vm=tags is None, allow_disk_destroy=False,
                                      source_repository=selfref.verify()["workflow_repository"])

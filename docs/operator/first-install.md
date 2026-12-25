@@ -116,7 +116,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<target>` | Short name of the host target, for example `pilot` (lowercase letters, digits, hyphens; not `drill`) | You choose |
 | `<prefix>` | Instance prefix, 1-17 lowercase letters and digits; storage names derive from it | You choose; must make `<prefix>backups` and `<prefix>staging` globally unique |
 | `<region>` | Azure region, for example `uksouth` | You choose |
-| `<target-rg>` | Resource group for the host, for example `rg-<prefix>-<target>` | You choose; never `rg-<prefix>-drill` |
+| `<target-rg>` | Resource group for the host, for example `rg-<prefix>-<target>` | You choose; never `rg-<prefix>-drill`. At most 90 letters, digits, `-`, `_` and `.`, with no `.` at the end. No parentheses: Azure allows them, but this product refuses them |
 | `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; globally unique |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
 | `<fixture-repository>` | The one GitHub repository that the agents work in, as `owner/name` | You create it; see [Application accounts](#application-accounts) |

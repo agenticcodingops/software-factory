@@ -509,15 +509,8 @@ def removed_uninitialized(target, names):
     return bool(removed) and installed <= removed and never_held_data(target, names, removed_after_join(target, names))
 
 
-DATA_DISK = "module.host.azurerm_managed_disk.data"
-
-
-def state_resources(state):
-    def walk(module):
-        yield from module.get("resources", [])
-        for child in module.get("child_modules", []):
-            yield from walk(child)
-    return list(walk(((state or {}).get("values") or {}).get("root_module") or {}))
+DATA_DISK = terraform.DATA_DISK_ADDRESS
+state_resources = terraform.state_resources
 
 
 def state_data_disk(directory, target):
@@ -945,8 +938,8 @@ def guard_plan(job, opts, vm, names, directory, variables, path):
         custom, render = (receipt or {}).get("custom_data"), False
         if custom is None:
             try:
-                custom = plan.custom_data(json.loads(terraform.tf(directory, "show", "-json", target=t, identity="deploy", side="target")))
-            except (context.WorkflowError, ValueError, KeyError, TypeError):
+                custom = terraform.stored_custom_data(json.loads(terraform.tf(directory, "show", "-json", target=t, identity="deploy", side="target")))
+            except (context.WorkflowError, ValueError):
                 custom = None
         if custom is None:
             if path == "resume":

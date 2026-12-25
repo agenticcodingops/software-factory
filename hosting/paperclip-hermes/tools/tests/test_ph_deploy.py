@@ -1040,6 +1040,17 @@ class FirstInstallTests(DeployTestCase):
         self.absent("pin")
         self.absent("command", "sfctl")
 
+    def test_guard_5_plans_a_resume_with_the_bytes_in_the_state(self):
+        self.interrupt_on("applied-host")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        start = len(self.log)
+        self.resume_world()
+        self.ok(self.run_deploy())
+        self.assertNotIn("guard 5: no recorded custom_data", self.stdout)
+        first = next(e for e in self.log[start:] if e[0] == "plan" and e[1] == "host")
+        self.assertEqual(first, ("plan", "host", self.label(w.CUSTOM_FRESH), False, False, "deploy", "target"))
+
     def test_first_install_interrupted_after_create_resumes(self):
         self.interrupt_on("applied-host")
         with self.assertRaises(KeyboardInterrupt):
@@ -1048,7 +1059,7 @@ class FirstInstallTests(DeployTestCase):
         self.at("alert", "host-run-cancelled", "200-1")
         start = len(self.log)
         self.resume_world()
-        self.state_custom_data = False  # AVM state omits the write-only value
+        self.state_custom_data = False  # the interrupted apply left no accepted bytes in the state
         self.ok(self.run_deploy())
         second = self.log[start:]
         self.assertIn("guard 5: no recorded custom_data", self.stdout)
@@ -1943,6 +1954,30 @@ class InstallStateTests(DeployTestCase):
         self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] in (("sfctl", "join-receipt"), ("sfctl", "join-tailnet"))])
         self.assertEqual(self.records["tailnet-node-" + w.NEW_GUID + ".json"]["node_id"], "nExample1CNTRL")
         self.assertIn("install-joining-" + w.NEW_GUID + ".json", self.records)
+
+    def test_a_join_that_fails_after_tailscale_up_resumes_without_a_second_key(self):
+        self.join_exit = 1
+        error = self.run_deploy()
+        self.refused(error, "deploy-failed")
+        self.assertIn("join-tailnet failed", str(error))
+        self.assertNotIn(self.phase("joined"), self.records)
+        self.next_run()
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals()[1:3], (1, 1))
+
+    def test_a_failed_fetch_names_its_outcome_and_the_next_run_repeats_it(self):
+        for code, outcome in ((4, "verification-failed"), (6, "recovery-required"), (7, "prepare-failed")):
+            with self.subTest(exit=code):
+                self.fresh()
+                self.first_install_world()
+                self.fetch_exits = [code]
+                self.refused(self.run_deploy(), outcome)
+                self.assertNotIn(self.phase("fetched"), self.records)
+                self.absent("command", "sfctl")
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assert_installed()
 
     def test_missing_read_watermark_leaves_the_host(self):
         self.dies_at_hook("applied-host")

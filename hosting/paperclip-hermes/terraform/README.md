@@ -160,6 +160,9 @@ Decision 4 requires the Owner to run `sf-bootstrap.sh trust --apply` for each re
 
 See [GitHub custom subjects](https://docs.github.com/en/actions/reference/security/oidc), [Entra matching and limits](https://learn.microsoft.com/en-us/entra/workload-id/workload-identity-federation-considerations), [published releases](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name), [tag peeling](https://docs.github.com/en/rest/git/tags#get-a-tag) and [commit comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits). The trust mock plans and `check-mock-plans.py` test adversarial subjects against generated credentials, including mint's absence of Compute rights. P1 remains the operator's live token/run-command denial test, due before real data goes on the server ([steps](../../../docs/operator/live-checks.md#p1-a-workflow-that-is-not-approved-gets-no-azure-access)).
 
+`check-mock-plans.py` also runs the deployment tools' own plan and state readers on the mocked output. An address
+or attribute that the pinned modules do not have fails CI.
+
 `check-mock-plans.py` is a fail-closed CI check for accidental drift and simple mistakes in
 mocked plans. It checks the resources exercised by the test runs against a reviewed inventory,
 grants and federation policy. It is not the security boundary against a deliberately malicious edit

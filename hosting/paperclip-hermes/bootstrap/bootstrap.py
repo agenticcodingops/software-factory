@@ -1748,6 +1748,10 @@ class Bootstrap:
         oidc, variables = self.federation()
         target = self.cfg("target")
         require(re.fullmatch(r"[a-z][a-z0-9-]*", target), "Invalid target name")
+        # The rule of config.host in tools/sfwf. Azure allows more, but the host workflows refuse such a name, and ph-plan
+        # refuses a pull request that changes it later.
+        require(self.a.remove_target or re.fullmatch(r"[A-Za-z0-9_.-]{0,89}[A-Za-z0-9_-]", self.cfg("resource_group")),
+                "Invalid --resource-group: use at most 90 letters, digits, hyphens, underscores and periods, no parentheses, no period at the end")
         vault, sub = self.cfg("vault_subscription"), self.cfg("subscription")
         operator, vault_tenant = self.operator(vault)
         _, target_tenant = self.operator(sub)

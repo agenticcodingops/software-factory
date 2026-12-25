@@ -497,6 +497,19 @@ plan-guard. No accepted candidate gives Re-run failed jobs at the interrupted
 SHA or rebuild guidance. ARM VM absent from host state refuses orphan-vm;
 there is no import.
 
+The host state is the only other source of an existing VM's bytes. The VM resource does not hold them:
+AVM 0.22.1 sends them to Azure in `sensitive_body`, which is write-only. The host module also keeps the
+accepted bytes in `module.host.terraform_data.invariants`. Every tool that needs them from the state calls
+`terraform.stored_custom_data`: ph-plan, self-test 7, guard 5 of ph-deploy and ph-teardown.
+It compares them with the VM's first `replace_triggers_external_values` entry, which is AVM's SHA-256
+fingerprint of the VM's bytes. When the bytes are missing, malformed or from another VM, it refuses and never
+prints them. Only a parked target may have the bytes without a VM. ph-teardown renders new bytes only when
+the state has no VM.
+
+`ci/check-terraform.sh` runs these readers on the mocked plans and states of the pinned modules (see
+[`check-mock-plans.py`](check-mock-plans.py), `reader_findings`). It also checks that every Terraform address
+that the tools name exists there. When an AVM update renames a resource, this check fails.
+
 Speculative rendering is a deliberate deviation from bootstrap README step 1:
 in the same initialized host directory, one never-applied plan uses
 -refresh=false, -lock=false, null custom_data, render_for_new_vm true and empty
