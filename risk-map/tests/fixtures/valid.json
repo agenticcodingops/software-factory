@@ -1,0 +1,100 @@
+{
+  "version": 1,
+  "tiers": {
+    "T0": {
+      "evidence": [
+        "required-aggregate"
+      ],
+      "description": "T0"
+    },
+    "T1": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard"
+      ],
+      "description": "T1"
+    },
+    "T2": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard",
+        "red-green",
+        "diff-mutation",
+        "review-coverage"
+      ],
+      "description": "T2"
+    },
+    "T3": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard",
+        "red-green",
+        "diff-mutation",
+        "review-coverage"
+      ],
+      "description": "T3"
+    }
+  },
+  "rules": [
+    {
+      "paths": [
+        "docs/**"
+      ],
+      "tier": "T0"
+    },
+    {
+      "paths": [
+        "tests/**"
+      ],
+      "tier": "T1"
+    },
+    {
+      "paths": [
+        "src/**",
+        "docs/build.py"
+      ],
+      "tier": "T2",
+      "evidence": [
+        "property-tests"
+      ],
+      "refactor_allowed": true
+    },
+    {
+      "paths": [
+        "src/auth/**"
+      ],
+      "tier": "T3",
+      "evidence": [
+        "contract-tests"
+      ],
+      "note": "sign-in"
+    }
+  ],
+  "exclusions": [
+    {
+      "paths": [
+        "src/**/*.sh"
+      ],
+      "evidence": [
+        "diff-mutation"
+      ],
+      "reason": "No mutation tool reads shell scripts."
+    }
+  ],
+  "dependency_files": [
+    "docs/requirements.txt"
+  ],
+  "waivers": [
+    {
+      "paths": [
+        "src/old/**"
+      ],
+      "evidence": [
+        "red-green",
+        "property-tests"
+      ],
+      "reason": "The old parser goes away in the next release.",
+      "expires": "2030-01-31"
+    }
+  ]
+}

@@ -10,7 +10,7 @@ import tempfile
 from unittest import mock
 import uuid
 
-from sfwf import alerts, azure, callers, config, context, envelope, ops, runcmd, selfref, status
+from sfwf import alerts, azure, callers, config, context, cost, envelope, ops, runcmd, selfref, status
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 RECIPIENT = "age1" + "q" * 58
@@ -40,7 +40,8 @@ class Fixture:
         self.patch(mock.patch.object(ops, "_utcnow", side_effect=lambda: self.now))
         self.log, self.writes, self.records, self.plain = [], [], [], []
         self.vm = dict(id=RESOURCE, vmId=str(uuid.UUID(int=2)), timeCreated=(NOW - timedelta(days=2)).isoformat(),
-                       tags={"sf-approved-sha": "a" * 40, "sf-delivery-recipient": RECIPIENT + ";vm=" + str(uuid.UUID(int=2))})
+                       tags={"sf-approved-sha": "a" * 40, "sf-delivery-recipient": RECIPIENT + ";vm=" + str(uuid.UUID(int=2)),
+                             "expires": (self.now + timedelta(days=20)).isoformat()})
         self.values = dict(prefix="example", age_recipient=RECIPIENT, timezone="UTC", daily_run_hours=12,
                            billing_period_start_day=1, monthly_credit=1000, pilot_monthly_cap=100, headroom=100,
                            pre_stop_backup_window_minutes=15, backup_runtime_threshold_hours=24)
@@ -78,6 +79,8 @@ class Fixture:
         self.patch(mock.patch.object(ops, "read_receipts", side_effect=lambda t,**kw: self.record("read_receipts", copy.deepcopy(self.records))))
         self.patch(mock.patch.object(azure, "user_delegation_sas", side_effect=fixture_sas))
         self.patch(mock.patch.object(azure, "blob_write", side_effect=self.write))
+        self.forecast = 1
+        self.patch(mock.patch.object(cost, "forecast", side_effect=lambda t, body: self.cost_response(self.forecast)))
         self.patch(mock.patch.object(runcmd, "RunCommand", side_effect=self.command))
         self.patch(mock.patch.object(envelope, "encrypt", side_effect=self.encrypt))
         self.patch(mock.patch.object(ops.Notifications, "open", side_effect=lambda *args,**kw: alerts.open_or_update(*args,**kw)))
@@ -88,6 +91,7 @@ class Fixture:
         self.patch(mock.patch.object(context, "trusted_config_sha", return_value="c" * 40))
         self.patch(mock.patch.object(context, "github", side_effect=self.contents))
         self.patch(mock.patch.object(azure, "set_protocol_tags", side_effect=AssertionError("tag write")))
+        self.patch(mock.patch.object(azure, "set_expires", side_effect=AssertionError("tag write")))
         self.patch(mock.patch.object(azure, "set_maintenance", side_effect=AssertionError("tag write")))
         # ph-ops never removes recovery tags (issue 83 P-L): only ph-deploy calls the remover.
         self.patch(mock.patch.object(azure, "clear_recovery_tags", side_effect=AssertionError("tag removal")))
@@ -103,6 +107,9 @@ class Fixture:
         result = patch.start()
         self.addCleanup(patch.stop)
         return result
+
+    def cost_response(self, value):
+        return {"properties": {"columns": [{"name": "Currency"}, {"name": "PreTaxCost"}], "rows": [["GBP", value]]}}
 
     def config_load(self, path):
         if path.startswith("config/host-"):

@@ -106,7 +106,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    to read and can_approve_pull_request_reviews false and verifies the readback;
    an organization/enterprise policy blocking it must be fixed by the operator.
    In either mode it stages a valid private rulesets receipt with CODEOWNERS in
-   one bootstrap PR. Without a receipt logins still refuse (issue 57).
+   one bootstrap PR. Without a receipt logins still refuse.
    After merge it writes the first canonical clearance only if absent and never
    initialized before; an existing, deleted or mismatched clearance needs gate-clear.
    It records clearance_initialized before that write and only creates the variable.
@@ -150,20 +150,33 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    Decision 4: for each release, after `ph-deploy` publishes approval/recovery tags and its four-ref manifest, the Owner authorizes the four ops refs through `trust --apply` within the maximum 24 h recovery window. Every SHA group must include all four ops files, equal an active target's live approved SHA or unexpired recovery SHA (at most 24 h ahead), and resolve to a published non-prerelease `vX.Y.Z` release with a peeled commit on main (compare ahead or identical). Stale refusals list each SHA and exact `workflow_refs.ops` entries to remove after finalization/expiry. Never copy SHAs from alert text. See [VM reads](https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-show), [releases](https://docs.github.com/en/rest/releases/releases#get-a-release-by-tag-name), [tag refs](https://docs.github.com/en/rest/git/refs#get-a-reference), [tag objects](https://docs.github.com/en/rest/git/tags#get-a-tag) and [comparison](https://docs.github.com/en/rest/commits/commits#compare-two-commits).
    Ops, mint and deploy refs must name the configured `source_repo`; the check runs before release lookups. A parked, decommissioned or absent VM approves no SHA. A destroyed target is removed from the approval inventory before validating surviving refs. A new target without a VM completes trust and reports `no live sf-approved-sha`; its callers are staged only after deployment publishes approval tags. Multiple VMs or unreadable inventory still refuse. Missing releases (HTTP 404) on one matching tag do not prevent checking other tags; other HTTP errors fail closed. See [resource-group existence](https://learn.microsoft.com/en-us/cli/azure/group#az-group-exists), [VM listing](https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-list) and [HTTP response headers](https://cli.github.com/manual/gh_api).
    Trust prints every identity's expanded credential count and refuses above 20 with pruning guidance. Mint has only backup writer/reader and delegation rights, no VM grants or target twin. Production workflows have no ops job. Restore deploy credentials exist only for the three allowlisted restore/move files; ph-restore rebuilds and rejoins under production before approved restore steps. Per-target ops isolation is enforced in approved code. P1 remains the operator's live denial probe, due before real data goes on the server ([steps](../../../docs/operator/live-checks.md#p1-a-workflow-that-is-not-approved-gets-no-azure-access)).
-4. `age-key --custody operator --escrow-cmd EXECUTABLE --apply` creates an in-memory
-   key. The escrow adapter takes the key on stdin, stores it in a password manager,
-   retrieves/derives it and returns **only its public recipient** on stdout as
-   readback. Its arguments must contain no secrets. No screen-print fallback is
+4. `age-key --custody operator --escrow-cmd COMMAND --apply` creates an in-memory
+   key. The escrow adapter takes the key on stdin, stores it, reads it back and
+   returns **only its public recipient** on stdout as readback. Its arguments must
+   contain no secrets. No screen-print fallback is
    provided, following the WP5 requirement that secrets never be printed.
+   `key-file.py` is the supplied adapter and needs no password-manager CLI:
+   `--escrow-cmd "/path/key-file.py store FILE"` encrypts the key with a passphrase
+   (`age --passphrase`, which asks on the terminal), writes only that new file, and
+   opens it again with the passphrase entered once more. The operator then puts the file and the
+   passphrase in the password manager. `--key-cmd "/path/key-file.py read FILE"` is the
+   matching reader; it writes the key only into a pipe, never to a terminal or a file.
+   `key-file.py check FILE [RECIPIENT]` proves at any time that a stored copy opens. The
+   steps are in [A9 of the first install](../../../docs/operator/first-install.md#a9-create-the-backup-key-age-key).
+   Bootstrap withholds an adapter's stderr, so an adapter must report failures on
+   `/dev/tty`, as `key-file.py` does with fixed messages.
    `--custody vault` also acquires and verifies temporary Key Vault Secrets Officer
    access on the instance vault, writes `age-FINGERPRINT` through `/dev/stdin`,
    verifies the enabled exact version and derived recipient, and removes the role.
    Public values are read back from GitHub variables. A failed publication resumes
    the existing recipient without generating a key. Before escrow, a pending public
-   fingerprint is saved; after an uncertain escrow response, use `--key-cmd` to
-   retrieve that exact key and resume (the adapter can use the pending fingerprint).
+   fingerprint is saved in `config/age-pending.json`; after an uncertain escrow response, use `--key-cmd` to
+   retrieve that exact key and resume (the adapter can use the pending fingerprint),
+   or give the key up with `age-key --discard-pending --apply`. That removes the file only
+   while the key is in no `age-keys.json` entry, instance configuration or repository
+   variable, so no backup can depend on it.
    `--rotate` retains every old
-   map entry enabled and dispatches `ph-rotate-age` once per active target (sorted
+   map entry enabled (give `key-file.py store` a new file name and keep the old file) and dispatches `ph-rotate-age` once per active target (sorted
    by name; active means a `targets` key whose private `config/targets/<key>.json`
    status is `active` or absent) with inputs `target` and `fingerprint`; with no
    active target it prints `NOTICE no active targets: no ph-rotate-age dispatch`.
@@ -270,7 +283,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    started. It writes no receipt.
 7. `sf restore-assist --backup-account ACCOUNT --staging-account STAGING --blob backups/NAME --version VERSION --staging-blob restore/UNIQUE --ephemeral-recipient RECIPIENT --key-cmd EXECUTABLE --apply`
    reads the recorded fingerprint before retrieving a key. The adapter returns
-   the password-manager key on stdout into an anonymous pipe. Bootstrap verifies
+   the key on stdout into an anonymous pipe (`key-file.py read FILE`). Bootstrap verifies
    the recipient, then streams decryption directly into encryption for the host's
    ephemeral recipient. Upload uses Entra authentication, a unique create-only
    staging blob in the **separate** `<prefix>staging` account and ciphertext hash readback. Backup-account staging is refused, avoiding the backup account's WORM default; the staging container is `restore-staging` and expires after one day. No account key, SAS or plaintext
@@ -405,7 +418,9 @@ restored and read back. A run uses the release that its caller pins, so a rollba
 first needs a reviewed PR on main that pins the instance's `ph-deploy` caller (SHA
 and version comment) back to the recovery SHA. The deploy trust for that ref must
 still be in place: keep it in `workflow_refs` until the handoff is finished. Merge
-the PR and approve the run before `sf-recovery-until`. Its end states:
+the PR and approve the run before `sf-recovery-until`. If the run stops after the kit
+rollback but before it restored `sf-approved-sha`, dispatch it again in that time: it does not
+run `sfctl rollback` a second time, but it checks the health and goes on. Its end states:
 
 - The four caller entries are already at the recovery SHA (the forward handoff
   never merged): it removes the recovery tags with the same health re-check and
@@ -968,7 +983,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | Requirement | Bats test name (in `tests/bootstrap.bats`) |
 | --- | --- |
 | Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
-| Actions settings and issue 57 fallback | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and notices issue 57 without a rulesets receipt` |
+| Actions settings and no receipt | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and names step A11 without a rulesets receipt` |
 | Clearance once, Owner recovery, guarded re-pin | `init writes the first clearance only when absent`, `gate-clear refuses unsafe operators, windows, shadows and anchors`, `gate-clear works without a machine user in operator-only mode alone`, `gate-clear writes the exact clearance and reads it back`, `gate-clear lists every touching commit since the old anchor and refuses an incomplete list`, `rulesets apply rewrites the clearance after a re-pin only at a clean anchor` |
 | Interrupted and concurrent clearance writes | `init interrupted while it reads the merge mode stages no operator-only CODEOWNERS`, `init never repeats an interrupted first clearance or replaces one written meanwhile`, `rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh` |
 | All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |

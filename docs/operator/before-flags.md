@@ -111,6 +111,27 @@ Expected: four lines, each `uses: <source-repo>/.github/workflows/<file>@<sha> #
 same `<sha>`. A re-authorization refuses `reauthorize-release-mismatch` unless all four name the
 SHA of the `ph-deploy` caller that runs it.
 
+### Keep the four entries until the re-authorization is complete
+
+This applies once the flag is on. From the first `ph-deploy` run that re-authorizes the host until a run
+prints `re-authorization complete`, do not move the four entries or the `ph-deploy` caller to another release. If
+the run stops, dispatch `ph-deploy` again at the same release: it continues.
+
+If the entries did move from release A to release B in between, both releases can refuse:
+
+| Run | Refusal |
+| --- | --- |
+| release A | `reauthorize-release-mismatch`: `main` no longer names A |
+| release B | `previous-upgrade-unresolved`: the host still has A's unfinished upgrade |
+
+The host stays as it is, and nothing is approved. To recover:
+
+1. Open a PR that sets the four entries and the `ph-deploy` caller back to release A: the same `@<sha>` and
+   `# <tag>` as before. [Review and merge](first-install.md#review-and-merge) it.
+2. Dispatch `ph-deploy` for the target and approve it. Expected: it ends with `re-authorization complete`.
+3. Only then move to release B, as a normal [upgrade](live-checks.md#c2-upgrade-to-r2): the `ph-deploy` caller first, the
+   four entries at the handoff.
+
 > **Report back (#124):** approve or reject main's four caller entries as the approval source.
 
 Then a reviewed PR sets `deploy.REAUTHORIZE_RESTORED = True`.
@@ -121,55 +142,62 @@ When on, a destroy deletes the host's recorded tailnet node through the Tailscal
 production federated identity (tag `tag:pc-deployer`). Probe Q-F must pass under that
 production credential first. It has three parts.
 
-### Q-F part 1: the token exchange
+### Q-F part 1: the token exchange and the device checks
 
-The helper exchanges the job's GitHub OIDC token for a Tailscale access token:
-`POST https://api.tailscale.com/api/v2/oauth/token-exchange` with form fields `client_id` (the
-`client_id` of the `sf-production-...` entry in `config/tailnet/federation.json`) and `jwt` (the
-OIDC token, audience = that entry's `audience`). The response must be JSON with an
-`access_token`.
+`ph-teardown` has a mode for this, `probe-device`. It runs under the identity that a destroy uses (the
+`sf-production-phTeardownR1` entry in `config/tailnet/federation.json`), and it changes nothing: it
+exchanges the job's GitHub token for a Tailscale token, reads each recorded device of the target, and compares it.
+Run it after the first install printed `tailnet node: recorded`, while the VM exists. The VM may be stopped.
 
-**Blocked: not runnable yet.** No workflow in this release runs this exchange on its own: the
-helper (`hosting/paperclip-hermes/tools/sfwf/tailscale.py`) is called only from
-`teardown.delete_device`, which returns at once while `DEVICE_DELETE` is off, and the GitHub OIDC
-token it needs exists only inside a `production` job of the instance. No probe workflow exists,
-and issue #125 (flip `DEVICE_DELETE`) requires Q-F first but does not add one. A probe needs a
-reviewed change to the public repository first. Until then, the first deploy gives partial
-evidence: its `tailnet applied` line shows that the `sf-production-phDeployR1` identity's exchange
-works through the Tailscale Terraform provider. It does not test the credential a destroy uses,
-which is the separate `sf-production-phTeardownR1` entry, nor the helper's own HTTP call or the
-field names it reads. The probe must use the `sf-production-phTeardownR1` entry. Skip parts 1 and 2 until a probe is released.
+If your instance was created by an older release, its caller does not offer this mode, and GitHub refuses the dispatch. Add
+`- probe-device` under `options:` in `.github/workflows/ph-teardown.yml` in a reviewed PR first. Everything else works without it.
 
-> **Report back (Q-F part 1):** the HTTP status and the top-level JSON field names of the
-> response (never the token).
+1. Dispatch it. `<target-rg>` is the target's resource group:
 
-### Q-F part 2: may `tag:pc-deployer` delete `tag:pcpilot` devices
+   ```sh
+   gh workflow run ph-teardown.yml --repo <org>/<instance-repo> --ref main \
+     -f target=<target> -f mode=probe-device -f confirm=<target-rg>
+   ```
 
-With the same token, the helper reads `GET /api/v2/device/<node-id>`, checks the device, then
-deletes it with `DELETE /api/v2/device/<node-id>` and expects a 404 afterwards. Your policy's
-`tagOwners` gives `tag:pc-deployer` ownership of `tag:pcpilot`. Confirm on a disposable device
-tagged `tag:pcpilot` (never the live host) that the delete succeeds and the read then returns
-404.
+2. Approve the `production` review of the `host` job.
+3. Expected log:
+   - `token exchange: HTTP 200; fields: access_token, ...`
+   - `node 1 (the live VM): HTTP 200; nodeId: true; name: true; hostname: true; tag:pcpilot: true; target name: true`
+   - `tailnet probe: passed; nothing was changed, and the right to delete was not tested`
 
-Status codes alone are not enough. Before any delete, `delete_recorded` in
-`hosting/paperclip-hermes/tools/sfwf/tailscale.py` compares the read response with the node
-record and stops with `device-unverified` (the device then stays for you to delete) unless all
-three hold:
+   A rebuilt VM can print one more `node` line for each earlier VM. `HTTP 404` on such a line is fine: that device is
+   gone. The probe passes on the live VM's line alone. If an earlier line has any other status or a `false`, report it
+   too: a destroy would then delete no device.
 
-- `nodeId` equals the recorded node ID, which the kit takes from `Self.ID` of
-  `tailscale status --json`;
-- `name` equals the recorded DNS name, which is `Self.DNSName` **without its trailing dot**
-  (for example `probe.<tailnet>.ts.net`);
-- `tags` is a list that contains `tag:pcpilot`.
+What each check compares:
 
-On the disposable device, take `Self.ID` and `Self.DNSName` from `tailscale status --json`, strip
-the trailing dot from the name, and compare them with `nodeId`, `name` and `tags` in the 200 read
-response. These are the Tailscale API's device fields; part 3 checks the host's `Self` fields,
-not these.
+| Check | The live device must have |
+| --- | --- |
+| `nodeId` | the recorded node ID |
+| `name` | the recorded DNS name |
+| `hostname` | the host's `name` from `config/host-<target>.tfvars.json` |
+| `tag:pcpilot` | this tag |
+| `target name` | a DNS name that starts with that same `name`, with or without a number that Tailscale added |
 
-> **Report back (Q-F part 2):** the status codes of the read, the delete and the read after, and
-> for each of `nodeId`, `name` and `tags` whether it matched (`tags` may be pasted; never the
-> token).
+A destroy makes the same checks before it deletes a device. When one fails, it deletes no device and leaves
+them to you.
+
+| Line | What to do |
+| --- | --- |
+| `refused: ... tailnet-probe-inconclusive` | no VM exists, or it has no node record. Run the probe after an install that printed `tailnet node: recorded` |
+| `refused: ... tailnet-probe-failed` | keep `DEVICE_DELETE` off, and report the lines above it |
+
+> **Report back (Q-F part 1):** the run URL and the `token exchange`, `node` and `tailnet probe` lines. They never
+> contain a token.
+
+### Q-F part 2: the right to delete
+
+No probe tests this, because a test would have to delete a device. Your tailnet policy gives
+`tag:pc-deployer` ownership of `tag:pcpilot`, which should be enough. The first destroy after the flag is on is the first
+real delete. If Tailscale refuses it, the destroy still succeeds: it reports the device as `operator-pending`
+with `delete-refused`, and you [delete it by hand](teardown.md#delete-the-tailnet-device-by-hand).
+
+> **Report back (Q-F part 2):** nothing before the flag is on. After the first destroy, its `tailnet device:` line.
 
 ### Q-F part 3: `tailscale status --json` fields
 

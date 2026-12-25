@@ -55,7 +55,8 @@ Owner, Admin or Network admin of the tailnet.
 hardening pull request again. After the first deploy, expect the import to stop with
 `tailnet-import-refused`: it accepts only a plan without any change, and the Terraform state then holds an entry
 that exists only in hardening mode (`live_read` in `hosting/paperclip-hermes/tools/sfwf/tailnet.py`,
-`join_generation` in `hosting/paperclip-hermes/terraform/modules/tailnet/main.tf`). It changes nothing. Use
+`join_generation` in `hosting/paperclip-hermes/terraform/modules/tailnet/main.tf`). It changes nothing
+([#187](https://github.com/agenticcodingops/software-factory/issues/187)). Use
 step 5 instead.
 
 ## The last way in: Azure run command

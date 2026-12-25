@@ -48,10 +48,10 @@ that much free credit: it refuses with `headroom` when the forecast leaves less 
 | Who | When | Backup first? | What you see |
 | --- | --- | --- | --- |
 | `ph-host-monitor` through `ph-power`, or `ph-ops` every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours` | yes | nothing: this is the normal stop |
-| `ph-ops`, at the same times | **30 days after the first deploy**, the date in the VM's `expires` tag has passed | yes | the issue `expires: <target>`, from three days before. See [below](#the-issue-expires-target) |
+| `ph-ops`, at the same times | **30 days after the last `ph-deploy` run that ended well**: the date in the VM's `expires` tag has passed | yes | the issue `expires: <target>`, from three days before. See [below](#the-issue-expires-target) |
 | `ph-ops`, at the same times | the cost forecast is above 95 % of `monthly_credit` | yes, while the server is healthy | the issue `cost-forecast: <target>` |
 | `ph-cost-guard`, every day at 07:00 UTC | the forecast is above 95 %, or a limit below is near | yes, while the server is healthy | for the forecast, the issue. For a limit, only the line `cost thresholds: ...` in the run |
-| The Azure budget of the resource group | 80 % and 100 % of the budget are spent | **no** | **no mail and no issue.** The VM is off |
+| The Azure budget of the resource group | 80 % and 100 % of the budget are spent | **no** | **no mail and no issue** ([#186](https://github.com/agenticcodingops/software-factory/issues/186)). The VM is off |
 | The Azure budget of the subscription | 85 % and 100 % of `monthly_credit` are spent | **no** | a mail only, and no stop, until `billing_month_verified` is `true`. The default is `false` |
 | Azure's schedule | `shutdown_time` | **no** | the issue `dead-man: <target>` until a workflow stops the VM the next time |
 
@@ -112,16 +112,13 @@ Azure budgets and the daily stop still work.
 
 ### The issue `expires: <target>`
 
-The first deploy gives the VM an `expires` tag, 30 days later. From three days before that date `ph-ops` keeps this issue
+The server has an expiry date, so that a server you forget does not cost money for ever: the `expires` tag on the VM.
+Every `ph-deploy` run that ends well sets it to 30 days later. From three days before that date `ph-ops` keeps this issue
 open. After the date, **every** `ph-ops` run stops the VM. You can still start it with `ph-power`, but by day it runs for
 two hours at most. Nothing is deleted, and each of these stops takes a backup first if the server is healthy.
 
-The issue says `renew through an approved deployment`. **In this release a deployment does not change the date**: Terraform
-keeps the first one (`time_static` in `hosting/paperclip-hermes/terraform/modules/host/main.tf`). No step that we have tested
-renews it.
-
-1. Report the issue as soon as it opens. Do not wait for the date.
-2. Until there is a fix, start the VM when you need it, and expect the stop.
+Run the command in the issue and approve the run. The steps are in
+[Renew the server's expiry date](first-deploy.md#renew-the-servers-expiry-date).
 
 ### The mails from Azure about a budget
 

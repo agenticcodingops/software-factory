@@ -20,7 +20,7 @@ import uuid
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
 from support import Fixture, fixture_sas, NOW, RECIPIENT, RESOURCE, stanza
-from sfwf import alerts, azure, callers, config, context, envelope, ops, opscheck, receipts, runcmd, selfref, status, timeguard
+from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, opscheck, receipts, restore, runcmd, selfref, status, timeguard
 import workflow_policy as policy
 
 VAULT_SUB = str(uuid.UUID(int=10))
@@ -645,12 +645,48 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.run_ops();self.assertEqual("token-expiry" in self.alert_kinds(),alert)
 
     def test_expires_tag(self):
-        for days,alert in ((2,True),(4,False),(-1,True)):
+        for days,alert in ((2,True),(3,True),(4,False),(30,False),(-1,True)):
             with self.subTest(days=days):
                 self.log.clear();self.writes=[];self.records=[];self.power_state="running"
                 self.vm["tags"]["expires"]=(self.now+timedelta(days=days)).isoformat()
                 self.run_ops();self.assertEqual("expires" in self.alert_kinds(),alert)
+                self.assertEqual(any(v[0]=="resolve" and v[1][0]=="expires" for v in self.log),not alert)
                 self.assertEqual(("deallocate",) in self.log,days<0)
+
+    def test_expires_tag_in_another_spelling_still_stops_the_host(self):
+        del self.vm["tags"]["expires"]
+        self.vm["tags"]["Expires"]=(self.now-timedelta(days=1)).isoformat()
+        self.power_state="running"
+        self.run_ops();self.assertIn(("deallocate",),self.log)
+        self.assertTrue(any("The server expired on" in v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="expires"))
+
+    def test_expires_alert_says_how_to_renew(self):
+        day=timedelta(days=1)
+        for value,text in ((self.now+2*day,"The server expires on 2026-12-02 12:00 UTC. After that, every ph-ops run stops it."),
+                           (self.now-day,"The server expired on 2026-11-29 12:00 UTC. Every ph-ops run now stops it."),
+                           (self.now+30*day+timedelta(minutes=1),"The server's expiry date, 2026-12-30 12:01 UTC, is later than any deployment sets."),
+                           (None,"The server has no readable expiry date"),("bad","The server has no readable expiry date"),
+                           ("9999-12-31T23:59:59-10:00","The server has no readable expiry date")):
+            with self.subTest(value=value):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                self.vm["tags"].pop("expires",None)
+                if value is not None:self.vm["tags"]["expires"]=value if isinstance(value,str) else value.isoformat()
+                self.run_ops()
+                body=next(v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="expires")
+                self.assertTrue(body.startswith(text),body)
+                self.assertIn("\n\ngh workflow run ph-deploy.yml --repo example-org/example-instance --ref main -f target=primary\n\n",body)
+                self.assertIn("approve the run",body)
+                self.assertIn("GitHub token",body)
+                self.assertEqual(("deallocate",) in self.log,not isinstance(value,(str,type(None))) and value<self.now)
+
+    def test_an_unreadable_date_leaves_the_other_limits(self):
+        for value in (None,"bad","2099-01-01","9999-12-31T23:59:59-10:00"):
+            with self.subTest(value=value):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                self.vm["tags"].pop("expires",None)
+                if value:self.vm["tags"]["expires"]=value
+                self.started=self.now-timedelta(hours=15)
+                self.run_ops();self.assertIn(("deallocate",),self.log)
 
     def test_worm_unlocked(self):
         self.values["pilot_end_date"]=(self.now-timedelta(days=1)).isoformat()
@@ -658,6 +694,75 @@ class OpsTests(Fixture, unittest.TestCase):
         self.log.clear()
         with mock.patch.object(config,"load",return_value={"inventory_verified":True,"temporary_roles_removed":True}):self.run_ops()
         self.assertNotIn("worm-unlocked",self.alert_kinds())
+
+    def test_parked_target_keeps_the_configuration_reminders(self):
+        self.values["pilot_end_date"]=(self.now-timedelta(days=1)).isoformat()
+        with (mock.patch.object(azure,"vm_show",return_value=None), mock.patch.object(ops,"old_trust") as old_trust,
+              mock.patch.object(ops,"token_expiry") as token, mock.patch.object(ops,"expires") as expires,
+              mock.patch.object(ops,"handoff") as handoff, mock.patch.object(ops,"dead_man") as dead):
+            self.assertIsNotNone(self.run_ops())
+            old_trust.assert_called_once()
+            # A reminder that cannot be checked fails the run and is reported once.
+            old_trust.side_effect=ValueError
+            self.log.clear();self.assertIsNone(self.run_ops())
+        for duty in (token,expires,handoff,dead):duty.assert_not_called()
+        self.assertIn("worm-unlocked",self.alert_kinds())
+        self.assertIn("old trust: failed",self.status_text())
+        self.assertEqual(self.status_text().count("mode: "),1)
+
+    def forecast_alerts(self):
+        return [v[1] for v in self.log if v[0]=="alert" and v[1][0] in ("cost-forecast","cost-authz")]
+
+    def test_a_vm_started_again_stops_while_the_forecast_is_too_high(self):
+        self.forecast=951
+        self.assertIsNotNone(self.run_ops())
+        self.assertTrue(any(v[1][:3]==["backup.sh","--reason","pre-stop"] for v in self.commands()))
+        self.assertEqual(self.power_state,"deallocated")
+        backup=next(v for name,v in self.writes if "/backup-" in name)
+        stopped=next(v for name,v in self.writes if "/stop-" in name)
+        self.assertTrue(ops.correlate(backup,stopped,15))
+        [(kind,target,key,_,text)]=self.forecast_alerts()
+        self.assertEqual((kind,target,key),("cost-forecast","primary","ops"))
+        self.assertIn("The VM is stopped",text)
+        # A VM that is off needs no forecast: ph-cost-guard owns the daily one.
+        cost.forecast.reset_mock();self.run_ops();cost.forecast.assert_not_called()
+        # Started again, by any means: the next run stops it again.
+        self.power_state="running";self.started=self.now-timedelta(minutes=5);self.writes.clear();self.log.clear()
+        self.assertIsNotNone(self.run_ops())
+        self.assertIn(("deallocate",),self.log);self.assertTrue(self.forecast_alerts())
+
+    def test_a_vm_that_is_off_but_not_deallocated_stops_for_the_forecast(self):
+        self.forecast=951;self.power_state="stopped"  # Azure still bills this state.
+        self.run_ops()
+        self.assertIn(("deallocate",),self.log)
+
+    def test_forecast_stop_that_fails_is_reported_as_not_stopped(self):
+        self.forecast=951
+        with mock.patch.object(azure,"deallocate",side_effect=RuntimeError):self.assertIsNone(self.run_ops())
+        self.assertIn("NOT confirmed stopped",self.forecast_alerts()[0][4])
+        self.assertIn("stop-outstanding",self.alert_kinds())
+
+    def test_no_forecast_stop_in_ops_when_low_or_drill_or_a_park_can_be_undone(self):
+        for case in ("low","drill","reversible"):
+            with self.subTest(case=case):
+                self.log.clear();self.writes.clear();self.forecast=950 if case=="low" else 951
+                with mock.patch.object(config,"is_drill",return_value=case=="drill"),mock.patch.object(restore,"STAGED_FETCH",case=="reversible"),mock.patch.object(deploy,"REAUTHORIZE_RESTORED",case=="reversible"):
+                    self.assertIsNotNone(self.run_ops())
+                self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.forecast_alerts())
+                resolved=[v[1] for v in self.log if v[0]=="resolve" and v[1][0] in ("cost-forecast","cost-authz")]
+                self.assertEqual(resolved,[("cost-forecast","primary","ph-ops"),("cost-authz","primary","ph-ops")] if case=="low" else [])
+
+    def test_unreadable_forecast_in_ops_fails_the_run_and_is_never_low(self):
+        for case,kind in (("error","cost-forecast"),("empty","cost-forecast"),("actual","cost-forecast"),("authz","cost-authz"),("settings","cost-forecast")):
+            with self.subTest(case=case):
+                self.log.clear();self.writes.clear()
+                credit=self.values.pop("monthly_credit") if case=="settings" else self.values["monthly_credit"]
+                effect={"error":RuntimeError(),"authz":cost.CostAuthz()}.get(case)
+                with mock.patch.object(cost,"forecast",side_effect=effect,return_value={"properties":{"columns":[{"name":"Cost"},{"name":"CostStatus"}],"rows":[[1,"Actual"]] if case=="actual" else []}}):
+                    self.assertIsNone(self.run_ops())
+                self.values["monthly_credit"]=credit
+                self.assertEqual([v[:3] for v in self.forecast_alerts()],[(kind,"primary","ph-ops")])
+                self.assertFalse(any(v[0]=="resolve" and v[1][0] in ("cost-forecast","cost-authz") for v in self.log))
 
     def test_decommission_alert(self):
         ops.ops_decommission("primary");self.assertNotIn("status",[v[0] for v in self.log])

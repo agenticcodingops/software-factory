@@ -15,6 +15,7 @@ on:
         options:
           - park
           - destroy
+          - probe-device
       confirm:
         required: false
         type: string

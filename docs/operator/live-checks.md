@@ -301,6 +301,9 @@ possible, so the rollbacks come before the last finalize. It follows `decide`, `
 - `trust` treats a SHA as approved only while it is `sf-approved-sha` or an unexpired
   `sf-recovery-sha` on the VM. That is why C5 removes the R1 ops refs after the window.
 
+Each run below that ends well also prints `expires: renewed to <date>; ...`, and the VM's tag `expires` gets
+that date. This is the [server's expiry date](first-deploy.md#renew-the-servers-expiry-date).
+
 ### C1. Finalize the first install
 
 Do this after [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step).
@@ -366,8 +369,8 @@ during this run.
 
 | Refusal | Meaning |
 | --- | --- |
-| `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now resumes the C2 upgrade and refuses `recovery-expired` too, because the expired deadline is never renewed: `decide` and `publish_tags` in `deploy.py`). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
-| `rollback-failed` | `sfctl rollback` did not return a healthy host, or the host was unhealthy before the tag removal; the recovery tags are kept; report it |
+| `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now only resumes the C2 upgrade: it emits the handoff manifest again and never gets a new deadline). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
+| `rollback-failed` | `sfctl rollback` did not return a healthy host, or the host was unhealthy before the tag removal; the recovery tags are kept. Report it. Until `sf-recovery-until` you can dispatch step 3 again: it goes on where the last run stopped |
 | `rollback-handoff-pending` | the R2 ops handoff had been merged; follow the bootstrap README "Deploy handoff", rollback end states |
 
 > **Report back (C3):** the run URL, its `mode:`, `rollback:` and `tags:` lines, and the Q-C
@@ -476,6 +479,7 @@ Do it during C3 (rollback) and C5 (finalize).
 4. Expected differences, and only these:
    - `sf-recovery-sha` and `sf-recovery-until` are gone;
    - `sf-maintenance-until` may have a new value (every run sets and then lapses it);
+   - `expires` has a new value, 30 days after the run;
    - in a rollback, `sf-approved-sha` changes from R2 to R1.
 
    Every other key, and its value, is identical.

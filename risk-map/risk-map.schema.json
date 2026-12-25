@@ -1,0 +1,313 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Risk map",
+  "type": "object",
+  "description": "Path globs, the risk tier of each, and the test evidence each tier owes. risk-map/README.md explains the fields. risk_map.py also rejects expired waivers and duplicates, which a schema cannot express.",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "tiers",
+    "rules"
+  ],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "version": {
+      "const": 1
+    },
+    "tiers": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "T0",
+        "T1",
+        "T2",
+        "T3"
+      ],
+      "properties": {
+        "T0": {
+          "$ref": "#/$defs/tier",
+          "properties": {
+            "evidence": {
+              "allOf": [
+                {
+                  "contains": {
+                    "const": "required-aggregate"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "T1": {
+          "$ref": "#/$defs/tier",
+          "properties": {
+            "evidence": {
+              "allOf": [
+                {
+                  "contains": {
+                    "const": "required-aggregate"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "zero-test-guard"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "T2": {
+          "$ref": "#/$defs/tier",
+          "properties": {
+            "evidence": {
+              "allOf": [
+                {
+                  "contains": {
+                    "const": "required-aggregate"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "zero-test-guard"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "red-green"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "diff-mutation"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "review-coverage"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "T3": {
+          "$ref": "#/$defs/tier",
+          "properties": {
+            "evidence": {
+              "allOf": [
+                {
+                  "contains": {
+                    "const": "required-aggregate"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "zero-test-guard"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "red-green"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "diff-mutation"
+                  }
+                },
+                {
+                  "contains": {
+                    "const": "review-coverage"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "rules": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/rule"
+      }
+    },
+    "exclusions": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/exclusion"
+      }
+    },
+    "dependency_files": {
+      "$ref": "#/$defs/globs",
+      "description": "Files that hold dependency versions. A change to one is at least T2."
+    },
+    "waivers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/waiver"
+      }
+    }
+  },
+  "$defs": {
+    "tier": {
+      "type": "object",
+      "description": "What every change of this tier owes. ADR 0002 sets the least it can hold.",
+      "additionalProperties": false,
+      "required": [
+        "evidence",
+        "description"
+      ],
+      "properties": {
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/evidenceId"
+          }
+        },
+        "description": {
+          "type": "string"
+        }
+      }
+    },
+    "rule": {
+      "type": "object",
+      "description": "The highest tier wins when several rules match a path.",
+      "additionalProperties": false,
+      "required": [
+        "paths",
+        "tier"
+      ],
+      "properties": {
+        "paths": {
+          "$ref": "#/$defs/globs"
+        },
+        "tier": {
+          "enum": [
+            "T0",
+            "T1",
+            "T2",
+            "T3"
+          ]
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/evidenceId"
+          },
+          "description": "More evidence that a change to these paths owes."
+        },
+        "note": {
+          "type": "string"
+        },
+        "refactor_allowed": {
+          "type": "boolean",
+          "description": "A refactor of these paths may show that its tests pass before and after, instead of one that failed before."
+        }
+      }
+    },
+    "exclusion": {
+      "type": "object",
+      "description": "Evidence that does not fit these paths.",
+      "additionalProperties": false,
+      "required": [
+        "paths",
+        "evidence",
+        "reason"
+      ],
+      "properties": {
+        "paths": {
+          "$ref": "#/$defs/globs"
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "zero-test-guard",
+              "red-green",
+              "diff-mutation"
+            ]
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 20,
+          "pattern": "^\\S.{18,}\\S$",
+          "description": "One line of at least 20 characters, with no space at either end."
+        }
+      }
+    },
+    "waiver": {
+      "type": "object",
+      "description": "Evidence that fits these paths but is not owed until a date.",
+      "additionalProperties": false,
+      "required": [
+        "paths",
+        "evidence",
+        "reason",
+        "expires"
+      ],
+      "properties": {
+        "paths": {
+          "$ref": "#/$defs/globs"
+        },
+        "evidence": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/evidenceId"
+          }
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 20,
+          "pattern": "^\\S.{18,}\\S$",
+          "description": "One line of at least 20 characters, with no space at either end."
+        },
+        "expires": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "The last day (UTC) on which the waiver counts."
+        }
+      }
+    },
+    "globs": {
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^(?!!)(?!\\.{1,2}(?:/|$))(?:\\*\\*(?=/|$)|(?:(?!\\*\\*)[^/\\[\\]{}\\\\])+)(?:/(?!\\.{1,2}(?:/|$))(?:\\*\\*(?=/|$)|(?:(?!\\*\\*)[^/\\[\\]{}\\\\])+))*$"
+      }
+    },
+    "evidenceId": {
+      "enum": [
+        "required-aggregate",
+        "zero-test-guard",
+        "red-green",
+        "diff-mutation",
+        "review-coverage",
+        "property-tests",
+        "contract-tests",
+        "iac-plan",
+        "artifact-verify",
+        "post-deploy-smoke",
+        "gate-self-test"
+      ]
+    }
+  }
+}

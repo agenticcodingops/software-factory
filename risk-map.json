@@ -1,0 +1,259 @@
+{
+  "$schema": "risk-map/risk-map.schema.json",
+  "version": 1,
+  "tiers": {
+    "T0": {
+      "evidence": [
+        "required-aggregate"
+      ],
+      "description": "Prose that nothing executes and no agent or gate obeys."
+    },
+    "T1": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard"
+      ],
+      "description": "Tests and tooling that are not gates."
+    },
+    "T2": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard",
+        "red-green",
+        "diff-mutation",
+        "review-coverage"
+      ],
+      "description": "Application behaviour."
+    },
+    "T3": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard",
+        "red-green",
+        "diff-mutation",
+        "review-coverage"
+      ],
+      "description": "Anything that can change infrastructure, trust or the rules themselves, or cannot be undone."
+    }
+  },
+  "rules": [
+    {
+      "paths": [
+        "README.md",
+        "SECURITY.md",
+        "PROVENANCE.md",
+        "docs/**/*.md"
+      ],
+      "tier": "T0"
+    },
+    {
+      "paths": [
+        "docs/research/*.json",
+        ".gitignore",
+        ".pre-commit-config.yaml",
+        "hosting/paperclip-hermes/tools/tests/**",
+        "hosting/paperclip-hermes/kit/tests/**",
+        "hosting/paperclip-hermes/kit/e2e/**"
+      ],
+      "tier": "T1"
+    },
+    {
+      "paths": [
+        "hosting/paperclip-hermes/kit/*",
+        "hosting/paperclip-hermes/kit/container/**",
+        "hosting/paperclip-hermes/kit/systemd/**"
+      ],
+      "tier": "T2",
+      "evidence": [
+        "artifact-verify"
+      ],
+      "note": "The kit is what a release ships."
+    },
+    {
+      "paths": [
+        "hosting/paperclip-hermes/kit/backup-restore.py",
+        "hosting/paperclip-hermes/kit/kit-control.py",
+        "hosting/paperclip-hermes/kit/restore.sh",
+        "hosting/paperclip-hermes/kit/upgrade.sh"
+      ],
+      "tier": "T3",
+      "evidence": [
+        "property-tests"
+      ],
+      "note": "Restore, upgrade and rollback change stored data and cannot always be undone."
+    },
+    {
+      "paths": [
+        "hosting/paperclip-hermes/kit/block-metadata.sh",
+        "hosting/paperclip-hermes/kit/bootstrap.sh",
+        "hosting/paperclip-hermes/kit/host-config.py",
+        "hosting/paperclip-hermes/kit/join-tailnet.sh",
+        "hosting/paperclip-hermes/kit/tailscale-policy.hujson",
+        "hosting/paperclip-hermes/kit/container/*credential*",
+        "hosting/paperclip-hermes/kit/container/*entrypoint.sh",
+        "hosting/paperclip-hermes/kit/container/*secrets*",
+        "hosting/paperclip-hermes/kit/container/*subscription*",
+        "hosting/paperclip-hermes/kit/container/gh.sh",
+        "hosting/paperclip-hermes/kit/container/gitconfig",
+        "hosting/paperclip-hermes/kit/container/sshd_config"
+      ],
+      "tier": "T3",
+      "note": "Host setup, network access, sign-in and secrets."
+    },
+    {
+      "paths": [
+        ".github/**",
+        "templates/**"
+      ],
+      "tier": "T3",
+      "evidence": [
+        "contract-tests"
+      ],
+      "note": "Workflows and actions, and the callers, settings and agent rules of an instance."
+    },
+    {
+      "paths": [
+        "hosting/paperclip-hermes/terraform/**",
+        ".terraform-version"
+      ],
+      "tier": "T3",
+      "evidence": [
+        "iac-plan"
+      ]
+    },
+    {
+      "paths": [
+        "hosting/paperclip-hermes/bootstrap/**",
+        "hosting/paperclip-hermes/tools/*",
+        "hosting/paperclip-hermes/tools/sfwf/**",
+        "hosting/paperclip-hermes/workflows/**"
+      ],
+      "tier": "T3",
+      "note": "Identity setup, and the code that deploy and operations workflows run."
+    },
+    {
+      "paths": [
+        "ci/**",
+        "gates/**",
+        "risk-map/**",
+        "risk-map.json",
+        "deny-list/**",
+        "renovate/**",
+        "renovate.json",
+        "hosting/paperclip-hermes/rulesets/**",
+        "hosting/paperclip-hermes/actions-policies/**",
+        "hosting/paperclip-hermes/tools/*guard*.py",
+        "hosting/paperclip-hermes/tools/*lint*.py",
+        "hosting/paperclip-hermes/tools/deny-list.py",
+        "hosting/paperclip-hermes/tools/ref-bump-check.py",
+        "hosting/paperclip-hermes/tools/check-*",
+        "hosting/paperclip-hermes/tools/workflow_policy.py",
+        ".github/workflows/ci.yml",
+        ".github/workflows/release-notes-gate.yml",
+        ".github/workflows/sf-*.yml",
+        "CODEOWNERS",
+        "package.json",
+        ".checkov.yml",
+        ".coveragerc",
+        ".gitleaks.toml",
+        ".markdownlint-cli2.yaml",
+        ".tflint.hcl",
+        "zizmor.yml"
+      ],
+      "tier": "T3",
+      "evidence": [
+        "gate-self-test"
+      ],
+      "note": "The gates, their settings, floors, allowlists and planted failures."
+    },
+    {
+      "paths": [
+        "hosting/paperclip-hermes/tools/tests/fixtures/**",
+        "hosting/paperclip-hermes/tools/tests/test_*guard*.py",
+        "hosting/paperclip-hermes/tools/tests/test_*gate*.py",
+        "hosting/paperclip-hermes/tools/tests/test_*lint*.py",
+        "hosting/paperclip-hermes/tools/tests/test_actions_policies.py",
+        "hosting/paperclip-hermes/tools/tests/test_deny_list.py",
+        "hosting/paperclip-hermes/tools/tests/test_ref_bump_check.py",
+        "hosting/paperclip-hermes/tools/tests/test_repository_checks.py",
+        "hosting/paperclip-hermes/tools/tests/test_workflow_policy.py"
+      ],
+      "tier": "T3",
+      "note": "The planted failures that prove the guards."
+    },
+    {
+      "paths": [
+        "docs/adr/**"
+      ],
+      "tier": "T3",
+      "note": "ADR 0002 sets the merge rules, and ADR 0001 the approvals."
+    },
+    {
+      "paths": [
+        "LICENSE",
+        "CHANGELOG.md",
+        "version.txt",
+        "release-please-config.json",
+        ".release-please-manifest.json",
+        ".gitattributes"
+      ],
+      "tier": "T3",
+      "evidence": [
+        "artifact-verify"
+      ],
+      "note": "They decide what a release is. A release is immutable."
+    },
+    {
+      "paths": [
+        "package-lock.json"
+      ],
+      "tier": "T2"
+    }
+  ],
+  "exclusions": [
+    {
+      "paths": [
+        "docs/adr/**",
+        "CODEOWNERS",
+        "LICENSE",
+        "CHANGELOG.md",
+        "**/AGENTS.md"
+      ],
+      "evidence": [
+        "red-green",
+        "diff-mutation"
+      ],
+      "reason": "Prose and owner lists have no code to run or mutate."
+    },
+    {
+      "paths": [
+        ".github/workflows/**",
+        "templates/instance/**/*.yml",
+        "hosting/paperclip-hermes/workflows/**"
+      ],
+      "evidence": [
+        "red-green",
+        "diff-mutation"
+      ],
+      "reason": "No red-green or mutation tool runs GitHub workflow files."
+    },
+    {
+      "paths": [
+        "hosting/paperclip-hermes/terraform/**/*.tf",
+        "hosting/paperclip-hermes/terraform/**/*.hcl"
+      ],
+      "evidence": [
+        "diff-mutation"
+      ],
+      "reason": "The planned mutation tools do not cover Terraform. iac-plan stands in."
+    }
+  ],
+  "dependency_files": [
+    "package.json",
+    "package-lock.json",
+    "ci/requirements*.txt",
+    "hosting/paperclip-hermes/kit/compose.yaml",
+    "hosting/paperclip-hermes/kit/Dockerfile.hermes",
+    "hosting/paperclip-hermes/terraform/**/.terraform.lock.hcl"
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "tiers": {
+    "T0": {
+      "evidence": [
+        "required-aggregate"
+      ],
+      "description": "T0"
+    },
+    "T1": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard"
+      ],
+      "description": "T1"
+    },
+    "T2": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard",
+        "red-green",
+        "diff-mutation",
+        "review-coverage"
+      ],
+      "description": "T2"
+    },
+    "T3": {
+      "evidence": [
+        "required-aggregate",
+        "zero-test-guard",
+        "red-green",
+        "diff-mutation",
+        "review-coverage"
+      ],
+      "description": "T3"
+    }
+  },
+  "rules": [
+    {
+      "paths": [
+        "docs/**"
+      ],
+      "tier": "T0"
+    }
+  ]
+}

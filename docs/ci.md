@@ -29,6 +29,7 @@ CI splits this run into two parallel jobs so neither nears its 45-minute timeout
 `Repository checks` runs `bash ci/check.sh --repository` (everything except the bootstrap Bats
 suite) and `Bootstrap tests` runs `bash ci/check.sh --bootstrap-tests`. The required `checks`
 aggregate fails unless both pass. With no argument, `ci/check.sh` runs both, as above.
+Both jobs [run their tests in parallel](#parallel-tests).
 Gitleaks excludes downloaded `.terraform`, `.venv` and `node_modules` dependencies through
 [.gitleaks.toml](../.gitleaks.toml); committed deployment source and fixtures are scanned.
 The mention workflow exception is documented in [zizmor.yml](../zizmor.yml). The release-notes gate
@@ -94,7 +95,10 @@ federation is unavailable. Live token-exchange and controller acceptance still b
 The `kit-e2e` job exercises container upgrade rollback and cross-version restore. It is part of the
 required `checks` status on `main`, in the merge queue, on dispatch and on every pull request, except
 one that changes only `docs/` or top-level Markdown files ([policy](../ci/kit_e2e_scope.py)). The
-weekly scheduled CI run runs it too. It also reports [how long a backup and a restore take](#backup-and-restore-times),
+weekly scheduled CI run runs it too. It first installs the Docker packages that a new host gets
+([install-host-docker.sh](../ci/install-host-docker.sh)), because the runner has its own, older ones. The host takes the
+newest packages, so a new Docker or Compose release can turn this job red without a change here. A new host would then have
+the same problem: fix the kit, or hold the package back in its `bootstrap.sh`. It also reports [how long a backup and a restore take](#backup-and-restore-times),
 and a separate workflow repeats the backup [many times each week](#weekly-soak-run).
 Azure and GitHub settings checks require later packages and operator infrastructure.
 Property tests (`test_guard_properties.py` in the tools tests and `test_restore_fuzz.py` in the kit tests)
@@ -114,6 +118,26 @@ and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated
 A score counts killed mutants against all generated mutants, including equivalent survivors.
 See the [guard mutation notes](../ci/guard-mutation.md) for the equivalent mutants and for what is not covered.
 
+### Parallel tests
+
+The tools tests and the Bats suites run one job for each CPU. To run one test after another, for example to
+read a failure or to look for a test that fails only under load, use `SF_CHECK_JOBS=1 bash ci/check.sh`. Another
+number sets that number of jobs.
+
+- **Tools tests.** [ci/count_tests.py](../ci/count_tests.py) starts one process for each test file, the largest
+  files first. It prints the log of each file in one piece and the failed files last. The run fails when a file
+  fails, crashes, ends early, gives no tests, or runs for more than 20 minutes (2 hours outside CI). It also
+  compares the names of the tests that started with one discovery of the whole suite, in a process of its own:
+  each test must start exactly once. Every process writes its own coverage data, and `coverage combine` joins all
+  of it before the report and the floors.
+- **Bats suites.** Bats runs the tests of one file in parallel with its own `--jobs` option. It prints the results
+  in the order of the file, with the whole output of a failed test in one piece, and fails when a test has no result.
+  This needs `flock` from util-linux, but not GNU parallel, which Bats uses only to run several files at once.
+  Without `flock`, the suites run one test after another and `ci/check.sh` says so.
+
+A test must therefore not depend on the order of the tests, or share a file, a port or a directory with another
+test. Use a temporary directory, and port 0 for a server.
+
 ### Test counts
 
 A suite that runs no tests can still pass: before Python 3.12, `unittest` exits 0 when it finds none.
@@ -121,7 +145,8 @@ So CI runs each test suite through [ci/count_tests.py](../ci/count_tests.py), wh
 `kit: 619 ran, 0 skipped (floor 619)`. It fails the run when a suite:
 
 - ran no tests,
-- ran fewer tests than its `floor`, where a skipped test does not count, or
+- ran fewer tests than its `floor`, where a skipped test does not count,
+- wrote a TAP report without a passed or skipped result for each test of its plan, or
 - skipped or no longer has a test on its `must_run` list.
 
 The rules are in [ci/test-counts.json](../ci/test-counts.json). A new test needs no change there. If you
@@ -147,6 +172,13 @@ artifact of the run shows which lines are not covered. To raise a floor, take th
 `Repository checks` log of the newest green run on `main`, and write a whole number about one point lower.
 Do not take it from a local run that skips the kit tests that need root. Lower a floor only when you remove
 covered code, and say so in the pull request.
+
+### Risk map
+
+[risk-map.json](../risk-map.json) gives every tracked file a risk tier. CI fails when a file has no rule or a rule matches
+no file, and the log says what to add or remove. A new file in a folder that has a rule needs no change. See
+[Change the map of this repository](../risk-map/README.md#change-the-map-of-this-repository). The tier of a change is not
+part of a required status yet.
 
 ### Backup and restore times
 
@@ -345,3 +377,56 @@ Review the [ruleset payloads and apply/readback procedure](../hosting/paperclip-
 Only the public payload is ready for operator application. The instance and org templates remain
 disabled until the trusted, release-pinned merge gate exists. WP5 supplies
 `sf-bootstrap.sh rulesets [--apply]`; WP1 does not modify repository or organization settings.
+
+### Require green checks before a merge
+
+Until this rule is on, GitHub lets anyone with write access merge a pull request whose tests failed.
+The rule below asks for one thing: the `checks` status from GitHub Actions must be green. It asks for no
+human approval, so a person who works alone, or an agent, can still merge.
+
+It is not one of the managed [ruleset payloads](../hosting/paperclip-hermes/rulesets/README.md).
+`public-repo.json` there is stricter: it also needs an approving review of a second person, but organization
+administrators can bypass both the review and the checks through a pull request. It requires `checks` too. Both rules
+can be on together; keep this one if administrators must not merge red tests either.
+
+An administrator of the repository runs this once, in a Linux, macOS or WSL shell:
+
+```bash
+gh api --method POST repos/agenticcodingops/software-factory/rulesets --input - --jq '.id' <<'JSON'
+{
+  "name": "software-factory-checks",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [{"context": "checks", "integration_id": 15368}]
+      }
+    }
+  ]
+}
+JSON
+```
+
+It prints the number of the new rule. Put that number in the first line below, and check that this rule is active. The
+output must be `checks`; no output means that the rule is not active:
+
+```bash
+RULE=<number>
+gh api repos/agenticcodingops/software-factory/rules/branches/main \
+  --jq ".[] | select(.ruleset_id == $RULE and .type == \"required_status_checks\") | .parameters.required_status_checks[].context"
+```
+
+To find the number again later:
+`gh api repos/agenticcodingops/software-factory/rulesets --jq '.[] | [.id, .name] | @tsv'`.
+
+Nobody can bypass the rule, administrators included. If it ever blocks a repair, turn it off and on again under
+**Settings > Rules > Rulesets > software-factory-checks**, or delete it with the number from the first command:
+`gh api --method DELETE repos/agenticcodingops/software-factory/rulesets/<number>`.
+
+The rule does not ask that a branch is up to date with `main` first. Two pull requests that are green alone can
+therefore fail together. CI runs again on `main` after each merge and shows that.

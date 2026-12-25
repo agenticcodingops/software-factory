@@ -165,6 +165,9 @@ the VM is still not deallocated, the run fails and opens `stop-outstanding`. The
 applications are already stopped, and the next run that finds the VM deallocated closes it. If the
 request completed but no read worked, the run writes the stop receipt and ends red. A stop of a host that
 did not answer is still reported as a stop without a backup if a receipt shows an earlier one of this VM.
+A run that started a stopped VM itself, for example ph-deploy or ph-rotate-age, stops it again in the same
+way, also when the pre-stop backup or its receipt failed (`deploy.restore_power`). It writes no stop receipt
+if the VM never started.
 
 A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
 monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for
@@ -177,6 +180,31 @@ Squat detection covers every workflow, not only the `ph-*` callers, because a co
 repository-wide and any workflow can name an `sf-host-*` group. So a PR that adds or edits another
 workflow gets a red advisory ph-plan and a `group-squat-suspect` alert, and so does an active run of
 such a workflow from a branch. This is by design: review the file, then close the alert.
+
+Files that bootstrap stages are the exception in ph-plan (`squat.staged`), because the first install
+would otherwise open an alert for each of them. The exception looks only at the content, so it is the
+same on a new and on an installed instance:
+
+- A new template caller passes only if it equals the template of the release that runs the check and is
+  pinned to that commit.
+- `sf-bootstrap-probe.yml` passes only if every line follows the bootstrap generator, with
+  `probe_only: true`, and every pin is that release or an earlier commit of the same source.
+
+One changed byte brings the alert back. The monitor has no such exception.
+
+ph-plan does not open `merge-gate-missing` for the very first bootstrap pull request. A missing
+CODEOWNERS file is not enough for that: `main` must also have no file in `.github/` or `config/` and no
+`bootstrap.json`, and the clearance variable must not exist. The credential-free latch job does not know
+this case, so it fails on that one pull request.
+
+While `main` names no target and no commit on it ever held a file in `config/targets/`, ph-plan and
+ph-host-monitor end green with a line that says so. The monitor also accepts missing ops callers, as long
+as no commit on `main` ever held one of the four and `workflow_refs` names no ops ref. It then only
+reports. If the targets or the callers are removed later, both workflows fail.
+
+The monitor closes `merge-gate-missing` when the gate is as configured, the rulesets receipt is on
+`main`, the clearance fits and there is no latch status. It cannot read pull requests, so it does not
+repeat the history check of a login. The closing text says to run `gate-clear` if a login still refuses.
 
 ph-plan reads `mode`, `hardening_applied`, `tailnet_operator_login`, `non_operator_login` and
 `isolation_destinations` from the trusted base, also on a pull request. A PR that changes one of them
@@ -198,7 +226,7 @@ file fails CI until the template copy is updated by hand in the same PR.
   documented job context does not establish them; missing values fail closed.
 - P16: `vars.SF_MERGE_GATE_CLEARANCE` reaches both instance-called reusable jobs
   and ruleset required-workflow runs. The latter is undocumented. An empty
-  clearance latches in PR3. [Variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
+  clearance refuses logins and appends no latch status. [Variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
   are caller-repository data and never become shell or expression text.
 - The caller job's GITHUB_TOKEN can read raw caller repository contents at the
   verified SHA from a reusable workflow. An HTTP failure refuses configuration.
@@ -283,7 +311,7 @@ status. It works without a kit checkout. Agent timeoutInSeconds exceeds each
 contract maximum; exit outcomes come from the contract. Readiness maps running
 or unknown cloud-init to retry-later; error, missing key or unavailable agent
 to agent-unavailable; a digest mismatch refuses. `runcmd.require_source` refuses `source-mismatch`
-before each agent fetch and each `sfctl upgrade` when the host's `source` is not the verified
+before each agent fetch and each `sfctl upgrade`, and once before an upgrade changes anything, when the host's `source` is not the verified
 `workflow_repository` (an agent from before this setting reports none and counts as upstream); Terraform always gets that repository as `source_repository`. Recipient reads always use the
 agent. No delivery-recipient kit entry exists in this runtime.
 
@@ -446,6 +474,17 @@ plans, uses -lock=false for plan environment and runs the merged plan-guard
 CLI before apply. Only explicit override_replace adds its override flag.
 The merged renderer must authorize an isolated destroy tree first.
 
+`expires` passes through in the same way. `deploy.renew_expiry` moves it to 30 days later, through
+`azure.set_expires`, which only the ph-deploy/deploy/production job may call. It is the last step of
+an upgrade, a deployment at the same release, a finalize, a completed rollback, a re-authorization and a
+first install, and it also runs at the planned stop for the secrets. A refused run does not renew, nor
+does a rollback that ends `rollback-handoff-pending`. ph-rotate-age, ph-move and ph-restore deploy no
+release, so they do not renew either; a VM that ph-move or ph-restore creates gets its first date from
+Terraform. When the write or its readback fails, the run ends `deploy-failed` before the handoff
+manifest, and the next dispatch repeats the write. plan-guard refuses a plan that changes or removes the
+date. ph-ops raises `expires` from three days before the date, and also when the tag is missing,
+unreadable or more than 31 days ahead; it stops the host once the date has passed.
+
 Fresh hosts plan null custom_data with render_for_new_vm true, writing an
 audit-only `receipts/<target>/render-<run_id>-<attempt>.json` before apply when
 holding mint. Rebuild holds no mint. Existing hosts with receipt bytes plan
@@ -475,8 +514,8 @@ the merged pin protocol, fetches the job's own verified workflow SHA through the
 host agent before any sfctl call (P-H: the backup's kit commit is checked out by
 the restore phase), and rejoins the tailnet with a production join key.
 `phase=restore` (job `restore`, environment `restore`, identities deploy and
-restore) sets maintenance, starts a deallocated VM, reads the backup blob's
-metadata, re-checks the pin, checks out the backup's `kit_commit`, generates an
+restore) reads the backup blob's metadata, sets maintenance, starts a deallocated
+VM, re-checks the pin, checks out the backup's `kit_commit`, generates an
 ephemeral key, stages the re-encrypted backup under the instance's custody,
 encrypts a 1 h read SAS to the pinned recipient only, runs
 `restore.sh --fenced` with the host's own tailnet name (`sfctl tailnet-node`;
@@ -500,8 +539,9 @@ what the host records:
 - A restore or backup is still running: `restore-unresolved`. Wait for it.
 
 The run deletes the one-use key and the staged archive after every failure, also when it
-lost contact with `restore.sh`. A NOTICE line says when it could not; the next restore
-does it first. No host command outlives the maintenance deadline: it is renewed before a
+lost contact with `restore.sh`. A cancelled run does not: it has only seconds, and uses them to
+end the maintenance and to open `host-run-cancelled`. A NOTICE line says when the two may remain;
+the next restore removes them first. No host command outlives the maintenance deadline: it is renewed before a
 command that could need more, and each command stops 10 minutes before it (so
 `restore.sh` has at most 110 minutes).
 
@@ -512,6 +552,13 @@ with `--override-replace` (P-B). To replace a damaged VM, park it first:
 `ph-restore phase=rebuild target=<t> blob=<blob>`, then
 `ph-restore phase=restore target=<t> blob=<blob>`. A rebuild that finds a
 CURRENT pin and a finished host refuses `phase-finished` with that guidance.
+The kept data disk still holds the old Docker state. The rebuild's `fetch --prepare-only`
+renames it to `/data/retained-<UTC time>` and deletes nothing (kit README, "A data disk kept from
+the old host"). A successful restore says so on its summary; the operator removes it by hand
+after the first successful data backup of the restored host.
+
+After a vault switch, dispatch an older backup under its original name. The run reads it under
+the name that `config/migration/map.json` gives; the restore evidence keeps the original name.
 
 Nothing time-bounds the gap between the two runs. op.lock exists only during an
 upgrade, backup or restore, maintenance expires after at most 2 h, and approval
@@ -532,9 +579,15 @@ identity from Key Vault into a kernel pipe and checking it through `age` (no
 `ph-teardown` holds `sf-host-<target>` and runs one host job (`host`,
 `production`, identities deploy and mint). `mode=park`: final backup through
 the kit credential when the host is initialized (skipped with a line when it is
-not), deallocate on failure after a backup, apply a plan that only deletes the
+not), stop the VM, write a `park-pending-<run>-<attempt>` record (a failed write
+refuses `park-record-failed` and deletes nothing), apply a plan that only deletes the
 VM, OS disk, NIC, NSG, network and public IP, verify that the protected data
-disk is the only disk left, and write a park receipt. `mode=destroy`: typed
+disk is the only disk left, and write a park receipt. When the run stops after the apply
+(`park-receipt-failed`, or a cancelled run), the next `mode=park` finds no VM, repeats the same
+checks and writes the receipt from the pending record. It does so only when Azure's Activity
+Log is readable, shows the deletion of the parked VM and shows no VM created, started or changed since the record. The
+disk must have been last in use more than 30 minutes ago, and at most 2 minutes after that deletion; otherwise it refuses `park-receipt-incomplete` and writes nothing
+(`teardown.unproven_park`). Until that receipt exists, a destroy refuses the backup of an older park. `mode=destroy`: typed
 `confirm_destroy=DESTROY <t>`, a fresh (under 24 h) final backup or the park's
 `backup_receipt` whose blob hash is re-verified, an authorization record, an
 open `disk-unprotected` marker, a zero-delete preparatory apply of the merged
@@ -547,11 +600,18 @@ resumes the destroy (the block is alert-only; no workflow reads the alert).
 A destroy interrupted after the data disk was deleted (the destroy apply
 failing part-way, or the tailnet cleanup or removal checks failing after it)
 has no protection left to restore: it resolves the marker and raises
-`teardown-failed` naming the operator's steps, because no workflow resumes it
+`teardown-failed` naming the operator's steps (a run cancelled after the destroy apply only prints
+them, and leaves the marker open), because no workflow resumes it
 (a re-run refuses with no VM and no park receipt) and no destroy receipt or
 manifest is written. The operator removes the remaining host resources and the
 tailnet device by hand and records the outcome for review with the run's
-`receipts/<t>/destroy-auth-<run>-<attempt>.json`.
+`receipts/<t>/destroy-auth-<run>-<attempt>.json`. When only the last step fails, the target is
+destroyed but has no destroy receipt: the run refuses `destroy-record-failed` and prints a manifest that names the
+authorization instead.
+
+After a vault switch, a destroy of a parked target verifies the copy of its final backup: the committed migration map
+gives the new name, and `config/receipts/vault-move.json` the version and the hash of the copy, which must
+equal the kit receipt's (`teardown.stored_backup`). The authorization names what was verified.
 
 First install in two runs. `deploy.install_settings` checks the settings before anything changes in
 Azure: `instance-setting-missing: <key>` for an absent or malformed value, `schedule-mismatch` when
@@ -585,7 +645,7 @@ earlier run may have stopped before this step: ph-deploy, the final backup of ph
 authorize phases of ph-move. A run that deallocates the VM again with a pre-stop backup, for example
 ph-rotate-age, ph-vault-move or a refused ph-deploy, runs it right before that backup. ph-restore
 `phase=rebuild` leaves the containers as they are. Recovery mode does not need the command, because
-`sfctl rollback` starts the services. A kit without that command, a kit that refuses, or a host that does
+`sfctl rollback` starts the services; only a repeated rollback whose kit part already ran uses it. A kit without that command, a kit that refuses, or a host that does
 not answer this command only gets a line in the log. On a restored host whose messaging is off, where the
 kit refuses, the re-authorization and the authorize phase run `sfctl messaging off` instead, which starts the
 whole stack and keeps messaging off.
@@ -695,15 +755,17 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   `restore-failed` alert in ph-restore and a `deploy-failed` alert in ph-deploy.
 - P-S (implemented, disabled until the operator accepts that a 1 h read SAS
   reaches the host encrypted, and live probes confirm the restore identity's
-  blob-scoped user-delegation SAS, `/data/restore-staged` under the agent's
-  data-mount checks, and `sfctl messaging off` after a restore):
+  blob-scoped user-delegation SAS and `/data/restore-staged` under the agent's
+  data-mount checks; `restore.sh --activate` settled `sfctl messaging off` after a
+  restore, issue 127):
   `restore.fetch_staged` has the host fetch the staged
   blob itself with `sfctl fetch-staged`, run from the agent-verified checkout of
   the workflow's SHA, with a 1 h read SAS for that one blob
   (`azure.blob_read_sas`) that reaches the host only encrypted to the pinned
   host delivery recipient (`sf-delivery-recipient`); the staged blob itself is
   encrypted to the ephemeral restore key. While `restore.STAGED_FETCH` is False the restore refuses
-  `restore-fetch-unavailable` before the ephemeral key; a reviewed PR flips it.
+  `restore-fetch-unavailable` before the ephemeral key, and before it starts a stopped VM;
+  a reviewed PR flips it.
 - P-T (implemented, disabled until the operator approves main's four ops caller
   entries as the approval source for a restored VM): with
   `deploy.REAUTHORIZE_RESTORED` True, ph-deploy re-authorizes a rebuilt and
@@ -714,18 +776,30 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   with readback, `install-complete-<vmGuid>`, and the `restore-pending` alert
   resolved. While the flag is False a restored VM carries no `sf-approved-sha`,
   the run raises `restore-pending`, ph-deploy refuses `restore-required`, and
-  the upgrade (ADR step 6) is deferred to ph-deploy after the first ph-ops
-  backup.
+  ph-ops only deallocates it. So no workflow takes its first data backup or
+  upgrades it (ADR step 6) until a reviewed PR turns the flag on.
+  The four entries must keep their release until `re-authorization complete`: when they
+  move while a stopped run has left its upgrade unfinished, both releases refuse, and
+  [Before a flag is turned on](../../../docs/operator/before-flags.md#keep-the-four-entries-until-the-re-authorization-is-complete)
+  has the recovery (issue 124).
 - P-U (implemented, disabled until a live probe under the production Tailscale
   credential confirms the token exchange, the device delete and the node fields
   of `tailscale status --json`): a first install records the joined node as
   `tailnet-node-<vmGuid>` (best effort; never fails the join), and with
   `teardown.DEVICE_DELETE` True a destroy deletes exactly the recorded nodes
-  through `sfwf/tailscale.py` after verifying each one's node ID, tag and DNS
-  name, and reads each back absent. While the flag is False, and for a VM with
+  through `sfwf/tailscale.py` after verifying each one's node ID, tag, DNS
+  name and host name, and reads each back absent. A record holds what a host reported about itself, so the
+  host name comes from the reviewed `name` in `config/host-<t>.tfvars.json`: the live `hostname` must equal
+  it, the DNS name must start with it (a number that Tailscale adds is allowed), and no other target may have the
+  same name. Otherwise nothing is deleted (`device-unverified`). A run that deleted only some
+  nodes names the ones that are gone. While the flag is False, and for a VM with
   no node record (a rebuilt VM, or one joined before this release), the destroy
   reports the device as `operator-pending` and raises `teardown-failed` with the recorded name and node ID
-  and the address of the Machines page.
+  and the address of the Machines page. `mode=probe-device` is the live probe (`tailscale.probe`): under the
+  same identity, and with the flag False, it runs the exchange, reads each recorded node, and prints only
+  status codes, field names and the result of each check. It starts nothing, runs no host command or Terraform, writes no
+  receipt and never deletes. It refuses `tailnet-probe-failed`, or `tailnet-probe-inconclusive` when no
+  VM runs or the VM has no node record.
 - P-B: VM replacement is park then rebuild until plan-guard allows a
   single-run replacement.
 - Destroy resume: a destroy interrupted after the data disk was deleted is
@@ -1146,6 +1220,14 @@ Its env is the standard hostless context plus
 `sf-workflow.py cost-guard`. All other host dependencies, output forms and
 expression-bearing run blocks remain refused. PR7 implements both commands;
 static policy does not require a CLI stub.
+
+The guard sets `park` only while `restore.STAGED_FETCH` and `deploy.REAUTHORIZE_RESTORED` are both True,
+because without them no workflow can bring a parked host back into service (`ops.park_reversible`). Until
+then, a forecast above 95 % of `monthly_credit` stops the VM instead, with the normal pre-stop backup, and
+opens `cost-forecast`. The guard runs once a day, when the host is normally off, so `ph-ops` repeats the
+forecast check for a VM that is on and stops it again. `override_cost` does not switch this off. A forecast
+that cannot be read, or that holds only the cost so far, opens an alert and fails the run in both workflows.
+It never counts as low.
 
 ### Caller permission union limitation
 

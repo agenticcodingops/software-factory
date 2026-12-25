@@ -35,6 +35,8 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y age
           python3 -m pip install -r ci/requirements.txt
+      - name: Install the Docker packages that a new host gets
+        run: sudo bash ci/install-host-docker.sh
       - name: Run the nightly backup many times
         env:
           SF_SOAK_CYCLES: ${{ inputs.cycles }}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Bootstrap validation and conservative Docker/containerd configuration edits."""
+from datetime import datetime, timezone
 import ipaddress
 import json
 import os
@@ -154,6 +155,45 @@ def write_config(mount):
             os.chmod(path, 0o644)
 
 
+def set_aside(mount):
+    """On a rebuilt host, rename the old Docker state of the retained data disk into MOUNT/retained-<UTC time>.
+
+    Nothing is copied or deleted. Returns the new directory, or None when a condition is not met: this OS disk has no
+    Docker state of its own, the data disk has some, and the kit's private state directory proves that the disk is the
+    kit's. bootstrap.sh then refuses a nonempty destination as before.
+    """
+    mount = Path(safe_path(mount))
+    state, roots_here = mount / 'paperclip-hermes', [mount / 'docker', mount / 'containerd']
+    kept = [path for path in roots_here if os.path.lexists(path)]
+    if not all(owned_directory(path) for path in [state, *kept]) or state.lstat().st_mode & 0o077:
+        return None
+    if any(map(holds_files, map(Path, roots()))) or not any(map(holds_files, kept)):
+        return None
+    retained = mount / datetime.now(timezone.utc).strftime('retained-%Y%m%dT%H%M%SZ')
+    retained.mkdir(mode=0o700)
+    # These two journals describe the containers that go with them: an unresolved one would refuse every restore. They go
+    # first, so that a run cut off between two renames still finds old Docker state and repeats this. The other records
+    # stay: they say that this disk held data.
+    for path in [state / 'service-op.json', state / 'last-op.json', *kept]:
+        if os.path.lexists(path):
+            os.rename(path, retained / path.name)
+    # On disk before the OS disk gets the new Docker settings: after a power loss they must not lead to the old state.
+    os.sync()
+    return retained
+
+
+def owned_directory(path):
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == 0
+
+
+def holds_files(path):
+    return path.is_dir() and any(path.iterdir())
+
+
 if __name__ == '__main__':
     command = sys.argv[1]
     if command == 'validate-env':
@@ -162,6 +202,10 @@ if __name__ == '__main__':
         print(*roots())
     elif command == 'changed':
         print('yes' if changed(sys.argv[2]) else 'no')
+    elif command == 'set-aside':
+        retained_directory = set_aside(sys.argv[2])
+        if retained_directory:
+            print(f'Old Docker state set aside in {retained_directory}. Remove it by hand after the first successful data backup.')
     elif command == 'write':
         write_config(sys.argv[2])
     else:

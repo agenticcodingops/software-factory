@@ -11,6 +11,7 @@ import sys
 PILOT = "tag:pcpilot"
 # The pilot is a tagged identity; member-owned devices and internet routes do not include it.
 BROAD = {"*", "autogroup:tagged", "autogroup:danger-all"}
+MAX_CHECK_MINUTES = 12 * 60  # ADR 0001, decision 12.
 USER_AUTOGROUPS = {"autogroup:" + name for name in (
     "member", "members", "owner", "admin", "it-admin", "billing-admin", "network-admin",
     "auditor", "shared", "self", "internet",
@@ -19,6 +20,17 @@ TAILNET_NETWORKS = (
     ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"),
     ipaddress.ip_network("::ffff:100.64.0.0/106"),  # Do not hide tailnet IPv4 in mapped IPv6.
 )
+
+
+def recent_check(period):
+    """Whether an SSH rule's checkPeriod asks for a sign-in at least every 12 hours.
+
+    Tailscale takes minutes ("20m"), hours ("1h") or "always": https://tailscale.com/kb/1337/policy-syntax#checkperiod
+    """
+    if period == "always":
+        return True
+    match = re.fullmatch(r"([1-9][0-9]{0,2})([mh])", period) if isinstance(period, str) else None
+    return bool(match) and int(match[1]) * {"m": 1, "h": 60}[match[2]] <= MAX_CHECK_MINUTES
 
 
 def load_policy(text):
@@ -169,6 +181,8 @@ def findings(policy, operator):
         if any(covers_pilot(d) for d in dst):
             if src != {operator} or rule.get("action") != "check" or rule.get("users") != ["admin"]:
                 result.append(f"ssh[{index}]: pilot SSH requires operator check mode as admin")
+            if not recent_check(rule.get("checkperiod", "12h")):  # Tailscale's default is 12 hours.
+                result.append(f'ssh[{index}]: pilot SSH allows a checkPeriod of at most "12h", in whole minutes or hours such as "90m", or "always"')
     for test in policy.get("sshtests", []):
         if not isinstance(test.get("src"), str) or not isinstance(test.get("dst"), list) or "user" in test:
             raise ValueError("sshTests requires src and a dst array, with accept/check/deny user arrays")

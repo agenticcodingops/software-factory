@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 WINDOW = timedelta(minutes=150)
 MAINTENANCE_CAP = timedelta(hours=2)
 RECOVERY_CAP = timedelta(hours=24)
+EXPIRY = timedelta(days=30)  # the first date is the same: 720h in terraform/modules/host/main.tf
 
 
 def instant(value):
@@ -14,7 +15,10 @@ def instant(value):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise ValueError("timezone-aware timestamp required")
-    return value.astimezone(timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError:  # such as year 9999 with an offset; callers handle an unreadable date as ValueError
+        raise ValueError("timestamp out of range") from None
 
 
 def not_before(value, *, now):

@@ -74,6 +74,7 @@ this order:
 | `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
 | `join-tailnet policy receipt written` | the host wrote its join receipt |
 | `tailnet node: recorded` or `tailnet node: unrecorded` | the host's tailnet node was or was not recorded (both are allowed) |
+| `expires: renewed to <date>; ...` | the [server's expiry date](#renew-the-servers-expiry-date) is now 30 days after this run |
 | `The host is ready for its secrets. ...`, then one `tailscale ssh ...` line per secret and one `gh workflow run ...` line | the commands for [B3a](#b3a-set-the-two-secrets-and-start-run-2) |
 | `refused: refused: operator-secrets-required: ...` | the planned stop |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -133,6 +134,7 @@ Run 2 prints the first lines of the table above again, with `first install: resu
 | --- | --- |
 | `health: healthy` | the kit started and passed its health check |
 | `port scan: no open port` | no public port answers |
+| `expires: renewed to <date>; ...` | the server's expiry date is now 30 days after this run |
 | `SF_HANDOFF_MANIFEST={...}` then `handoff manifest emitted; owner-trust-step raised` | `sf-approved-sha` is on the VM, and these are the four ops caller refs to hand off |
 | `installation complete` | the install is recorded as complete |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -162,8 +164,8 @@ once more for a change to the Azure resources, and see
 does not check the GitHub token. If the token expires soon,
 [renew it](#renew-the-github-token) after B6.
 
-Resuming needs the same release: a run at another release refuses `install-sha-changed`. If the fix is in a
-later release, or you want to give up:
+Resuming needs the same release: a run at another release refuses `install-sha-changed` and changes nothing.
+If the fix is in a later release, or you want to give up:
 
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
@@ -323,6 +325,17 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    Before committing, check that `git status` lists no ledger file from
    [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
    [review and merge](first-install.md#review-and-merge) the PR.
+
+   Expected before you merge: `ph-plan` runs on this pull request, and its `plan` job is **red**. The
+   summary says `head configuration refused: untrusted-context: credential configuration changed:
+   config/instance.tfvars.json`. `ph-plan` never plans a pull request that changes `workflow_refs`, because
+   they decide which workflows Azure trusts. This is also true for later pull requests that change them,
+   for example in an upgrade. Check that the four new refs are exactly the ones from step 1, and merge. If
+   the summary gives another reason, stop and report it.
+
+   Expected after the merge: the push run of `ph-deploy` stops with `default-target-missing`, as in
+   [A12](first-install.md#a12-commit-the-instance-configuration): close its alert issue.
+
 5. Confirm the handoff tool agrees, from the public checkout:
 
    ```sh
@@ -335,6 +348,15 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    `--apply`; it opens a PR. [Review and merge](first-install.md#review-and-merge) it (see also the bootstrap README,
    "Deploy handoff", step 3).
 
+6. Wait for the next `ph-host-monitor` run, at most about 15 minutes, and open the `Status` issue of the
+   instance repository.
+
+   Expected: a line `write mode: active`. Until now it was
+   `write mode: report-only; main has no ops callers yet`. From now on a red
+   `ph-host-monitor` run is a real problem: read its log. With a fork as `<source-repo>` this does not
+   work: the monitor stays `report-only` and its runs are red from now on
+   ([Forks](../../templates/instance/README.md#forks)).
+
 From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.
 
 **When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
@@ -344,6 +366,13 @@ stop in the afternoon, while you are still on B7. If Azure does not say when the
 not start it with `ph-power`, the hours count from the first `ph-ops` run that sees it. You can change `daily_run_hours` in
 `config/instance.tfvars.json`; for `shutdown_time`, see
 [A12](first-install.md#a12-commit-the-instance-configuration).
+
+When Azure turns the host off at `shutdown_time`, no backup is taken before the stop, and `ph-ops` keeps a
+`dead-man: <target>` issue open and fails until a workflow stops the host the next time. To avoid this,
+stop the host yourself before that time: use the `ph-power` command below with `action=stop`.
+
+The workflows also stop the host when the cost forecast is too high. The issue `cost-forecast: <target>`
+then says what you can do.
 
 **Start the host again** with `ph-power`, and wait until the run is green:
 
@@ -392,6 +421,8 @@ After that, no workflow changes these settings on the host: `timezone`, `shutdow
 
 ## Renew the GitHub token
 
+The [server's expiry date](#renew-the-servers-expiry-date) is also due every 30 days. Do both on the same day.
+
 The token of `<machine-user>` expires after 30 days. From 7 days before that, `ph-ops` keeps an issue
 `token-expiry: <target>` open. Renew the token then, after B6 is done. The token is in two places, on
 the host and in Paperclip, and you must replace both before you delete the old one:
@@ -414,3 +445,32 @@ the host and in Paperclip, and you must replace both before you delete the old o
    branch to `<fixture-repository>`: this tests the copy in Paperclip. With Hermes, ask Hermes to push a
    branch there: this tests the copy on the host. Do not go on until each push works.
 6. Only then delete the old token on GitHub. The next `ph-ops` run closes the issue.
+
+## Renew the server's expiry date
+
+The server has an expiry date, so that a server you forget does not cost money for ever. It is 30 days after
+the last `ph-deploy` run that ended well. From 3 days before it, `ph-ops` keeps an issue `expires: <target>`
+open. After the date, every `ph-ops` run stops the server. Nothing is deleted, and you can still renew.
+
+To renew, deploy the same release again, even if nothing else has to change:
+
+1. Check that it is more than 150 minutes before `shutdown_time`.
+2. Dispatch and approve, as in [B2](#b2-dispatch-and-approve). The server can be off: the run
+   starts it, and stops it again at the end.
+
+   ```sh
+   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target>
+   ```
+
+   Expected: the run is green, its log has the line `expires: renewed to <date>`, and the issue closes.
+3. [Renew the GitHub token](#renew-the-github-token) on the same day.
+
+An upgrade, a finalize and a completed rollback also set a new date. `ph-power`, `ph-ops` and
+`ph-rotate-age` do not.
+
+**If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), finish
+[C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date and closes the upgrade.
+The command above only sets the date and prints the handoff manifest again.
+
+**If the run fails** with `the VM's expires tag was not renewed`, everything before that step is
+done. Dispatch it again: the next run finishes it.

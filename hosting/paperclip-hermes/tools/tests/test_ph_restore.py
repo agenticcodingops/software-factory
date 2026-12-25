@@ -28,6 +28,7 @@ sys.path.insert(0, str(FIXTURES / "deploy"))
 sys.path.insert(0, str(FIXTURES / "restore"))
 
 from sfwf import azure, context, envelope, runcmd, terraform  # noqa: E402
+import child  # noqa: E402
 import workflow_policy as policy  # noqa: E402
 import world as w  # noqa: E402
 from test_workflow_policy import FRAGMENT, model, render  # noqa: E402
@@ -378,7 +379,7 @@ class RestorePhaseTests(RestoreTestCase):
         status = self.command_index("sfctl", "status", start=restored)
         off = self.command_index("sfctl", "messaging", "off")
         health = self.command_index("sfctl", "health", start=off)
-        self.assert_order(maintenance, meta, check, fetch, ephemeral, poll, sas, recheck, encrypt, deliver, refresh, restored, status, off, health)
+        self.assert_order(meta, maintenance, check, fetch, ephemeral, poll, sas, recheck, encrypt, deliver, refresh, restored, status, off, health)
         self.assertEqual(self.commands()[self.commands().index(argv)], argv)
         commands = self.commands()
         for forbidden in (("sfctl", "upgrade"), ("backup.sh",), ("sfctl", "set-backup-credential"), ("sfctl", "join-tailnet")):
@@ -600,7 +601,8 @@ class RestorePhaseTests(RestoreTestCase):
         start = self.index(lambda e: e == ("start",))
         ready = self.command_index("sf-host-agent", "status", start=start)
         meta = self.index(lambda e: e[0] == "blob-show")
-        self.assert_order(maintenance, start, ready, meta)
+        recheck = self.index(lambda e: e[0] == "check_recipient")
+        self.assert_order(meta, maintenance, start, ready, recheck)
 
     def test_restore_refuses_recipient_mismatch(self):
         cases = {"STALE": lambda: self.tags.update({"sf-delivery-recipient": w.RECIPIENT + ";vm=" + w.GUID}),
@@ -640,6 +642,22 @@ class RestorePhaseTests(RestoreTestCase):
                 self.assertNotIn("sas", self.names())
                 if expected in ("rebuild-required", "invalid-input"):
                     self.assertEqual(self.maintenance_writes(), [])
+
+    def test_an_unusable_archive_changes_neither_the_vm_nor_its_maintenance(self):
+        cases = {"another target's archive": lambda: self.blob_props["metadata"].update(target="other"),
+                 "no such version": lambda: self.blob_props.pop("versionId"),
+                 "malformed metadata": lambda: self.blob_props["metadata"].update(kit_commit="not-a-sha")}
+        for power in ("deallocated", "stopped", "running"):
+            for name, change in cases.items():
+                with self.subTest(name, power=power):
+                    self.fresh()
+                    self.restore_ready()
+                    self.power = power
+                    change()
+                    self.assertEqual(self.reason(self.run_deploy(restore.restore)), "blob-metadata-invalid")
+                    self.assertEqual(self.power, power)
+                    self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
+                    self.assertIn("restore-failed", self.alert_kinds())
 
     def test_restore_phase_fail_closed(self):
         """6.4 steps 6, 7 and 12: the kit re-read after the fetch, the ephemeral key's one-line output, the recorded restore."""
@@ -819,19 +837,22 @@ class RestorePhaseTests(RestoreTestCase):
                 self.restore_ready()
                 self.blob_props["metadata"]["kit_commit"] = kit
                 self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
-                line = ("upgrade deferred: demo restored at " + kit + "; upgrade it through ph-deploy after the next ph-ops run "
-                        "has taken its first data backup")
+                line = ("upgrade deferred: demo restored at " + kit + "; in this release no workflow takes the first data backup of a "
+                        "restored host or upgrades it (P-T, operator follow-up)")
                 self.assertEqual(line in self.summary(), deferred)
                 # Keyed by VM even while re-authorization is off, so enabling it later still resolves this alert.
                 alert = self.alerts[("restore-pending", w.TARGET, "restore-" + self.vm["vmId"])]
                 self.assertIn("P-T", alert["text"])
                 self.assertEqual("deferred" in alert["text"], deferred)
+                # ph-ops only deallocates this VM, so no text may send the operator there for a backup (issue 90).
+                self.assertNotIn("next ph-ops run", alert["text"] + self.summary())
+                self.assertIn("/data/retained-<UTC time>", self.summary())
                 self.assertFalse(self.has_command("sfctl", "upgrade"))
 
     def test_reauthorize_pending_text_and_key(self):
         # Issue 83 P-T: only with deploy.REAUTHORIZE_RESTORED True, and only for ph-restore's own restore.
         self.assertIs(deploy.REAUTHORIZE_RESTORED, False)
-        old_line = "after the next ph-ops run has taken its first data backup"
+        old_line = "in this release no workflow takes the first data backup"
         for kit, deferred in ((w.OLD, True), (w.NEW, False)):
             with self.subTest("flag True", kit=kit):
                 self.fresh()
@@ -860,6 +881,7 @@ class RestorePhaseTests(RestoreTestCase):
             self.assertEqual(self.alerts[("restore-pending", w.TARGET, w.RUN + "-" + w.ATTEMPT)]["text"],
                              "fixture pending text. Fixture deferred line.")
             self.assertNotIn(("restore-pending", w.TARGET, "restore-" + self.vm["vmId"]), self.alerts)
+            self.assertNotIn("/data/retained-", self.summary())  # a move restores onto a new data disk
 
     def test_restore_fetch_unavailable(self):
         self.use_phase("restore")
@@ -870,6 +892,16 @@ class RestorePhaseTests(RestoreTestCase):
         self.assertFalse(self.has_command("sf-host-agent", "fetch"))
         self.assertFalse([e for e in self.log if e[0] in ("staging-list", "keyvault", "sas", "encrypt")])
         self.assertIn("restore-failed", self.alert_kinds())
+        for power in ("deallocated", "stopped"):
+            with self.subTest("a refused restore does not start the VM", power=power):
+                self.fresh()
+                self.use_phase("restore")
+                self.rebuilt()
+                self.power = power
+                self.assertEqual(self.reason(self.run_deploy(restore.restore)), "restore-fetch-unavailable")
+                self.assertEqual(self.power, power)
+                self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
+                self.assertIn("restore-failed", self.alert_kinds())
 
     # Issue 83 P-S: the staged fetch behind restore.STAGED_FETCH (False in this release).
     def staged_ready(self):
@@ -998,8 +1030,7 @@ class RestorePhaseTests(RestoreTestCase):
             process = subprocess.Popen([sys.executable, str(FIXTURES / "restore" / "sigterm_restore.py"), str(out)],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                line = process.stdout.readline()
-                self.assertEqual(line, "staging-poll\n", process.stderr.read() if not line else line)
+                self.assertEqual(child.first_line(process), "staging-poll\n")
                 process.send_signal(signal.SIGTERM)
                 process.wait(timeout=60)
             finally:
@@ -1019,6 +1050,55 @@ class RestorePhaseTests(RestoreTestCase):
         self.assertIn(["alert", "host-run-cancelled", w.RUN + "-" + w.ATTEMPT], after)
         self.assertNotIn(["deallocate"], log)
         self.assertFalse([e for e in log if e[0] == "command" and e[1][0] == "restore.sh"])
+        self.assertFalse([e for e in after if e[0] == "command"], after)
+
+    def test_a_silent_child_fails_the_test_with_its_output(self):
+        script = "import sys, time; sys.stderr.write('fixture trouble'); sys.stderr.flush(); time.sleep(60)"
+        process = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        with self.assertRaisesRegex(AssertionError, "no line within 5 s; .*fixture trouble"):
+            child.first_line(process, seconds=5)
+        self.assertEqual(process.returncode, -signal.SIGKILL)
+
+    def test_a_cancelled_run_leaves_the_cleanup_on_the_host_to_the_next_restore(self):
+        # Issue 90: a cancelled runner has seconds, and a host command takes longer.
+        for stop in (SystemExit(143), KeyboardInterrupt()):
+            with self.subTest(type(stop).__name__):
+                self.fresh()
+                self.restore_ready()
+
+                def cancel(stop=stop):
+                    raise stop
+                self.hooks["staging-poll"] = cancel
+                with self.assertRaises(type(stop)):
+                    self.run_deploy(restore.restore)
+                poll = self.index(lambda e: e[0] == "staging-list")
+                after = self.log[poll:]
+                self.assertFalse([e for e in after if e[0] == "command"], after)
+                self.assertEqual([e[1] for e in after if e[0] == "tags"], [{MAINTENANCE: (self.now + timedelta(seconds=60)).isoformat()}])
+                self.assertIn("host-run-cancelled", self.alert_kinds())
+                self.assertIn("NOTICE the run was cancelled: the one-use restore key and staged archive may remain on the host", self.stdout)
+                # The next dispatch removes them before it makes a new key.
+                del self.hooks["staging-poll"]
+                start = len(self.log)
+                self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+                self.assert_order(self.command_index("sfctl", "restore-abort", start=start),
+                                  self.command_index("sfctl", "restore-key-ephemeral", start=start))
+
+    def restore_version(self, version):
+        def entry():
+            restore.guarded(restore.RestoreJob(w.TARGET, "restore"), lambda job: restore._restore(job, expected_version=version))
+        return self.run_deploy(entry)
+
+    def test_a_caller_can_require_the_version_that_it_checked(self):
+        self.restore_ready()
+        self.assertIsNone(self.restore_version(rw.VERSION_ID), self.stdout)
+        self.fresh()
+        self.restore_ready()
+        self.power = "deallocated"
+        error = self.restore_version("2026-11-30T10:00:00.7654321Z")
+        self.assertEqual(self.reason(error), "blob-metadata-invalid")
+        self.assertIn("not the version that was checked", error.guidance)
+        self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
 
 
 class RestoreSourceTests(unittest.TestCase):
