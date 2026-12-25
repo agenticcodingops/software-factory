@@ -68,7 +68,7 @@ If the run stops:
 | `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, step 4 says which hosts can be retried) |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
 | `refused: ... destroy-record-failed` | the target is destroyed; only its receipt could not be written. Do not dispatch the destroy again, and close the issue `disk-unprotected: <target>` if it is still open. Go on with step 5 above: the printed JSON line then names the run's authorization, `receipts/<target>/destroy-auth-<key>.json` |
-| `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice) |
+| `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice). When the notice goes on with `or already deleted`, first look in the Azure portal for the disk that it names. If the disk is gone, follow the rest of the notice instead |
 
 **About `--remove-target`.** The printed `trust ... --remove-target` command refuses to remove the
 last target and the trust home (the target of your first `trust`). With one target, skip it: the
@@ -234,7 +234,7 @@ While `DEVICE_DELETE` is off in `hosting/paperclip-hermes/tools/sfwf/teardown.py
 this release), the destroy never deletes the host's tailnet device; its receipt says
 `operator-pending`. A parked host's device also stays.
 
-When a line says `Already deleted, do not look for: ...`, the run itself deleted those machines. Remove only
+When a line says `Already gone, do not look for: ...`, those machines no longer exist. Remove only
 the machine that the line names after `remove the tailnet device by hand`.
 
 1. Open the [Machines page](https://console.tailscale.com/admin/machines) of the Tailscale admin console.

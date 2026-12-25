@@ -691,6 +691,7 @@ class DestroyTests(TeardownTestCase):
                 self.assertFalse([e for e in self.log[at:] if e[0] in ("tf-plan", "apply", "init", "state-list")], self.log[at:])
                 self.assertNotIn(("resolve", "disk-unprotected", KEY), self.log)
                 self.assertIn("NOTICE URGENT: the data disk of demo may be unprotected", self.stdout)
+                self.assertNotIn("or already deleted", self.stdout)
                 self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
                 self.assertNotIn(MANIFEST, self.stdout)
                 self.assertIn("host-run-cancelled", self.alert_kinds())
@@ -707,6 +708,25 @@ class DestroyTests(TeardownTestCase):
         self.assertIn("destroy interrupted after the data disk was deleted", self.stdout)
         self.assertIn("receipts/demo/destroy-auth-" + KEY + ".json", self.stdout)
         self.assertNotIn("NOTICE URGENT", self.stdout)
+
+    def test_cancel_during_the_destroy_apply_covers_both_states(self):
+        """Azure may have deleted the disk before the apply returned, so the notice names the steps for both cases."""
+        for gone in (True, False):
+            with self.subTest(gone=gone):
+                self.fresh()
+                self.destroy_inputs()
+
+                def cancel():
+                    self.data_disk_present = not gone
+                    raise SystemExit(143)
+                self.hooks["apply-destroy"] = cancel
+                with self.assertRaises(SystemExit):
+                    self.run_teardown()
+                notice = next(line for line in self.stdout.splitlines() if line.startswith("NOTICE URGENT"))
+                self.assertIn("the data disk of demo may be unprotected, or already deleted", notice)
+                self.assertIn(rw.DISK_ID, notice)
+                self.assertIn("receipts/demo/destroy-auth-" + KEY + ".json", notice)
+                self.assertNotIn(("resolve", "disk-unprotected", KEY), self.log)
 
     def test_lost_destroy_receipt_names_the_authorization(self):
         """Issue 90: the target is destroyed, and only this run can say so."""
@@ -971,7 +991,7 @@ class DestroyTests(TeardownTestCase):
     def test_partial_device_delete_names_what_is_gone(self):
         """Issue 125: the operator must not look for a device that this run deleted, and must check the VM's own."""
         key, record = ("teardown-failed", w.TARGET, "device-" + KEY), "tailnet-node-" + w.GUID + ".json"
-        gone = "Already deleted, do not look for: old.example.ts.net"
+        gone = "Already gone, do not look for: old.example.ts.net"
         for reason, deleted, own in (("no-node-record", ("old.example.ts.net", "fixture-secret"), False),
                                      ("delete-refused", ("old.example.ts.net",), True),
                                      ("delete-unverified", ("old.example.ts.net", "example.example.ts.net"), True)):

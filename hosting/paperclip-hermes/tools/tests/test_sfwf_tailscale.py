@@ -228,7 +228,7 @@ class DeleteRecordedTests(TailscaleTestCase):
     def test_absent_device_is_deleted_without_a_delete(self):
         record = node_record(1)
         self.use_records(record)
-        self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), ("deleted", ()))
+        self.assertEqual(tailscale.delete_recorded(TARGET, guid(1)), ("deleted", ("example-1.example.ts.net",)))
         self.assertEqual([m for m, _ in self.methods()], ["POST", "GET"])
 
     def test_unverified_device_is_not_deleted(self):
@@ -315,6 +315,20 @@ class DeleteRecordedTests(TailscaleTestCase):
                 self.overrides = overrides
                 self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)), (expected, ("example-1.example.ts.net",)))
 
+    def test_a_partial_delete_names_a_device_that_was_absent_before(self):
+        older, own = node_record(1), node_record(2)
+        self.overrides = {("DELETE", older["node_id"]): [403]}
+        with self.subTest("the destroyed VM's own device was already gone"):
+            self.use_records(older, own)
+            self.devices = {older["node_id"]: device(older)}
+            self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)), ("delete-refused", ("example-2.example.ts.net",)))
+        with self.subTest("its name passed to a device that is still there"):
+            reused = dict(older, dns_name=own["dns_name"])
+            self.use_records(reused, own)
+            self.devices = {older["node_id"]: device(reused)}
+            self.overrides = {("DELETE", older["node_id"]): [403]}
+            self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)), ("delete-refused", ()))
+
     def test_token_failure_is_helper_failed(self):
         record = node_record(1)
         self.use_records(record)
@@ -386,7 +400,8 @@ class DeleteRecordedTests(TailscaleTestCase):
             second = node_record(2)
             self.use_records(record, second)
             self.devices = {second["node_id"]: device(second)}
-            self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)), ("deleted", ("example-2.example.ts.net",)))
+            self.assertEqual(tailscale.delete_recorded(TARGET, guid(2)),
+                             ("deleted", ("example-1.example.ts.net", "example-2.example.ts.net")))
             self.assertEqual(self.devices, {})
 
 

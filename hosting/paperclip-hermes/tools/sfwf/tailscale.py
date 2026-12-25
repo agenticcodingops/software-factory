@@ -181,7 +181,9 @@ def _checks(value, node_id, dns_name, expected):
 
 def delete_recorded(target, vm_guid):
     """(result, deleted). The result is "deleted" when every recorded node is confirmed absent and one of them is
-    vm_guid's; else one fixed REASONS value. deleted holds the DNS names that this call deleted and read back absent.
+    vm_guid's; else one fixed REASONS value. deleted holds the DNS names that nobody must look for: those that this call
+    deleted and read back absent, and those that were absent before. A name can pass to a newer device, so a name that was
+    absent before counts only when vm_guid has a record and no device that is still there has that name.
 
     vm_guid is the destroyed VM's. A rebuilt VM whose join recorded no node leaves only older records: those nodes are
     still deleted, but the destroyed VM's own device was never checked, so the result is "no-node-record".
@@ -201,17 +203,20 @@ def delete_recorded(target, vm_guid):
     except TailscaleError:
         return "helper-failed", ()
     try:
-        present = []
+        present, absent = [], []
         for _, node_id, dns_name in nodes:
             try:
                 value = device(node_id, token)
             except TailscaleError:
                 return "device-unverified", ()
             if value is None:
+                absent.append(dns_name)
                 continue
             if not all(_checks(value, node_id, dns_name, expected).values()):
                 return "device-unverified", ()
             present.append((node_id, dns_name))
+        if own:
+            deleted.extend(name for name in absent if name not in [dns_name for _, dns_name in present])
         for node_id, dns_name in present:
             try:
                 delete(node_id, token)

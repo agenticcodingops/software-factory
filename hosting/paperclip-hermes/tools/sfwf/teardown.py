@@ -77,6 +77,8 @@ TRUST_LINE = ("sf-bootstrap.sh trust --vault-subscription VAULT --target {t} --s
 URGENT = ("URGENT: a destroy of {t} is in progress or was interrupted; its data disk may be unprotected; ordinary "
           "operations must not run until an approved ph-teardown re-applies protection or resumes the destroy")
 NOTICE = "NOTICE URGENT: the data disk of {t} may be unprotected"
+APPLYING = ("{notice}, or already deleted: the run was cancelled while Azure deleted the host. Look for the data disk {disk} "
+            "in the Azure portal. If it is there, follow the notice. If it is gone, this is what is left: {gone}")
 UNINITIALIZED = ("restore the latest backup to a fenced host with ph-restore, then run ph-teardown mode=destroy so it "
                  "takes a fresh final backup; for a first install that never finished see docs/operator/teardown.md")
 LOG_POLLS, LOG_INTERVAL = 40, 30
@@ -128,7 +130,7 @@ DEVICE_DELETE = False
 
 
 def delete_device(target, vm_guid):
-    """P-U seam: (outcome, DNS names that were deleted). The outcome is None while DEVICE_DELETE is off (the operator
+    """P-U seam: (outcome, DNS names that are gone). The outcome is None while DEVICE_DELETE is off (the operator
     deletes the device).
 
     Otherwise "deleted" or one fixed tailscale.REASONS value. It never raises: after the destroy apply an exception
@@ -1006,7 +1008,7 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         alerts.open_or_update("disk-unprotected", t, key, "disk-unprotected: " + t, URGENT.format(t=t))
     except Exception:
         raise deploy.refused("urgent-marker-unavailable", "the disk-unprotected marker could not be written; nothing was changed") from None
-    progress = {"applied": False, "destroyed": False, "device_name": device,
+    progress = {"applied": False, "destroying": False, "destroyed": False, "device_name": device,
                 "device": " (it never joined the tailnet, so it has no device there)" if device is None else
                 " and the tailnet device of its deleted VM (vmId " + str(guid) + ")"}
     try:
@@ -1014,6 +1016,8 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
     except (KeyboardInterrupt, SystemExit):
         # A cancelled runner has seconds: no Terraform at all; the approved recovery run re-applies protection.
         notice = disk_gone(t, key, progress) if progress["destroyed"] else NOTICE.format(t=t)
+        if progress["destroying"] and not progress["destroyed"]:
+            notice = APPLYING.format(notice=notice, disk=disk, gone=disk_gone(t, key, progress))
         print(notice, flush=True)
         job.lines.append(notice)
         raise
@@ -1118,6 +1122,7 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
         inspect_destroy(json.loads(terraform.tf(rendered, "show", "-json", str(path), target=t, identity="deploy")), disk)
         # Step 8.
         fresh(t, kit, disk, authorization)  # rule 18: immediately before the destroy apply
+        progress["destroying"] = True
         terraform.tf(rendered, "apply", "-input=false", str(path), target=t, identity="deploy")
         progress["destroyed"] = True
         job.line("destroy applied")
@@ -1141,7 +1146,7 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
             if reason == "no-node-record":
                 told = " The device of the destroyed VM has no record of its own and still needs a check."
             if gone:
-                told += " Already deleted, do not look for: " + ", ".join(gone)
+                told += " Already gone, do not look for: " + ", ".join(gone)
             find += "." + told if told else ""
             if reason is None:
                 print("NOTICE the tailnet device of " + t + " needs deletion by the operator (P-U follow-up)", flush=True)
