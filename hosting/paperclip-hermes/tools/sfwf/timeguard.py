@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 WINDOW = timedelta(minutes=150)
 MAINTENANCE_CAP = timedelta(hours=2)
 RECOVERY_CAP = timedelta(hours=24)
+EXPIRY = timedelta(days=30)  # the first date is the same: 720h in terraform/modules/host/main.tf
 
 
 def instant(value):

@@ -645,12 +645,40 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.run_ops();self.assertEqual("token-expiry" in self.alert_kinds(),alert)
 
     def test_expires_tag(self):
-        for days,alert in ((2,True),(4,False),(-1,True)):
+        for days,alert in ((2,True),(3,True),(4,False),(30,False),(-1,True)):
             with self.subTest(days=days):
                 self.log.clear();self.writes=[];self.records=[];self.power_state="running"
                 self.vm["tags"]["expires"]=(self.now+timedelta(days=days)).isoformat()
                 self.run_ops();self.assertEqual("expires" in self.alert_kinds(),alert)
+                self.assertEqual(any(v[0]=="resolve" and v[1][0]=="expires" for v in self.log),not alert)
                 self.assertEqual(("deallocate",) in self.log,days<0)
+
+    def test_expires_alert_says_how_to_renew(self):
+        day=timedelta(days=1)
+        for value,text in ((self.now+2*day,"The server expires on 2026-12-02 12:00 UTC. After that, every ph-ops run stops it."),
+                           (self.now-day,"The server expired on 2026-11-29 12:00 UTC. Every ph-ops run now stops it."),
+                           (self.now+32*day,"The server's expiry date, 2027-01-01 12:00 UTC, is later than any deployment sets."),
+                           (None,"The server has no readable expiry date"),("bad","The server has no readable expiry date")):
+            with self.subTest(value=value):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                self.vm["tags"].pop("expires",None)
+                if value is not None:self.vm["tags"]["expires"]=value if isinstance(value,str) else value.isoformat()
+                self.run_ops()
+                body=next(v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="expires")
+                self.assertTrue(body.startswith(text),body)
+                self.assertIn("\n\ngh workflow run ph-deploy.yml --repo example-org/example-instance --ref main -f target=primary\n\n",body)
+                self.assertIn("approve the run",body)
+                self.assertIn("GitHub token",body)
+                self.assertEqual(("deallocate",) in self.log,not isinstance(value,(str,type(None))) and value<self.now)
+
+    def test_an_unreadable_date_leaves_the_other_limits(self):
+        for value in (None,"bad"):
+            with self.subTest(value=value):
+                self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+                self.vm["tags"].pop("expires",None)
+                if value:self.vm["tags"]["expires"]=value
+                self.started=self.now-timedelta(hours=15)
+                self.run_ops();self.assertIn(("deallocate",),self.log)
 
     def test_worm_unlocked(self):
         self.values["pilot_end_date"]=(self.now-timedelta(days=1)).isoformat()

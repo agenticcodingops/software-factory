@@ -756,6 +756,9 @@ class DeployWorld:
     def protocol_writes(self):
         return [values for values in self.tag_writes() if any(key in values for key in azure.TAG_WRITERS)]
 
+    def expiry_writes(self):
+        return [values["expires"] for values in self.tag_writes() if "expires" in values]
+
     def maintenance_writes(self):
         return [values["sf-maintenance-until"] for values in self.tag_writes() if "sf-maintenance-until" in values]
 

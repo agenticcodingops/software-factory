@@ -35,7 +35,10 @@ PIN_JOBS = {("ph-deploy.yml", "deploy", "production"): "first-install",
 # Issue 83 P-L: only ph-deploy removes recovery tags. ph-move is excluded on purpose: its authorize writes none.
 RECOVERY_REMOVER_JOBS = {("ph-deploy.yml", "deploy", "production")}
 RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
-PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until")
+# Only an approved ph-deploy run may move the date after which ph-ops stops the host; never a schedule or ph-power.
+EXPIRY_JOBS = {("ph-deploy.yml", "deploy", "production")}
+# The tags that the tools write: every host plan passes their live values through (terraform.host_plan).
+PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until", "expires")
 WATERMARK_READS, WATERMARK_INTERVAL = 40, 30  # 20 minutes, as teardown.py waits for the same Activity Log
 SAS_VERSION = "2023-11-03"  # The kit's sas_url and read_sas_url refuse every other version.
 
@@ -246,6 +249,16 @@ def clear_recovery_tags(target, *, approved, recovery_sha, recovery_until):
 def set_maintenance(target, until, *, now):
     context.require_host(target)
     return _write_tags(target, {"sf-maintenance-until": timeguard.maintenance(until, now=now)})
+
+
+def set_expires(target, *, now):
+    """Write the expires tag, always timeguard.EXPIRY from now: no caller can choose another date."""
+    context.require_host(target)
+    if context.job() not in EXPIRY_JOBS:
+        raise context.WorkflowError("invalid-request", "expires tag writer")
+    until = (timeguard.instant(now) + timeguard.EXPIRY).isoformat()
+    _write_tags(target, {"expires": until})
+    return until
 
 
 def _sign_delegation_sas(target, account, container, blob, permissions, expiry, *, now, identity):

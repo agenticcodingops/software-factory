@@ -1264,13 +1264,25 @@ def token_expiry(run):
 
 
 def expires(run):
-    value = run.vm["tags"].get("expires")
-    if value is None:
-        return
-    if timeguard.instant(value) - run.now() <= timedelta(days=3):
-        run.finding("expires", "VM expires within three days; renew through an approved deployment.")
+    """Alert from three days before the date in the expires tag, and for a date that no deployment wrote."""
+    try:
+        until = timeguard.instant(run.vm["tags"].get("expires"))
+        left = until - run.now()
+    except (ValueError, TypeError):
+        state = "The server has no readable expiry date (the VM tag expires), so no date limits how long it stays in use."
     else:
-        run.clear("expires")
+        if timedelta(days=3) < left <= timeguard.EXPIRY + timedelta(days=1):
+            run.clear("expires")
+            return
+        day = until.strftime("%Y-%m-%d %H:%M UTC")
+        state = (f"The server's expiry date, {day}, is later than any deployment sets." if left > timedelta(days=3) else
+                 f"The server expires on {day}. After that, every ph-ops run stops it." if left > timedelta(0) else
+                 f"The server expired on {day}. Every ph-ops run now stops it.")
+    run.finding("expires", state + " Nothing is deleted. NEXT: run this command, then approve the run in GitHub:\n\n"
+                "gh workflow run ph-deploy.yml --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + run.target
+                + "\n\nIf nothing changed on main, the run deploys the same release again. It starts the server if it is off, sets the date "
+                "to 30 days later and closes this issue. Renew the worker's GitHub token at the same time: it also lasts 30 days "
+                "(docs/operator/first-deploy.md, \"Renew the server's expiry date\").")
 
 
 def worm(run):

@@ -18,8 +18,6 @@ mock_provider "azapi" {
 }
 mock_provider "time" {
   override_during = plan
-  mock_resource "time_static" { defaults = { rfc3339 = "2026-11-01T00:00:00Z" } }
-  mock_resource "time_offset" { defaults = { rfc3339 = "2026-12-01T00:00:00Z" } }
 }
 mock_provider "random" {}
 
@@ -61,8 +59,13 @@ run "new_host_invariants" {
     error_message = "Creation-time cloud-init is independent of every release SHA."
   }
   assert {
-    condition     = output.invariants.expires_offset_days == 30 && output.invariants.expires_base == "2026-11-01T00:00:00Z" && output.invariants.tags.expires == "2026-12-01T00:00:00Z" && output.invariants.shutdown == "2200" && output.invariants.shutdown_timezone == "UTC" && output.invariants.backup == "2115"
-    error_message = "Stable expires is creation plus 30 days; shutdown follows backup by 45 minutes."
+    condition     = output.invariants.shutdown == "2200" && output.invariants.shutdown_timezone == "UTC" && output.invariants.backup == "2115"
+    error_message = "Shutdown follows backup by 45 minutes."
+  }
+  # plantimestamp() has another value here than in the module, because each run of a test plans for itself.
+  assert {
+    condition     = timecmp(output.invariants.tags.expires, timeadd(plantimestamp(), "719h")) > 0 && timecmp(output.invariants.tags.expires, timeadd(plantimestamp(), "721h")) < 0 && output.invariants.vm.tags.expires == output.invariants.tags.expires
+    error_message = "A new VM gets a date 30 days after its plan."
   }
   assert {
     condition     = output.disk.protection_enabled && output.guardrails.rg_budget.amount == 5
@@ -75,10 +78,14 @@ run "new_host_invariants" {
 }
 run "upgrade_preserves_bootstrap_and_protocol" {
   command = plan
-  variables { protocol_tags = { sf-approved-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-until = "2026-11-27T00:00:00Z", sf-delivery-recipient = "age1fixture", sf-maintenance-until = "2026-11-26T14:00:00Z" } }
+  variables { protocol_tags = { sf-approved-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-recovery-until = "2026-11-27T00:00:00Z", sf-delivery-recipient = "age1fixture", sf-maintenance-until = "2026-11-26T14:00:00Z", expires = "2026-12-20T14:00:00+00:00" } }
   assert {
-    condition     = alltrue([for key, val in var.protocol_tags : output.invariants.tags[key] == val]) && output.invariants.custom_data == var.bootstrap_custom_data && output.disk.protection_enabled
+    condition     = alltrue([for key, val in var.protocol_tags : output.invariants.tags[key] == val && output.invariants.vm.tags[key] == val]) && output.invariants.custom_data == var.bootstrap_custom_data && output.disk.protection_enabled
     error_message = "All current protocol tags and original bootstrap pass unchanged through upgrades/moves."
+  }
+  assert {
+    condition     = length(setintersection(toset(keys(coalesce(values(output.invariants.nic)[0].tags, {}))), toset(keys(var.protocol_tags)))) == 0
+    error_message = "The NIC must not copy the tags that the tools write to the VM."
   }
   assert {
     condition     = output.invariants.agent_sha256 == null
@@ -89,7 +96,7 @@ run "park_preserves_disk" {
   command = plan
   variables { parked = true }
   assert {
-    condition     = output.invariants.vm == null && output.disk.protection_enabled
+    condition     = output.invariants.vm == null && output.invariants.tags == null && output.disk.protection_enabled
     error_message = "Parking retains protected disk without VM, OS disk or IPv4."
   }
 }
