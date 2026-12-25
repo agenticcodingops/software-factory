@@ -85,7 +85,7 @@ SELECTIONS = {}
 _RUN = r"[1-9][0-9]{0,19}"
 _SHA = r"[0-9a-f]{40}"
 _TIME = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:\+00:00|Z)"
-_VM_ID = r"/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]{1,90}/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]{1,64}"
+_VM_ID = r"/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_.-]{1,90}/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]{1,64}"
 FENCE_KEYS = frozenset(("target", "destination_account", "blob", "fenced_at", "run_id", "attempt", "workflow_sha", "vm_id"))
 
 
@@ -230,8 +230,10 @@ def host(name):
     rg, location = value.get("resource_group_name"), value.get("location")
     if not isinstance(sub, str) or not re.fullmatch(r"/subscriptions/[0-9a-fA-F-]{36}", sub):
         raise ConfigError("subscription_resource_id required")
-    if not isinstance(rg, str) or not re.fullmatch(r"[A-Za-z0-9_().-]{1,90}", rg) or rg.endswith("."):
-        raise ConfigError("resource_group_name required")
+    # Azure also allows parentheses. The kit refuses them in the VM ID, so refuse them here, before anything is created.
+    if not isinstance(rg, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,90}", rg) or rg.endswith("."):
+        raise ConfigError("resource_group_name required: at most 90 letters, digits, hyphens, underscores and periods, "
+                          "no parentheses, no period at the end")
     if not isinstance(location, str) or not re.fullmatch(r"[a-z][a-z0-9]+", location):
         raise ConfigError("location required")
     return {"subscription_id": guid(sub.split("/")[2]), "resource_group_name": rg, "location": location}
