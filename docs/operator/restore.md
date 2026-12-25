@@ -166,6 +166,14 @@ You install the release that **made the backup**. A kit only restores a backup o
    - skip item 3;
    - do items 4 to 6 on the branch from step 3.
 
+   Expected before you merge: `ph-plan` is **red** on this pull request. Its summary says
+   `head configuration refused: untrusted-context: target file set changed`. `ph-plan` never plans a pull request
+   that adds a target (`head_inputs` in `hosting/paperclip-hermes/tools/sfwf/plan.py`). Check that only the files of
+   steps 4 to 7 changed, and merge. If the summary gives another reason, stop and report it.
+
+   Expected after the merge: a push run of `ph-deploy` stops with `default-target-missing`, as in A12. Close its alert
+   issue. If you have set `default_target`, reject that run.
+
    The other steps of Part A belong to the whole instance. Do not repeat them.
 8. Do the [first deploy](first-deploy.md) from B1 to B3a with `-f target=<new-target>`. Skip "First
    sign-in": the restore replaces this empty installation.
