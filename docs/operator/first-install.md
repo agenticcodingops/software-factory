@@ -753,12 +753,15 @@ cut off. ...`.
 damage the state.
 
 1. No other bootstrap command runs, on any computer.
-2. No workflow runs. Both commands must print nothing:
+2. No workflow of the instance repository runs:
 
    ```sh
    gh run list --repo <org>/<instance-repo> --status in_progress
    gh run list --repo <org>/<instance-repo> --status queued
    ```
+
+   Expected from both: `no runs found`. If a command lists a run, wait until that run has finished, and run both
+   commands again. `ph-host-monitor` starts every 15 minutes and is short.
 
    Also do not approve a run that waits for a review until you have finished here.
 3. Give yourself a role that may change the lock:
