@@ -521,6 +521,15 @@ class MockPlanTests(unittest.TestCase):
                             contextlib.redirect_stdout(io.StringIO()) as out:
                         self.assertEqual(inspector.main(), 0 if good else 1, out.getvalue())
 
+    def test_a_public_ip_that_names_zones_is_rejected(self):
+        for body, count in (({}, 0), ({"zones": ["1", "2", "3"]}, 1)):
+            plan = {"resource_changes": [{"type": "azapi_resource", "change": {"after": {
+                "type": "Microsoft.Network/publicIPAddresses@2024-01-01",
+                "body": {"properties": {"publicIPAllocationMethod": "Static", "publicIPAddressVersion": "IPv4"}, **body}}}}]}
+            self.assertEqual(len([e for e in inspector.inspect_plan(plan) if "zones" in e]), count)
+        module = (BASE / "modules/host/main.tf").read_text().split('module "public_ip" {')[1].split("\n}\n")[0]
+        self.assertRegex(module, r"(?m)^  zones\s+= \[\]$")
+
     def test_network_intermediaries_and_inbound_are_rejected(self):
         for typ in ("azurerm_lb", "azurerm_lb_nat_rule", "azurerm_bastion_host", "azurerm_nat_gateway"):
             self.assertTrue(inspector.inspect_plan({"resource_changes": [{"type": typ, "change": {"after": {}}}]}))
