@@ -26,7 +26,10 @@ A person who knows Terraform recovers it with `terraform state push` against the
 `cleanup` remains available. This explicit recovery exception preserves the only copy of unsaved state.
 An interrupt (Ctrl+C, a closed terminal) goes to Terraform as one SIGINT. Terraform then has 10 minutes to save
 its state and release the state lock. A killed run leaves the lock, a blob lease without an end: the next
-run names the state blob and the lock ID. Subprocess failures intentionally hide diagnostics that could contain
+run names the state blob and the lock ID. The steps to remove it are in
+[A8 of the first install](../../../docs/operator/first-install.md#when-a-terraform-state-is-locked).
+Bootstrap refuses a private JSON file with a syntax error or with the same key twice, and names the file and the
+place or the key. Subprocess failures intentionally hide diagnostics that could contain
 request bodies. Decrypted archives pass directly between the two age processes.
 Ciphertext is held in memory during copying; provision memory for the largest blob.
 
@@ -140,7 +143,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    `config/host-NAME.tfvars.json` and `bootstrap.json`'s `backends.host-NAME`. Before creating that RG, bootstrap targets only `module.trust.azurerm_role_definition.target` and records its `deallocator_role_id` in the private host inputs. Host inputs must match the final root variables (there is no `budget_start`); original `bootstrap_custom_data` and all five live `protocol_tags`, including `sf-maintenance-until`, pass through unchanged. Only the RG is applied here; later VM plans must read live tags under the target lock and run plan-guard.
    This establishes the RG before trust's RG-scoped grants. No host is created.
    Before it creates anything, and also in the dry run, it refuses if somebody else has the name of a storage
-   account or of the key vault that does not exist yet. After the trust apply it runs `terraform init` for the
+   account or of the key vault that does not exist yet. A dry run skips this check while the vault subscription has
+   not registered `Microsoft.Storage` or `Microsoft.KeyVault`. REGION needs a
+   [paired region](https://learn.microsoft.com/en-us/azure/reliability/regions-list), because the storage is `Standard_GRS`.
+   After the trust apply it runs `terraform init` for the
    `tailnet` and `host` backends: the first init writes the empty state, which the read-only plan identity cannot do.
    It leaves out a backend in another storage account or in another tenant.
    Cost forecast input is in private `cost-query.json` (Azure Forecast API body).

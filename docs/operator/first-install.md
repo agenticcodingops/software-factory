@@ -114,14 +114,27 @@ Write these down before you start. Every command uses these placeholders.
 | `<vault-subscription-id>` | Subscription for the vault: state, backups, Key Vault | Azure portal, Subscriptions |
 | `<target-subscription-id>` | Subscription for the host; may equal the vault subscription (then `trust` needs `--vault-mode same-subscription`, step A8) | Azure portal, Subscriptions |
 | `<target>` | Short name of the host target, for example `pilot` (lowercase letters, digits, hyphens; not `drill`) | You choose |
-| `<prefix>` | Instance prefix, 1-17 lowercase letters and digits; storage names derive from it | You choose; must make `<prefix>backups` and `<prefix>staging` globally unique |
-| `<region>` | Azure region, for example `uksouth` | You choose |
+| `<prefix>` | Instance prefix, 1-17 lowercase letters and digits; storage and Key Vault names derive from it | You choose. `<prefix>backups`, `<prefix>staging` and the Key Vault name `kv-<prefix>` must be unique in the whole of Azure, so take an uncommon one. `trust` checks these names before it creates anything (step A8) |
+| `<region>` | Azure region, for example `uksouth` | You choose; it must be a [region with a pair](#choose-the-region) |
 | `<target-rg>` | Resource group for the host, for example `rg-<prefix>-<target>` | You choose; never `rg-<prefix>-drill`. At most 90 letters, digits, `-`, `_` and `.`, with no `.` at the end. No parentheses: Azure allows them, but this product refuses them |
-| `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; globally unique |
+| `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; unique in the whole of Azure, like the names above |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
 | `<fixture-repository>` | The one GitHub repository that the agents work in, as `owner/name` | You create it; see [Application accounts](#application-accounts) |
 | `<hermes-model>` | The OpenAI model that Hermes uses, for example `gpt-5-mini` | You choose; see [Application accounts](#application-accounts) |
 | `<tailnet-login>` | Your Tailscale login as it appears in the policy file, in lowercase, for example `<name>@github` or `<name>@example.com` | Tailscale admin console, Users page |
+
+### Choose the region
+
+You cannot change the region after step A8. In Microsoft's
+[list of regions](https://learn.microsoft.com/en-us/azure/reliability/regions-list), look for these two columns:
+
+- **Paired region** must name a region. With `N/A` there, for example `polandcentral` or `italynorth`, the
+  install fails in step A8, because the state and the backups use storage that Azure copies to the paired region.
+- **Programmatic name** is the value for `<region>`.
+
+The region does not need availability zones. It must offer the size of the VM to your subscription, so make the
+`az vm list-skus` check in [First deployment, B1](first-deploy.md#b1-before-you-dispatch), item 2, before you start
+step A8. You can make it after `az login` ([Local tools](#local-tools)).
 
 ## Prerequisites
 
@@ -137,7 +150,8 @@ Write these down before you start. Every command uses these placeholders.
      or allow `actions/checkout@*`: the workflows themselves use `actions/checkout`.
 2. **Azure.** Your own user login (not a service principal) with the **Owner** role on the
    vault subscription and on the target subscription. `trust` checks this with
-   `az role assignment list` and refuses otherwise.
+   `az role assignment list` and refuses otherwise. A subscription with a monthly credit and a
+   pay-as-you-go subscription both work: see `monthly_credit` in [A5](#a5-fill-in-the-instance-configuration).
 3. **Microsoft Entra ID**, in the target subscription's tenant: the **Application
    Administrator** role, to create the app registration for the budget alert webhook and give
    Azure Monitor's service principal a role on it (step A12 item 2). Microsoft's secure webhook
@@ -152,6 +166,13 @@ Write these down before you start. Every command uses these placeholders.
    client (`ssh`), because `tailscale ssh` starts it. On a Mac, install the **Standalone** Tailscale
    client from [pkgs.tailscale.com](https://pkgs.tailscale.com): the App Store build has no
    `tailscale ssh`.
+
+   **On Windows**, install the [Windows client](https://tailscale.com/download/windows), and no client inside
+   WSL: [Tailscale advises against both](https://tailscale.com/docs/install/windows/wsl2), and with a client only
+   in WSL the browser on Windows cannot open the host's pages. Sign in from the Tailscale icon in the
+   taskbar instead of with `sudo tailscale up`. Run every command of these guides that starts with `tailscale` in
+   Windows PowerShell, on one line without a `\` at a line end. If such a command ends with `| jq ...`, leave that
+   part out and read the whole output. Everything else stays in WSL.
 
 ### Application accounts
 
@@ -195,9 +216,9 @@ Use a Linux machine for the bootstrap (the bootstrap uses Linux file locking). I
 | --- | --- | --- |
 | Bash | any current | `sf-bootstrap.sh` |
 | Python | 3.11 or later, with PyYAML | bootstrap and the handoff tool |
-| Azure CLI (`az`) | current | your Owner login |
-| GitHub CLI (`gh`) | current | your own login |
-| Terraform | 1.17.2 exactly | trust stack |
+| Azure CLI (`az`) | current, from [Microsoft's package](https://learn.microsoft.com/en-us/cli/azure/install-azure-cli-linux) | your Owner login |
+| GitHub CLI (`gh`) | 2.81 or later, from [GitHub's own package](https://github.com/cli/cli/blob/trunk/docs/install_linux.md). The `gh` in Ubuntu's packages is too old | your own login, and the check of the release in A1 |
+| Terraform | 1.17.2 exactly, from [HashiCorp](https://developer.hashicorp.com/terraform/install). `terraform version` shows it | trust stack |
 | age (`age`, `age-keygen`) | current | backup key. `age-key` always makes a classic X25519 key, because the host's age cannot use the post-quantum keys that age 1.4 makes by default |
 | curl, git, sha256sum, perl, jq | any current | checks in this guide |
 | Tailscale client (on a Mac, not the App Store build) | current | SSH to the host after the join, on your computer in the tailnet |
@@ -209,7 +230,13 @@ Then sign in:
 az login
 gh auth login --hostname github.com --git-protocol https --scopes workflow,admin:org
 gh auth setup-git
+git config --global user.name "<your name>"
+git config --global user.email "<your e-mail address>"
 ```
+
+Every commit shows this name and address. To keep your address private, use the one that ends with
+`@users.noreply.github.com`: GitHub shows it under
+[Settings, Emails](https://github.com/settings/emails).
 
 Both scopes are required. With `workflow`, the bootstrap and your own pushes can write files under
 `.github/workflows/`. With `admin:org`, the bootstrap can see the organization's plan and its Actions
@@ -218,8 +245,9 @@ policy (step A3) and its rulesets (step A11). If you are signed in already, add 
 `git push` use this login.
 
 Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists both
-`workflow` and `admin:org` under the token scopes. The bootstrap refuses any GitHub write when the
-signed-in user is not the operator.
+`workflow` and `admin:org` under the token scopes. `gh release verify --help` prints a help text that
+starts with `Verify that a GitHub Release`; if it does not, `gh` is too old. The bootstrap refuses any
+GitHub write when the signed-in user is not the operator.
 
 ### The private instance repository
 
@@ -248,9 +276,10 @@ repository only through the GitHub API: the bootstrap pull requests it opens and
 sets. The workflows read every file from `main`. So the files bootstrap writes locally reach the
 workflows only when you commit them through a pull request, and bootstrap reads only what is in
 `<instance-dir>`. This guide therefore makes `<instance-dir>` a Git working copy of the instance
-repository (step A4): you commit bootstrap's output through reviewed pull requests, and after
-every merge you pull `main` before the next bootstrap command, so the files bootstrap reads are
-the ones on `main`.
+repository (step A4): you commit bootstrap's output through reviewed pull requests. From step A12,
+item 6, on, you pull `main` after every merge, before the next bootstrap command, so the files
+bootstrap reads are the ones on `main`. Do not pull between A4 and that item: it is not needed there,
+because bootstrap compares its files with `main` through the GitHub API.
 
 Every bootstrap mode is a **dry run** unless you add `--apply`. Run each command once without
 `--apply`, read what it would do, then run it again with `--apply`. A successful `--apply` ends
@@ -285,7 +314,9 @@ which.
    ```
 
    Expected: `Resolved tag <release-tag> to sha1:<release-sha>`, with the SHA from item 2, and then
-   `Release <release-tag> verified!`. Stop if the SHA differs or the command fails.
+   `Release <release-tag> verified!`. Stop if the SHA differs or the command fails. Only
+   `unknown command "verify"` says nothing about the release: your `gh` is too old. Update it
+   ([Local tools](#local-tools)) and run the command again.
 
    The install uses this checkout, not the kit archive on the release page. If you also want the archive,
    check its checksum and its provenance first: [Verify a kit archive](../ci.md#verify-a-kit-archive).
@@ -339,6 +370,16 @@ which.
    `renovate.json`, `config/instance.tfvars.json`, `.github/CODEOWNERS`, `AGENTS.md`, the editor
    schemas in `schemas/` with `.vscode/settings.json`, and `optional/claude.yml`) and merge it.
 
+   **Before you merge, let GitHub tell you about alerts.** Every alert of this product is an issue in this
+   repository, and GitHub does not send you those by itself:
+
+   1. Open `https://github.com/<org>/<instance-repo>`, select **Watch** at the top right, then **All Activity**.
+   2. Open [your notification settings](https://github.com/settings/notifications). Under **Watching**, open the
+      list, tick **Email** and save.
+
+   The merge opens an issue, so it is also the test of this setting: see below. Everybody who must hear of an
+   alert does the same with their own login.
+
    Expected before you merge: `ph-plan` runs on this pull request. Wait until it has finished. Its
    `plan` job is green, and the summary says `nothing planned: main names no target yet`. Its `latch` job
    is **red on this pull request only**: it looks for `.github/CODEOWNERS` on `main`, and this pull
@@ -347,7 +388,9 @@ which.
 
    Expected: merging starts a push run of `ph-deploy`. It stops with `default-target-missing`
    (its `push-check` job prints `push-check: default-target-missing`) and opens one issue titled
-   `push-target-ambiguous: all`. No deploy job starts. This is expected: close the issue.
+   `push-target-ambiguous: all`. No deploy job starts. This is expected. GitHub sends you a mail about this
+   issue within a few minutes. If no mail comes, look in the spam folder and check the two settings above
+   again. Then close the issue.
 
    From now on `ph-host-monitor` runs every 15 minutes. Its runs should be green during the
    whole install, although there is no host yet. The `Status` issue says what is still missing, for example
@@ -369,18 +412,23 @@ which.
    Expected: `Probe dispatched on main. Inspect its run ID; no federation is enabled yet.`, then
    `REFUSED: Setup incomplete: rerun init --probe-run RUN after both production and restore are waiting for review`.
 
-6. Find the run ID and wait until the run shows **Waiting**:
+6. Find the run ID and wait until the run waits for its review:
 
    ```sh
-   gh run list --repo <org>/<instance-repo> --workflow sf-bootstrap-probe.yml --limit 1
+   gh run list --repo <org>/<instance-repo> --workflow sf-bootstrap-probe.yml --limit 1 \
+     --json databaseId,status --jq '.[] | "\(.databaseId) \(.status)"'
    ```
+
+   Expected: `<run-id> waiting`. Repeat the command until you see `waiting`. Before that it prints another
+   word, for example `queued` or `in_progress`.
 
 7. **Do not approve it yet.** Run the same `init ... --apply` command with
    `--probe-run <run-id>` added.
 
    Expected: `Reviewer gates verified. Approve the harmless probe, then run oidc-probe --probe-run RUN to collect claims.`
-   If it says `Harmless probe did not wait for both reviewer gates`, the environments are not
-   protected: stop and report.
+   If it says `Harmless probe did not wait for both reviewer gates`, wait one minute and run it again: the
+   two jobs may not have started yet. If it still says so while item 6 prints `waiting`, the environments
+   are not protected: stop and report.
 
 8. Have the probe run approved by an eligible reviewer (see
    [Who approves a review](#who-approves-a-review): with two or
@@ -446,8 +494,16 @@ which.
 
 ### A5. Fill in the instance configuration
 
-Edit `<instance-dir>/config/instance.tfvars.json`. Keep the keys already there and add these
-(the values shown are examples). If you open `<instance-dir>` as a folder in VS Code, it marks a value
+Bootstrap wrote `<instance-dir>/config/instance.tfvars.json` on one line. Make it readable first:
+
+```sh
+cd <instance-dir>
+python3 -m json.tool config/instance.tfvars.json > instance.tmp && mv instance.tmp config/instance.tfvars.json
+```
+
+Then edit the file. Keep the other keys, and set the keys below (the values shown are examples). A key that is
+there already, such as the empty `"workflow_refs": {}`, must be **replaced**: each key may be in the file only
+once. If you open `<instance-dir>` as a folder in VS Code, it marks a value
 that has a wrong form while you type. It does not mark a key that you forgot or misspelled, so compare
 the keys with this list:
 
@@ -484,10 +540,27 @@ the keys with this list:
 }
 ```
 
+Check the file after the edit:
+
+```sh
+jq '.workflow_refs | map_values(keys)' "$SF_INSTANCE_DIR/config/instance.tfvars.json"
+```
+
+Expected: `plan`, `deploy` and `mint`, each with its two names. `{}` means that the old empty
+`workflow_refs` is still in the file: delete it. A `parse error` names the line of a typing mistake. The next
+bootstrap commands find both mistakes too, and stop:
+
+- `config/instance.tfvars.json is not valid JSON: line <n>, column <n>. ...`: look at that place, or just before it,
+  for a missing or an extra comma, quote or bracket.
+- `config/instance.tfvars.json has the key "<key>" twice. ...`: keep the one with your values.
+
 What each value means:
 
 - `pilot_end_date`: after this date backup retention becomes Locked. Use a real future date.
-- `monthly_credit`: the subscription's monthly credit, in its billing currency.
+- `monthly_credit`: the subscription's monthly credit, in its billing currency. If the subscription has no
+  credit (pay-as-you-go), write the most that the whole subscription may cost in one billing period,
+  everything else in it included. This number is a real limit: `ph-deploy` refuses, and the workflows stop
+  the server, when the costs come near it. It must be greater than 0.
 - `headroom`: ph-deploy refuses `headroom` when the forecast credit headroom is below this number.
 - `billing_period_start_day`: day of the month your billing period starts, 1-28.
 - `mode`, `hardening_applied`: stay `"baseline"` and `false` until the hardening PR (A13).
@@ -579,6 +652,9 @@ period that starts on the 1st:
 Set `from` to the first day of your current billing period and `to` to its last second. Update
 the dates whenever you rerun `trust` in a new billing period.
 
+Check the file: `jq . "$SF_INSTANCE_DIR/cost-query.json"` prints it again. With a typing mistake it prints
+`parse error` and the line, and `trust` refuses `cost-query.json is not valid JSON: line <n>, column <n>. ...`.
+
 ### A8. Create the vault and identities (`trust`)
 
 1. Dry run:
@@ -610,29 +686,111 @@ the dates whenever you rerun `trust` in a new billing period.
    line is a refusal with `Azure gave no forecast`, the dry run is still complete: read
    [When Azure has no cost forecast yet](#when-azure-has-no-cost-forecast-yet), then go on with step 2.
 
+   The command also checks that nobody else has the names of your storage accounts and your key vault. In a
+   subscription that has not used storage or Key Vault before, the dry run cannot check them yet. It
+   says so (`DRY-RUN: register the providers, then refuse if a storage account name or the key vault name is
+   already taken in Azure`), and step 2 makes the check before it creates anything.
+
 2. Run the same command with `--apply`.
 
    Expected, in order: provider and `EncryptionAtHost` registrations (this can take 15
    minutes), the state account and its lock, a wait for your new temporary role (`WAITING for the new
    Azure role to work`, up to 12 minutes; the same `READ` line repeats, so leave it running), a
    Terraform apply of the trust stack (it runs with
-   `-auto-approve`: the dry run is your review), a no-diff plan, then
+   `-auto-approve`: the dry run is your review), a no-diff plan, a `terraform` line with `init` for the
+   `tailnet` state and one for the `host` state (they create these two states, which are still empty), then
    `vCPU headroom: [...]` and `Cost headroom: <number>`, and the success line.
+
+   Before the apply you see `Terraform works now and prints nothing. This can take several minutes. Do not stop it
+   and do not close this window`. Do not press Ctrl+C, close the window or let the computer sleep.
+   If you did press Ctrl+C, you see `INTERRUPTED: Terraform saves its state and releases the lock now.`
+   Wait until the command ends, up to 10 minutes. Then run the same command again.
 
    The first `trust` makes `<target>` the trust home. It can never change.
 
 3. Check the new files: `config/targets/<target>.json` (status `active`) and
    `config/receipts/trust-deallocator-roles.json`.
 
-If it refuses with an `errored.tfstate` message, follow its `terraform state push` instruction
-before anything else.
+#### When `trust` stops
 
-If it refuses `A new Azure role does not work yet`, wait a few minutes and run the same command again.
-The run removed its temporary roles, so the next run waits again. To let it wait longer, add
-`--attempts 100 --retry-delay 15` (25 minutes).
+Find the text of the last line here. Running the same command again is safe: it goes on where it can.
 
-If it refuses `EncryptionAtHost registration has not completed`, run the same command again later. Azure
-continues the registration by itself.
+- `Azure cannot give you the name <name>: it is already taken. ...`: somebody else in Azure has this name. Change it
+  in `config/instance.tfvars.json`: `state_account_name` for the state account, `prefix` for a name that contains
+  the prefix. Write the new value in your list of [values](#values-you-will-use) too, because later steps use it.
+  If an earlier `trust --apply` already created the state account, a new prefix also needs a new
+  `state_account_name`. Then run the dry run again.
+- `A new Azure role does not work yet`: wait a few minutes and run the same command again. The run removed its
+  temporary roles, so the next run waits again. To let it wait longer, add `--attempts 100 --retry-delay 15`
+  (25 minutes).
+- `EncryptionAtHost registration has not completed`: run the same command again later. Azure continues the
+  registration by itself.
+- `Unfinished assignment ledger: run cleanup --apply before resuming`, or `Unrestored storage locks: run cleanup
+  --apply before resuming`: an earlier run was cut off and could not clean up. Run `"$B" cleanup --apply`. It
+  removes the temporary roles and puts back the storage locks of that run. Then run the same command again.
+- `The Terraform state tfstate/<name> is locked ...`: see
+  [When a Terraform state is locked](#when-a-terraform-state-is-locked).
+- `Terraform could not save the state of the <stack> stack. The file <path> is the only copy of what Terraform has
+  just created. ...`: **stop.** Do not delete, share or commit that file: without it, nobody can manage
+  what Terraform has just created. Report the text of the message, but not the file. Every bootstrap command except
+  `cleanup` now refuses with `The recovery folder of the private directory holds an errored.tfstate file: ...`. That
+  is intended, until a person who knows Terraform has recovered the state.
+- `az operation failed (diagnostics withheld; may contain secrets)`, or the same with `terraform`: the last line
+  that starts with `READ` or `APPLY` shows the command that failed. Run the same bootstrap command once more. If it
+  stops at the same line, report that line. If it starts with `READ az`, you can run that `az` command
+  yourself to see Azure's error. Never run an `APPLY` line by hand.
+- `Verified cost forecast and monthly_credit required for cost headroom: ...`: see
+  [When Azure has no cost forecast yet](#when-azure-has-no-cost-forecast-yet).
+
+#### When a Terraform state is locked
+
+While Terraform works, it locks its state, so that no second run changes the same things. A run that was killed, for
+example because the computer lost power, leaves the lock behind. The lock never ends by itself. The next run
+refuses `The Terraform state tfstate/<name> is locked (lock ID <id>). Another run uses it now, or an earlier run was
+cut off. ...`.
+
+**First be sure that nothing uses the state.** If you remove the lock of a run that still works, two runs can
+damage the state.
+
+1. No other bootstrap command runs, on any computer.
+2. No workflow runs. Both commands must print nothing:
+
+   ```sh
+   gh run list --repo <org>/<instance-repo> --status in_progress
+   gh run list --repo <org>/<instance-repo> --status queued
+   ```
+
+   Also do not approve a run that waits for a review until you have finished here.
+3. Give yourself a role that may change the lock:
+
+   ```sh
+   az account set --subscription <vault-subscription-id>
+   ME="$(az ad signed-in-user show --query id -o tsv)"
+   SCOPE="/subscriptions/<vault-subscription-id>/resourceGroups/rg-<prefix>-vault"
+   az role assignment create --assignee-object-id "$ME" --assignee-principal-type User \
+     --role "Storage Blob Data Contributor" --scope "$SCOPE"
+   ```
+
+   The role is on the resource group, because Azure does not let you remove a role from the storage account
+   while the account has its delete lock.
+4. Remove the lock. `<state-file>` is the name after `tfstate/` in the message, for example `trust.tfstate`:
+
+   ```sh
+   az storage blob lease break --account-name <state-account> --container-name tfstate \
+     --blob-name <state-file> --auth-mode login
+   ```
+
+   Expected: `0`. A new role can need up to 10 minutes. Until then the command says that you do not have the
+   required permissions: wait and run it again. If it says that there is no lease on the blob, the lock
+   is gone already: go on.
+5. Remove the role again:
+
+   ```sh
+   az role assignment delete --assignee "$ME" --role "Storage Blob Data Contributor" --scope "$SCOPE"
+   ```
+
+6. Run the same bootstrap command again. The killed run may have created something that the state does not know. If
+   the command now stops with `terraform operation failed`, stop and report it.
 
 #### When Azure has no cost forecast yet
 
@@ -641,8 +799,8 @@ last check. With `--apply`, everything else is finished and saved by then.
 
 - `... set monthly_credit`: add `monthly_credit` ([A5](#a5-fill-in-the-instance-configuration)) and run the
   same command again.
-- `... Azure refused the forecast request`: if the subscription is less than 48 hours old, wait until then and run
-  the same command again. Otherwise check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and
+- `... Azure refused the forecast request`: this is not the normal answer of the first week. Check
+  `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and
   that your network works. The rest of `trust` is finished, also here. If the request is still refused, report it.
 - `... Azure gave no forecast`, and the target subscription already has costs from more than a week ago:
   check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and run the same command
@@ -667,8 +825,9 @@ Without a forecast, the first deployment stops too, with `cost-authz`. You then 
   Use it for each `ph-deploy` run until Azure has a forecast, and not after that.
 
 Until Azure has a forecast, the daily checks cannot read one either. They fail and keep the issue
-`cost-forecast: <target>` open with `Forecast malformed or unavailable`. That is expected in the first week
-or so after the host starts. If it stays longer, report it.
+`cost-forecast: <target>` open with `Azure has no cost forecast for this subscription. ...`. That is expected in
+the first week or so after the host starts. If it stays longer, report it. In the first 48 hours of a new
+subscription the issue can also say `Forecast malformed or unavailable`. After that, report this text.
 
 ### A9. Create the backup key (`age-key`)
 
@@ -968,13 +1127,14 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
 1. `"$B" init --machine-user <machine-user> --apply`. Expected: it stages
    `config/receipts/rulesets.json` and `.github/CODEOWNERS` and ends with the
    "Merge bootstrap pull request" refusal. [Review and merge](#review-and-merge) that pull
-   request.
+   request. Do not run `git pull` before A12 item 6: git would refuse with `untracked working tree files would
+   be overwritten by merge`, because `config/receipts/rulesets.json` is in your directory but not committed there yet.
 2. Run the same command again. Expected: it stages the initial probe caller
    `.github/workflows/sf-bootstrap-probe.yml` again (A6 replaced it on `main`) and ends with the
    same refusal. Review and merge it the same way.
 3. Run the same command again. Expected: `Probe dispatched on main. ...`, then
    `REFUSED: Setup incomplete: rerun init --probe-run RUN after both production and restore are waiting for review`.
-4. Find the run ID and wait until it shows **Waiting**, as in A3 step 6. Do not approve it yet.
+4. Find the run ID and wait until the command prints `waiting`, as in A3 step 6. Do not approve it yet.
 5. Run the same command with `--probe-run <run-id>` added. Expected:
    `Reviewer gates verified. Approve the harmless probe, then run oidc-probe --probe-run RUN to collect claims.`
    `config/receipts/bootstrap.json` now has `"gates_verified": true`.
@@ -1021,7 +1181,7 @@ that gets past its pull request dispatches a new reviewer probe and rewrites
    the pull requests have merged, because they need the published receipt. No machine user is
    needed. There is no old clearance, so the review covers the whole history of `main`.
 
-If step 5 says `Harmless probe did not wait for both reviewer gates`, stop and report, as in A3.
+If step 5 says `Harmless probe did not wait for both reviewer gates`, do what A3 step 7 says.
 A12 then commits the new `config/receipts/bootstrap.json` with the rest of the configuration.
 
 #### When a second person joins
@@ -1241,7 +1401,13 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    - keep the `tagOwners` from A10;
    - add the grant `{"src": ["<tailnet-login>"], "dst": ["tag:pcpilot"], "ip": ["tcp:22", "tcp:443", "tcp:9443"]}`;
    - remove or narrow every existing grant or ACL whose `src` or `dst` is `*`, `autogroup:member`
-     or `autogroup:tagged` in a way that covers `tag:pcpilot`;
+     or `autogroup:tagged` in a way that covers `tag:pcpilot`. A new tailnet has one rule that allows
+     everything, from `*` to `*`. **Replace it, do not only delete it:** from the first deploy on, Tailscale blocks
+     every connection that no rule allows, also between your own devices. This grant keeps the devices of the
+     people in your tailnet connected with each other, and does not cover the server:
+     `{"src": ["autogroup:member"], "dst": ["autogroup:member"], "ip": ["*"]}`. Devices with a tag, subnet
+     routes and exit nodes that you use need their own rules. The first deploy also locks the policy editor in
+     the admin console; if you lock yourself out, see [Break glass](break-glass.md);
    - add no grant whose source is `tag:pcpilot`;
    - remove `funnel` from `nodeAttrs`, if it is there. Tailscale adds it when somebody turns on
      [Funnel](https://tailscale.com/docs/features/tailscale-funnel). policy-lint always refuses it, and
@@ -1250,9 +1416,14 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
      Only you sign in for this, at most about every 12 hours; agents and workflows are not affected.
      To sign in more often, add a shorter period such as `"checkPeriod": "1h"` to the rule, which needs
      the Tailscale [Premium or Enterprise plan](https://tailscale.com/pricing);
-   - add `tests`: `<tailnet-login>` accepted to `tag:pcpilot:22`, `:443` and `:9443`;
-     `tag:pcpilot` denied to every entry of `isolation_destinations`; the non-operator login
-     denied, if you set one;
+   - add `tests`, which Tailscale runs each time it gets the policy:
+     - `{"src": "<tailnet-login>", "accept": ["tag:pcpilot:22", "tag:pcpilot:443", "tag:pcpilot:9443"]}`;
+     - `{"src": "tag:pcpilot", "deny": [...]}`, with every entry of `isolation_destinations` (item 3) in the list;
+     - `{"src": "<non-operator-login>", "deny": ["tag:pcpilot:22", "tag:pcpilot:443", "tag:pcpilot:9443"]}`, only if
+       you set `non_operator_login`.
+
+     A destination in a test is one tag, user, host alias or IP address that exists, and one port. `*`, a port
+     range and an address range such as `10.0.0.0/8` are not allowed there;
    - add `sshTests`: `{"src": "<tailnet-login>", "dst": ["tag:pcpilot"], "check": ["admin"]}`.
 
 3. In the same PR, edit `config/instance.tfvars.json` and set these three keys:
@@ -1263,7 +1434,10 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    "isolation_destinations": ["tag:<other-tag>:<port>", "<user>@<domain>:<port>", "<host-alias>:<port>"]
    ```
 
-   `isolation_destinations` is a sample of every other tag, user and `host:port` in the policy.
+   `isolation_destinations` is a sample of every other tag, user and `host:port` in the policy. If your tailnet
+   has no other tag, user or host alias, use the deployer tag and your own login:
+   `["tag:pc-deployer:22", "<tailnet-login>:22"]`. Do not keep `tag:example:22` from A5: Tailscale refuses a test
+   with a tag that the policy does not define.
    `hardening_applied` is an instance setting that you commit, in this reviewed PR, before the
    first install; no workflow writes it. `ph-deploy` reads both keys from
    `config/instance.tfvars.json` on `main` and refuses the first install with
@@ -1284,6 +1458,13 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 
    Expected: `policy-lint (enforcing): 0 finding(s)`. Then open the PR. `ph-plan` must pass
    policy-lint in **enforcing** mode before you [review and merge](#review-and-merge) it.
+
+   `ph-plan` also asks Tailscale to check the policy, and policy-lint does not run the `tests`. If the
+   summary of the run says `tailnet: terraform-failed: ...` and `Invalid ACL`, Tailscale refused the policy. The text after
+   `Invalid ACL` is Tailscale's reason, for example the test that failed. Correct
+   `config/tailnet/policy.hujson` on the same branch, run policy-lint again, commit and push. If the summary says
+   `tailnet: terraform-failed` without `Invalid ACL`, the policy is not the reason: run `ph-plan` again once,
+   then report the summary.
 
 5. If the enforcing lint reports `unknown or unsupported selector`,
    `tagOwners: tag:pc-deployer requires exactly [...]` or
