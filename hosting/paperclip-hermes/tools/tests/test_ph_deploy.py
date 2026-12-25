@@ -652,6 +652,21 @@ class UpgradeTests(DeployTestCase):
             self.assertEqual(self.protocol_writes(), [])
             self.assertEqual(self.manifests()[0].encode() + b"\n", handoff.manifest(w.TARGET, w.NEW, "v0.2.0", w.SOURCE))
             self.absent("command", "sfctl", "upgrade")
+        with self.subTest("(iii) with an expired deadline: only the handoff is missing"):
+            self.fresh()
+            deadline = self.until(-1)
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": deadline})
+            self.ok(self.run_deploy())
+            self.assertEqual(self.protocol_writes(), [])
+            self.assertEqual(self.tags["sf-recovery-until"], deadline)
+            self.assertEqual(len(self.manifests()), 1)
+            self.assertIn("a rollback is refused", self.stdout)
+            self.absent("command", "sfctl", "rollback")
+        with self.subTest("(iii) with an unreadable deadline"):
+            self.fresh()
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": "soon"})
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual((self.protocol_writes(), self.manifests()), ([], []))
         with self.subTest("(ii) with an expired deadline"):
             self.fresh()
             self.pending(**{"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(-1)})
@@ -3739,6 +3754,26 @@ class ExpiryTests(DeployTestCase):
                         self.assertNotIn("sf-recovery-sha", self.tags)
                     self.ok(self.run_deploy())
                     self.assert_renewed()
+
+    def test_a_failed_write_is_repaired_after_the_recovery_deadline(self):
+        self.in_world("upgrade")
+        self.tag_write_fails()
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+        deadline = self.tags["sf-recovery-until"]
+        self.now += timedelta(hours=25)
+        self.log.clear()
+        self.new_run()
+        self.ok(self.run_deploy())
+        self.assert_renewed()
+        self.assertEqual((len(self.manifests()), self.tags["sf-recovery-until"]), (1, deadline))
+
+    def test_a_date_in_another_spelling_is_renewed(self):
+        self.in_world("the same release again")
+        self.tags["Expires"] = self.tags.pop("expires")
+        self.ok(self.run_deploy())
+        self.assertEqual([len(self.expiry_writes()), "expires" in self.tags], [1, False])
+        self.assertEqual(datetime.fromisoformat(self.tags["Expires"]).date(), (self.now + timedelta(days=30)).date())
 
     def test_a_failed_write_in_a_first_install_is_repaired(self):
         self.first_install_world()

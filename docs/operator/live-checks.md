@@ -216,7 +216,7 @@ during this run.
 
 | Refusal | Meaning |
 | --- | --- |
-| `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now resumes the C2 upgrade and refuses `recovery-expired` too, because the expired deadline is never renewed: `decide` and `publish_tags` in `deploy.py`). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
+| `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now only resumes the C2 upgrade: it emits the handoff manifest again and never gets a new deadline). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
 | `rollback-failed` | `sfctl rollback` did not return a healthy host, or the host was unhealthy before the tag removal; the recovery tags are kept. Report it. Until `sf-recovery-until` you can dispatch step 3 again: it goes on where the last run stopped |
 | `rollback-handoff-pending` | the R2 ops handoff had been merged; follow the bootstrap README "Deploy handoff", rollback end states |
 

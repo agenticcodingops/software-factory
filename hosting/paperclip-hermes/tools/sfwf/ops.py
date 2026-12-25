@@ -1092,7 +1092,7 @@ def stop_due(run):
     if run.power != "running":
         return False
     try:
-        if timeguard.instant(run.vm["tags"].get("expires")) <= run.now():
+        if timeguard.instant(azure.expires(run.vm["tags"])) <= run.now():
             return True
     except (ValueError, TypeError):
         pass
@@ -1266,7 +1266,7 @@ def token_expiry(run):
 def expires(run):
     """Alert from three days before the date in the expires tag, and for a date that no deployment wrote."""
     try:
-        until = timeguard.instant(run.vm["tags"].get("expires"))
+        until = timeguard.instant(azure.expires(run.vm["tags"]))
         left = until - run.now()
     except (ValueError, TypeError):
         state = "The server has no readable expiry date (the VM tag expires), so no date limits how long it stays in use."

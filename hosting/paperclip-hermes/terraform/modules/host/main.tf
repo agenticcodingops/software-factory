@@ -1,9 +1,10 @@
 locals {
   rg_id = "${var.subscription_resource_id}/resourceGroups/${var.resource_group_name}"
   # ph-deploy renews the date in `expires`, and protocol_tags passes the live value through, so no plan changes it.
-  # Only a VM without the tag, such as a new one, gets a first date here: 30 days after its plan.
+  # Only a VM without the tag, such as a new one, gets a first date here: 30 days after its plan. Azure compares tag names
+  # without their case, so a live tag in another spelling counts too.
   # https://developer.hashicorp.com/terraform/language/functions/plantimestamp
-  vm_tags = merge(var.tags, { expires = timeadd(plantimestamp(), "720h") }, var.protocol_tags)
+  vm_tags = merge(var.tags, contains([for key in keys(var.protocol_tags) : lower(key)], "expires") ? {} : { expires = timeadd(plantimestamp(), "720h") }, var.protocol_tags)
   # Azure's shutdown schedule takes only Windows zone IDs. The table comes from Unicode CLDR, through .NET's TryConvertIanaIdToWindowsId.
   shutdown_timezone    = jsondecode(file("${path.module}/windows-zones.json"))[var.timezone]
   disk_destroy_enabled = false # render-host.py changes this and the literal lifecycle together.

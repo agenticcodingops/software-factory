@@ -139,7 +139,7 @@ resource "terraform_data" "invariants" {
       error_message = "rg_managed_by must be trust or host."
     }
     precondition {
-      condition     = alltrue([for key in keys(var.protocol_tags) : contains(["sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient", "sf-maintenance-until", "expires"], key)]) && length(setintersection(toset([for key in keys(var.tags) : lower(key)]), toset(["sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient", "sf-maintenance-until", "expires"]))) == 0
+      condition     = alltrue([for key in keys(var.protocol_tags) : contains(["sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient", "sf-maintenance-until", "expires"], lower(key))]) && length(setintersection(toset([for key in keys(var.tags) : lower(key)]), toset(["sf-approved-sha", "sf-recovery-sha", "sf-recovery-until", "sf-delivery-recipient", "sf-maintenance-until", "expires"]))) == 0
       error_message = "Protocol tags must come only from the current ARM pass-through, never ordinary tags."
     }
     precondition {

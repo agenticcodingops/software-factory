@@ -92,6 +92,15 @@ run "upgrade_preserves_bootstrap_and_protocol" {
     error_message = "Reused receipt bytes must not report the current source agent digest."
   }
 }
+# Azure compares tag names without their case and returns the spelling that it stored.
+run "a_live_expires_tag_in_another_spelling_is_kept" {
+  command = plan
+  variables { protocol_tags = { Expires = "2026-12-20T14:00:00+00:00" } }
+  assert {
+    condition     = { for key, val in output.invariants.tags : key => val if lower(key) == "expires" } == tomap({ Expires = "2026-12-20T14:00:00+00:00" })
+    error_message = "A plan must pass the live date through and add no second one."
+  }
+}
 run "park_preserves_disk" {
   command = plan
   variables { parked = true }

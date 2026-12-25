@@ -653,6 +653,13 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(any(v[0]=="resolve" and v[1][0]=="expires" for v in self.log),not alert)
                 self.assertEqual(("deallocate",) in self.log,days<0)
 
+    def test_expires_tag_in_another_spelling_still_stops_the_host(self):
+        del self.vm["tags"]["expires"]
+        self.vm["tags"]["Expires"]=(self.now-timedelta(days=1)).isoformat()
+        self.power_state="running"
+        self.run_ops();self.assertIn(("deallocate",),self.log)
+        self.assertTrue(any("The server expired on" in v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="expires"))
+
     def test_expires_alert_says_how_to_renew(self):
         day=timedelta(days=1)
         for value,text in ((self.now+2*day,"The server expires on 2026-12-02 12:00 UTC. After that, every ph-ops run stops it."),

@@ -666,6 +666,13 @@ class AzureBaseTests(unittest.TestCase):
             run.assert_not_called()
         self.assertIn("expires", azure.PROTOCOL)
 
+    def test_the_tags_of_the_tools_are_found_in_any_spelling(self):
+        tags = {"Expires": "date", "SF-Approved-Sha": "sha", "owner": "me"}
+        self.assertEqual(azure.live_tags(tags), {"Expires": "date", "SF-Approved-Sha": "sha"})
+        self.assertEqual(azure.expires(tags), "date")
+        self.assertIsNone(azure.expires({"owner": "me"}))
+        self.assertIsNone(azure.expires({"Expires": "date", "expires": "date"}))
+
     def test_vm_show_zero_one_two_and_required_fields(self):
         vm = dict(id=RESOURCE, properties={"vmId": guid(10).upper(), "timeCreated": "2026-11-30T10:00:00Z"}, tags={})
         with mock.patch.object(azure, "az", return_value=[]) as run:

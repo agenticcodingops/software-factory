@@ -1083,7 +1083,8 @@ def renew_expiry(job):
     t = job.target
     try:
         until = azure.set_expires(t, now=now())
-        tag_readback(t, {"expires": until})
+        if azure.expires(azure.vm_tags(t)) != until:
+            raise refused("deploy-failed", "tag readback mismatch")
     except Exception:
         raise refused("deploy-failed", "the VM's expires tag was not renewed; dispatch ph-deploy again at the same release") from None
     job.renewed = True
@@ -1319,7 +1320,15 @@ def publish_tags(job, previous, source):
         raise refused("tags-changed", "the ops callers moved before the tag write")
     if tags.get("sf-approved-sha") == sha and tags.get("sf-recovery-sha") == previous:
         job.line("tags already published")
-        return live_recovery_until(tags, rs=previous)
+        # The host is healthy and approved, and this run writes no authority. Only the handoff is missing, and without
+        # its manifest nothing else could finish the upgrade after the deadline. A rollback still needs a live deadline.
+        try:
+            until = timeguard.instant(tags.get("sf-recovery-until"))
+        except (ValueError, TypeError):
+            raise refused("recovery-expired", "no valid recovery deadline") from None
+        if until <= now():
+            job.line("the recovery deadline " + until.isoformat() + " has passed: finish the handoff; a rollback is refused")
+        return until
     if tags.get("sf-approved-sha") != previous:
         raise refused("tags-changed", "sf-approved-sha changed before the tag write")
     if tags.get("sf-recovery-sha") is None and tags.get("sf-recovery-until") is None:

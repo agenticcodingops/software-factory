@@ -174,7 +174,7 @@ def host_plan(target, *, env, apply, override_replace, destroy_path=False, resto
         if env not in ("production", "restore"):
             raise context.WorkflowError("invalid-request", "restore environment")
     values.update(bootstrap_custom_data=custom_data, bootstrap_render_for_new_vm=render_for_new_vm,
-                  protocol_tags={key: value for key, value in tags.items() if key in azure.PROTOCOL},
+                  protocol_tags=azure.live_tags(tags),
                   allow_disk_destroy=bool(destroy_path), source_repository=selfref.verify()["workflow_repository"])
     plan = _saved_plan(directory, values, env=env, **auth)
     try:

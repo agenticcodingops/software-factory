@@ -39,6 +39,20 @@ RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
 EXPIRY_JOBS = {("ph-deploy.yml", "deploy", "production")}
 # The tags that the tools write: every host plan passes their live values through (terraform.host_plan).
 PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until", "expires")
+def live_tags(tags):
+    """The tags of the tools, each in the spelling that Azure returns: Azure compares tag names without their case.
+
+    https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/tag-resources
+    """
+    return {key: value for key, value in tags.items() if key.lower() in PROTOCOL}
+
+
+def expires(tags):
+    """The expires tag in any spelling; None when it is missing or present twice."""
+    values = [value for key, value in tags.items() if key.lower() == "expires"]
+    return values[0] if len(values) == 1 else None
+
+
 WATERMARK_READS, WATERMARK_INTERVAL = 40, 30  # 20 minutes, as teardown.py waits for the same Activity Log
 SAS_VERSION = "2023-11-03"  # The kit's sas_url and read_sas_url refuse every other version.
 
