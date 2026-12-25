@@ -20,7 +20,9 @@ curl -fsSL --retry 3 https://download.docker.com/linux/ubuntu/gpg -o "$temp/dock
 actual=$(gpg --show-keys --with-colons "$temp/docker.asc" | awk -F: '$1=="fpr" {print $10; exit}')
 [[ $actual == "$fingerprint" ]] || { echo 'Docker apt signing key fingerprint mismatch.' >&2; exit 1; }
 # Replace the runner's own Docker source, because apt refuses one repository with two different keys.
-grep -rlF https://download.docker.com/linux/ubuntu /etc/apt/sources.list.d /etc/apt/sources.list 2>/dev/null | xargs -r rm -f --
+for source in /etc/apt/sources.list.d/*; do
+  if [[ -f $source ]] && grep -qF https://download.docker.com/linux/ubuntu "$source"; then rm -f -- "$source"; fi
+done
 install -d -m 0755 /etc/apt/keyrings
 install -m 0644 "$temp/docker.asc" /etc/apt/keyrings/docker.asc
 printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: noble\nComponents: stable\nArchitectures: %s\nSigned-By: /etc/apt/keyrings/docker.asc\n' \
