@@ -574,7 +574,8 @@ def main():
     instance = os.environ["GITHUB_REPOSITORY"]
     def failure(label, exc):
         failures.append(label)
-        reason = str(exc) if isinstance(exc, context.WorkflowError) else "evidence unavailable"
+        # config.py writes the text of a ConfigError itself. It says which setting to correct.
+        reason = str(exc) if isinstance(exc, (context.WorkflowError, config.ConfigError)) else "evidence unavailable"
         lines.append(label + ": " + reason)
     if touches and gate.window_open(instance, gate.rest_get, ref=gate.trusted_base_sha()):
         if head and before_bootstrap(base):

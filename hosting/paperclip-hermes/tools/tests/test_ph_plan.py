@@ -384,6 +384,16 @@ class PlanTests(ReadonlyTestCase):
                     self.assertIn("credential configuration changed", self.output)
         self.files[BASE]["config/host-a.tfvars.json"] = original
 
+    def test_a_refused_host_setting_is_named(self):
+        # Azure allows the parentheses. The operator must read why this product refuses them.
+        target = self.value("config/targets/a.json")
+        target["resource_group_name"] = "rg-(a)"
+        self.put(BASE, "config/targets/a.json", target)
+        self.assertEqual(self.run_cli(), 1)
+        self.assertIn("host a: resource_group_name required", self.output)
+        self.assertIn("no parentheses", self.output)
+        self.assertFalse([r for r in self.records("az") if r["argv"][:2] == ["vm", "list"]])
+
     def test_regular_run_plans_all(self):
         self.assertEqual(self.run_cli(), 0, self.error)
         records = [r for r in self.records("terraform") if r["argv"][0] == "plan"]

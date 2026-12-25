@@ -230,7 +230,7 @@ def host(name):
     rg, location = value.get("resource_group_name"), value.get("location")
     if not isinstance(sub, str) or not re.fullmatch(r"/subscriptions/[0-9a-fA-F-]{36}", sub):
         raise ConfigError("subscription_resource_id required")
-    # Azure also allows parentheses. The kit refuses them in the VM ID, so refuse them here, before anything is created.
+    # Azure also allows parentheses. The kit refuses them in the VM ID, so refuse them here, before a VM exists.
     if not isinstance(rg, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,90}", rg) or rg.endswith("."):
         raise ConfigError("resource_group_name required: at most 90 letters, digits, hyphens, underscores and periods, "
                           "no parentheses, no period at the end")
