@@ -253,7 +253,8 @@ The workflow has four jobs, so the jobs that can sign or publish never run code 
    The job downloads both again and compares the archive with the tagged commit.
 2. `test-archive` has a read-only token, which cannot read a draft. It rebuilds the archive from the same
    commit, requires the digest of the uploaded one, unpacks it and runs the kit's tests from it. Two tests
-   that read the repository around the kit are left out; the job summary names them.
+   that read the repository around the kit are left out; the job summary names them. Every CI run rehearses
+   this step with the archive of its own commit, because a test can pass in the repository and fail there.
 3. `attest` signs a [build provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
    for the digest of that archive with [actions/attest](https://github.com/actions/attest). It is the only job with
    `id-token: write` and `attestations: write`. It has no other permission, checks nothing out and reads no secret.

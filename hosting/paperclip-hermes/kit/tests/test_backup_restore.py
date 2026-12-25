@@ -1376,7 +1376,9 @@ class RestoreGuardTests(unittest.TestCase):
     def test_fresh_project_check_includes_stopped_containers(self):
         def run(args, **kwargs):
             return 'stopped-container\n' if args[1] == 'container' and '--all' in args else ''
-        args = SimpleNamespace(fenced=True, identity=Path('identity'), target=Path('target'), project='fixture')
+        # Absolute, because a relative target is inside the kit when the tests run from the released archive.
+        args = SimpleNamespace(fenced=True, identity=Path('/fixture/identity'), target=Path('/fixture/target'),
+                               project='fixture')
         with patch.object(recovery, 'private_file'), patch.object(recovery, 'run', side_effect=run), \
              patch.object(recovery, 'restore_target') as target:
             with self.assertRaisesRegex(recovery.RecoveryError, 'fresh Compose project'):

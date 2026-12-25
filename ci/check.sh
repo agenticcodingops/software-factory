@@ -79,6 +79,8 @@ else
   sudo chown -- "$(id -u):$(id -g)" "$coverage_file".* "$reports/kit.xml"
 fi
 python3 -m ci.count_tests kit "$reports/kit.xml"
+# The release runs the same tests from the unpacked archive. Find a test that fails only there before a release does.
+python3 ci/release_assets.py rehearse --tag v0.0.0 --sha "$(git rev-parse HEAD)"
 python3 -m coverage combine --data-file="$coverage_file"
 python3 -m coverage json --data-file="$coverage_file" --quiet -o "$coverage_data/coverage.json"
 jq -r '

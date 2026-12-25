@@ -202,6 +202,25 @@ class ArchiveTests(unittest.TestCase):
         self.run_archive(kit_tests)
         self.assertEqual(seen, ["one\n"])
 
+    def test_a_rehearsal_runs_the_kit_tests_from_the_archive_of_the_commit(self):
+        for error in (None, release.ReleaseError("the kit tests fail")):
+            seen = []
+
+            def kit_tests(kit):
+                seen.append((kit / "file.txt").read_text())
+                if error:
+                    raise error
+                return "1 passed"
+
+            with (self.subTest(error=error), patch.object(release, "run_kit_tests", kit_tests),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                status = 0
+                try:
+                    status = release.main(["rehearse", "--tag", "v0.0.0", "--sha", self.sha]) or 0
+                except SystemExit as stop:
+                    status = stop.code
+                self.assertEqual((bool(status), seen), (bool(error), ["one\n"]))
+
     def test_bad_assets_are_refused(self):
         good = release.build_tar(self.sha)
         for label, options in (("another commit", {"tar": release.build_tar(self.other)}),
