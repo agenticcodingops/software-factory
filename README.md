@@ -26,23 +26,29 @@ later than v0.9.0. Read the [limits](docs/site/limits.md) first.
 
 ## Choose how to host it
 
-The agents always run in containers. You choose who creates and operates the machine that runs them. None of the options is
-ready for production.
+The agents always run in containers. You choose who operates the machine that runs them. None of the options is ready for
+production.
 
-| Option | Choose it when | What works today |
-| --- | --- | --- |
-| **A. Azure VM, operated by this project.** Terraform and GitHub Actions create, back up, stop and remove one VM | You want approved deployments, scheduled backups and cost checks, and you have GitHub Enterprise and Azure | Pilot: tested offline only, never run on a real subscription |
-| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have no GitHub Enterprise or Azure, or you want to choose the machine and its hours. You do upgrades, backups and monitoring by hand | Not supported yet. The kit is Implemented, but there is no complete guide, no test of the whole installer, and no scheduled backup without Azure storage |
-| **C. Managed container service,** such as Azure Container Apps | You want no operating system to look after | Not started, and not planned for now |
+| Option | Choose it when | Cost of the host | What works today |
+| --- | --- | --- | --- |
+| **A. Azure VM, operated by this project.** Terraform and GitHub Actions create, back up, stop and remove one VM | **The recommended way.** You have Azure and GitHub Enterprise, and you want approvals, scheduled backups and cost checks | About £40 a month at 8 hours a day, plus GitHub Enterprise | Pilot: tested offline only, never run on a real subscription |
+| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have such a machine and accept doing upgrades, backups and monitoring by hand | What your machine costs | Not supported yet, and planned for later. The kit is Implemented, but the guide, the test of the installer and a scheduled backup without Azure are missing |
+| **C. Managed containers,** such as Azure Container Apps | Your rules forbid virtual machines | About 3 to 4 times option A, for a kit that stays on while you use it | Not started. A short test comes first |
 
-You do not need a VM to use a Claude or ChatGPT subscription: the sign-in happens inside a container, so it is the same
-for A and B. No sign-in has been recorded on a real host yet. The kit's rules limit a Claude subscription to one person who
-starts and watches the runs, and the provider's terms still apply. For a team or for unattended agents, use an API key.
-Hermes accepts only an OpenAI API key today.
+The cost is our calculation from list prices for both applications in UK South, read on 2026-12-25. It is not a bill.
 
-Azure is the only cloud with automation today. AWS may follow, without a promise or a date.
-[ADR 0003](docs/adr/0003-hosting-options.md) (status: Proposed) compares cost, security, backups and sign-in types, and
-says what an AWS version would need.
+**Pay for the AI with a plan or with an API key.** This choice does not depend on the host:
+
+- **Heavy coding work:** Codex in Paperclip, on your own ChatGPT plan. OpenAI documents this for trusted private automation, one run at a time and not on public repositories.
+- **Claude Code in Paperclip:** on your own Claude plan, only for runs that you start and watch. For work without a person, use an API key or Anthropic's own scheduled tasks. In the UK, the EEA and Switzerland, Claude Pro, Max and Ultra are not for business use: take Claude Team, Claude Enterprise or an API key.
+- **Hermes:** an OpenAI API key only, today. ChatGPT Pro and Business include a monthly API credit that can pay for it. Hermes cannot use a Claude plan within Anthropic's rules.
+- One plan serves one person. No sign-in has been recorded on a real host yet.
+
+**Company data:** you choose the region of the database, the files and the backups. The contract with the AI provider decides
+where the prompts are processed. This project does not make you compliant with GDPR.
+
+[ADR 0003](docs/adr/0003-hosting-options.md) has the recommendation, the calculations, the terms with their sources, and what
+is decided and what is only proposed. Azure is the only cloud with automation today. There is no date for AWS.
 
 ## Status
 
@@ -72,7 +78,7 @@ Status of this tree, including commits after the last release. [version.txt](ver
 | Day-2 workflows `ph-restore` and `ph-teardown` | Pilot: unit-tested offline against a fake Azure and GitHub. A teardown removes the host; you delete its tailnet device by hand ([#125](https://github.com/agenticcodingops/software-factory/issues/125)). The restore of a backup is switched off and stops with a named refusal ([#123](https://github.com/agenticcodingops/software-factory/issues/123), [#124](https://github.com/agenticcodingops/software-factory/issues/124)), so a parked host cannot be brought back yet | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
 | Vault move `ph-vault-move` and the bootstrap's vault-move phases | Pilot: unit-tested offline against a fake Azure and GitHub; moves within one Entra tenant only. A move cannot finish yet: its verify job stops with a named refusal while the restore step is switched off ([#123](https://github.com/agenticcodingops/software-factory/issues/123)) | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
 | Day-2 workflow `ph-move` and the bootstrap's config-only drill targets | Pilot: unit-tested offline against a fake Azure, GitHub and Tailscale. Switched off: a drill and a real move both stop with a named refusal at their first phase ([#97](https://github.com/agenticcodingops/software-factory/issues/97), [#139](https://github.com/agenticcodingops/software-factory/issues/139)) | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
-| A supported install of the kit on your own machine, without Azure (option B) | Proposed: the kit exists, but the guide, the test of the installer and a scheduled backup without Azure are missing | [ADR 0003](docs/adr/0003-hosting-options.md) |
+| A supported install of the kit on your own machine, without Azure (option B) | Proposed: planned for later. The kit exists, but the guide, the test of the installer and a scheduled backup without Azure are missing | [ADR 0003](docs/adr/0003-hosting-options.md) |
 | Components other than the Paperclip and Hermes deployment | Not started | none |
 
 The words "alpha" and "beta" are not statuses in this table. The kit and its CI are Implemented. The Azure deployment is Pilot: the code is here and is tested offline, and this repository has no evidence of a live Azure deployment. Site claims for that table are in [docs/site/facts.md](docs/site/facts.md).

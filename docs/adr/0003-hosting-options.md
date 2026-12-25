@@ -1,240 +1,217 @@
-# ADR 0003: Where to run the kit: hosting options
+# ADR 0003: Where to run the kit, and how to pay for the AI
 
-- **Status:** Proposed, 2026-12-25. The operator has not accepted it yet ([Open points](#open-points)).
-- **Applies to:** `hosting/paperclip-hermes/`. It changes no code and no setting. [ADR 0001](0001-azure-deployment.md) stays the design of the Azure option.
-- **Facts:** repository facts were read at commit `67f4e84b`. Product facts, terms and prices were read on 2026-12-25 and change often, so check them again before you rely on them. "Not confirmed" marks what nobody could prove or test. Nothing here is legal advice.
-- **Notation:** "Operator" is the person accountable for a repository, as in ADR 0001. An "adopter" is anyone who installs this project. "The kit" is the [Docker Compose kit](../../hosting/paperclip-hermes/kit/README.md). The status words are those of the [README](../../README.md#status).
-- **Numbering:** ADR 0001 also plans an ADR on the pilot security model. It is not written, and it takes the next free number after this one.
+- **Status:** Accepted, 2026-12-25, but only for the list [Decided](#decided). Everything in [Proposed](#proposed) is a recommendation and is not accepted yet.
+- **Applies to:** `hosting/paperclip-hermes/`. It changes no code and no setting. [ADR 0001](0001-azure-deployment.md) stays the design of the Azure option. Release v0.10.0 contains option A only, and this ADR adds nothing to it.
+- **Facts:** terms, plans, prices and product facts were read on 2026-12-25 and change often. Check them again before you rely on them. This is not legal advice.
+- **Words:** the "operator" is the person accountable for a repository. "The kit" is the [Docker Compose kit](../../hosting/paperclip-hermes/kit/README.md). "Plan" means a ChatGPT or Claude subscription. "Unclear" means that we found no statement from the vendor.
 
-Every option here runs the agents in containers. So the choice is not "Docker or a virtual machine". The choice is **who creates and operates the machine that runs them**: this project (option A), you (option B), or a cloud provider's managed service (option C).
+## Recommendation
 
-This ADR proposes to support A and B with the same kit, and not to build C now. Today no option is ready for production: A has never run on a real Azure subscription, and B has no complete guide and no test of its installer.
+**Host on one small Azure VM that stops every day (option A). Do not build a version for managed containers (option C): it costs 3 to 4 times as much for this workload, and it still needs work. Run heavy coding work in Paperclip with Codex on a ChatGPT plan. Run Hermes on an API key that the monthly credit of a plan pays for.**
 
-## Context
+| You are | Host | Heavy work | Hermes | Costs a month |
+| --- | --- | --- | --- | --- |
+| **One person, private projects** | A | Codex in Paperclip on your ChatGPT plan. Claude Code on your Claude plan, for runs that you start and watch | OpenAI API key, paid by the [credit of ChatGPT Pro](#plans-that-include-api-credit) | VM about £40 at 8 hours a day. ChatGPT Pro from £89, with $100 of API credit. GitHub Enterprise $21 per user |
+| **One person or a small company, business use** | A | Codex on ChatGPT Business, one seat per person | OpenAI API key, paid by the credit of ChatGPT Business | The same VM and GitHub. ChatGPT Business Premium £90 per seat, with $100 of credit. Claude Team, if you want Claude: from $50 for two seats |
+| **A company with strict data rules** | A, as a pilot without real data | API of a cloud provider under your own contract. No personal plan | Azure OpenAI. [Not built yet](#proposed) | The VM, GitHub, a paid Tailscale plan and usage |
+| **You have your own Ubuntu machine** | B, later | As above | As above | Your machine |
 
-**What this project is for.** AI agents need a place to run, a way to give them work, and limits on what they can do. This project provides infrastructure to run, operate and govern agents in an environment that its owner controls. The owner decides who can reach it, which credentials the agents hold, which changes are approved, and where the data and the backups are stored. Azure is the only cloud with automation today. AWS may follow ([The cloud seam](#the-cloud-seam-and-a-later-aws-version)).
+Plan prices are list prices from the vendors' pages. We did not confirm whether the prices in pounds include VAT.
 
-**Who does what.** [Paperclip](https://github.com/paperclipai/paperclip) is the control plane for agents. Budgets and approvals for a single agent are its features, not ours. This repository adds the layer below: a hardened host, private access, encrypted backups, upgrades with a rollback, and approvals for changes to the host.
+The bad news first:
 
-**What it does not promise:**
+- **Hermes cannot use a Claude plan** in a way that Anthropic allows. Its built-in Claude login pretends to be Claude Code, which Anthropic prohibits.
+- **Hermes cannot use a ChatGPT plan directly yet.** The official sign-in is not in any Hermes release.
+- **A Claude Pro, Max or Ultra plan is not for business use** if you live in the UK, the EEA or Switzerland.
+- **Nobody knows how much heavy work fits into a plan.** The vendors do not publish it, so "a plan is cheaper" is likely, but not proven.
+- **Nothing here is ready for production.** Option A has never run on a real subscription, and no AI sign-in has been recorded on a real host.
 
-- Not all data stays in your environment. Each AI provider that you connect receives the prompts of its agents.
-- The kit is not a strong boundary for untrusted code. Only the tools of Hermes run in the separate SSH sandbox. Paperclip's own coding agents run inside the Paperclip container, and there they can read its master key and signing secrets ([sign-in, known limitation](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in)). Treat the code in this pilot as trusted.
-- The cost guard is not a spending cap, because cost data arrives late ([Limits](../site/limits.md#known-constraints-in-the-design)).
+## Decided
 
-### "Docker or a VM" is not the question
+The operator decided this on 2026-12-25:
 
-The project began with Docker containers and later added an Azure VM. A common reason to ask for a VM is the belief that only a VM lets an agent use a Claude subscription, through the sign-in of the command-line tool, instead of paid API usage. The evidence does not support that belief:
+1. **Support option A now.** It is the way to install release v0.10.0.
+2. **Support option B later.** B is your own Ubuntu machine with only the kit. Its first backup without Azure is an encrypted local folder, with a clear warning to copy it elsewhere. Tailscale stays required, because it keeps every port closed to the internet.
+3. **The budget webhook of option A becomes optional, and stays on by default.** It is the only part that needs the Entra Application Administrator role. Without it, a stop because of cost depends on GitHub Actions alone.
+4. **Hermes gets a short reviewed list of providers:** OpenAI, Azure OpenAI and an Anthropic API key. A Claude plan was also asked for. It stays blocked until Anthropic allows it ([why](#hermes)).
+5. **Heavy work goes to a plan where the vendor allows it.** API keys are for limited work.
+6. **Option C is tested, and it is built only if it is cheaper and easy to manage.** The prices say that it is not cheaper ([Cost](#cost)).
 
-- **The containers never went away.** On the VM, Paperclip, PostgreSQL, Hermes, Caddy and the sandbox all run in Docker containers ([compose.yaml](../../hosting/paperclip-hermes/kit/compose.yaml)).
-- **The kit signs in inside a container.** The documented command is `docker compose exec -it -u 1000:1000 paperclip claude-subscription`. Its [checks](../../hosting/paperclip-hermes/kit/container/claude-subscription.sh) look at the container's variables, the tool version and the credential folder. None looks for a VM or for Azure. No live sign-in has been recorded yet.
-- **Anthropic documents it.** "You can run Claude Code in any Docker or OCI container image" ([sandbox environments](https://code.claude.com/docs/en/sandbox-environments)). A container host can also be remote: "either on your machine or on a cloud host such as GitHub Codespaces" ([dev containers](https://code.claude.com/docs/en/devcontainer)).
-- **OpenAI documents the same for Codex.** It describes sign-in on a "remote or headless environment" and copying the login file into a Docker container ([Codex authentication](https://learn.chatgpt.com/docs/auth)).
+## Proposed
 
-From this we conclude that the sign-in needs four things: the unmodified tool, a terminal for one login, storage that survives a restart, and one owner. A VM, a server at home and a rented server can all provide them. So the type of AI sign-in does not decide between A and B. Accounts, cost, automation and responsibility do.
+1. **Do not build option C.** Limit its test to one day, after option A works, for about £5 ([the test](#a-one-day-test-of-option-c)). It answers what documents cannot.
+2. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. Automate the updates of Docker and Tailscale.
+3. **Give the Codex login the same protection as the Claude login:** its own volume that no backup contains, and one run at a time.
+4. **Add the ChatGPT plan to Hermes when OpenAI's official sign-in is in a Hermes release.** Off by default, for one person.
+5. **Watch one design as the possible long-term successor:** a small VM for Paperclip and the database, and agent work in Azure microVMs that stop when they finish. Paperclip [merged a provider for it](https://github.com/paperclipai/paperclip/pull/26709) on 2026-12-22. It is in no release yet.
+6. **One kit for all.** A and B run the same files, images and commands. A difference is a setting, not a second kit.
 
 ## The hosting options
 
-- **A. Azure VM, operated by this project.** Terraform creates one Ubuntu 24.04 VM in your Azure subscription. GitHub Actions workflows in your private repository deploy, back up, stop and remove it.
-- **B. Your own machine, with only the kit.** You provide one dedicated Ubuntu 24.04 machine: a server at home, a rented server, or a VM in any cloud. You install and operate the kit by hand.
-- **C. Managed container service.** A service such as Azure Container Apps runs the containers, and there is no machine to look after. This project has no code for it.
+The agents run in containers on every option. The choice is **who operates the machine**, not "Docker or a VM".
 
-Option B does not mean "any Docker host that you already have". The kit takes over the machine: it moves the data folders of Docker, rewrites the Docker settings, adds firewall rules, sets the time zone of the machine and may stop Docker once. Other workloads on that machine can break ([Prepare the dedicated host](../../hosting/paperclip-hermes/kit/README.md#prepare-the-dedicated-host)). Docker Desktop on Windows or a Mac does not work, because the installer needs Ubuntu and systemd.
+- **A. Azure VM, operated by this project.** Terraform creates one Ubuntu 24.04 VM. GitHub Actions deploys, backs up, stops and removes it.
+- **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud. You do everything by hand. The kit takes over the whole machine, so do not use a shared Docker host. Docker Desktop on Windows or a Mac does not work.
+- **C. Managed containers,** such as Azure Container Apps. There is no operating system to manage. This project has no code for it.
 
-### Which one fits you
-
-- **You need data that you cannot lose, or a service that must not stop:** none of these options is ready yet.
-- **You have GitHub Enterprise and the Owner role in Azure, and you want approvals and a history of changes:** A, as a pilot.
-- **You do not have GitHub Enterprise, or you want your own hardware, another cloud or longer running hours:** B. Wait for its guide, unless you know Linux, Docker and Tailscale well and accept the [gaps](#what-works-today-and-what-does-not).
-- **You do not want to look after an operating system:** C would fit, but it does not exist here.
-- **You want to use a Claude or ChatGPT subscription, or an API key:** this does not decide between A and B. Read [AI sign-in types](#ai-sign-in-types).
-
-### A and B side by side
-
-The table says what the code is made to do. The only runs on record are the CI tests of the kit in containers.
-
-| | A. Azure VM, operated by this project | B. Your own machine, with only the kit |
-| --- | --- | --- |
-| **Status today** | Pilot: the code exists and is tested offline only | The kit is Implemented. A supported install on your own machine is Proposed: no complete guide, and CI does not run the installer |
-| **Pros** | Approved deployments. Scheduled backups, stops and cost checks. No long-lived cloud secret stored in GitHub | Fewer accounts: no Azure or GitHub Enterprise, but still Tailscale and GitHub. Any provider or your own hardware. You decide when it runs |
-| **Cons** | Many accounts. A long setup: we count about 10 pull requests and 6 approved runs in the guide. Azure only. Not a 24/7 service | You do everything by hand: upgrades, monitoring, backup access, cost control. No approvals and no history of changes |
-| **What you need** | GitHub Enterprise, Azure Owner role, Entra Application Administrator role, Tailscale, a second GitHub account ([exact list](../operator/first-install.md#prerequisites)) | Ubuntu 24.04 on amd64, root access, a separate data disk mounted at `/data`, a firewall that denies inbound internet traffic, Tailscale |
-| **What the agents need** | One GitHub repository to work in, and a token that a second GitHub account owns. An OpenAI API key for Hermes | The same |
-| **Cost of the infrastructure** | About £50 a month at 8 hours a day, or £67 at 12 hours. Stopped: about £15. These are UK estimates from 2026-11-26. GitHub Enterprise is extra. See [Cost](#cost) | What your machine costs. This project adds no fee |
-| **Running hours** | Stops every day: after 8 hours by default, and the longest setting is 14. A stop can be late. No schedule starts it again ([Limits](../site/limits.md#known-constraints-in-the-design)) | You decide |
-| **Way in** | Tailscale only. The network rules deny inbound internet traffic | Tailscale only for the kit. You must close all other inbound access yourself |
-| **Way out** | The agents have open outbound access. The host has its own network with no other machines | The agents have open outbound access. They may also reach devices on your home or office network, and in your Tailscale network if its policy allows it: the kit blocks only the cloud metadata addresses (not tested) |
-| **Cloud identity** | None on the VM. The kit also blocks the metadata address for the containers. Both still need a live check | None from the kit. If your cloud gives the machine an identity, remove it. The kit also blocks the IPv4 metadata address |
-| **Data on disk** | Azure disk encryption, with encryption at host switched on | Not encrypted by the kit. Encrypt the disk yourself: rollback copies on it are not encrypted |
-| **Backups** | Before each planned stop, and at night if the host still runs. Encrypted, to Azure Blob in a separate vault. Workflows renew the short-lived upload access | The timer works only with Azure Blob and an access token of at most 7 days, which you renew by hand. An encrypted backup to a local folder exists only as a manual command |
-| **Restore** | By hand, on the same host or on a newly installed one ([guide](../operator/restore.md)). The restore workflow is switched off. A host that it rebuilt, or a parked host, cannot return to service in this release ([Limits](../site/limits.md#what-it-does-not-do-yet)) | By hand, with the same commands |
-| **Upgrades of the kit** | An approved workflow. A failed health check starts the rollback | The same kit command by hand, with the same rollback. You finish it with a second command |
-| **Approvals and audit** | A person approves each deployment, and GitHub keeps the history | None. Whoever has root on the machine decides |
-
-A and B share these limits today:
-
-- Hermes works only with an OpenAI API key.
-- Nobody has restored a backup on a real host.
-- This project does not upgrade Ubuntu or Docker after the install. That is your task on both.
-
-### Option C in short
-
-- **Pros:** no operating system and no root access to a host to manage. The database can be a managed service.
-- **Cons:** a new design. The scripts for backup, restore and upgrade must be rewritten, and some controls that the kit relies on are weaker or missing ([Alternatives](#alternatives-not-taken)).
-- **Cost:** see below. The applications have schedulers and chat gateways, so they probably need to run all the time.
+The type of AI sign-in does not depend on this choice. The kit signs in inside a container, and Anthropic says that you can run Claude Code ["in any Docker or OCI container image"](https://code.claude.com/docs/en/sandbox-environments). OpenAI documents the Codex sign-in for ["a remote or headless environment"](https://learn.chatgpt.com/docs/auth) and for a Docker container.
 
 ### Cost
 
-There is no measured bill for any option. AI usage is a separate cost, and the kind of host does not change it. The list prices below were read on 2026-12-25.
+Calculated from the [Azure Retail Prices API](https://prices.azure.com/api/retail/prices?currencyCode=GBP&$filter=armRegionName%20eq%20%27uksouth%27%20and%20armSkuName%20eq%20%27Standard_B4as_v2%27), UK South, GBP, before tax, read on 2026-12-25. These are list prices and no bills. AI usage, GitHub, Tailscale, backup storage and logs are not included.
 
-- **A.** The amounts in the table are the [UK estimates of ADR 0001](0001-azure-deployment.md#cost-guardrails) from 2026-11-26, not bills. They cover the VM for both applications (4 vCPU, 16 GiB), its disks and its address. Add GitHub Enterprise: [$21 per user a month](https://github.com/pricing), with a 30-day trial. Whether the second GitHub account needs a paid seat too depends on the organization that owns the agents' repository.
-- **B.** A machine of the same size in a cloud is not free either. We expect B to save money mainly when you already own the hardware or do not need GitHub Enterprise.
-- **A and B.** Companies need a paid Tailscale plan, because the free one is for "non-commercial use" ([Tailscale pricing](https://tailscale.com/pricing)).
-- **C.** Our calculation from the [list prices](https://azure.microsoft.com/en-gb/pricing/details/container-apps/) of Azure Container Apps in UK South, for compute only, without storage, database or network. We used 730 hours a month, took off the free monthly amount of the Consumption plan, and included the management fee of the Dedicated plan:
-
-| Running time | C: 4 vCPU, 8 GiB, Consumption plan | C: 4 vCPU, 16 GiB, Dedicated plan | A: 4 vCPU, 16 GiB, with disks and address |
+| Design | 24 hours a day (730 h) | 12 hours (365 h) | 8 hours (243.3 h) |
 | --- | --- | --- | --- |
-| All the time | About $434 when always active, $124 when always idle | About $387 | About £119, but A cannot run all the time today |
-| 8 hours a day | About $140 when always active | Not calculated | About £50 |
+| **A, both applications:** 4 vCPU, 16 GiB (B4as_v2) | £103, not possible today | £56 | £40 |
+| **A, one application:** 2 vCPU, 8 GiB (B2as_v2) | £56, not possible today | £32 | £25 |
+| **C, Dedicated plan:** 4 vCPU, 16 GiB, both applications | £328 | £204 | £162 |
+| **C, Consumption plan:** 4 vCPU, 8 GiB, always active | £364 | £191 | £133 |
+| **C, Consumption plan,** completely idle all day | £124 | | |
 
-The amounts for C are in US dollars and those for A in pounds, as the sources give them, so compare them only roughly. The £119 is our calculation from the same estimates: 730 hours at about £0.142, plus about £15 for the disks and the address.
+- **A** = hours × £0.129628 (or £0.064814) + £8.82. The £8.82 is always charged: data disk £4.03, system disk £2.01, IP address £2.78. The template sets no size for the system disk, so its price assumes 32 GiB.
+- **C, Dedicated** = hours × (4 × £0.061656 + 16 × £0.005062) + 730 × £0.076251 plan fee + £19.74 for the load balancer, address and files + £13.82, £8.53 or £6.77 for a small PostgreSQL server. It assumes that the machine behind it goes to zero when the applications stop. That is not tested.
+- **C, Consumption** = hours × £0.4612 − £5.76 free amount + the same network, files and database.
+- [ADR 0001](0001-azure-deployment.md#cost-guardrails) still shows £50 and £67 for A. It uses £0.142 an hour and £15.2 of fixed cost. It should be corrected after the first real bill.
+- **Reservations:** a one-year reservation pays only above 430 hours a month, and a three-year one above 277. The daily stop saves more today. Do not buy one before the use is measured.
+- **On AWS** the order is the same. In London, a VM with 4 vCPU and 16 GiB ([EC2](https://aws.amazon.com/ec2/pricing/on-demand/) t3a.xlarge) costs about $73 at 12 hours a day. [Fargate](https://aws.amazon.com/fargate/pricing/) with 4 vCPU, 8 GiB, a database and files costs about $116.
 
-The real use of the applications has not been measured, so the true value for C on the Consumption plan is not known.
+### Why option C is not cheaper
 
-This ADR does not say that a subscription is cheaper than API usage. Nobody has compared them for a known workload.
+Containers are cheap when they scale to zero. This workload does not:
 
-## What works today, and what does not
+- **It stays on.** Paperclip has timers. Hermes holds open chat connections, and its source says that such a platform ["cannot scale to zero"](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/gateway/scale_to_zero.py).
+- **It cannot scale out.** Two Hermes gateways [must never share one data folder](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/website/docs/user-guide/docker.md), and one Codex login must serve one stream of jobs. But Container Apps "might temporarily" run [more replicas than expected](https://learn.microsoft.com/en-us/azure/container-apps/scale-app) during maintenance.
+- **The image is probably too big for the cheap plan.** The limit is ["up to 8 GB"](https://learn.microsoft.com/en-us/azure/container-apps/containers). The Paperclip image is about 5 GB compressed and about 11.2 GB unpacked. Microsoft does not say which size counts.
+- **Security would get weaker in two places.** Container Apps ["doesn't support encryption in transit for NFS file shares"](https://learn.microsoft.com/en-us/azure/container-apps/storage-mounts), and its settings have no place for the capability limits that the kit uses.
+- **It is a new product.** Backup, restore, upgrade, cost stop and tests would have to be written again.
 
-**Option A.** All parts have code, from the first setup to the daily operation, and offline tests. Nothing has run on a real subscription. [Limits](../site/limits.md) lists what is switched off. "Any Azure subscription" is the goal, but these conditions apply today:
+What C would save is the care of the operating system. That saving is small: Ubuntu [installs security updates by default](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/), and the daily stop and start loads a new kernel. Docker and Tailscale are the gap.
 
-- The approval step needs GitHub Enterprise. On smaller plans, "required reviewers are only available for public repositories" ([GitHub](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments)), and the settings repository is private.
-- The operator needs the role named Owner on each subscription. A combination of smaller roles is refused.
-- A new subscription has no cost data at first. Microsoft says that it "might take up to 48 hours" ([Cost Management data](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data)). A forecast can take longer: one week after the first charges ([error codes](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes)). Until then the cost checks can refuse to continue.
-- Subscription types without Cost Management support cannot pass the cost checks. That page lists Azure for Students, Azure Sponsorship and classic Cloud Solution Provider subscriptions among them. The setup step `trust` then ends with an error at its last check, and no option skips that check. `ph-deploy` has the input `override_cost`, but the scheduled cost checks keep failing.
-- `monthly_credit` is a required number, and it is compared with the forecast for the whole subscription. Other costs in the same subscription can therefore stop the host.
-- Only the public Azure cloud works. The addresses of the US Government and China clouds are not configurable.
-- The Tailscale policy of the whole network is managed by the instance repository. If you already use Tailscale, consider a separate network for the agents.
+**For companies:** if your rules forbid virtual machines, C could be right although it costs about £120 to £150 more a month at 8 to 12 hours a day. If you already run Kubernetes, look at that first.
 
-**Option B.** The containers, a backup, a restore and an upgrade with its rollback are tested in CI on Ubuntu 24.04, without any cloud. That test covers Paperclip, PostgreSQL and Caddy. Hermes and its sandbox have unit tests only. These gaps stand between that and a supported install:
+### A one-day test of option C
 
-1. No page leads from the download to a running system. The kit README has the single steps, but it sends readers to the Azure workflows.
-2. The numbered steps join Tailscale before the step that creates the key for the join command.
-3. `sfctl configure-install`, which writes all first settings, accepts only an Azure VM as the host.
-4. The installer does not create `/opt/software-factory/current`, but the nightly backup uses that path.
-5. No scheduled backup works without an Azure storage account.
-6. The kit archive of a release cannot be upgraded later. A Git checkout of the release can.
-7. No CI job runs the whole installer, `bootstrap.sh`. This gap concerns option A too.
-8. The kit does not create the `admin` user that the documented Tailscale SSH commands expect.
-9. Without a configuration file, the installer sets the time zone of the machine to UTC and does not ask.
-10. Nobody has tested whether the containers can reach the local network of the machine.
+Use a Dedicated D4 profile, because the published image may not fit the Consumption plan. Eight hours cost about £3.23 (8 × £0.4039) plus about £1 for network, files and database. Delete the resource group afterwards. The test answers:
 
-**Not tested on any option:** arm64 machines, Windows Subsystem for Linux as a host, AWS and Google Cloud. On Google Cloud, the metadata rule may break name lookup in the containers. That is not confirmed.
+1. Do the unchanged images start, and do they keep their file rights on a network share after a restart?
+2. Does Tailscale work there without extra rights?
+3. Does a sign-in from the container console survive a restart?
+4. Do two copies ever run at the same time during an update?
+5. How much CPU and memory do the applications use when they are idle?
 
-## AI sign-in types
+### Can option B be tested on Azure?
 
-A and B run the same containers, so this table is the same for both. Option C is not built. A sign-in there looks possible, because Azure Container Apps has a [console](https://learn.microsoft.com/en-us/azure/container-apps/container-console) for a running container, but nobody has tested it.
+**Yes.** Create a plain Ubuntu 24.04 VM in its own resource group, without a managed identity, and install the kit by hand. Two days cost about £6.80 without a stop, or £2.65 at 8 hours a day. No GitHub Enterprise is needed. It also tests the installer that option A uses.
 
-"Yes" in the last column means that the kit documents it and has the code for it. No sign-in of any kind has been recorded on a real host.
+It does not prove that containers stay away from other devices in a home or office network, that a backup works without Azure, or that the kit runs on other hardware.
 
-| Sign-in | What the vendor documents | What the kit supports today (A and B) |
+## AI sign-in
+
+Three rules hold on every host:
+
+- **One plan serves one person.** Both vendors forbid sharing. OpenAI forbids ["using one user's subscription to fulfill another user's requests"](https://openai.com/policies/sign-in-with-chatgpt-terms).
+- **Nobody works around the terms.** The kit does not change how a tool names itself, and it does not pass a plan on as an API.
+- **An API key is the safe choice when a case is unclear.** Both vendors prefer it for automation or third-party tools.
+
+### Paperclip
+
+| Sign-in | What the vendor says | In the kit |
 | --- | --- | --- |
-| **Claude subscription, interactive login** | Allowed for the owner's own use in the unmodified tool ([legal page](https://code.claude.com/docs/en/legal-and-compliance)). Accounts cannot be shared ([Consumer Terms](https://www.anthropic.com/legal/consumer-terms)) | Yes, opt-in, for one human user who starts and watches each run. The login file stays on its own Docker volume, which no backup includes |
-| **Claude subscription, one-year token** | Documented for "CI pipelines, scripts, or other environments where interactive browser login isn't available" ([authentication](https://code.claude.com/docs/en/authentication)) | Possible, but not the default. The token is then stored in the database, in every backup and in every rollback copy |
-| **Claude API key** | The "preferred way" for third-party tools ([support article](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account)) | Yes, stored as a secret of one agent. It is in the database and the backups. A key for the whole server is refused |
-| **Claude through a cloud provider** (Microsoft Foundry, Amazon Bedrock, Google Cloud) | Supported by Claude Code ([authentication](https://code.claude.com/docs/en/authentication)) | Not documented and not tested in this kit |
-| **Codex with a ChatGPT plan** | Documented for remote machines and containers. "The right way to authenticate automation is with an API key" ([Codex in CI](https://learn.chatgpt.com/docs/auth/ci-cd-auth)). Accounts cannot be shared ([terms](https://openai.com/policies/row-terms-of-use/)) | Yes, through Paperclip's OpenAI connector. This login is probably in the database and the backups. We found no statement from OpenAI about Paperclip |
-| **OpenAI API key for Hermes** | Normal API use | Yes, and it is the only choice for Hermes. The kit refuses every other provider, including Azure OpenAI |
+| **Codex on a ChatGPT plan, also without a person** | **Documented,** for Plus, Pro, Business and Enterprise ([plans](https://learn.chatgpt.com/docs/pricing)). It is an advanced way for ["trusted private automation"](https://learn.chatgpt.com/docs/auth/ci-cd-auth). Conditions: one stream of jobs per login, and no public repositories | Yes, through Paperclip's OpenAI connector. That login is in the database and the backups, and Paperclip does not limit it to one run. Use one agent with `maxConcurrentRuns: 1` |
+| **Codex with an access token** | **Documented** for ["a script, scheduled job, or CI runner"](https://learn.chatgpt.com/docs/enterprise/access-tokens), on ChatGPT Business and Enterprise only | Not tested |
+| **Claude Code on a Claude plan, a person starts and watches** | **Documented:** you may sign in to the unmodified program with your own plan, ["including where a platform hosts Claude Code"](https://code.claude.com/docs/en/legal-and-compliance) | Yes, opt-in, for one human user. The login is on its own volume, and no backup contains it. One setting in the guide is wrong today: with on-demand wakes off, you cannot start the agent either |
+| **Claude Code on a Claude plan, started by Paperclip without a person** | **Unclear.** Anthropic prefers API keys for third-party tools and prohibits attempts ["to route third-party traffic against subscription limits"](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account). It does not name Paperclip | Refused, and it stays refused until Anthropic answers |
+| **Claude on a Claude plan, without a person, in Anthropic's own service** | **Documented:** [scheduled tasks](https://code.claude.com/docs/en/routines) "draw down subscription usage the same way interactive sessions do". A timer, an API call or a GitHub event can start them | Needs nothing from the kit. The work runs at Anthropic, not on your host |
+| **Claude or OpenAI API key** | **Documented** | Yes, as a secret of one agent. It is in the database and the backups |
 
-How to choose:
+Two more points on Codex. Use the plain `codex exec` way (`codex_local` with `engine: "cli"`), because OpenAI documents that one. Paperclip Runner uses another interface, and OpenAI says that its sign-in ["has never been permitted for commercial or hosted services"](https://learn.chatgpt.com/docs/app-server). Local and open-source applications may keep using it.
 
-- **One person who starts and watches the runs:** your own subscription is technically possible, on A and on B. Read the warnings below first.
-- **A team, shared access, schedules or agents that work alone:** use an API key with a spend limit.
+### Hermes
 
-Warnings about subscriptions. They are the same for A and B:
+| Sign-in | What the vendor says | In the kit |
+| --- | --- | --- |
+| **OpenAI API key** | **Documented.** The credit of a ChatGPT Pro or Business plan pays first | Yes. It is the only choice today |
+| **Azure OpenAI, or an Anthropic API key** | **Documented** | Decided, not built. Hermes supports both at the pinned version |
+| **ChatGPT plan through Nous Portal** | **Documented:** OpenAI [lists Hermes Agent](https://learn.chatgpt.com/docs/sign-in-with-chatgpt), with a link to Nous Portal. But Nous also gets ["the responses, usage information"](https://portal.nousresearch.com/privacy), and it [may train on data](https://portal.nousresearch.com/terms) unless its Privacy Mode is on | Refused. Not a good default for company data |
+| **ChatGPT plan with OpenAI's official sign-in** | **Documented** for [open-source and locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source), also on a [VM of your own](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms). Unclear for managed containers and for a company server | Waits for Hermes: the [change](https://github.com/NousResearch/hermes-agent/pull/128926) is open and not merged |
+| **ChatGPT plan with the login that Hermes has today** (`openai-codex`) | **Unclear.** It reuses the identity of the Codex program and [is not the official sign-in](https://github.com/NousResearch/hermes-agent/issues/162656) | Refused |
+| **Claude plan with the login that Hermes has today** | **Not allowed.** Hermes [presents itself as Claude Code](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/agent/anthropic_adapter.py). Anthropic prohibits tools that ["misrepresent their identity"](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account) | Refused |
+| **Claude plan through the [Nous plugin](https://github.com/NousResearch/hermes-official-plugins)** that drives Claude Code | **Unclear.** Experimental, and users report refused requests | Refused |
 
-- **Unattended use.** The [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) forbid access "through automated or non-human means", except with an API key or where Anthropic explicitly permits it. Anthropic documents unattended runs through its own features, such as [scheduled tasks](https://code.claude.com/docs/en/routines). We found no statement for the case that another program, such as Paperclip, starts Claude Code without a person. So this project decided not to allow it, and the kit refuses most automatic starts. It cannot prove who started a run ([Billing path per agent](../../hosting/paperclip-hermes/kit/README.md#billing-path-per-agent)).
-- **The included usage is not guaranteed.** Anthropic reserves the right to charge third-party tools to usage credits "rather than subscription limits". It also prohibits tools that "attempt to route third-party traffic against subscription limits", and says that it may act against such use ([support article](https://support.claude.com/en/articles/13189465-log-in-to-your-claude-account)). Whether Paperclip counts as such a tool is not confirmed. So the risk is more than a higher bill.
-- **An API key can also use plan money.** Anthropic's Max, Ultra and Team plans offer a [monthly API credit](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans). Whether it covers runs that Paperclip starts is not confirmed.
-- **A planned change can stop these runs.** Paperclip starts Claude Code in its print mode. Anthropic plans a new default for that mode, which [does not use the subscription login](https://code.claude.com/docs/en/headless). No date is given. The kit pins the version, so the change arrives only with an update.
-- **Check the terms for your country and your use.** The UK version of the Consumer Terms describes a consumer as a person who acts "wholly or mainly outside" a trade or business. If you run the agents for your business, check this first.
-- **Hosting for other people is different.** To run Claude Code in a service for others, you must accept Anthropic's Commercial Terms and follow the conditions on its [legal page](https://code.claude.com/docs/en/legal-and-compliance). For example, each user must sign in with their own account or key, and you may not resell the usage.
+So Hermes does the light work, and heavy work goes to a Paperclip agent. No provider may fall back to another one without a message, because that could move work from a plan to a paid key.
 
-## Decision proposed
+### Plans that include API credit
 
-1. **One kit for all.** The Compose kit is the common product. A and B run the same files, images and commands. A difference between them is a setting, not a second kit.
-2. **Support two ways: A and B.** A is for people who want approvals and automation on Azure. B is for people who bring their own machine.
-3. **B is called supported only when all of these are true:**
-   - one page leads from the download to sign-in, a backup, a restore and an upgrade;
-   - the gaps 2, 3, 4, 8 and 9 of the list above are gone, and the page tells the reader to install from a Git checkout because of gap 6;
-   - a test shows whether the containers can reach the local network (gap 10), and the page says how to prevent it;
-   - a scheduled backup works without Azure, or the page says clearly that there is none;
-   - a CI job runs `bootstrap.sh` on a clean Ubuntu 24.04 machine;
-   - one install on a real machine is recorded.
-4. **Do not build C now.** Look at it again when users ask for a host without an operating system and accept API keys as the first sign-in.
-5. **Choose the AI sign-in by use, not by host.** The public pages do not present a subscription as a reason for a VM.
-6. **Adopters configure, they do not fork.** Names, regions, sizes, limits and accounts are settings. No personal value belongs in the public repository. Where a limit is fixed in code, the documentation says so.
-7. **Azure is the only cloud with automation.** Another cloud is option B until the conditions in the next section are met.
+This is the cheapest clean way to pay for Hermes, and it works with the OpenAI key that the kit already supports.
 
-## The cloud seam and a later AWS version
+| Plan | Price a month | API credit a month |
+| --- | --- | --- |
+| [ChatGPT Pro](https://chatgpt.com/pricing/) | from £89 | [$100, $200 or $500](https://developers.openai.com/api/docs/guides/chatgpt-api-credits), by Pro tier |
+| [ChatGPT Business](https://openai.com/business/pricing/), from one seat | £18 Standard, £90 Premium | $20 or $100 per seat, at most $500 |
+| Claude Max, Ultra | from $100, $200 | [$100, $200](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) |
+| [Claude Team](https://support.claude.com/en/articles/9266767-what-is-the-team-plan), from two seats | $25 Standard, $125 Premium per seat | $20 or $100 per seat, at most $500 |
 
-The line between "any machine" and "Azure" already runs mostly between the kit and the code that operates it:
+- You claim the credit once, after seven days on the plan, and use a key of the **linked** API organization. Unused credit is lost at the end of the month.
+- Leave automatic top-up off. Then requests stop when the credit is used up.
+- The OpenAI credit does not pay for Codex with an API key. The Claude credit does not pay for Claude in Azure, AWS or Google Cloud. Whether it pays for Claude Code runs that Paperclip starts with an API key is unclear, because two Anthropic pages differ.
 
-| Part | Tied to Azure? |
-| --- | --- |
-| Kit | Almost not. Azure appears in four files: the upload format of the backup, the check of the VM ID, two extra firewall rules, and the example backup settings |
-| Tailscale module, merge gate, release and Renovate settings | No. Only the Terraform state of the Tailscale stack is stored in Azure |
-| Workflow files `ph-*` | No Azure terms. They call one Python program |
-| Python tools behind the workflows, operator bootstrap | Mixed. Azure calls and Azure IDs appear in many modules |
-| Terraform `trust`, `host` and `guardrails` | Yes, completely |
+**Is a plan cheaper than an API key for heavy work?** An example with an assumed task of 0.2M new input tokens, 4M cached input tokens and 0.04M output tokens, at the [API prices](https://developers.openai.com/api/docs/pricing) of GPT-6.2 Sol: 0.2 × $2.50 + 4 × $0.10 + 0.04 × $10 = **$1.30**. A plan for $100 is then cheaper from 77 such tasks a month, if they fit into the plan. Run 20 of your own tasks and read the usage page. For Claude, do it after 3 January 2027: until then, plan use [counts half](https://support.claude.com/en/articles/19096155).
 
-**Proposed now:** describe this line, and keep new Azure calls in the two Azure helper modules (`azure.py` and `runcmd.py`). Add one optional `provider` setting for a target that accepts only `azure`. An unknown key is ignored today, so the code must refuse any other value.
+### Before you use a Claude plan
 
-**Not proposed now:** a general cloud interface, shared VM or storage modules, or an empty AWS option. HashiCorp says that Terraform "intentionally does not attempt to abstract over similar services offered by different vendors" ([module composition](https://developer.hashicorp.com/terraform/language/modules/develop/composition)). A shared interface should come from two working versions, not from a guess.
+Anthropic's [Consumer Terms](https://www.anthropic.com/legal/consumer-terms) cover Free, Pro, Max and Ultra. The version for UK residents says: "You agree not to use our Services for any commercial or business purposes". The version for the EEA and Switzerland says the same, and the US version has no such sentence. For business use there, take Claude Team, Claude Enterprise or an API key. OpenAI's [terms for Europe](https://openai.com/policies/eu-terms-of-use/) do provide for business use of a personal plan.
 
-**Until then, option B is the way to AWS:** an EC2 machine with Ubuntu 24.04. Nobody has tested it.
+## Company data and GDPR
 
-A full AWS version would need its own stacks and tools beside the Azure ones. Most services have a counterpart, but four points change the design:
+**This project does not make you compliant.** You stay responsible for the legal basis, the contracts, the risk assessment and the deletion of data. What your own Azure account solves is the hosting question: you choose the account, the region and who has access, and there is no extra hosting vendor.
 
-- **Backup upload.** The host now holds a write-only token for one storage container, for up to 7 days. An S3 presigned URL that a role session signs "expires when the role session expires" ([AWS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-presigned-url.html)).
-- **Commands on the host.** AWS Systems Manager needs permission to act on the machine ([AWS](https://docs.aws.amazon.com/systems-manager/latest/userguide/setup-instance-permissions.html)). This design gives the machine no cloud identity.
-- **First start.** "User data is limited to 16 KB" on EC2 ([AWS](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html)). The first-start file of this project is about 29 KB, and about 15 KB when it is compressed, which leaves little room.
-- **Sign-in from GitHub.** The Azure trust accepts only approved workflow files. AWS lists a [matching condition](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html), but [GitHub's page](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-in-aws) says that custom claims are not available in AWS. It needs a live test.
+What stays open:
+
+- **Every AI provider receives the prompts of its agents.** Its contract decides about training, storage and region. This matters more than the host.
+- **Use a business contract for company data.** OpenAI offers a [data processing addendum](https://openai.com/enterprise-privacy/) for ChatGPT Business, Enterprise and the API. Anthropic's is [part of its Commercial Terms](https://privacy.claude.com/en/articles/7996862), which cover Team, Enterprise and the API. We found none for personal plans.
+- **The region of the VM is not the region of the model.** In UK South, new Azure OpenAI models are mostly "Global", so prompts can be processed elsewhere. EU regions offer ["Data Zone"](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure-region-availability) deployments that stay in the EU. Claude in Azure has only [Global and US](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) deployments. Claude on [Amazon Bedrock](https://platform.claude.com/docs/en/build-with-claude/claude-in-amazon-bedrock) has an EU profile.
+- **UK South is outside Microsoft's EU Data Boundary,** which covers [the EU and EFTA](https://learn.microsoft.com/en-us/privacy/eudb/eu-data-boundary-learn).
+- **Backups limit deletion.** They are kept for 45 days, with a copy in a second region. Once the storage policy is locked, after the pilot end date, nobody can delete one in its first 30 days ([storage.tf](../../hosting/paperclip-hermes/terraform/modules/trust/storage.tf)).
+- **One installation serves one group of people who trust each other.** The coding agents share the Paperclip container, and there they can read its master key and the AI logins.
+- **Tailscale and GitHub are vendors too.** Companies need a paid Tailscale plan, because the free one is for ["non-commercial use"](https://tailscale.com/pricing).
+
+## What works today
+
+**Option A** has code for every part and offline tests. [Limits](../site/limits.md) lists what is switched off. Know these conditions before you start:
+
+- GitHub Enterprise ([$21 per user a month](https://github.com/pricing), with a 30-day trial), because required reviewers on a private repository [need it](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). The Owner role on each Azure subscription.
+- It is not a 24/7 service. It stops after 8 hours by default and after 14 at most, and nothing starts it again.
+- A new subscription has no cost forecast at first, and some types, such as Azure for Students, [cannot pass the cost checks](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
+
+**Option B** is not supported yet. These gaps come first:
+
+1. No page leads from the download to a running system, and the single steps are in the wrong order around Tailscale.
+2. `sfctl configure-install` accepts only an Azure VM as the host.
+3. The installer does not create `/opt/software-factory/current`, but the nightly backup uses it.
+4. The nightly backup needs an Azure storage account.
+5. No CI job runs the whole installer. This concerns option A too.
+6. Nobody has tested whether the containers can reach the local network.
+7. The kit does not encrypt the disk, and it does not create the `admin` user that the documented commands expect.
+
+B is called supported when these gaps are closed and one install on a real machine is recorded.
+
+## AWS later
+
+Most of the kit does not depend on Azure. The Terraform stacks and many Python tools do. A version for AWS needs its own stacks beside the Azure ones, and at least four parts need another design: backup upload, commands on the host, the first-start file and the sign-in from GitHub.
+
+There is no date for it. Until then, an EC2 machine with Ubuntu 24.04 is option B, and nobody has tested it. Do not add a general cloud interface now: Terraform ["intentionally does not attempt to abstract"](https://developer.hashicorp.com/terraform/language/modules/develop/composition) over different clouds, and a shared interface should come from two working versions.
 
 ## Alternatives not taken
 
-- **Offer "Docker" and "VM" as two products.** Both would run the same containers. Two products would double the work and hide the real choice.
-- **Support only A.** It leaves out everyone without GitHub Enterprise or Azure.
-- **Support only B.** It would drop the approvals, the scheduled stops and the cost checks, which are the governance part of the project.
-- **Azure Container Apps now.** It is the closest fit for "no machine to look after", but it is a redesign. It "doesn't allow privileged containers mode", and its settings have no place for the capability limits that the kit uses ([containers](https://learn.microsoft.com/en-us/azure/container-apps/containers)). Lasting storage is Azure Files only. PostgreSQL and the agents' folders need real file permissions, so only its NFS form fits, and the service "doesn't support encryption in transit for NFS file shares" ([storage](https://learn.microsoft.com/en-us/azure/container-apps/storage-mounts)). During an update, the old version runs until the new one is ready ([revisions](https://learn.microsoft.com/en-us/azure/container-apps/revisions)), but two Hermes gateways must never share one data folder ([Hermes](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/website/docs/user-guide/docker.md)). The scripts for backup, restore and upgrade expect root on a Docker host.
-- **Azure Container Instances.** File shares are "limited to CIFS support" ([volumes](https://learn.microsoft.com/en-us/azure/container-instances/container-instances-volume-azure-files)). PostgreSQL cannot set the [file permissions](https://learn.microsoft.com/en-us/troubleshoot/azure/azure-kubernetes/storage/could-not-change-permissions-azure-files) that it needs there.
-- **Azure App Service.** Its extra containers "share the same network namespace" as the main application ([sidecars](https://learn.microsoft.com/en-us/azure/app-service/configure-sidecar)), so the separate sandbox network would be lost.
-- **Azure Kubernetes Service.** It can express most of the kit's controls. But it still runs VMs: a production system pool "must contain at least two nodes" of at least 4 vCPU each ([system pools](https://learn.microsoft.com/en-us/azure/aks/use-system-pools)). It fits organizations that already run Kubernetes.
-- **Azure Container Apps Sandboxes for the agents' tools.** Each sandbox is "an isolated microVM" ([overview](https://learn.microsoft.com/en-us/azure/container-apps/sandboxes-overview)), which is a stronger boundary than a container on the same host. It could later replace the SSH sandbox of Hermes, not the whole host. Hermes has no ready connection to it at the pinned version, and nobody here has tested it.
-- **Weaker approvals for smaller GitHub plans.** This would make A easier to try, but approval before deployment is a main control of ADR 0001. Option B serves these users instead.
+- **Only Hermes or only Paperclip in managed containers.** Each costs more than the small VM that can run it.
+- **Azure App Service for Paperclip.** About £61 all day and £54 at 8 hours a day, against £56 and £25 for the small VM. Microsoft advises against [databases such as SQLite](https://learn.microsoft.com/en-us/azure/app-service/configure-connect-to-azure-storage) on its storage, so Hermes would need another home.
+- **Azure Container Apps Sandboxes.** Strong isolation, but [no availability promise](https://learn.microsoft.com/en-us/azure/reliability/reliability-container-apps-sandboxes), and the same price per second as the Consumption plan.
+- **Azure Container Instances.** File shares are [limited to CIFS](https://learn.microsoft.com/en-us/azure/container-instances/container-instances-volume-azure-files), and PostgreSQL needs real file rights.
+- **Azure Kubernetes Service.** It fits organizations that already run it. For one installation it costs more than the VM.
+- **Weaker approvals for smaller GitHub plans.** Approval before a deployment is a main control of ADR 0001.
 
-## Consequences
+## Open questions
 
-- The README shows the options and their status in one table. Neither way is ready for production.
-- People without GitHub Enterprise or Azure get a planned way to use the project.
-- The kit must stay independent of Azure. Each change to it has to work for A and for B, so CI needs a test of the installer without a cloud.
-- Option B moves work and risk to its owner: updates, disk encryption, network separation, backup copies and monitoring. The guide has to say so at the start.
-- There is no promise for AWS or for a managed container service.
-- None of this changes release v0.10.0. The work starts after it.
-
-## Open points
-
-The operator decides:
-
-1. Accept this ADR, with A and B as the two supported ways?
-2. Which backup without Azure comes first for B: an encrypted copy in a local folder, or an upload to S3 storage? Proposed: the local folder. The code for the manual command exists. The guide must say that a copy on the same machine is lost with the machine.
-3. Does Tailscale stay required for B? Proposed: yes, for the first version. The kit accepts only Tailscale names today.
-4. Which provider comes next for Hermes? Proposed: a short reviewed list that starts with Azure OpenAI and an Anthropic API key. Subscriptions stay excluded.
-5. May the budget webhook of A become optional? It is the only part that needs the Entra Application Administrator role. Proposed: yes, and on by default. Without it, a stop because of cost depends on GitHub Actions alone.
-
-Still to find out:
-
-- Does the whole installer work on a real machine, on Azure or elsewhere?
-- Does the Claude sign-in work and survive a restart on a real host?
-- Can containers reach the local network of a home server? The firewall rules suggest that they can.
-- How does Anthropic treat Claude Code runs that Paperclip starts? Do its conditions for products that contain Claude Code apply to a public kit that starts Paperclip's image? Only Anthropic can answer.
-- Should the project automate the updates of Ubuntu and Docker, and which part?
+- **For Anthropic:** may one subscriber use a self-hosted open-source tool that starts the unmodified Claude Code on a schedule, on the subscriber's own plan? Does the answer differ for Claude Team?
+- **For OpenAI:** does a kit that a company hosts for itself count as "remotely hosted"? May a ChatGPT login be stored in a managed container service?
+- **For the first live test:** does each sign-in work and survive a restart? How much memory and CPU do the applications use?
