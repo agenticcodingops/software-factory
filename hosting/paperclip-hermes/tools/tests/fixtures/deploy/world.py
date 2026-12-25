@@ -19,6 +19,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
@@ -26,6 +27,9 @@ import urllib.parse
 import uuid
 
 from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, plan, runcmd, selfref, status, terraform
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import host_state_fixture as host_state  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 TARGET = "demo"
@@ -38,7 +42,7 @@ RECIPIENT = "age1" + "q" * 58
 OTHER_RECIPIENT = "age1" + "p" * 58
 ACCOUNT = "examplebackups"
 IP = "203.0.113.10"
-VM_ADDRESS = terraform.VM_ADDRESS
+VM_ADDRESS = host_state.VM
 FIXTURES = Path(__file__).resolve().parents[1]
 RUN, ATTEMPT = "200", "1"
 SAS_SECRET = "sv=2023-11-03&sig=fixture-secret-signature"
@@ -468,11 +472,10 @@ class DeployWorld:
         if not (self.vm_present and self.in_state):
             return {"values": {"root_module": {"resources": [{"address": address, "type": "azurerm_managed_disk", "values": {"id": self.state_disk_id}}
                                                              for address in self.state_addresses]}}}
-        resource = {"address": VM_ADDRESS, "type": "azapi_resource",
-                    "values": {"id": self.vm["id"], "type": "Microsoft.Compute/virtualMachines@2024-07-01", "tags": dict(self.tags)}}
+        resources = [host_state.vm(self.vm_custom_data, id=self.vm["id"], tags=dict(self.tags))]
         if self.state_custom_data:
-            resource["values"]["custom_data"] = self.vm_custom_data
-        return {"values": {"root_module": {"child_modules": [{"resources": [resource]}]}}}
+            resources.append(host_state.invariants(self.vm_custom_data))
+        return host_state.state(*resources)
 
     def tf(self, working_dir, *args, target, identity, side="target"):
         kind = Path(working_dir).name

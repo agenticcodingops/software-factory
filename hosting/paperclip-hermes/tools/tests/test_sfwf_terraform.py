@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+import host_state_fixture as host_state
 from test_sfwf_stdlib import TOOLS, ROOT
 from test_sfwf_azure import CUSTOM, DIGEST, RESOURCE
 from test_sfwf_config import guid, target_config
@@ -42,8 +43,8 @@ if args[0] == 'plan':
         sys.exit()
     raw = variables['bootstrap_custom_data']
     custom = os.environ['RENDER_DATA'] if raw is None else raw
-    before = {} if os.environ.get('NEW_VM') else {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags': variables['protocol_tags'], 'custom_data': os.environ['STATE_DATA'], 'replace_triggers_external_values':[hashlib.sha256(os.environ['STATE_DATA'].encode()).hexdigest()]}
-    after = {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags':variables['protocol_tags'], 'custom_data':custom, 'replace_triggers_external_values':[hashlib.sha256(custom.encode()).hexdigest()]}
+    before = {} if os.environ.get('NEW_VM') else {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags': variables['protocol_tags'], 'replace_triggers_external_values':[hashlib.sha256(('|' + os.environ['STATE_DATA']).encode()).hexdigest()]}
+    after = {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags':variables['protocol_tags'], 'replace_triggers_external_values':[hashlib.sha256(('|' + custom).encode()).hexdigest()]}
     value = {'resource_changes':[{'address':os.environ['VM_ADDRESS'], 'type':'azapi_resource', 'change':{'actions':json.loads(os.environ.get('ACTIONS','["no-op"]')), 'before':before, 'after':after}}, {'address':'module.host.terraform_data.invariants', 'type':'terraform_data', 'change':{'actions':['update'], 'after': {'input':custom}, 'after_unknown': {'input':bool(os.environ.get('UNKNOWN_RENDER'))}}}], 'planned_values':{'outputs':{'invariants':{'value':{'custom_data':custom, 'agent_sha256':os.environ['DIGEST'] if raw is None else None}}}}}
     if os.environ.get('MISSING_RENDER'): value['resource_changes'].pop()
     path = pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-out=')))
@@ -131,6 +132,34 @@ class TerraformTests(unittest.TestCase):
                 self.assertEqual(result.apply_vm_id_source, "immediate-post-apply-vm-show")
                 self.assertEqual(self.calls()[0], ["vm_show", 1])
                 self.assertTrue(result.apply_ok)
+
+    def test_stored_custom_data_belongs_to_the_vm_in_the_state(self):
+        vm, invariants = host_state.vm(CUSTOM), host_state.invariants(CUSTOM)
+        self.assertEqual((terraform.VM_ADDRESS, terraform.INVARIANTS_ADDRESS, terraform.DATA_DISK_ADDRESS),
+                         (host_state.VM, host_state.INVARIANTS, host_state.DATA_DISK))
+        self.assertEqual(terraform.stored_custom_data(host_state.state(vm, invariants)), CUSTOM)
+        self.assertEqual(terraform.stored_custom_data(host_state.state(invariants), vm_required=False), CUSTOM)
+        with self.assertRaises(context.WorkflowError):
+            terraform.stored_custom_data(host_state.state(invariants))
+        no_fingerprint = copy.deepcopy(vm)
+        del no_fingerprint["values"]["replace_triggers_external_values"]
+        old_shape = copy.deepcopy(vm)
+        old_shape["values"]["custom_data"] = CUSTOM
+        for name, resources in {
+                "no invariants": [vm], "two invariants": [vm, invariants, invariants], "invariants of an older VM": [host_state.vm("other"), invariants],
+                "no input": [vm, {"address": host_state.INVARIANTS, "type": "terraform_data", "values": {}}],
+                "empty input": [host_state.vm(""), host_state.invariants("")], "input is no text": [vm, host_state.invariants(7)],
+                "no values": [vm, {"address": host_state.INVARIANTS, "type": "terraform_data"}],
+                "two VMs": [vm, vm, invariants], "no fingerprint": [no_fingerprint, invariants],
+                "empty fingerprint": [host_state.vm(CUSTOM, replace_triggers_external_values=[]), invariants],
+                "custom_data only in the VM": [old_shape]}.items():
+            for vm_required in (True, False):
+                with self.subTest(name, vm_required=vm_required), self.assertRaises(context.WorkflowError) as failure:
+                    terraform.stored_custom_data(host_state.state(*resources), vm_required=vm_required)
+                self.assertNotIn(CUSTOM, str(failure.exception))
+        for state in (None, {}, {"values": {}}):
+            with self.subTest(state=state), self.assertRaises(context.WorkflowError):
+                terraform.stored_custom_data(state, vm_required=False)
 
     def test_resume_custom_data_candidates(self):
         records = [{"run_id": "8", "attempt": "1", "custom_data": CUSTOM}, {"run_id": "9", "attempt": "1", "custom_data": "rejected-forged-record"}]
