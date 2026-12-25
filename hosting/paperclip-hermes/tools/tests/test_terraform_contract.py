@@ -352,7 +352,7 @@ class MockPlanTests(unittest.TestCase):
         vm = "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]"
 
         def change(address, before, after, unknown=None, actions=("update",)):
-            return {"address": address, "type": "azapi_resource", "change": {
+            return {"address": address, "type": "terraform_data", "change": {
                 "actions": list(actions), "before": before, "after": after, "after_unknown": unknown or {}}}
         old, new = {"tags": {"expires": "a"}}, {"tags": {"expires": "b"}}
         same = [change(vm, old, dict(old)), change("disk", old, new, actions=("no-op",)), change("data", None, new, actions=("read",))]
