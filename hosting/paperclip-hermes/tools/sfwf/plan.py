@@ -156,11 +156,12 @@ def init(directory, backend_name, target, side):
     except context.WorkflowError as exc:
         if exc.outcome != "terraform-failed":
             raise
-        # init writes an empty state when there is none, and the plan identity may only read.
+        # init writes an empty state when there is none, and the plan identity may only read. It also downloads the providers.
         # https://github.com/hashicorp/terraform/blob/v1.17.2/internal/backend/remote-state/azure/backend_state.go
-        raise context.WorkflowError("terraform-failed", "Terraform could not open the state of " + backend_name + ": it is missing or "
-                                    "the plan identity cannot read it; run the trust command of first-install.md, A8, again with "
-                                    "--apply, it creates a missing state, then run this workflow again", exc.guidance) from None
+        raise context.WorkflowError("terraform-failed", "Terraform could not open the state of " + backend_name + ": it is missing, "
+                                    "the plan identity cannot read it, or a download failed; run this workflow again once; if it fails "
+                                    "again, run the trust command of first-install.md, A8, again with --apply, it creates a missing "
+                                    "state, then run this workflow again", exc.guidance) from None
 
 
 @contextmanager

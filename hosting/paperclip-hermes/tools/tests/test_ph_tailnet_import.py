@@ -140,7 +140,7 @@ class TailnetImportTests(ReadonlyTestCase):
         self.reset()
         with mock.patch.object(terraform, "tf", side_effect=context.WorkflowError("terraform-failed", "saved plan operation", "Azure error code AuthorizationPermissionMismatch")):
             self.assertEqual(self.run_cli("tailnet-import"), 1)
-        for text in ("could not open the state of tailnet", "first-install.md, A8", "--apply", "AuthorizationPermissionMismatch"):
+        for text in ("could not open the state of tailnet", "or a download failed; run this workflow again once", "first-install.md, A8", "--apply", "AuthorizationPermissionMismatch"):
             self.assertIn(text, self.output)
 
     def test_second_pass_must_be_no_diff(self):
