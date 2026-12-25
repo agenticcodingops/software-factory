@@ -405,7 +405,9 @@ restored and read back. A run uses the release that its caller pins, so a rollba
 first needs a reviewed PR on main that pins the instance's `ph-deploy` caller (SHA
 and version comment) back to the recovery SHA. The deploy trust for that ref must
 still be in place: keep it in `workflow_refs` until the handoff is finished. Merge
-the PR and approve the run before `sf-recovery-until`. Its end states:
+the PR and approve the run before `sf-recovery-until`. If the run stops after the kit
+rollback but before it restored `sf-approved-sha`, dispatch it again in that time: it does not
+run `sfctl rollback` a second time, but it checks the health and goes on. Its end states:
 
 - The four caller entries are already at the recovery SHA (the forward handoff
   never merged): it removes the recovery tags with the same health re-check and

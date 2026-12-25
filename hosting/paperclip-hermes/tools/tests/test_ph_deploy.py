@@ -132,6 +132,7 @@ class DeployTestCase(World, unittest.TestCase):
 
     def pending(self, **tags):
         self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.NEW, previous=w.OLD)
+        self.agent_current = w.NEW
         self.tags.update(tags)
 
     def until(self, hours):
@@ -446,11 +447,28 @@ class PushResolutionTestCase(unittest.TestCase):
 
 class UpgradeTests(DeployTestCase):
     def test_host_of_another_source_repository_refuses_before_the_upgrade(self):
-        self.agent_source = "example-fork/software-factory"
-        self.refused(self.run_deploy(), "source-mismatch")
-        self.absent("command", "sfctl", "upgrade")
-        self.assertEqual(self.protocol_writes(), [])
-        self.at("alert", "deploy-failed", w.NEW)
+        fork = "example-fork/software-factory"
+        with self.subTest("before anything changes"):
+            self.agent_source = fork
+            self.refused(self.run_deploy(), "source-mismatch")
+            for change in (("command", "sfctl", "start-services"), ("command", "sfctl", "set-backup-credential"),
+                           ("command", "backup.sh"), ("command", "sfctl", "upgrade"), ("sas",), ("apply",), ("write",)):
+                self.absent(*change)
+            self.assertEqual(self.protocol_writes(), [])
+            self.at("alert", "deploy-failed", w.NEW)
+        with self.subTest("again just before the fetch"):
+            self.fresh()
+            self.hooks["apply-host"] = lambda: setattr(self, "agent_source", fork)
+            self.refused(self.run_deploy(), "source-mismatch")
+            self.at("apply", "host")
+            self.absent("command", "sfctl", "upgrade")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("a re-apply fetches no kit"):
+            self.fresh()
+            self.agent_source = fork
+            self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+            self.ok(self.run_deploy())
+            self.assertIn("mode: reapply", self.stdout)
 
     def test_upgrade_sequence_order(self):
         self.power = "deallocated"
@@ -639,6 +657,36 @@ class UpgradeTests(DeployTestCase):
             self.refused(self.run_deploy(), "recovery-expired")
             self.assertEqual(self.protocol_writes(), [])
             self.absent("sas")
+        until = {"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)}
+        for name, tags, way_out in (
+                ("before any tag", {}, "sfctl rollback"),
+                ("between the two tag writes", until, "at the recovery SHA " + w.OLD),
+                ("after publication", dict(until, **{"sf-approved-sha": w.NEW}), "at the recovery SHA " + w.OLD)):
+            with self.subTest("the candidate is unhealthy: " + name):
+                self.fresh()
+                self.pending(**tags)
+                self.health.update(healthy=False)
+                error = self.run_deploy()
+                self.refused(error, "deploy-failed")
+                self.assertIn(way_out, str(error))
+                self.assertIn("mode: resume", self.stdout)
+                self.assertEqual(self.protocol_writes(), [])
+                self.assertEqual(self.manifests(), [])
+                self.at("alert", "deploy-failed", w.NEW)
+        with self.subTest("the candidate is unhealthy after the window: the advice names no rollback that would be refused"):
+            self.fresh()
+            self.pending(**dict(until, **{"sf-approved-sha": w.NEW, "sf-recovery-until": self.until(-1)}))
+            self.health.update(healthy=False)
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual((self.protocol_writes(), self.manifests()), ([], []))
+        with self.subTest("the services still start after the boot"):
+            self.fresh()
+            self.pending()
+            self.power = "deallocated"
+            self.health.update(healthy=False)
+            self.hooks["health"] = lambda: self.health.update(healthy=self.names().count("sleep") >= 3)
+            self.ok(self.run_deploy())
+            self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
         with self.subTest("journal awaiting handoff for another candidate"):
             self.fresh()
             self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=w.OLD)
@@ -764,6 +812,36 @@ class UpgradeTests(DeployTestCase):
         self.ok(self.run_deploy())
         self.at("command", "sfctl", "upgrade", w.NEW)
         self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+
+    def test_a_health_refusal_claims_a_rollback_only_when_the_kit_recorded_one(self):
+        def sick():
+            self.health = {"healthy": False, "checks": {"compose": False}}
+        with self.subTest("upgrade returned, then the host is unhealthy"):
+            self.hooks["upgrade"] = sick
+            error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("nothing was rolled back", str(error))
+        with self.subTest("first install"):
+            self.fresh()
+            self.first_install_world()
+            sick()
+            error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("nothing was rolled back", str(error))
+        with self.subTest("the kit rolled back"):
+            self.fresh()
+            self.upgrade_exit = 1
+            error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("the kit rolled back", str(error))
+        with self.subTest("the kit refused before it wrote its journal"):
+            self.fresh()
+            self.upgrade_exit = 1
+            before, status = copy.deepcopy(self.kit["last-op"]), deploy.runcmd.kit_status
+            with mock.patch.object(deploy.runcmd, "kit_status", lambda t: {**(status(t) or {}), "last-op": before}):
+                error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("recorded no rollback", str(error))
 
     def restored(self):
         self.kit = {"last-op": {"operation": "restore", "phase": "complete", "completed_at": self.until(-1)},
@@ -1041,10 +1119,12 @@ class FirstInstallTests(DeployTestCase):
             self.records[phase + "pinned.json"]["sha"] = w.OTHER
             start = len(self.log)
             self.resume_world()
+            self.power = "deallocated"
             self.refused(self.run_deploy(), "install-sha-changed")
             # After a destroy with a backup, select_path refuses a new install, so the advice to remove has a condition.
             self.assertIn("only if its applications were never started, you can instead remove this host", self.stdout)
-            self.assertFalse([e for e in self.log[start:] if e[0] in ("sas", "encrypt")])
+            self.assertFalse([e for e in self.log[start:] if e[0] in ("start", "tags", "apply", "command", "write", "sas", "encrypt")])
+            self.assertEqual(self.power, "deallocated")
         with self.subTest("fetched recorded while the host is at another SHA"):
             self.fresh()
             self.first_install_world()
@@ -2264,6 +2344,131 @@ class InstallStateTests(DeployTestCase):
         self.assertEqual(self.records["sas-201-1.json"]["vm_guid"], self.vm["vmId"])
 
 
+class RestorePowerTests(DeployTestCase):
+    """The clean-up of a run that started a stopped VM always stops it again and never hides a missing backup."""
+
+    def setUp(self):
+        super().setUp()
+        self.power = "deallocated"
+
+    def stop_record(self):
+        return self.records["stop-200-1.json"]
+
+    def test_no_backup_failure_keeps_the_vm_on(self):
+        def receipt_fails(target, account, container, name, data, **kwargs):
+            if "/backup-" in name:
+                raise context.WorkflowError("azure-failed", "blob write")
+            return real(target, account, container, name, data, **kwargs)
+
+        def bad_record():
+            if self.kit["last-backup"].get("stop_operation_id"):
+                self.kit["last-backup"].pop("sha256", None)
+        cases = {"the receipt write fails": lambda: mock.patch.object(w.azure, "blob_write", receipt_fails),
+                 "the kit's record lacks a field": lambda: mock.patch.dict(self.hooks, status=bad_record)}
+        for name, patcher in cases.items():
+            with self.subTest(name):
+                self.fresh()
+                self.power, real = "deallocated", w.azure.blob_write
+                self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")  # a re-apply: after an upgrade the kit takes no backup
+                with patcher():
+                    self.ok(self.run_deploy())
+                self.assertEqual(self.power, "deallocated")
+                self.assertIn("pre-stop backup or its receipt failed; deallocating anyway", self.stdout)
+                self.assertNotIn("after a correlated pre-stop backup", self.stdout)
+                self.assertIs(self.stop_record()["initialized"], True)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
+
+    def test_a_lost_host_never_hides_a_missing_backup(self):
+        real = self.host_command
+
+        def pre_stop_lost(argv, protected):
+            if "pre-stop" in argv:
+                raise w.runcmd.RunCommandTransportError("fixture")
+            return real(argv, protected)
+        with self.subTest("lost in the pre-stop backup"):
+            with mock.patch.object(self, "host_command", pre_stop_lost):
+                self.ok(self.run_deploy())
+            self.assertIs(self.stop_record()["initialized"], True)
+        for name, backups, expected in (("receipts show data", [timedelta(hours=1)], True),
+                                        ("only a backup before this VM existed", [timedelta(days=40)], False),
+                                        ("no backup receipt", [], False)):
+            with self.subTest("no answer at all: " + name):
+                self.fresh()
+                self.power = "deallocated"
+                for age in backups:
+                    record = self.backup(self.now - age)
+                    self.records[record["backup_id"] + ".json"] = record
+                self.failing.add("status-transport")
+                self.refused(self.run_deploy(), "run-command-transport")
+                self.assertEqual(self.power, "deallocated")
+                self.absent("command", "backup.sh")
+                self.assertIs(self.stop_record()["initialized"], expected)
+
+    def test_a_vm_that_never_started_gets_no_stop_receipt(self):
+        def start(after):
+            def failing(target):
+                self.log.append(("start",))
+                self.power = after
+                raise context.WorkflowError("azure-failed", "vm start")
+            return failing
+
+        def no_tags(target, values):
+            raise context.WorkflowError("azure-failed", "tag update")
+        for name, attribute, change, recorded in (
+                ("the start fails", "start", start("deallocated"), False),
+                ("the maintenance tag fails before the start", "_write_tags", no_tags, False),
+                ("the start times out but goes on", "start", start("starting"), True)):
+            with self.subTest(name):
+                self.fresh()
+                self.power = "deallocated"
+                record = self.backup(self.now - timedelta(hours=1))
+                self.records[record["backup_id"] + ".json"] = record
+                with mock.patch.object(w.azure, attribute, change):
+                    self.assertIsInstance(self.run_deploy(), context.WorkflowError)
+                self.at("deallocate")
+                self.assertEqual(self.power, "deallocated")
+                self.assertEqual("stop-200-1.json" in self.records, recorded)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
+
+    def test_a_slow_or_failed_deallocation(self):
+        def world(requests, states):
+            self.fresh()
+            self.power = "deallocated"
+            real = self.power_state
+
+            def deallocate(target):
+                self.log.append(("deallocate",))
+                if requests.pop(0) == "fails":
+                    raise context.WorkflowError("azure-failed", "timeout")
+
+            def power_state(target):
+                if ("deallocate",) not in self.log:
+                    return real(target)
+                state = states.pop(0) if len(states) > 1 else states[0]
+                if state is None:
+                    raise context.WorkflowError("azure-failed", "read")
+                return state
+            return (mock.patch.object(w.azure, "deallocate", deallocate), mock.patch.object(w.azure, "power_state", power_state))
+        for name, requests, states, count in (
+                ("the state follows later", ["ok"], ["running", "deallocating", "deallocated"], 1),
+                ("the first request times out", ["fails", "ok"], ["running", "deallocated"], 2),
+                ("the state stays unreadable", ["ok"], [None], 1)):
+            with self.subTest(name):
+                first, second = world(requests, states)
+                with first, second:
+                    self.ok(self.run_deploy())
+                self.assertEqual(self.names().count("deallocate"), count)
+                self.assertIs(self.stop_record()["initialized"], True)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
+                self.assertEqual("power state unreadable" in self.stdout, states == [None])
+        with self.subTest("never stopped"):
+            first, second = world(["fails", "fails"], ["running"])
+            with first, second:
+                self.ok(self.run_deploy())
+            self.assertNotIn("stop-200-1.json", self.records)
+            self.at("alert", "stop-outstanding", "ops")  # the key that ph-ops closes
+
+
 class StartServicesTests(DeployTestCase):
     """A deploy path starts what a pre-stop backup stopped, after its refusals: Docker keeps those containers stopped after a boot."""
 
@@ -3283,6 +3488,73 @@ class HandoffStateTests(DeployTestCase):
             self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.OLD}])
             self.assertEqual(self.manifests(), [])
             self.absent("alert", "owner-trust-step")
+
+    def test_a_rollback_whose_kit_part_ran_is_repeated(self):
+        def finished(entries=None, **kwargs):
+            self.rollback_world(entries=entries, **kwargs)
+            self.kit["last-op"] = w.journal("rolled-back", candidate=w.NEW, previous=w.OLD)
+            self.rollback_exit = 1  # the kit refuses a second rollback
+        with self.subTest("the first run stopped the VM after an unhealthy answer"):
+            self.rollback_world()
+            self.power = "deallocated"
+            self.hooks["rollback"] = lambda: self.health.update(healthy=False)
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.assertEqual((self.power, self.services_stopped, self.tags["sf-approved-sha"]), ("deallocated", True, w.NEW))
+            self.assertEqual(self.kit["last-op"]["operation"], "backup")  # the pre-stop backup replaced the journal
+            self.log.clear()
+            self.new_run()
+            self.health.update(healthy=True)
+            self.rollback_exit = 1
+            self.ok(self.run_deploy())
+            self.absent("command", "sfctl", "rollback")
+            write = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+            start = self.at("command", "sfctl", "start-services")
+            order = [start, self.at("command", "sfctl", "health", start=start), write, self.at("untag")]
+            self.assertEqual(order, sorted(order), self.log)
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertIn("rollback: complete", self.stdout)
+            self.assertIn(("owner-trust-step", w.NEW), self.resolved())  # the stale forward handoff
+        with self.subTest("a backup replaced the journal but the candidate is still active"):
+            self.fresh()
+            self.rollback_world()
+            self.kit["last-op"] = {"operation": "backup", "phase": "complete"}
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("handoff already merged"):
+            self.fresh()
+            finished(entries=w.NEW)
+            self.refused(self.run_deploy(), "rollback-handoff-pending")
+            self.absent("command", "sfctl", "rollback")
+            self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
+            self.assertEqual(len(self.manifests()), 1)
+        with self.subTest("still unhealthy"):
+            self.fresh()
+            finished()
+            self.health.update(healthy=False)
+            error = self.run_deploy()
+            self.refused(error, "rollback-failed")
+            self.assertIn("sfctl health, then dispatch ph-deploy again", str(error))
+            self.assertEqual(self.protocol_writes(), [])
+            self.at("alert", "rollback-failed", w.OLD)
+        with self.subTest("the recovery tag changes before the write"):
+            self.fresh()
+            finished()
+            started = ("sfctl", "start-services")
+            self.hooks["health"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER}) if started in self.commands() else None
+            self.refused(self.run_deploy(), "tags-changed")
+            self.assertEqual(self.approved_writes(), [])
+        with self.subTest("after the window"):
+            self.fresh()
+            finished(hours=-1)
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual(self.protocol_writes(), [])
+        with self.subTest("the journal names another candidate"):
+            self.fresh()
+            finished()
+            self.kit["last-op"]["candidate_sha"] = w.OTHER
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.at("command", "sfctl", "rollback")
+            self.assertEqual(self.protocol_writes(), [])
 
     def test_rollback_alert_names_the_saved_manifest_not_the_run(self):
         self.rollback_world(entries=w.NEW)

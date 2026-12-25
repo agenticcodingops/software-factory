@@ -165,6 +165,9 @@ the VM is still not deallocated, the run fails and opens `stop-outstanding`. The
 applications are already stopped, and the next run that finds the VM deallocated closes it. If the
 request completed but no read worked, the run writes the stop receipt and ends red. A stop of a host that
 did not answer is still reported as a stop without a backup if a receipt shows an earlier one of this VM.
+A run that started a stopped VM itself, for example ph-deploy or ph-rotate-age, stops it again in the same
+way, also when the pre-stop backup or its receipt failed (`deploy.restore_power`). It writes no stop receipt
+if the VM never started.
 
 A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
 monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for
@@ -308,7 +311,7 @@ status. It works without a kit checkout. Agent timeoutInSeconds exceeds each
 contract maximum; exit outcomes come from the contract. Readiness maps running
 or unknown cloud-init to retry-later; error, missing key or unavailable agent
 to agent-unavailable; a digest mismatch refuses. `runcmd.require_source` refuses `source-mismatch`
-before each agent fetch and each `sfctl upgrade` when the host's `source` is not the verified
+before each agent fetch and each `sfctl upgrade`, and once before an upgrade changes anything, when the host's `source` is not the verified
 `workflow_repository` (an agent from before this setting reports none and counts as upstream); Terraform always gets that repository as `source_repository`. Recipient reads always use the
 agent. No delivery-recipient kit entry exists in this runtime.
 
@@ -631,7 +634,7 @@ earlier run may have stopped before this step: ph-deploy, the final backup of ph
 authorize phases of ph-move. A run that deallocates the VM again with a pre-stop backup, for example
 ph-rotate-age, ph-vault-move or a refused ph-deploy, runs it right before that backup. ph-restore
 `phase=rebuild` leaves the containers as they are. Recovery mode does not need the command, because
-`sfctl rollback` starts the services. A kit without that command, a kit that refuses, or a host that does
+`sfctl rollback` starts the services; only a repeated rollback whose kit part already ran uses it. A kit without that command, a kit that refuses, or a host that does
 not answer this command only gets a line in the log. On a restored host whose messaging is off, where the
 kit refuses, the re-authorization and the authorize phase run `sfctl messaging off` instead, which starts the
 whole stack and keeps messaging off.
