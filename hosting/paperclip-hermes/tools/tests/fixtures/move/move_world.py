@@ -26,6 +26,7 @@ sys.path.insert(0, str(HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent / "deploy"))
 sys.path.insert(0, str(HERE.parent / "restore"))
 
+import azure_cli  # noqa: E402
 from sfwf import callers, config, context  # noqa: E402
 import restore_world as rw  # noqa: E402
 import world as w  # noqa: E402
@@ -284,6 +285,7 @@ class MoveMixin:
         return super().host_command(argv, protected)
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
+        azure_cli.check(args)
         a = list(args)
         if a[:2] == ["account", "get-access-token"]:
             self.log.append(("token", target))

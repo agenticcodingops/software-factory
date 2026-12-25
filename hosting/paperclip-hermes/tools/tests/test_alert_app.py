@@ -7,6 +7,8 @@ import unittest
 from unittest import mock
 import uuid
 
+import azure_cli
+
 SPEC = importlib.util.spec_from_file_location("alert_app", Path(__file__).resolve().parents[1] / "alert-app.py")
 alert_app = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(alert_app)
@@ -32,6 +34,7 @@ class Entra:
         return guid(self.next)
 
     def az(self, *args):
+        azure_cli.check(args)
         option = dict(zip(args, args[1:]))
         verb = args[:3]
         if args[:2] == ("account", "show"):

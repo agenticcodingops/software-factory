@@ -43,6 +43,12 @@ TRUST_VARIABLES = {"prefix", "location", "vault_subscription_id", "vault_tenant_
 TRUST_DEALLOCATOR_ROLES = "config/receipts/trust-deallocator-roles.json"
 # The trust module's SF VM Deallocator permissions (terraform/modules/trust/main.tf locals.roles.deallocator), sorted.
 DEALLOCATOR_ACTIONS = ["Microsoft.Compute/virtualMachines/deallocate/action", "Microsoft.Compute/virtualMachines/read"]
+# (attempts, seconds between them) for a read that Azure answers late; --attempts and --retry-delay replace them.
+RETRY = (6, 5)
+# A new role can need 10 minutes: https://learn.microsoft.com/en-us/azure/storage/blobs/assign-azure-role-data-access
+ROLE_WAIT = (49, 15)
+# A new feature needs "a few minutes": https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disks-enable-host-based-encryption-cli
+FEATURE_WAIT = (61, 15)
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
 OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
@@ -75,6 +81,7 @@ SELFTEST_OBJECT = re.compile(r"selftest/[a-z0-9][a-z0-9-]{0,30}-[1-9][0-9]{0,19}
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 PROVIDERS = ("Microsoft.Compute", "Microsoft.Network", "Microsoft.Logic", "Microsoft.Insights", "Microsoft.Consumption", "Microsoft.DevTestLab", "Microsoft.ManagedIdentity", "Microsoft.Storage", "Microsoft.KeyVault")
+TERRAFORM_STOP = 600  # seconds that an interrupted Terraform gets to save its state and release the lock
 INTERRUPTS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "AZURE_CONFIG_DIR"}
 OUTPUT_FAILED = False
@@ -421,7 +428,20 @@ class Bootstrap:
     def load(self, name, default=None):
         path = self.home / name
         require(path.resolve().is_relative_to(self.home), "Private configuration path escapes instance directory")
-        return json.loads(path.read_text()) if path.exists() else default
+        if not path.exists():
+            return default
+        # The operator edits some of these files by hand. The name, the position and the keys are not secret.
+        def once(pairs):
+            value = {}
+            for key, item in pairs:
+                require(key not in value, f'{name} has the key "{key}" twice. Keep one of them and run the same command again')
+                value[key] = item
+            return value
+        try:
+            return json.loads(path.read_text(), object_pairs_hook=once)
+        except json.JSONDecodeError as error:
+            raise Refusal(f"{name} is not valid JSON: line {error.lineno}, column {error.colno}. Look there for a missing or an extra "
+                          "comma, quote or bracket") from None
 
     def save(self, name, value, plain=False):
         require(self.a.apply, "Internal error: write in dry-run")
@@ -446,7 +466,8 @@ class Bootstrap:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def run(self, *args, data=None, change=False, raw=False, pass_fds=(), env=None, not_found=False):
+    def run(self, *args, data=None, change=False, raw=False, pass_fds=(), env=None, not_found=False, empty_on=None):
+        """empty_on: a pattern in the error text of the command that means "there is nothing yet", not a failure."""
         progress(("APPLY " if change else "READ ") + shlex.join(map(str, args)) +
               (" < [in-memory stdin]" if data is not None else ""), flush=True)
         if change and not self.a.apply:
@@ -454,13 +475,52 @@ class Bootstrap:
         environment = child_environment() if env is None else env.copy()
         if args[0] in ("az", "terraform"):
             environment.update(AZURE_LOGGING_ENABLE_LOG_FILE="false", AZURE_CORE_COLLECT_TELEMETRY="false")
-        proc = subprocess.run(list(map(str, args)), input=data, stdin=subprocess.DEVNULL if data is None else None, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, check=False, pass_fds=pass_fds, env=environment)
+        if args[0] == "terraform":
+            if "apply" in args:
+                progress("Terraform works now and prints nothing. This can take several minutes. Do not stop it and do not close this window", flush=True)
+            proc = self.run_terraform(list(map(str, args)), data, environment)
+        else:
+            proc = subprocess.run(list(map(str, args)), input=data, stdin=subprocess.DEVNULL if data is None else None, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, check=False, pass_fds=pass_fds, env=environment)
+        if proc.returncode and empty_on and re.search(empty_on, proc.stderr):
+            return b"" if raw else {}
+        # The azurerm backend writes this. Terraform puts a frame around its errors, colors them also in a pipe, and breaks long lines.
+        plain = re.sub(rb"\x1b\[[0-9;]*m", b"", proc.stderr) if proc.returncode and args[0] == "terraform" else b""
+        if re.search(rb"state\W+blob\W+is\W+already\W+locked", plain):
+            blob = re.search(rb"Path:\s+(tfstate/[A-Za-z0-9_.-]+)", plain)
+            lock = re.search(rb"ID:\s+(" + GUID.pattern.encode() + rb")", plain)
+            raise Refusal(f"The Terraform state {blob[1].decode() if blob else 'of this stack'} is locked"
+                          f"{' (lock ID ' + lock[1].decode() + ')' if lock else ''}. Another run uses it now, or an earlier run was cut off. "
+                          "First make sure that no other bootstrap command and no workflow of the instance repository runs. If none runs, "
+                          "docs/operator/first-install.md step A8 says how to remove the lock")
         require(proc.returncode == 0 or (not_found and re.match(rb"HTTP/\S+ 404[ \r\n]", proc.stdout)),
                 f"{args[0]} operation failed (diagnostics withheld; may contain secrets)")
         if raw:
             return proc.stdout
         return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+    @staticmethod
+    def run_terraform(command, data, environment):
+        """Like subprocess.run, but an interrupt lets Terraform finish what it does now, save its state and release the lock.
+
+        subprocess.run would kill it. The state lock is a blob lease without an end, so it would stay and stop every later run.
+        """
+        # A second SIGINT makes Terraform exit at once. In its own session it does not get the Ctrl+C of the terminal.
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=environment, start_new_session=True)
+        try:
+            output, errors = process.communicate(data)
+        except BaseException:
+            progress(f"INTERRUPTED: Terraform saves its state and releases the lock now. This can take {TERRAFORM_STOP // 60} minutes. "
+                     "Do not close this window", flush=True)
+            process.send_signal(signal.SIGINT)
+            try:
+                process.communicate(timeout=TERRAFORM_STOP)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
     def az(self, *args, **kwargs):
         return self.run("az", *args, "--only-show-errors", "--output", "json", **kwargs)
@@ -537,20 +597,47 @@ class Bootstrap:
     def operator(self, subscription):
         account = self.az("account", "show", "--subscription", subscription)
         require(account.get("user", {}).get("type") == "user", "Operator's own az user login required")
-        user = self.az("ad", "signed-in-user", "show", "--subscription", subscription)
-        roles = self.az("role", "assignment", "list", "--assignee", user["id"],
-                        "--scope", f"/subscriptions/{subscription}", "--include-inherited")
+        # `az ad` has no --subscription and asks the tenant of the default subscription. The token of this subscription
+        # asks its own tenant, where a guest operator has another object ID.
+        # https://learn.microsoft.com/en-us/graph/api/user-get
+        token = self.az("account", "get-access-token", "--subscription", subscription, "--resource", "https://graph.microsoft.com/")["accessToken"]
+        user = self.http("GET", "https://graph.microsoft.com/v1.0/me", token)
+        roles = self.az("role", "assignment", "list", "--assignee-object-id", user["id"],
+                        "--scope", f"/subscriptions/{subscription}", "--include-inherited", "--subscription", subscription)
         require(any(r.get("roleDefinitionName") == "Owner" for r in roles), "Operator must be Owner")
         return user["id"], account["tenantId"]
 
-    def retry(self, fn):
-        for attempt in range(self.a.attempts):
+    def retry(self, fn, wait=RETRY):
+        attempts = wait[0] if self.a.attempts is None else self.a.attempts
+        delay = wait[1] if self.a.retry_delay is None else self.a.retry_delay
+        interrupted = self.interrupted
+        for attempt in range(attempts):
             try:
                 return fn()
             except Refusal:
-                if attempt + 1 == self.a.attempts:
+                # An interrupt is a refusal too: end the wait. Cleanup after an interrupt still retries.
+                if attempt + 1 == attempts or self.interrupted != interrupted:
                     raise
-                time.sleep(self.a.retry_delay)
+                time.sleep(delay)
+
+    def role_ready(self, fn):
+        """Wait until a data role that this run has just assigned works: fn is a read that needs the role."""
+        told = []
+        def read():
+            try:
+                return fn()
+            except Refusal:
+                if not told and not self.interrupted:
+                    told.append(True)
+                    progress("WAITING for the new Azure role to work. This can take 10 minutes; the read is repeated until then", flush=True)
+                raise
+        try:
+            return self.retry(read, ROLE_WAIT)
+        except Refusal:
+            if self.interrupted:
+                raise
+            raise Refusal("A new Azure role does not work yet (Azure can need 10 minutes and sometimes more). Wait a few minutes and run the "
+                          "same command again. If it refuses here again, check that your network reaches Azure Storage and Key Vault") from None
 
     def grant(self, scope, role, subscription):
         principal, _ = self.operator(subscription)
@@ -1718,13 +1805,15 @@ class Bootstrap:
     def recover_errored_state(self, directory):
         state = directory / "errored.tfstate"
         if state.exists():
-            recovery = self.home / "recovery" / uuid.uuid4().hex
+            recovery = self.home / "recovery" / f"{directory.name}-{uuid.uuid4().hex}"
             recovery.mkdir(parents=True, mode=0o700)
             os.chmod(recovery.parent, 0o700)
             destination = recovery / "errored.tfstate"
             state.rename(destination)
             os.chmod(destination, 0o600)
-            raise Refusal(f"Terraform could not persist state. Recovery required: terraform state push {destination} against the intended backend, then securely delete that file before continuing")
+            raise Refusal(f"Terraform could not save the state of the {directory.name} stack. The file {destination} is the only copy of what "
+                          "Terraform has just created. Do not delete, share or commit it: stop and report this text. Every bootstrap command "
+                          "except cleanup refuses until the state is recovered")
 
     def remove_tf_tree(self):
         if self.tf_run is not None:
@@ -1776,6 +1865,33 @@ class Bootstrap:
         return self.tf(stack, "init", "-migrate-state" if migrate else "-reconfigure", "-force-copy" if migrate else "-input=false",
                        "-lockfile=readonly", "-backend-config=/dev/stdin", data=hcl.encode(), change=True)
 
+    def check_names(self, subscription, rg, location, accounts, vault):
+        """Refuse, before anything is created, a storage account or vault name that is already taken. rg: None while it is missing."""
+        root = f"https://management.azure.com/subscriptions/{subscription}"
+        def available(provider, kind, version, name):
+            # `az keyvault check-name` checks managed HSM names only.
+            # https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/check-name-availability
+            # https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/check-name-availability
+            return self.az("rest", "--method", "post", "--url", f"{root}/providers/{provider}/checkNameAvailability?api-version={version}",
+                           "--body", json.dumps({"name": name, "type": f"{provider}/{kind}"})).get("nameAvailable") is True
+        def vaults(path):
+            return self.az("rest", "--method", "get", "--url", f"{root}/{path}?api-version=2024-11-01").get("value") or []
+        def region(name):
+            return str(name).replace(" ", "").lower()
+        existing = {a["name"] for a in self.az("storage", "account", "list", "--resource-group", rg, "--subscription", subscription)} if rg else set()
+        taken = [name for name in accounts if name not in existing and not available("Microsoft.Storage", "storageAccounts", "2023-05-01", name)]
+        if (not (rg and any(v.get("name") == vault for v in vaults(f"resourceGroups/{rg}/providers/Microsoft.KeyVault/vaults")))
+                and not available("Microsoft.KeyVault", "vaults", "2024-11-01", vault)
+                # The azurerm provider recovers a deleted vault of this subscription and region, so that name is not lost.
+                # https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/features-block
+                and not any(v.get("name") == vault and region(v.get("properties", {}).get("location")) == region(location)
+                            for v in vaults("providers/Microsoft.KeyVault/deletedVaults"))):
+            taken.append(vault)
+        require(not taken, f"Azure cannot give you the name {' and the name '.join(taken)}: it is already taken. These names must be unique in the "
+                "whole of Azure, not only in your subscription. Choose another name in config/instance.tfvars.json: state_account_name for the "
+                "state account, prefix for a name that contains the prefix. If an earlier run already created the state account, a new prefix "
+                "also needs a new state_account_name")
+
     def trust(self):
         private = self.load("config/instance.tfvars.json", {})
         # Drill targets are config only (6.11): never federated, never a foreign tenant. Refuse before any Azure call.
@@ -1801,10 +1917,13 @@ class Bootstrap:
         vault, sub = self.cfg("vault_subscription"), self.cfg("subscription")
         operator, vault_tenant = self.operator(vault)
         _, target_tenant = self.operator(sub)
-        account = self.az("account", "show", "--subscription", sub)
         mode = self.a.vault_mode or variables.get("vault_mode", self.config.get("vault_mode", "separate-subscription"))
         require((mode == "same-subscription") == (vault == sub), "vault_mode and selected subscriptions disagree")
-        require(mode != "same-subscription" or account.get("subscriptionPolicies", {}).get("spendingLimit") in ("Off", "CurrentPeriodOff") or self.a.accept_vault_risk,
+        # `az account show` prints the local profile, which has no spending limit; only Azure Resource Manager returns it.
+        # https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/get
+        policies = {} if mode != "same-subscription" else self.az(
+            "rest", "--method", "get", "--url", f"https://management.azure.com/subscriptions/{sub}?api-version=2022-12-01").get("subscriptionPolicies") or {}
+        require(mode != "same-subscription" or policies.get("spendingLimit") in ("Off", "CurrentPeriodOff") or self.a.accept_vault_risk,
                 "Spending-limited same-subscription vault refused; --accept-vault-risk required")
         targets = variables.setdefault("targets", {})
         variables["custody"] = self.a.custody or variables.get("custody", "operator")
@@ -1849,11 +1968,13 @@ class Bootstrap:
         require(state and re.fullmatch(r"[a-z0-9]{3,24}", state), "Supply state_account_name")
         rg = f"rg-{prefix}-vault"
         scope = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{state}"
+        unregistered = set()
         for subscription in sorted({vault, *(t["subscription_resource_id"].split("/")[2] for t in targets.values())}):
             self.operator(subscription)
             for provider in PROVIDERS:
                 result = self.az("provider", "show", "--namespace", provider, "--subscription", subscription)
                 if result.get("registrationState") != "Registered":
+                    unregistered.add((subscription, provider))
                     self.az("provider", "register", "--namespace", provider, "--subscription", subscription, "--wait", change=True)
                     if self.a.apply:
                         self.retry(lambda: require(self.az("provider", "show", "--namespace", provider, "--subscription", subscription).get("registrationState") == "Registered", "Provider registration readback failed"))
@@ -1862,23 +1983,32 @@ class Bootstrap:
             if feature.get("properties", {}).get("state") != "Registered":
                 self.az("feature", "register", "--namespace", "Microsoft.Compute", "--name", "EncryptionAtHost", "--subscription", subscription, change=True)
                 if self.a.apply:
-                    self.retry(lambda: require(self.az("feature", "show", "--namespace", "Microsoft.Compute", "--name", "EncryptionAtHost", "--subscription", subscription).get("properties", {}).get("state") == "Registered", "EncryptionAtHost registration has not completed; rerun Owner bootstrap"))
+                    self.retry(lambda: require(self.az("feature", "show", "--namespace", "Microsoft.Compute", "--name", "EncryptionAtHost", "--subscription", subscription).get("properties", {}).get("state") == "Registered", "EncryptionAtHost registration has not completed; rerun Owner bootstrap"), FEATURE_WAIT)
             # Azure requires re-registration of Compute after feature registration.
             self.az("provider", "register", "--namespace", "Microsoft.Compute", "--subscription", subscription, "--wait", change=True)
             if self.a.apply:
                 self.retry(lambda: require(self.az("provider", "show", "--namespace", "Microsoft.Compute", "--subscription", subscription).get("registrationState") == "Registered", "Compute registration has not completed"))
         groups = self.az("group", "list", "--subscription", vault)
-        if not any(g["name"] == rg for g in groups):
+        vault_group = any(g["name"] == rg for g in groups)
+        if not self.a.apply and unregistered & {(vault, "Microsoft.Storage"), (vault, "Microsoft.KeyVault")}:
+            progress("DRY-RUN: register the providers, then refuse if a storage account name or the key vault name is already taken in Azure")
+        else:
+            self.check_names(vault, rg if vault_group else None, variables["location"], (state, prefix + "backups", prefix + "staging"), "kv-" + prefix)
+        if not vault_group:
             self.az("group", "create", "--name", rg, "--location", variables["location"], "--subscription", vault, change=True)
             if self.a.apply:
                 require(self.az("group", "show", "--name", rg, "--subscription", vault).get("name") == rg, "Vault RG readback failed")
-        accounts = self.az("storage", "account", "list", "--resource-group", rg, "--subscription", vault)
+        # A dry run did not create a missing group, and Azure refuses to list the accounts of a missing group.
+        accounts = self.az("storage", "account", "list", "--resource-group", rg, "--subscription", vault) if vault_group or self.a.apply else []
         if not any(a["name"] == state for a in accounts):
             self.az("storage", "account", "create", "--name", state, "--resource-group", rg, "--subscription", vault,
                     "--location", variables["location"], "--sku", "Standard_GRS", "--kind", "StorageV2",
-                    "--public-network-access", "Enabled", "--default-action", "Allow", "--default-to-oauth-authentication", "true",
-                    "--bypass", "None",
+                    "--public-network-access", "Enabled", "--default-action", "Allow", "--bypass", "None",
                     "--allow-shared-key-access", "false", "--allow-blob-public-access", "false", "--https-only", "true", "--min-tls-version", "TLS1_2", change=True)
+        # `az storage account create` has no option for this property. Every run sets it, so an interrupted first run is repaired.
+        # https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/update
+        self.az("rest", "--method", "patch", "--url", f"https://management.azure.com{scope}?api-version=2025-01-01",
+                "--body", '{"properties":{"defaultToOAuthAuthentication":true}}', change=True)
         if self.a.apply:
             actual = self.az("storage", "account", "show", "--name", state, "--resource-group", rg, "--subscription", vault)
             require(subset({"allowSharedKeyAccess": False, "allowBlobPublicAccess": False, "enableHttpsTrafficOnly": True, "minimumTlsVersion": "TLS1_2", "sku": {"name": "Standard_GRS"}, "publicNetworkAccess": "Enabled", "networkRuleSet": {"defaultAction": "Allow"}, "defaultToOAuthAuthentication": True}, actual), "Unsafe state storage readback")
@@ -1889,8 +2019,11 @@ class Bootstrap:
             require(subset({"isVersioningEnabled": True, "deleteRetentionPolicy": {"enabled": True, "days": 7}, "containerDeleteRetentionPolicy": {"enabled": True, "days": 7}},
                            self.az("storage", "account", "blob-service-properties", "show", "--account-name", state, "--resource-group", rg, "--subscription", vault)), "State retention readback mismatch")
         container_scope = scope + "/blobServices/default/containers/tfstate"
-        # Management-plane container create avoids an account-wide data grant.
-        self.az("resource", "create", "--id", container_scope, "--api-version", "2025-01-01", "--properties", '{"publicAccess":"None"}', change=True)
+        # Management-plane container create avoids an account-wide data grant. `az resource create` would read the group in
+        # the default subscription and send a location, which a container does not have.
+        # https://learn.microsoft.com/en-us/rest/api/storagerp/blob-containers/create
+        self.az("rest", "--method", "put", "--url", f"https://management.azure.com{container_scope}?api-version=2025-01-01",
+                "--body", '{"properties":{"publicAccess":"None"}}', change=True)
         if self.a.apply:
             require(self.az("resource", "show", "--ids", container_scope, "--subscription", vault).get("properties", {}).get("publicAccess") == "None", "State container readback failed")
         self.az("lock", "create", "--name", "state-cannot-delete", "--lock-type", "CanNotDelete", "--resource", scope, "--subscription", vault, change=True)
@@ -1900,7 +2033,7 @@ class Bootstrap:
         # KV may not exist on first apply. Its RG scope includes only this instance.
         self.grant(f"/subscriptions/{vault}/resourceGroups/{rg}", "Key Vault Secrets Officer", vault)
         if self.a.apply:
-            self.retry(lambda: self.az("storage", "blob", "list", "--account-name", state, "--container-name", "tfstate", "--auth-mode", "login", "--subscription", vault))
+            self.role_ready(lambda: self.az("storage", "blob", "list", "--account-name", state, "--container-name", "tfstate", "--auth-mode", "login", "--subscription", vault))
         if self.a.close_pilot:
             self.pilot_lock(variables, vault)
         variables.update(vault_subscription_id=vault, vault_tenant_id=vault_tenant, target_tenant_id=target_tenant,
@@ -1997,7 +2130,7 @@ class Bootstrap:
                                    self.az("identity", "show", "--name", "id-sf-" + identity, "--resource-group", f"rg-{prefix}-trust", "--subscription", target_provider_subscription))
                 clients["vault"][identity] = vault_identity["clientId"]
                 clients["target"][identity] = target_identity["clientId"]
-            self.retry(lambda: self.az("keyvault", "secret", "list", "--vault-name", "kv-" + prefix, "--subscription", vault))
+            self.role_ready(lambda: self.az("keyvault", "secret", "list", "--vault-name", "kv-" + prefix, "--subscription", vault))
             backends = self.config.setdefault("backends", {})
             backends["trust"] = backend
             # Only missing entries: a state key must never change after its first use.
@@ -2005,6 +2138,12 @@ class Bootstrap:
             if not self.a.remove_target:
                 backends.setdefault("host-" + target, dict(backend, subscription_id=sub, tenant_id=target_tenant,
                                                            key="host-" + target + ".tfstate"))
+            # The first init of a stack writes its empty state. The plan identity can only read, so ph-tailnet-import and
+            # ph-plan fail while the blob is missing. An init with an existing state only reads it. A vault move can have
+            # sent a backend to another account, where this run has no role; a backend in another tenant needs its own login.
+            for name in ("tailnet", *(() if self.a.remove_target else ("host-" + target,))):
+                if (backends[name].get("storage_account_name"), backends[name].get("tenant_id")) == (state, vault_tenant):
+                    self.backend(name.partition("-")[0], backends[name])
             self.config.update(vault_subscription=vault, subscription=vault, backup_account=prefix + "backups", staging_account=prefix + "staging", key_vault_name="kv-" + prefix,
                                key_vault_id=f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.KeyVault/vaults/kv-{prefix}")
             self.save("bootstrap.json", self.config)
@@ -2019,13 +2158,29 @@ class Bootstrap:
         if self.a.close_pilot:
             self.close_pilot(variables, vault)
         usage = self.az("vm", "list-usage", "--location", self.cfg("location"), "--subscription", sub)
-        progress("vCPU headroom: " + json.dumps([{ "family": x["name"]["value"], "available": x["limit"] - x["currentValue"]} for x in usage]))
+        progress("vCPU headroom: " + json.dumps([{ "family": x["name"]["value"], "available": int(x["limit"]) - int(x["currentValue"])} for x in usage]))
         # Fail closed on absent cost data; never report zero for auth errors.
-        cost = self.az("rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01",
-                       "--body", "@/dev/stdin", data=pack(self.load("cost-query.json", {})))
-        rows = cost.get("properties", {}).get("rows", [])
-        require(rows and variables.get("monthly_credit") is not None, "Verified cost forecast and monthly_credit required for cost headroom")
-        columns = cost["properties"].get("columns", [])
+        require(variables.get("monthly_credit") is not None, "Verified cost forecast and monthly_credit required for cost headroom: set monthly_credit")
+        query = pack(self.load("cost-query.json", {}))
+        # Forecast answers with an error, not with empty rows, while the subscription has too little cost history, and with
+        # SubscriptionNotFound in the first 48 hours of a subscription. The reads above show that the subscription exists.
+        # https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes#faileddependency
+        try:
+            cost = self.az("rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01",
+                           "--body", "@/dev/stdin", data=query, empty_on=rb"Failed ?Dependency|SubscriptionNotFound")
+        except Refusal:
+            if self.interrupted:
+                raise
+            raise Refusal("Verified cost forecast and monthly_credit required for cost headroom: Azure refused the forecast request. This is not the normal "
+                          "answer of the first week. docs/operator/first-install.md step A8 says what to check") from None
+        rows, columns = cost.get("properties", {}).get("rows", []), cost.get("properties", {}).get("columns", [])
+        # The rule of ops.has_forecast: rows that are all marked as cost so far forecast nothing.
+        status = next((i for i, c in enumerate(columns) if c.get("name", "").lower() == "coststatus"), None)
+        if status is not None and not any(str(row[status]).lower() == "forecast" for row in rows):
+            rows = []
+        require(rows, "Verified cost forecast and monthly_credit required for cost headroom: Azure gave no forecast. This is normal until about a week after the "
+                "first charges in the target subscription. " + ("The vault, the identities and the configuration files are ready"
+                if self.a.apply else "The rest of this dry run is complete") + ". docs/operator/first-install.md step A8 says how to go on")
         amounts = [i for i, c in enumerate(columns) if c.get("name", "").lower() in ("cost", "totalcost", "pretaxcost")]
         require(len(amounts) == 1, "Forecast must identify exactly one cost amount column")
         progress(f"Cost headroom: {variables['monthly_credit'] - sum(float(row[amounts[0]]) for row in rows):.2f}")
@@ -2057,6 +2212,8 @@ class Bootstrap:
             self.pilot_lock(variables, vault)
             return self.retry(lambda: self.http(method, f"https://{account}.blob.core.windows.net" + path, self.blob_token(vault),
                               headers={"x-ms-version": "2023-11-03", **headers}, change=method != "GET", response_headers=True))
+        self.role_ready(lambda: self.az("storage", "blob", "list", "--account-name", account, "--container-name", "backups", "--num-results", "1",
+                                        "--auth-mode", "login", "--subscription", vault))
         try:
             count = tool("lock-backup-versions").lock_versions(request, variables["pilot_end_date"], apply=True)
         except (ValueError, ET.ParseError) as exc:
@@ -2508,11 +2665,11 @@ class Bootstrap:
             self.grant(vault["key_vault_id"], "Key Vault Secrets Officer", vault["subscription"])
             if self.a.apply:
                 # Verify data-plane propagation without exposing any key values.
-                self.retry(lambda: self.az("keyvault", "secret", "list", "--vault-name", vault["key_vault_name"], "--subscription", vault["subscription"]))
+                self.role_ready(lambda: self.az("keyvault", "secret", "list", "--vault-name", vault["key_vault_name"], "--subscription", vault["subscription"]))
         if not self.a.apply:
             progress("DRY-RUN: age-keygen in memory -> escrow stdin -> verify escrow-derived recipient; publish public recipient/fingerprint")
             if vault:
-                self.az("keyvault", "secret", "set", "--vault-name", vault["key_vault_name"], "--file", "/dev/stdin", change=True)
+                self.az("keyvault", "secret", "set", "--vault-name", vault["key_vault_name"], "--name", "age-<fingerprint>", "--file", "/dev/stdin", change=True)
             return
         key = self.adapter("--key-cmd", self.a.key_cmd) if resuming else self.age_generate()
         recipient = self.age_recipient(key)
@@ -2761,7 +2918,7 @@ class Bootstrap:
             try:
                 receipt = self.load("config/receipts/rulesets.json")
                 recorded = None if receipt is None else gate.load_receipt(receipt).get("rulesets", {})
-            except ValueError:
+            except (Refusal, ValueError):  # load() refuses a file that is not JSON
                 recorded = {}
             if recorded is None:
                 progress("NOTICE no rulesets receipt: live ruleset IDs are not compared; rulesets --apply writes it")
@@ -3028,9 +3185,16 @@ class Bootstrap:
         staging_account = self.cfg("staging_account")
         require(staging_account != self.cfg("backup_account"), "Restore staging must use the separate staging account outside backup WORM")
         require(source.startswith("backups/") and destination.startswith("restore/"), "Expected backup and unique restore staging prefixes")
-        fp = self.az("storage", "blob", "show", "--account-name", self.cfg("backup_account"), "--container-name", "backups", "--name", source,
-                     "--auth-mode", "login", "--subscription", self.cfg("subscription"),
-                     *(["--version-id", self.a.version] if self.a.version else []))["metadata"]["recipient_fp"]
+        if self.a.version:
+            # `az storage blob show` cannot read a version, but a listing gives the metadata of each one.
+            listed = self.az("storage", "blob", "list", "--account-name", self.cfg("backup_account"), "--container-name", "backups", "--prefix", source,
+                             "--include", "mv", "--num-results", "*", "--auth-mode", "login", "--subscription", self.cfg("subscription"))
+            found = [item for item in listed if item.get("name") == source and item.get("versionId") == self.a.version]
+            require(len(found) == 1, "The backup version does not exist: check --blob and --version")
+        else:
+            found = [self.az("storage", "blob", "show", "--account-name", self.cfg("backup_account"), "--container-name", "backups", "--name", source,
+                             "--auth-mode", "login", "--subscription", self.cfg("subscription"))]
+        fp = found[0]["metadata"]["recipient_fp"]
         keys = self.load("config/age-keys.json", {})
         require(fp in keys and keys[fp].get("enabled") is True and digest(keys[fp]["recipient"].encode()) == fp,
                 "Unknown/unreadable historical recipient fingerprint")
@@ -3102,7 +3266,7 @@ class Bootstrap:
         require(migration.get("lock_id"), "An instance-wide migration lock receipt is required")
         self.storage_grant(src["state_scope"], "Storage Blob Data Contributor", src["subscription"])
         if self.a.apply:
-            self.retry(lambda: self.az("storage", "blob", "list", "--account-name", src["state_account"],
+            self.role_ready(lambda: self.az("storage", "blob", "list", "--account-name", src["state_account"],
                                       "--container-name", "tfstate", "--auth-mode", "login", "--subscription", src["subscription"]))
         # Confirm the remote lease is still held, not merely a caller boolean.
         lock = self.az("storage", "blob", "show", "--account-name", src["state_account"], "--container-name", "tfstate",
@@ -3116,6 +3280,9 @@ class Bootstrap:
             return self.barrier(migration, variables, receipt)
         if phase == "state":
             self.storage_grant(dst["state_scope"], "Storage Blob Data Contributor", dst["subscription"])
+            if self.a.apply:
+                self.role_ready(lambda: self.az("storage", "blob", "list", "--account-name", dst["state_account"], "--container-name", "tfstate",
+                                                "--auth-mode", "login", "--subscription", dst["subscription"]))
             keys = set(src["backends"])
             require(keys == set(dst["backends"]) and {"trust", "tailnet"} <= keys and
                     any(k == "host" or k.startswith("host-") for k in keys) and
@@ -3185,8 +3352,8 @@ class Bootstrap:
             self.storage_grant(dst["backups_scope"], dst["prefix"] + " SF Backup Migration Writer", dst["subscription"])
             for side in (src, dst):
                 if self.a.apply:
-                    self.retry(lambda side=side: self.az("storage", "blob", "list", "--account-name", side["backup_account"], "--container-name", "backups", "--auth-mode", "login", "--subscription", side["subscription"]))
-            blobs = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups", "--include", "vmi", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
+                    self.role_ready(lambda side=side: self.az("storage", "blob", "list", "--account-name", side["backup_account"], "--container-name", "backups", "--auth-mode", "login", "--subscription", side["subscription"]))
+            blobs = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups", "--include", "vm", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
             if not self.a.apply:
                 progress("DRY-RUN: copy every retained blob/version; compare both ciphertext hashes and destination WORM; preserve metadata and source")
                 return
@@ -3195,6 +3362,7 @@ class Bootstrap:
             source_token, destination_token = self.blob_token(src["subscription"]), self.blob_token(dst["subscription"])
             destination_inventory = self.az("storage", "blob", "list", "--account-name", dst["backup_account"], "--container-name", "backups", "--num-results", "*", "--auth-mode", "login", "--subscription", dst["subscription"])
             existing_names = {blob["name"] for blob in destination_inventory}
+            source_expiry = self.retention(src["backup_account"], source_token)
             mapping = self.load("config/migration/map.json", {"barrier_at": None, "entries": {}, "source_etags": {}})
             barrier_at = (receipt.get("barrier") or {}).get("barrier_at")
             mapping["barrier_at"] = barrier_at
@@ -3230,24 +3398,26 @@ class Bootstrap:
                 require(digest(content) == digest(copied), "Copied ciphertext hash mismatch")
                 result = self.az("storage", "blob", "show", "--account-name", dst["backup_account"], "--container-name", "backups", "--name", destination, "--auth-mode", "login", "--subscription", dst["subscription"])
                 require(result.get("metadata", {}) == blob.get("metadata", {}), "Copied metadata mismatch")
-                policy = result.get("properties", {}).get("immutabilityPolicy", {})
-                require(policy.get("policyMode") in ("Locked", "Unlocked") and policy.get("expiryTime"), "Destination retention missing")
+                # The CLI keeps the policy at the top level, and Azure returns the mode in lower case here.
+                # https://learn.microsoft.com/en-us/rest/api/storageservices/get-blob-properties
+                policy = result.get("immutabilityPolicy") or {}
+                mode = str(policy.get("policyMode")).lower()
+                require(mode in ("locked", "unlocked") and policy.get("expiryTime"), "Destination retention missing")
                 from datetime import datetime, timedelta
                 expiry = datetime.fromisoformat(policy["expiryTime"].replace("Z", "+00:00"))
                 minimum = _utcnow() + (timedelta() if copied_before else timedelta(days=29))
-                original_policy = blob.get("properties", {}).get("immutabilityPolicy", {})
-                if original_policy.get("expiryTime"):
-                    minimum = max(minimum, datetime.fromisoformat(original_policy["expiryTime"].replace("Z", "+00:00")))
+                require((name, version) in source_expiry, f"Source retention missing for {name}: its policy could not be read; rerun backups")
+                minimum = max(minimum, source_expiry[name, version])
                 require(expiry >= minimum, "Destination retention is shorter than required WORM")
                 end = self.load("config/instance.tfvars.json", {}).get("pilot_end_date")
                 if end and datetime.fromisoformat(end.replace("Z", "+00:00")) <= _utcnow():
-                    require(policy["policyMode"] == "Locked", "Destination WORM must be Locked after pilot end")
+                    require(mode == "locked", "Destination WORM must be Locked after pilot end")
                 receipt["blobs"][source_key] = {"name": destination, "sha256": digest(copied), "version": result.get("versionId"), "retention": policy}
                 mapping["entries"][name], mapping["source_etags"][name] = destination, etag
                 self.save("config/receipts/vault-move.json", receipt)
                 self.save("config/migration/map.json", mapping)
             # 6.14 item 4: completeness against a fresh listing.
-            again = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups", "--include", "vmi", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
+            again = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups", "--include", "vm", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
             require(isinstance(again, list), "Source listing failed")
             selftest |= {blob["name"] for blob in again if selftest_object(blob)}
             again = [blob for blob in again if not selftest_object(blob)]
@@ -3273,7 +3443,7 @@ class Bootstrap:
                 self.grant(src["key_vault_id"] + "/secrets/age-" + fp, "Key Vault Secrets User", src["subscription"])
             self.grant(dst["key_vault_id"], "Key Vault Secrets Officer", dst["subscription"])
             if self.a.apply:
-                inventory = self.retry(lambda: self.az("keyvault", "secret", "list", "--vault-name", dst["key_vault_name"], "--subscription", dst["subscription"]))
+                inventory = self.role_ready(lambda: self.az("keyvault", "secret", "list", "--vault-name", dst["key_vault_name"], "--subscription", dst["subscription"]))
                 require(all(s["name"] in {"age-" + fp for fp in keys} for s in inventory), "Destination vault must contain only this instance's age secrets")
             for fp, entry in keys.items():
                 require(entry.get("version_uri") and entry.get("enabled") is True and digest(entry["recipient"].encode()) == fp,
@@ -3283,7 +3453,7 @@ class Bootstrap:
                 if not self.a.apply:
                     progress("DRY-RUN: exact source secret version -> memory -> enabled destination version stdin; verify derived recipient")
                     continue
-                secret = self.retry(lambda: self.az("keyvault", "secret", "show", "--id", entry["version_uri"], "--subscription", src["subscription"]))
+                secret = self.role_ready(lambda: self.az("keyvault", "secret", "show", "--id", entry["version_uri"], "--subscription", src["subscription"]))
                 require(secret.get("attributes", {}).get("enabled") is True and self.age_recipient(secret["value"].encode()) == entry["recipient"], "Historical key fingerprint/recipient mismatch")
                 if fp in receipt["keys"]:
                     check = self.az("keyvault", "secret", "show", "--id", receipt["keys"][fp]["destination_version_uri"], "--subscription", dst["subscription"])
@@ -3305,6 +3475,15 @@ class Bootstrap:
         sys.modules[spec.name] = callers
         spec.loader.exec_module(callers)
         return callers
+
+    def retention(self, account, token):
+        """{(name, version): expiry} of every version in a backups container. `az storage blob list` cannot return it."""
+        try:
+            return {(name, version): expiry for name, version, _, expiry in tool("lock-backup-versions").inventory(
+                lambda method, path, headers: self.http(method, f"https://{account}.blob.core.windows.net" + path, token,
+                                                        headers={"x-ms-version": "2023-11-03", **headers}, response_headers=True))}
+        except (ValueError, ET.ParseError) as exc:
+            raise Refusal(f"Source retention missing: a version in {account} has no readable immutability policy; investigate before the copy") from exc
 
     @staticmethod
     def server_time(item):
@@ -3420,6 +3599,9 @@ class Bootstrap:
             if fenced:
                 # A temporary destination reader, removed by the ledger cleanup.
                 self.storage_grant(dst["backups_scope"], "Storage Blob Data Reader", dst["subscription"])
+                if self.a.apply:
+                    self.role_ready(lambda: self.az("storage", "blob", "list", "--account-name", dst["backup_account"], "--container-name", "backups",
+                                                    "--num-results", "1", "--auth-mode", "login", "--subscription", dst["subscription"]))
             for name in fenced:
                 manifest = manifests[name]
                 try:
@@ -3519,8 +3701,9 @@ class Bootstrap:
             elif barrier["stage"] == "probe-after-revoke":
                 last = self.iso(barrier["revocations"][-1]["revoked_at"])
                 self.storage_grant(src["backups_scope"], "Storage Blob Data Reader", src["subscription"])
-                items = self.az("storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups",
-                                "--include", "v", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"])
+                items = self.role_ready(lambda: self.az(
+                    "storage", "blob", "list", "--account-name", src["backup_account"], "--container-name", "backups",
+                    "--include", "v", "--num-results", "*", "--auth-mode", "login", "--subscription", src["subscription"]))
                 require(isinstance(items, list), "Source listing failed")
                 for item in items:
                     when, _ = self.server_time(item)
@@ -3718,7 +3901,7 @@ class Bootstrap:
         if not self.a.apply:
             progress("DRY-RUN: initialize trust backend, list authorization leaves, destroy only those leaves and verify removal")
             return
-        self.retry(lambda: self.az("storage", "blob", "list", "--account-name", backend["storage_account_name"], "--container-name", "tfstate", "--auth-mode", "login", "--subscription", backend["subscription_id"]))
+        self.role_ready(lambda: self.az("storage", "blob", "list", "--account-name", backend["storage_account_name"], "--container-name", "tfstate", "--auth-mode", "login", "--subscription", backend["subscription_id"]))
         self.backend("trust", backend)
         addresses = self.tf("trust", "state", "list").decode().splitlines()
         selected = [s for s in addresses if re.search(r"\.(?:azurerm_federated_identity_credential|azurerm_role_assignment)\.", s)]
@@ -3779,8 +3962,8 @@ def parser():
                    help="age-key mode: remove config/age-pending.json after a failed attempt; refused once the key is recorded or published")
     p.add_argument("--solo-operator", action=argparse.BooleanOptionalAction, default=None,
                    help="rulesets mode, with --external-source: let the operator, as the only reviewer, merge pull requests in the instance repository without an approval; recorded until --no-solo-operator")
-    p.add_argument("--attempts", type=int, default=6)
-    p.add_argument("--retry-delay", type=float, default=5)
+    p.add_argument("--attempts", type=int, help="replaces every built-in number of attempts")
+    p.add_argument("--retry-delay", type=float, help="seconds between attempts; replaces every built-in delay")
     return p
 
 
@@ -3791,7 +3974,7 @@ def main():
     require(not args.external_source or args.mode == "rulesets", "--external-source applies to rulesets mode only")
     require(not args.discard_pending or args.mode == "age-key", "--discard-pending applies to age-key mode only")
     require(args.solo_operator is None or args.mode == "rulesets", "--solo-operator applies to rulesets mode only")
-    require(args.attempts >= 1 and 0 <= args.retry_delay <= 30, "Invalid retry bounds")
+    require((args.attempts is None or args.attempts >= 1) and (args.retry_delay is None or 0 <= args.retry_delay <= 30), "Invalid retry bounds")
     app = Bootstrap(args)
     # A process lock prevents local concurrent use of the same assignment ledger.
     # Remote instance migration leases remain mandatory for vault-move.
@@ -3805,7 +3988,8 @@ def main():
                 raise Refusal("Another bootstrap process holds the local lock") from exc
         require(not app.lock_ledger or args.mode == "cleanup", "Unrestored storage locks: run cleanup --apply before resuming")
         require(not app.ledger or args.mode == "cleanup", "Unfinished assignment ledger: run cleanup --apply before resuming")
-        require(args.mode == "cleanup" or not list((app.home / "recovery").glob("*/errored.tfstate")), "Recover errored.tfstate with terraform state push against its intended backend, then securely delete it before continuing")
+        require(args.mode == "cleanup" or not list((app.home / "recovery").glob("*/errored.tfstate")), "The recovery folder of the private directory holds an errored.tfstate file: the only copy of what Terraform created in an earlier run. "
+                "Do not delete, share or commit it: stop and report. Every command except cleanup refuses until the state is recovered")
         interruption = {"raised": False}
         def interrupted(signum, _frame):
             if interruption["raised"]:

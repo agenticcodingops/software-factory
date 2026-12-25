@@ -6,6 +6,7 @@ provider, so a real `terraform plan` checks them offline. Two known differences 
 also takes a quoted number or boolean, and rules between two values are no part of a schema.
 """
 
+import ast
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import copy
@@ -34,7 +35,7 @@ from sfwf import azure, config, context, cost, deploy, envelope, monitor, move, 
 spec = importlib.util.spec_from_file_location("schema_bootstrap", TOOLS.parent / "bootstrap/bootstrap.py")
 bootstrap = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(bootstrap)
-render_trust, retention, alert_app = module("render-trust"), module("lock-backup-versions"), module("alert-app")
+render_trust, retention, alert_app, policy = module("render-trust"), module("lock-backup-versions"), module("alert-app"), module("policy-lint")
 
 TEMPLATE = ROOT / "templates/instance"
 SCHEMAS = {path.name.removesuffix(".schema.json"): json.loads(path.read_text(encoding="ascii"))
@@ -574,6 +575,48 @@ class EditorTests(unittest.TestCase):
         self.assertNotIn("$schema", plan.trust_inputs(instance))
         self.assertNotIn("$schema", bootstrap.Bootstrap.trust_vars(None, instance))
         self.assertNotIn("$schema", bootstrap.HOST_VARIABLES)
+
+
+class InstallGuideTests(unittest.TestCase):
+    """The install guide quotes the texts that the operator sees, and gives examples that this product accepts."""
+
+    PLAIN = " ".join(GUIDE.split())
+
+    def test_the_guide_quotes_the_messages_of_bootstrap(self):
+        texts = []
+        for node in ast.walk(ast.parse((TOOLS.parent / "bootstrap/bootstrap.py").read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                texts.append(node.value)
+            elif isinstance(node, ast.JoinedStr):  # {...} stands for each value that the code fills in
+                texts.append("".join(part.value if isinstance(part, ast.Constant) else "{...}" for part in node.values))
+        for quote in (" is not valid JSON: line ", 'twice. ', "Azure cannot give you the name ", ": it is already taken. ",
+                      "DRY-RUN: register the providers, then refuse if a storage account name or the key vault name is already taken in Azure",
+                      "Terraform works now and prints nothing. This can take several minutes. Do not stop it and do not close this window",
+                      "INTERRUPTED: Terraform saves its state and releases the lock now.",
+                      "The Terraform state ", "Another run uses it now, or an earlier run was cut off. ", "Terraform could not save the state of the ",
+                      " is the only copy of what Terraform has just created. ", "The recovery folder of the private directory holds an errored.tfstate file: ",
+                      "Unfinished assignment ledger: run cleanup --apply before resuming", "Unrestored storage locks: run cleanup --apply before resuming",
+                      " operation failed (diagnostics withheld; may contain secrets)", "A new Azure role does not work yet",
+                      "Azure gave no forecast", "Azure refused the forecast request", "Harmless probe did not wait for both reviewer gates"):
+            with self.subTest(quote=quote):
+                self.assertIn(quote, self.PLAIN)
+                self.assertTrue(any(quote in text for text in texts))
+
+    def test_the_guide_quotes_the_alert_for_a_missing_forecast(self):
+        self.assertIn("`" + str(ops.NoForecast()).split(". ")[0] + ". ...`", self.PLAIN)
+
+    def test_the_replacement_for_the_allow_all_rule_passes_policy_lint(self):
+        rules = [json.loads(rule) for rule in re.findall(r'\{"src": \["(?:autogroup:member|<tailnet-login>)"\], "dst".*?\}', self.PLAIN) if '"ip"' in rule]
+        self.assertEqual(sorted(rule["src"][0] for rule in rules), ["<tailnet-login>", "autogroup:member"])
+        for rule in rules:
+            rule["src"] = [name.replace("<tailnet-login>", "operator@example.com") for name in rule["src"]]
+        self.assertEqual(policy.findings({"grants": rules}, "operator@example.com"), [])
+
+    def test_the_tools_are_ready_before_the_steps_that_need_them(self):
+        """`gh release verify` is in the help from 2.81 on, and a new WSL has no Git identity."""
+        row = next(line for line in GUIDE.splitlines() if line.startswith("| GitHub CLI"))
+        self.assertRegex(row, r"\| 2\.(?:8[1-9]|9\d|\d{3,}) or later, from \[[^]]+\]\(https://github\.com/cli/cli/")
+        self.assertIn("git config --global user.email", GUIDE.split("git commit", 1)[0])
 
 
 if __name__ == "__main__":

@@ -25,8 +25,10 @@ from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[2]))
+sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, str(HERE.parent / "deploy"))
 
+import azure_cli  # noqa: E402
 from sfwf import alerts, azure, context, deploy, envelope, restore, runcmd, teardown, terraform  # noqa: E402
 import world as w  # noqa: E402
 
@@ -104,6 +106,10 @@ if len(args) == 3 and args[:2] == ["-d", "-i"]:
     raise SystemExit(0)
 raise SystemExit(2)
 '''
+
+
+def backup_version(completed):
+    return completed.strftime("%Y-%m-%dT%H:%M:%S") + ".1234567Z"
 
 
 def option(args, name):
@@ -343,6 +349,7 @@ class RestoreWorld(w.DeployWorld):
         return {"metadata": dict(entry["metadata"])}
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
+        azure_cli.check(args)
         a = list(args)
         if a[:3] == ["storage", "blob", "show"]:
             container, name = option(a, "--container-name"), option(a, "--name")
@@ -446,7 +453,7 @@ class TeardownWorld(RestoreWorld):
     def backup(self, completed, *, vm=None):
         value = super().backup(completed, vm=vm)
         value.update(reason="nightly", blob="backups/paperclip-hermes-" + completed.strftime("%Y%m%dT%H%M%SZ") + "-" + value["backup_id"] + ".tar.age",
-                     version=completed.strftime("%Y-%m-%dT%H:%M:%S") + ".1234567Z", recipient_fp=BACKUP_FP,
+                     version=backup_version(completed), recipient_fp=BACKUP_FP,
                      sha256=hashlib.sha256(CIPHERTEXT).hexdigest(), size=len(CIPHERTEXT), kit_commit=w.OLD)
         return value
 
@@ -472,17 +479,21 @@ class TeardownWorld(RestoreWorld):
         return super().alert(kind, target, key, title, text, reason=reason)
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
+        azure_cli.check(args)
         a = list(args)
         if a[:2] == ["disk", "list"]:
             self.log.append(("disk-list",))
             if option(a, "--subscription") != w.SUBSCRIPTION:
                 return []
             return [{"id": disk, "uniqueId": self.disk_unique if disk == DISK_ID else "os", "LastOwnershipUpdateTime": self.disk_owned_at} for disk in ([DISK_ID] if self.data_disk_present else []) + ([OS_DISK_ID] if self.vm_present else [])]
-        if a[:3] == ["storage", "blob", "show"] and option(a, "--container-name") == "backups" and option(a, "--version-id"):
-            self.log.append(("blob-show", "backups", option(a, "--name"), identity, option(a, "--version-id")))
-            if self.blob_version is not None and option(a, "--version-id") != self.blob_version:
-                raise context.WorkflowError("azure-failed", "blob show")
-            return {"properties": {"contentLength": self.blob_size or len(self.ciphertext)}, "metadata": {"recipient_fp": self.blob_fp or BACKUP_FP}}
+        if a[:3] == ["storage", "blob", "list"] and option(a, "--include") == "mv":
+            # A prefix also finds longer names. Only a listing gives the metadata of a version: show has no --version-id.
+            name, stamp = option(a, "--prefix"), re.search(r"-([0-9]{8}T[0-9]{6}Z)-", option(a, "--prefix"))
+            version = self.blob_version or backup_version(datetime.strptime(stamp[1], "%Y%m%dT%H%M%SZ"))
+            self.log.append(("blob-versions", "backups", name, identity, version))
+            value = {"properties": {"contentLength": self.blob_size or len(self.ciphertext)}, "metadata": {"recipient_fp": self.blob_fp or BACKUP_FP}}
+            return [dict(value, name=name + ".other", versionId=version), dict(value, name=name, versionId="2026-01-01T00:00:00.0000000Z", metadata=None),
+                    dict(value, name=name, versionId=version)]
         return super().az(*args, target=target, identity=identity, side=side, timeout=timeout)
 
     # ------------------------------------------------------------ Terraform with the data disk

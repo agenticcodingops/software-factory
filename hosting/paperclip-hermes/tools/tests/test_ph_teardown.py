@@ -968,7 +968,7 @@ class DestroyTests(TeardownTestCase):
             self.blob_version = version
         switched({}, {"name": "backups/migrated/" + "4" * 64 + ".age"})
         self.assertIsNone(self.run_teardown(), self.stdout)
-        self.assertEqual([e[2:] for e in self.log if e[0] == "blob-show"], [(copied, "mint", version)])
+        self.assertEqual([e[2:] for e in self.log if e[0] == "blob-versions"], [(copied, "mint", version)])
         for name in ("destroy-auth-", "destroy-"):
             backup = self.records[name + KEY + ".json"]["backup"]
             self.assertEqual((backup["blob"], backup["version"]), (copied, version))
@@ -1176,7 +1176,7 @@ class UninitializedDestroyTests(TeardownTestCase):
     def assert_destroyed(self, phases):
         self.assertFalse(self.data_disk_present or self.vm_present)
         self.assertEqual(self.backups(), [])
-        self.assertFalse([e for e in self.log if e[0] == "blob-show"])
+        self.assertFalse([e for e in self.log if e[0] == "blob-versions"])
         authorization = self.records["destroy-auth-" + KEY + ".json"]
         record = self.records["destroy-" + KEY + ".json"]
         for value in (authorization, record):

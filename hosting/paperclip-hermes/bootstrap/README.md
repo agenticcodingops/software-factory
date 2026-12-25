@@ -19,10 +19,17 @@ var-files are removed in every exit path, after role cleanup. Never put
 credentials in configuration, CLI arguments, Terraform variables or backend
 settings. No private key, SAS, bearer token, plan or pulled state is written by
 bootstrap. Terraform itself can write `errored.tfstate` when a backend save fails.
-Bootstrap detects that file, moves it to a private 0600 `recovery/ID/errored.tfstate`,
-reports `terraform state push` recovery instructions and blocks further work until
-the operator recovers and securely deletes it. `cleanup` remains available. This
-explicit recovery exception preserves the only copy of unsaved state. Subprocess failures intentionally hide diagnostics that could contain
+Bootstrap detects that file, moves it to a private 0600 `recovery/STACK-ID/errored.tfstate`,
+names the stack and blocks further work while the file is there. The operator stops and reports it.
+A person who knows Terraform recovers it with `terraform state push` against the backend of that stack in
+`bootstrap.json`, then deletes it securely. That needs a temporary data role on the state account.
+`cleanup` remains available. This explicit recovery exception preserves the only copy of unsaved state.
+An interrupt (Ctrl+C, a closed terminal) goes to Terraform as one SIGINT. Terraform then has 10 minutes to save
+its state and release the state lock. A killed run leaves the lock, a blob lease without an end: the next
+run names the state blob and the lock ID. The steps to remove it are in
+[A8 of the first install](../../../docs/operator/first-install.md#when-a-terraform-state-is-locked).
+Bootstrap refuses a private JSON file with a syntax error or with the same key twice, and names the file and the
+place or the key. Subprocess failures intentionally hide diagnostics that could contain
 request bodies. Decrypted archives pass directly between the two age processes.
 Ciphertext is held in memory during copying; provision memory for the largest blob.
 
@@ -135,12 +142,21 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    apply of `module.host.module.workload_rg[0]`, using private
    `config/host-NAME.tfvars.json` and `bootstrap.json`'s `backends.host-NAME`. Before creating that RG, bootstrap targets only `module.trust.azurerm_role_definition.target` and records its `deallocator_role_id` in the private host inputs. Host inputs must match the final root variables (there is no `budget_start`); original `bootstrap_custom_data` and all five live `protocol_tags`, including `sf-maintenance-until`, pass through unchanged. Only the RG is applied here; later VM plans must read live tags under the target lock and run plan-guard.
    This establishes the RG before trust's RG-scoped grants. No host is created.
+   Before it creates anything, and also in the dry run, it refuses if somebody else has the name of a storage
+   account or of the key vault that does not exist yet. A dry run skips this check while the vault subscription has
+   not registered `Microsoft.Storage` or `Microsoft.KeyVault`. REGION needs a
+   [paired region](https://learn.microsoft.com/en-us/azure/reliability/regions-list), because the storage is `Standard_GRS`.
+   After the trust apply it runs `terraform init` for the
+   `tailnet` and `host` backends: the first init writes the empty state, which the read-only plan identity cannot do.
+   It leaves out a backend in another storage account or in another tenant.
    Cost forecast input is in private `cost-query.json` (Azure Forecast API body).
-   Usage and forecast authorization failures fail the operation. The command prints
+   A missing or failed forecast fails the operation, as its last step: Azure has none before about a week of
+   charges (first-install.md, step A8). The command prints
    vCPU family/Total Regional and credit-minus-forecast headroom. Repeated targets
    extend the same trust state and retain existing entries. Every trust initialization uses `render-trust.py` with the full inventory and subscription aliases; removal retains old aliases for that apply. New trees exclude state, plans, tfvars and provider caches. Bootstrap refuses source symlinks that escape the source tree and private output parents that escape the instance directory. When ops refs exist, bootstrap selects the target's live `sf-approved-sha` for static caller additions in the private directory for CODEOWNER review. A missing approved tag refuses staging; existing entries remain for the reviewed deployment handoff. Other targets' literal refs are preserved byte-for-byte. Each file uses the shared `sfwf.callers.header()` with its ADR schedule (ph-power is dispatch-only), followed by independent `target-NAME` jobs with `if: inputs.target == '' || inputs.target == 'NAME'`, the reusable workflow's permission union, a full SHA and `# vX.Y.Z`, and the shared `with` fields (`action` or `delegation_probe` where required). Caller refs must use the configured `source_repo`; forks are supported. An outdated header is restaged in full for CODEOWNER review, while existing target entries retain their exact bytes; this is how an existing instance gets the ph-power `session` input that binds automatic stops to their session (issue 107). An old-format entry or invalid source/release is refused with the file and entry name. It never pushes these caller edits to main. More than one foreign
    target tenant requires a separately reviewed root composition.
-   `--vault-mode same-subscription` requires identical subscriptions. With a
+   `--vault-mode same-subscription` requires identical subscriptions. It reads the spending limit from Azure
+   Resource Manager, because `az account show` never has it. With a
    spending limit On, it additionally requires `--accept-vault-risk`: exhausted
    credit can make backups and state unavailable with the VM.
    The first apply records its home target; `--role-home-target NAME` can explicitly select it. Adopting existing targets requires that explicit input (select the formerly first lexical target). Its key, subscription and region cannot change; decommissioned home targets remain registered. Omitted `--scope` preserves an existing target's RG ownership.
@@ -284,7 +300,8 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    when the policy matches, no other active policy blocks the event and that run
    started. It writes no receipt.
 7. `sf restore-assist --backup-account ACCOUNT --staging-account STAGING --blob backups/NAME --version VERSION --staging-blob restore/UNIQUE --ephemeral-recipient RECIPIENT --key-cmd EXECUTABLE --apply`
-   reads the recorded fingerprint before retrieving a key. The adapter returns
+   reads the recorded fingerprint before retrieving a key, with `--version` from a listing, because
+   `az storage blob show` cannot read a version. The adapter returns
    the key on stdout into an anonymous pipe (`key-file.py read FILE`). Bootstrap verifies
    the recipient, then streams decryption directly into encryption for the host's
    ephemeral recipient. Upload uses Entra authentication, a unique create-only
@@ -703,7 +720,8 @@ dead-man check after the switch close that gap.
 
 ### Backups, the map file and reruns
 
-Backups request versions, metadata and immutability policies together (`--include vmi`),
+Backups list versions with their metadata (`--include vm`) and read each version's immutability policy with the
+List Blobs REST call, because the Azure CLI cannot list it. A version without a policy refuses the copy. They
 require every version to carry `recipient_fp`, stream only ciphertext, preserve metadata,
 use unique destination names and compare both hashes and destination WORM expiry.
 Archives are copied to `backups/migrated/<sha256>.age`; receipts under

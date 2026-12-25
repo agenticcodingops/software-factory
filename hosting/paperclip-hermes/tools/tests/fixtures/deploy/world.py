@@ -29,6 +29,7 @@ import uuid
 from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, plan, runcmd, selfref, status, terraform
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import azure_cli  # noqa: E402
 import cost_fixture  # noqa: E402
 import host_state_fixture as host_state  # noqa: E402
 
@@ -410,6 +411,7 @@ class DeployWorld:
         return copy.deepcopy(self.records[short])
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
+        azure_cli.check(args)
         if args[:1] == ("network",):
             # The deploy identity has network rights only on its resource group, so no list of the whole subscription.
             self.log.append(("ips", args[1]))
