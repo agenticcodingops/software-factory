@@ -127,7 +127,7 @@ Three rules hold on every host:
 
 Three more points on Codex:
 
-- **Use the plain `codex exec` way:** `codex_local` with `runner: "legacy"` and `engine: "cli"`. OpenAI documents that one. Without them, Paperclip on Linux selects its own Runner, which uses the Codex app-server. The kit guide still describes the Runner and must be corrected. OpenAI says that this sign-in ["has never been permitted for commercial or hosted services"](https://learn.chatgpt.com/docs/app-server). Existing local and open-source applications may keep using it.
+- **Use the plain `codex exec` way:** `codex_local` with `runner: "legacy"` and `engine: "cli"`. OpenAI documents that one. Without them, Paperclip on Linux selects its own Runner, which uses the Codex app-server. The [kit guide](../../hosting/paperclip-hermes/kit/README.md#billing-path-per-agent) uses this way. OpenAI says that this sign-in ["has never been permitted for commercial or hosted services"](https://learn.chatgpt.com/docs/app-server). Existing local and open-source applications may keep using it.
 - **Paperclip also reads your plan usage** with the stored login, from an address that is ["not a promise of a stable public API"](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/doc/connections/AI-CONNECTIONS.md). We found no statement from OpenAI about this.
 - **Codex has its own sandbox, and it ["may not work"](https://learn.chatgpt.com/docs/agent-approvals-security) in a container.** Then OpenAI says to let the container isolate it and to turn that sandbox off. In the Paperclip container, this means that a run can read everything that the container holds.
 
@@ -195,7 +195,7 @@ What stays open:
 
 - There is no guide from the download to a running system, and the kit README has the steps around Tailscale in the wrong order.
 - `sfctl configure-install` accepts only an Azure VM, and the nightly backup needs an Azure storage account.
-- The installer does not create `/opt/software-factory/current`, which the nightly backup uses. No CI job runs the whole installer. This concerns option A too.
+- The installer of the kit does not create `/opt/software-factory/current`, which the nightly backup uses. In option A, the agent on the server creates it. No CI job runs the whole installer. This concerns option A too.
 - Nobody has tested whether the containers can reach the local network.
 - The kit does not encrypt the disk, and it does not create the `admin` user that the documented commands expect.
 

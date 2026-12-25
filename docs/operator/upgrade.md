@@ -15,7 +15,7 @@ another path: it tests the rollback too, on a server without real data.
 
 **Plan one day.** Begin in the morning. Steps 4 to 7 belong together: 24 hours after the run of step 4, a rollback is
 no longer possible and `ph-ops` may only stop the server. The run of step 4 and the run of step 7 must each
-start more than 150 minutes before `shutdown_time`.
+be approved more than 150 minutes before `shutdown_time`.
 
 **Until step 6 is merged, `ph-power` cannot start the server**, and the server still goes off each day.
 
@@ -88,7 +88,8 @@ move a workflow.
    | `deploy` **and** `mint` | `"phTeardownR2": "<source-repo>/.github/workflows/ph-teardown.yml@<new-sha>"` |
 
    Do not add the four ops workflows yet: `trust` refuses them with `Stale ops SHAs` until step 4 is done.
-3. Do [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe).
+3. Do [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe). Stay on this branch, and do not run `git pull`
+   after the merge in A6.
 4. Run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) again, first dry, then with
    `--apply`. In a new billing period, first change the dates in `cost-query.json`
    ([A7](first-install.md#a7-create-the-cost-query)).

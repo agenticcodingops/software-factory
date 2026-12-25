@@ -10,7 +10,8 @@ A first install takes **two runs of the same workflow, each with its own approva
 2. You enter the secrets on the host, over Tailscale SSH.
 3. Run 2 starts the apps, takes the first backup and ends green.
 
-Begin early in the day. Each run must start more than 150 minutes before `shutdown_time`. Nobody has
+Begin early in the day. **Approve** each run more than 150 minutes before `shutdown_time`: the run looks at the clock
+after your approval, not when you start it. Nobody has
 measured a real install yet: allow up to two hours for run 1 and one hour for run 2.
 
 ## B1. Before you dispatch
@@ -65,7 +66,7 @@ this order:
 | --- | --- |
 | `policy-lint: enforcing passed` | the committed policy passed enforcing lint |
 | `host plan: plan-guard passed` | a non-applying host plan passed the plan guard |
-| `<target>: headroom <n>` and `<target>: projected spending-limit date <date>` | the cost guard |
+| `<target>: headroom <n>` and `<target>: projected spending-limit date <date>` | the cost guard. While Azure has no cost forecast and you use `override_cost=true`, you see one line instead: `<target>: headroom/projected spending-limit date unavailable: ...`. That is expected |
 | `first install: fresh; VM absent` | the first-install path was chosen |
 | `tailnet applied` | the hardened tailnet policy was applied |
 | `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Live checks](live-checks.md#q-d-tailnet-policy-read-back)); a release that sets `ACL_READBACK = "noop-and-committed-hash"` prints `tailnet policy verified (noop-and-committed-hash)` instead |
@@ -382,7 +383,8 @@ your GitHub notification settings now. Within 24 hours:
    }
    ```
 
-2. Repeat [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe) (probe, merge, approve, collect).
+2. Repeat [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe) (probe, merge, approve, collect). Stay on the
+   branch from step 1, and do not run `git pull` after the merge in A6.
 3. Rerun the [A8](first-install.md#a8-create-the-vault-and-identities-trust) `trust` command with `--apply`.
 
    Expected: besides the usual output,
