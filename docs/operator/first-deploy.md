@@ -397,8 +397,15 @@ the same command: it also works on a running VM.
 
 ## B7. Finalize
 
+Read [Cost](cost.md) now: it says what the host costs while it is off, and what each cost alert means.
+
 Continue with [live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback): its
 first step is the finalize of this install.
+
+Before you put real data on the server, do
+[P1](live-checks.md#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and the
+[restore drill](live-checks.md#restore-drill-can-you-open-a-real-backup). If you ever need them:
+[Restore](restore.md) and [Break glass](break-glass.md).
 
 ## Change a host setting later
 

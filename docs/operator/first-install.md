@@ -12,6 +12,8 @@ The guide has these parts:
 - [Live checks](live-checks.md): checks built into the first install and its first upgrades,
   with what to report back.
 - [Teardown](teardown.md): how to remove the host if you want to stop paying for it.
+- Later, when you need them: [Cost](cost.md), [Restore](restore.md) and [Break glass](break-glass.md). The
+  [index](README.md) says which page to read when.
 - [Before a flag is turned on](before-flags.md): steps for later. They are **not** needed for the
   first install.
 
@@ -1059,6 +1061,8 @@ pull request makes the new person a code owner, and you still need the bypass to
    - `pilot_monthly_cap`: the most that the host's resource group may cost in a month, in the currency of
      `monthly_credit`. The budget is this number or `headroom`, whichever is lower, but at least 5. Do not
      leave it out: Terraform would use 35, but `ph-cost-guard` has no default and every run of it would fail.
+     The example values give a budget of 20. With 8 hours of use a day, Azure then stops the server after about ten
+     days, without a mail. Read [Check your budget](cost.md#check-your-budget-before-the-first-month) before you choose.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
      `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.

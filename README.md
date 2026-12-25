@@ -53,8 +53,8 @@ The words "alpha" and "beta" are not statuses in this table. The kit and its CI 
 ## Design of the Azure deployment
 
 [ADR 0001](docs/adr/0001-azure-deployment.md) (status: Proposed, until a real deployment exists) sets out an automated, reusable
-Azure deployment. An adopter connects GitHub to an Azure subscription, runs one bootstrap script
-once, then runs workflows. The design uses Terraform with Azure Verified Modules and GitHub Actions
+Azure deployment. An adopter connects GitHub to an Azure subscription, sets it up by running one bootstrap
+script in several steps, then runs workflows. The design uses Terraform with Azure Verified Modules and GitHub Actions
 over OIDC, with no stored cloud secrets. It also covers automated upgrades, backups, credential
 rotation, cost guards and subscription moves. The table above shows which parts have code. No part
 of that deployment has been run against a live subscription from this repository.
