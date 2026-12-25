@@ -204,7 +204,9 @@ dispatch another one. After any other configuration merge, the run that it start
 | `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
-| `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
+| `headroom` | the forecast leaves less credit than your `headroom`: check `headroom`, `monthly_credit` and `billing_period_start_day` |
+| `cost-authz` | the workflow could not read the cost forecast, so it does not know if the credit is enough. If the message says that Azure has no cost forecast, the subscription has too little cost history: Azure needs one week after the first charges. A new subscription answers no cost question at all in its first 48 hours, and the message then says `cost read`. Wait and dispatch again, or look at the costs yourself in the Azure portal, under Cost Management, and dispatch with `-f override_cost=true` at the end of the command. This option skips only the check of the credit. If the subscription is older than that, check `monthly_credit` and `billing_period_start_day`; if both are right, report it |
+| `run-command-transport` | Azure did not return the result of a command on the host, although the run waited 10 minutes longer than the command may take. Dispatch again once. If it stops here again, report it |
 | `source-mismatch` | the host was created to fetch its kit from another repository than the one in the callers: use the `<source-repo>` it was created with. To change it, the host must be created again |
 | `recovery-required` | the data disk is not mounted. If two disks carry the label `sf-data`, follow [Two disks labelled sf-data](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#two-disks-labelled-sf-data); otherwise report it |
 | `shutdown-window` | wait until more than 150 minutes before shutdown |
@@ -370,7 +372,8 @@ When Azure turns the host off at `shutdown_time`, no backup is taken before the 
 stop the host yourself before that time: use the `ph-power` command below with `action=stop`.
 
 The workflows also stop the host when the cost forecast is too high. The issue `cost-forecast: <target>`
-then says what you can do.
+then says what you can do. While Azure has no forecast yet, in the first week after the first charges, the
+same issue says so and `ph-ops` and `ph-cost-guard` end red, but they do not stop the host for it.
 
 **Start the host again** with `ph-power`, and wait until the run is green:
 

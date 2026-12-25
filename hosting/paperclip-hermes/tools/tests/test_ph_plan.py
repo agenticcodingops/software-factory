@@ -22,6 +22,7 @@ import urllib.request
 
 import yaml
 
+import cost_fixture
 from test_sfwf_config import FakeAPITestCase, guid, target_config
 from test_sfwf_stdlib import ROOT, TOOLS
 from sfwf import alerts, azure, callers, claims, config, context, gate, install, plan, selfref, squat, status, terraform
@@ -232,8 +233,9 @@ class ReadonlyTestCase(FakeAPITestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.cost_patches = []
-        for name, value in (("query", 10), ("forecast", 20)):
-            patch = mock.patch.object(plan.cost, name, return_value={"properties": {"columns": [{"name": "PreTaxCost"}], "rows": [[value]]}})
+        spent = {"properties": {"columns": [{"name": "PreTaxCost"}], "rows": [[10]]}}
+        for name, answer in (("query", lambda t, body: spent), ("forecast", lambda t, body: cost_fixture.forecast(body, 20))):
+            patch = mock.patch.object(plan.cost, name, side_effect=answer)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -475,6 +477,10 @@ class PlanTests(ReadonlyTestCase):
         self.assertIn("Retail Prices estimate USD 6.00", self.output)
         self.assertIn("headroom 80.00", self.output)
         self.assertIn("projected spending-limit date 2026-12-11", self.output)
+        with mock.patch.object(plan.cost, "forecast", side_effect=cost_fixture.refusal(424, "FailedDependency")):
+            self.reset()
+            self.assertEqual(self.run_cli(), 0, self.error)
+        self.assertIn("headroom/projected spending-limit date unavailable: Azure has no cost forecast", self.output)
         self.reset()
         instance = self.value("config/instance.tfvars.json")
         instance.pop("billing_period_start_day")

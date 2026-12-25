@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import urllib.parse
 
-from . import alerts, azure, config, context, cost, gate, selfref, squat, status, terraform
+from . import alerts, azure, config, context, cost, gate, ops, selfref, squat, status, terraform
 
 SOURCE_TREE = Path(__file__).resolve().parents[2] / "terraform"
 PRICES_ENDPOINT = "https://prices.azure.com/api/retail/prices"
@@ -508,7 +508,6 @@ def costs(target, values):
         body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": start.isoformat(), "to": current.isoformat()},
                 "dataset": {"granularity": "None", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}}
         # https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
-        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
         def amount(value):
             props = value["properties"]
             columns = props["columns"]
@@ -517,16 +516,16 @@ def costs(target, values):
             if not amounts or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in amounts):
                 raise ValueError()
             return sum(amounts)
-        spent = amount(cost.query(target, body))
-        forecast_body = dict(body, type="Usage", includeActualCost=True, includeFreshPartialCost=False)
-        forecast_body["timePeriod"] = {"from": start.isoformat(), "to": ((start.replace(day=28) + timedelta(days=4)).replace(day=day)).isoformat()}
-        projected = amount(cost.forecast(target, forecast_body))
         credit = positive(setting(target, "monthly_credit"))
+        projected = ops.forecast(target, start, (start.replace(day=28) + timedelta(days=4)).replace(day=day), credit)
+        spent = amount(cost.query(target, body))
         lines.append(f"{target}: headroom {cost.headroom(credit, projected):.2f}")
         rate = spent / max(1, (current - start).total_seconds() / 86400)
         lines.append(target + ": projected spending-limit date " + ((start + timedelta(days=credit / rate)).date().isoformat() if rate > 0 else "unavailable: daily run rate"))
     except cost.CostAuthz:
         lines.append(target + ": headroom/projected spending-limit date unavailable: cost-authz")
+    except ops.NoForecast as exc:
+        lines.append(target + ": headroom/projected spending-limit date unavailable: " + str(exc))
     except Exception:
         lines.append(target + ": headroom/projected spending-limit date unavailable: cost read")
     return lines

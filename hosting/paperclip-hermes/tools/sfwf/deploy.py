@@ -861,6 +861,7 @@ def costs(target):
         start = current.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
         if start > current:
             start = (start.replace(day=1) - timedelta(days=1)).replace(day=day)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=day)
         body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": start.isoformat(), "to": current.isoformat()},
                 "dataset": {"granularity": "None", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}}
 
@@ -872,17 +873,16 @@ def costs(target):
                 raise ValueError()
             return sum(amounts)
         # https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
-        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+        projected = ops.forecast(target, start, end, credit)
         spent = amount(cost.query(target, body))
-        forecast_body = dict(body, type="Usage", includeActualCost=True, includeFreshPartialCost=False)
-        forecast_body["timePeriod"] = {"from": start.isoformat(), "to": ((start.replace(day=28) + timedelta(days=4)).replace(day=day)).isoformat()}
-        projected = amount(cost.forecast(target, forecast_body))
         value = cost.headroom(credit, projected)
         rate = spent / max(1, (current - start).total_seconds() / 86400)
         date = (start + timedelta(days=credit / rate)).date().isoformat() if rate > 0 else "unavailable: daily run rate"
         return value, [f"{target}: headroom {value:.2f}", target + ": projected spending-limit date " + date]
     except cost.CostAuthz:
         return None, [target + ": headroom/projected spending-limit date unavailable: cost-authz"]
+    except ops.NoForecast as exc:
+        return None, [target + ": headroom/projected spending-limit date unavailable: " + str(exc)]
     except Exception:
         return None, [target + ": headroom/projected spending-limit date unavailable: cost read"]
 
@@ -922,7 +922,7 @@ def guards(job, opts):
         except (ValueError, TypeError):
             raise refused("cost-authz", "headroom setting required") from None
         if value is None:
-            raise refused("cost-authz", "cost read failed closed; override_cost skips only this guard")
+            raise refused("cost-authz", lines[-1] + "; see B4 of docs/operator/first-deploy.md; override_cost=true skips only this guard")
         if value < threshold:
             raise refused("headroom", "forecast headroom below the configured threshold")
     try:
@@ -1011,10 +1011,20 @@ def _run(target, name, argv, **kwargs):
 
 
 def public_ip(target, vm):
+    """The one public address of the VM, read in its resource group.
+
+    `az vm list-ip-addresses` lists every network interface and address of the subscription, where the deploy identity has
+    no network rights: https://github.com/Azure/azure-cli/blob/azure-cli-2.93.0/src/azure-cli/azure/cli/command_modules/vm/custom.py
+    """
+    host = config.host(target)
+    group = ("--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"])
     try:
-        value = azure.az("vm", "list-ip-addresses", "--ids", vm["id"], target=target)
-        addresses = [entry["ipAddress"] for item in value for entry in item["virtualMachine"]["network"]["publicIpAddresses"]]
-        if len(addresses) != 1:
+        used = [entry["publicIPAddress"]["id"].lower() for nic in azure.az("network", "nic", "list", *group, target=target)
+                if ((nic.get("virtualMachine") or {}).get("id") or "").lower() == vm["id"].lower()
+                for entry in nic["ipConfigurations"] if entry.get("publicIPAddress")]
+        addresses = [entry["ipAddress"] for entry in azure.az("network", "public-ip", "list", *group, target=target)
+                     if entry["id"].lower() in used]
+        if len(used) != 1 or len(addresses) != 1:
             raise ValueError()
         return str(ipaddress.ip_address(addresses[0]))
     except context.WorkflowError:
@@ -1825,6 +1835,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
                       + "/bootstrap.sh --non-interactive /data")
     if "initialized" not in done:
         write_phase(job, guid, "initialized")
+    refresh_maintenance(job)  # the bootstrap, and Azure's delay after each command, may have used most of it
     start_services(job, vm)
     check_health(job)
     job.line(port_scan(public_ip(t, vm)))
