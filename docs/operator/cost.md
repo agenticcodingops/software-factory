@@ -37,7 +37,8 @@ The budget of the host's resource group is the lower of `pilot_monthly_cap` and 
 when 80 % is spent, and again at 100 %.
 
 **The example values in A12 give a budget of 20.** The disks and the IP address alone take about 15 of it. So with
-8 hours a day, expect the first automatic stop after about ten days. That is safe, but it can surprise you. If you want
+8 hours a day, expect Azure to stop the VM for the budget after about ten days. `ph-cost-guard` acts some days earlier,
+but only at its daily run at 07:00 UTC. That is safe, but it can surprise you. If you want
 to use the server every day, decide what you accept and set both values to at least that amount, before the first
 deploy. `headroom` is also in `config/instance.tfvars.json`: change it in both files. `ph-deploy` then also asks for
 that much free credit: it refuses with `headroom` when the forecast leaves less than `headroom` free.
@@ -46,7 +47,8 @@ that much free credit: it refuses with `headroom` when the forecast leaves less 
 
 | Who | When | Backup first? | What you see |
 | --- | --- | --- | --- |
-| `ph-ops`, every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours` | yes | nothing: this is the normal stop |
+| `ph-host-monitor` through `ph-power`, or `ph-ops` every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours` | yes | nothing: this is the normal stop |
+| `ph-ops`, at the same times | **30 days after the first deploy**, the date in the VM's `expires` tag has passed | yes | the issue `expires: <target>`, from three days before. See [below](#the-issue-expires-target) |
 | `ph-ops`, at the same times | the cost forecast is above 95 % of `monthly_credit` | yes, while the server is healthy | the issue `cost-forecast: <target>` |
 | `ph-cost-guard`, every day at 07:00 UTC | the forecast is above 95 %, or a limit below is near | yes, while the server is healthy | for the forecast, the issue. For a limit, only the line `cost thresholds: ...` in the run |
 | The Azure budget of the resource group | 80 % and 100 % of the budget are spent | **no** | **no mail and no issue.** The VM is off |
@@ -107,6 +109,19 @@ Azure budgets and the daily stop still work.
 2. Otherwise run the [A8](first-install.md#a8-create-the-vault-and-identities-trust) `trust` command again, first dry,
    then with `--apply`. It gives the workflow's identity the role **Cost Management Reader** back.
 3. The issue closes itself after the next daily run that can read the cost. If it stays open, report it.
+
+### The issue `expires: <target>`
+
+The first deploy gives the VM an `expires` tag, 30 days later. From three days before that date `ph-ops` keeps this issue
+open. After the date, **every** `ph-ops` run stops the VM. You can still start it with `ph-power`, but by day it runs for
+two hours at most. Nothing is deleted, and each of these stops takes a backup first if the server is healthy.
+
+The issue says `renew through an approved deployment`. **In this release a deployment does not change the date**: Terraform
+keeps the first one (`time_static` in `hosting/paperclip-hermes/terraform/modules/host/main.tf`). No step that we have tested
+renews it.
+
+1. Report the issue as soon as it opens. Do not wait for the date.
+2. Until there is a fix, start the VM when you need it, and expect the stop.
 
 ### The mails from Azure about a budget
 

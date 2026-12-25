@@ -20,6 +20,7 @@ behaves differently, stop and report it.
 | --- | --- |
 | The server is off, or you want to start it | [Start the host again](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), at the end of B6 |
 | A mail or an issue about cost arrives | [Cost](cost.md#what-each-alert-means-and-what-to-do) |
+| The issue `expires: <target>` opens, about 27 days after the first deploy | [Cost](cost.md#the-issue-expires-target) |
 | The GitHub token expires soon | [Renew the GitHub token](first-deploy.md#renew-the-github-token) |
 | You want another time zone, stop time or model | [Change a host setting later](first-deploy.md#change-a-host-setting-later) |
 | You install a newer release, or go back to the old one | [Live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback), C2 to C5 |

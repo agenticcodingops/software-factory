@@ -253,7 +253,9 @@ drill deletes nothing and does not stop the applications.
    ```
 
    **On your computer:** `rm -r "$HOME/sf-restore"`.
-4. Turn the automatic runs on again (part 7, item 5).
+4. Turn all three automatic workflows on again
+   ([part 7](restore.md#7-check-and-put-it-back-into-service), item 5). Without them nothing stops the server, checks its
+   cost or sends an alert.
 
 The full restore, parts 5 to 7, deletes the present data. The best time to try it is now, while the server holds only
 test data. It is your choice.

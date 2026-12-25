@@ -146,19 +146,21 @@ You install the release that **made the backup**. A kit only restores a backup o
 5. Write new dates in `cost-query.json` ([A7](first-install.md#a7-create-the-cost-query)).
 6. Create the identities for the new target. This is step
    [A8](first-install.md#a8-create-the-vault-and-identities-trust) with one more option,
-   `--role-home-target`, which names the **old** target. If you used `--vault-mode same-subscription` or
+   `--role-home-target`. Its value is `role_home_target` in `config/instance.tfvars.json`: the **first** target
+   that this instance ever had. For a first replacement that is the old target. If you used `--vault-mode same-subscription` or
    `--accept-vault-risk` in A8, add it here too:
 
    ```sh
    "$B" trust --vault-subscription <vault-subscription-id> --target <new-target> \
      --subscription <target-subscription-id> --resource-group <new-target-rg> --location <region> \
-     --role-home-target <target>
+     --role-home-target <role_home_target>
    ```
 
    Read the dry run, then run it again with `--apply`. Expected: `config/targets/<new-target>.json` exists.
    The old target stays in the configuration. Do not remove it: it holds the shared roles.
 7. Repeat [A12](first-install.md#a12-commit-the-instance-configuration) for the new name:
-   - in item 1, add `host-<new-target>` to `backends`, with the key `host-<new-target>.tfstate`;
+   - in item 1, check that `backends` in `bootstrap.json` has `host-<new-target>`, with the key
+     `host-<new-target>.tfstate`. `trust` wrote it in step 6;
    - in item 2, copy `config/host-<target>.tfvars.json` to `config/host-<new-target>.tfvars.json`, and
      change `name` and `resource_group_name`. Keep the other values, above all `apps`;
    - skip item 3;
@@ -219,7 +221,17 @@ has measured how long; allow half a day, and begin early.
    ```sh
    gh workflow disable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow disable ph-cost-guard.yml --repo <org>/<instance-repo>
+   gh workflow disable ph-host-monitor.yml --repo <org>/<instance-repo>
+   gh api --paginate "repos/<org>/<instance-repo>/actions/runs?per_page=100" \
+     --jq '.workflow_runs[] | select(.status != "completed") | [.id, .name, .status, .display_title] | @tsv'
    ```
+
+   All three can stop the server: `ph-host-monitor` starts a `ph-power` stop when the server has run for
+   `daily_run_hours`, also if a restore is in progress. Until you turn them on again, no workflow watches the
+   server and no alert arrives.
+
+   The last command lists the runs that have not ended. Expected: nothing. If it lists a run of one of these
+   three, of `ph-power` or of `ph-deploy`, wait until it has ended and run the last command again.
 
    Azure still turns the VM off at `shutdown_time`, and the nightly backup starts 45 minutes before that.
    Be ready before then. Dispatch no other workflow for this target until the end, except where this page
@@ -246,7 +258,7 @@ has measured how long; allow half a day, and begin early.
    sudo /opt/software-factory/current/sfctl status
    ```
 
-   `service-op` must be `null` or show `"phase":"complete"`. If it shows `"phase":"running"`, run
+   `service-op` must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
    `sudo /opt/software-factory/current/sfctl recover` and look again. An upgrade under `last-op` must be
    complete too. If it is not, stop and report.
 5. **On the server**, compare the kit:
@@ -263,11 +275,13 @@ has measured how long; allow half a day, and begin early.
 6. **On the server**, compare the space:
 
    ```sh
-   df -h /data
+   df -h /data /
    ```
 
-   Compare `Avail` with the size of `backup.tar.age`. Have at least four times that size: the restore needs
-   about twice the size to work in, and then room for the restored data. The data disk has 64 GB.
+   Compare `Avail` with the size of `backup.tar.age`. On `/data`, have at least four times that size: the
+   restore needs about twice the size to work in, and then room for the restored data. The data disk has 64 GB.
+   On `/`, have at least three times that size: the encrypted file is there twice for a moment (part 3), and the
+   backup of part 2 is packed there.
 
 ### 2. Keep a copy of the present data
 
@@ -418,8 +432,12 @@ cleans up after a restore that was cut off.
    ```sh
    gh workflow enable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow enable ph-cost-guard.yml --repo <org>/<instance-repo>
+   gh workflow enable ph-host-monitor.yml --repo <org>/<instance-repo>
+   gh workflow list --all --repo <org>/<instance-repo>
    ```
 
+   Expected: all three show `active`. If the server has run longer than `daily_run_hours` by now, a workflow takes
+   a backup and stops it soon after this. That is the normal daily stop. Let it end before item 6.
 6. Start the server with `ph-power` once more, as in part 1. This takes a backup and restarts the
    applications, so that they use the new token. Expected: the run is green, and `last-backup` in
    `sfctl status` is newer than the restore.

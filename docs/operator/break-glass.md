@@ -44,8 +44,8 @@ Owner, Admin or Network admin of the tailnet.
    `<tailnet-login>` back as in [A13](first-install.md#a13-tailnet-baseline-and-hardening), step 2. Never add a rule
    that allows everybody.
 5. Make `main` the same. **Until you do this, the next `ph-deploy` puts the policy of `main` back and can lock
-   you out again.** If the file on `main` already has exactly the text that you saved, skip to step 6. Otherwise put
-   the saved text into `config/tailnet/policy.hujson` on a new branch, open a pull request, wait until `ph-plan`
+   you out again.** Compare the file on `main` with the text that is **now** in the console,
+   not with the old text from step 3. If they are the same, skip to step 6. Otherwise put the text from the console into `config/tailnet/policy.hujson` on a new branch, open a pull request, wait until `ph-plan`
    passes its policy check, and [review and merge](first-install.md#review-and-merge) it.
 6. Check: the next nightly `ph-plan` run shows `module.tailnet.tailscale_acl.this: no-op` in its summary. Any
    other word there means that the console and `main` still differ.
@@ -78,17 +78,30 @@ through Azure. It needs no tailnet and no SSH, only your Azure login as Owner.
 
    ```sh
    az vm run-command invoke --ids <vm-id> --command-id RunShellScript \
-     --scripts "tailscale status; systemctl is-active tailscaled; /opt/software-factory/current/sfctl status" \
+     --scripts "systemctl is-active tailscaled; tailscale status" \
      --query "value[0].message" -o tsv
    ```
 
-   Expected after about half a minute: the text between `[stdout]` and `[stderr]`.
+   Expected after about half a minute: the text between `[stdout]` and `[stderr]`. The first line is `active`.
+   To look at the applications too, run it again with `--scripts "/opt/software-factory/current/sfctl status"`.
 2. If `tailscaled` is not `active`, restart it with the same command and
    `--scripts "systemctl restart tailscaled; sleep 10; tailscale status"`. Then try `tailscale ssh` again.
 3. If the server says that it is logged out, or somebody removed it from the tailnet, this release has no tested
    way to join it again. Take a backup with the same command and
    `--scripts "systemctl start paperclip-hermes-backup.service && echo DONE"`. Expected: `DONE`. Then report, or
    [make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server).
+
+## When you are in again: close what you opened
+
+1. In **Access controls** in the Tailscale admin console, read the whole policy once. Remove every rule that you added
+   only to get in. Then do steps 5 and 6 of [the policy section](#the-tailnet-policy-locks-you-out) for that text.
+2. Check that the console editor is locked again: it must offer **Edit anyway**. If it does not, turn
+   **Prevent edits in the admin console** on, on the page **Policy file management** of the console
+   ([how](https://tailscale.com/docs/integrations/github/gitops)).
+3. If you used a computer that is not yours, run `az logout` and `gh auth logout` there, and sign out of GitHub, Azure and
+   Tailscale in its browser. If you added it to your tailnet, remove it on the
+   [Machines page](https://console.tailscale.com/admin/machines).
+4. If you stopped the VM or turned a workflow off, start it or turn it on again.
 
 > **Report back:** what locked you out, each command that you ran with run command, and its output without
 > secrets.
