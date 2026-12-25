@@ -664,7 +664,7 @@ class OpsTests(Fixture, unittest.TestCase):
         day=timedelta(days=1)
         for value,text in ((self.now+2*day,"The server expires on 2026-12-02 12:00 UTC. After that, every ph-ops run stops it."),
                            (self.now-day,"The server expired on 2026-11-29 12:00 UTC. Every ph-ops run now stops it."),
-                           (self.now+32*day,"The server's expiry date, 2027-01-01 12:00 UTC, is later than any deployment sets."),
+                           (self.now+30*day+timedelta(minutes=1),"The server's expiry date, 2026-12-30 12:01 UTC, is later than any deployment sets."),
                            (None,"The server has no readable expiry date"),("bad","The server has no readable expiry date"),
                            ("9999-12-31T23:59:59-10:00","The server has no readable expiry date")):
             with self.subTest(value=value):

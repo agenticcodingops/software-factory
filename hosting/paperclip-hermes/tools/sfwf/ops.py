@@ -1271,7 +1271,7 @@ def expires(run):
     except (ValueError, TypeError):
         state = "The server has no readable expiry date (the VM tag expires), so no date limits how long it stays in use."
     else:
-        if timedelta(days=3) < left <= timeguard.EXPIRY + timedelta(days=1):
+        if timedelta(days=3) < left <= timeguard.EXPIRY:
             run.clear("expires")
             return
         day = until.strftime("%Y-%m-%d %H:%M UTC")

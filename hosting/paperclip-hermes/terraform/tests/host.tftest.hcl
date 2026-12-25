@@ -97,7 +97,7 @@ run "a_live_expires_tag_in_another_spelling_is_kept" {
   command = plan
   variables { protocol_tags = { Expires = "2026-12-20T14:00:00+00:00" } }
   assert {
-    condition     = { for key, val in output.invariants.tags : key => val if lower(key) == "expires" } == tomap({ Expires = "2026-12-20T14:00:00+00:00" })
+    condition     = join(",", [for key, val in output.invariants.tags : "${key}=${val}" if lower(key) == "expires"]) == "Expires=2026-12-20T14:00:00+00:00"
     error_message = "A plan must pass the live date through and add no second one."
   }
 }
