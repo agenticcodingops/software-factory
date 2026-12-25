@@ -1,6 +1,6 @@
 # Gaps
 
-> Checked on 2026-12-25 against commit [`ca09eb3`](https://github.com/agenticcodingops/software-factory/commit/ca09eb3). For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
 
 Questions an article would need answered that this repository cannot answer. They go to the author. None is answered here by guesswork. Questions that the repository answers now were removed: the answers are in [Evidence](evidence.md), [Limits](limits.md) and [How it works](how-it-works.md).
 
@@ -26,7 +26,7 @@ Questions an article would need answered that this repository cannot answer. The
 5. How much did the automated reviews cost, in money or subscription usage?
 6. How long did each work package take in human time, and how much of it was review and approval?
 7. How many operator approvals does one upstream release need in practice? The ADR names approval fatigue as a risk ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)), but there is no measurement.
-8. Does the stated minimum of Docker Compose v2.33.1 work? The [README](../../README.md#local-checks) states it. CI tests the kit only with the version on the GitHub runner, 2.38.2 on 2026-12-24 ([run 51684328340](https://github.com/agenticcodingops/software-factory/actions/runs/51684328340)).
+8. Does the stated minimum of Docker Compose v2.33.1 work? The [README](../../README.md#local-checks) states it. CI runs the kit's unit tests with the version on the GitHub runner (2.38.2 on 2026-12-24) and the container test with the newest one, 5.8.1 on 2026-12-25 ([ci.md](../ci.md)). No run uses 2.33.1.
 
 ## Who wrote what
 

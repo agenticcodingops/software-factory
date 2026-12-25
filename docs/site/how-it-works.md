@@ -1,6 +1,6 @@
 # How it works
 
-> Checked on 2026-12-25 against commit [`ca09eb3`](https://github.com/agenticcodingops/software-factory/commit/ca09eb3). For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
 
 This page describes what the code does. The kit runs in CI in real containers. Nothing on this page has run on a real Azure subscription, a live instance repository or a tailnet yet. The design is [ADR 0001](../adr/0001-azure-deployment.md), whose status is Proposed until a real deployment exists. Steps where a person must decide or approve are marked **[HUMAN]**.
 

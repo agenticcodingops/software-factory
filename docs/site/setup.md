@@ -1,6 +1,6 @@
 # Setup
 
-> Checked on 2026-12-25 against commit [`ca09eb3`](https://github.com/agenticcodingops/software-factory/commit/ca09eb3). For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
 
 There are four setups. Sections 1 and 2 are for people who change this repository. Sections 3 and 4 are for people who want to run Paperclip and Hermes on Azure. If you only want to install, go to the [first-install guide](../operator/first-install.md).
 

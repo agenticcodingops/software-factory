@@ -1,6 +1,6 @@
 # Limits
 
-> Checked on 2026-12-25 against commit [`ca09eb3`](https://github.com/agenticcodingops/software-factory/commit/ca09eb3). For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
 
 Read this page before you install. It says what the first installable release does not do.
 
@@ -81,7 +81,7 @@ Risks that the design accepts:
 - Hermes binds its API (8642) and dashboard (9119) to `0.0.0.0`. Code in the SSH sandbox can reach both over plain HTTP, bypassing Caddy. The kit says to treat code in this pilot as trusted and confine it to the fixture repository ([kit README, Connections](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins)).
 - A restore does not bring back OAuth logins, the Claude sign-in, unpushed sandbox worktrees, browser profiles, host packages, tailnet enrolment or cloud resources ([kit README, What is not recovered](../../hosting/paperclip-hermes/kit/README.md#what-is-not-recovered)).
 - The container test runs Paperclip, PostgreSQL and Caddy. Hermes-only and combined installs are covered by unit tests only ([kit README](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
-- The container test uses the Docker version of the GitHub runner. A real host gets the newest Docker packages at install time, which can be other versions than CI tests ([bootstrap.sh](../../hosting/paperclip-hermes/kit/bootstrap.sh)).
+- A real host gets the newest Docker packages at install time ([bootstrap.sh](../../hosting/paperclip-hermes/kit/bootstrap.sh)). The container test installs the same packages on the day it runs ([install-host-docker.sh](../../ci/install-host-docker.sh)), so a host that is installed later can still get versions that CI has not tested.
 - The legacy combined backup and restore drill cannot run until its fixture is migrated ([kit README](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
 
 ## Open issues that matter to a user

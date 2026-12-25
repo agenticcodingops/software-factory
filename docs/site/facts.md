@@ -1,6 +1,6 @@
 # Site facts sheet
 
-> Checked on 2026-12-25 against commit [`ca09eb3`](https://github.com/agenticcodingops/software-factory/commit/ca09eb3). For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
 
 Each row is one plain-English claim. The source is a committed file that states it. UNKNOWN means the repository does not support publishing the claim.
 
