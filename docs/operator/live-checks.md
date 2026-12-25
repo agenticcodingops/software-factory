@@ -245,22 +245,29 @@ drill deletes nothing and does not stop the applications.
    [Restore a backup on a running server](restore.md#restore-a-backup-on-a-running-server), and **stop after part 4**.
 
    Expected: `Verified recovery bundle hashes and manifest`.
-3. Clean up. **On the server:**
+
+   **If a part fails, do not try it again yet.** Write down the step and the message. Then do steps 3 and 4 anyway, and
+   report. The server keeps its data and goes on as before. Put no real data on it until the drill has passed.
+3. Clean up, also after a failure. **On the server:**
 
    ```sh
    sudo /opt/software-factory/current/sfctl restore-abort
    sudo rm -f /var/tmp/recovery.tar.age
    ```
 
-   **On your computer:** `rm -r "$HOME/sf-restore"`.
-4. Turn all three automatic workflows on again
-   ([part 7](restore.md#7-check-and-put-it-back-into-service), item 5). Without them nothing stops the server, checks its
-   cost or sends an alert.
+   Expected: `{"restore":"discarded"}`. If you cannot reach the server, go on: the one-use key is gone when the server
+   next stops, and the file that is left is encrypted.
+
+   **On your computer:** `rm -rf "$HOME/sf-restore"`.
+4. Turn all three automatic workflows on again, **whatever the result is**
+   ([part 7](restore.md#7-check-and-put-it-back-into-service), item 5). Without them no workflow stops the server, checks
+   its cost or sends an alert.
 
 The full restore, parts 5 to 7, deletes the present data. The best time to try it is now, while the server holds only
 test data. It is your choice.
 
-> **Report back (restore drill):** the `name` of the backup, the line from step 2, and how long it took.
+> **Report back (restore drill):** the `name` of the backup, the line from step 2 or the step and message that failed, that
+> all three workflows are `active` again, and how long it took.
 
 ## Live test (c): install, finalize, upgrade, rollback
 

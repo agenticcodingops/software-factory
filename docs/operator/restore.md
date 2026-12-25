@@ -20,6 +20,7 @@ Placeholders are the ones in [Values you will use](first-install.md#values-you-w
 - `<key-file>`: the file with your backup key, from step
   [A9](first-install.md#a9-create-the-backup-key-age-key). You also need its passphrase.
 - `<new-target>` and `<new-target-rg>`: the name and resource group of a replacement server.
+- `<old-vm-id>`: the VM resource ID of the server that you replace, if that VM still exists.
 
 ## Which case is yours
 
@@ -105,6 +106,16 @@ step gave it that right.
    `age` asks for the passphrase of the key file. Expected: `OPENS`. A message that no identity
    matched the recipients means that another key made this backup: look for the older key file.
 
+7. Check which kit made it. This writes nothing to the disk either:
+
+   ```sh
+   age --decrypt --identity <key-file> "$HOME/sf-restore/backup.tar.age" | tar -xOf - manifest.json | grep '"kit_'
+   ```
+
+   Expected: `"kit_commit"` with the `kit_commit` of item 4, and `"kit_modified": false`. With `true` or `"unknown"`,
+   somebody may have changed the kit files on that server, and the restore refuses such a backup, but only **after** you
+   deleted the present data. Choose another backup. If there is none, stop and report, and delete nothing.
+
 `age` takes the encrypted key file directly and asks for the passphrase itself
 ([age manual](https://github.com/FiloSottile/age/blob/v1.4.0/doc/age.1.ronn), option `--identity`). Never write the plain key to
 a file, and never copy the key file to the server.
@@ -128,8 +139,54 @@ You install the release that **made the backup**. A kit only restores a backup o
    steps below. If your instance is at another release now, move it first:
    [how](first-deploy.md#b4-when-the-run-stops). If nothing is printed, stop and
    report.
-2. If the old server is still listed in Tailscale,
-   [delete its device by hand](teardown.md#delete-the-tailnet-device-by-hand).
+2. Make sure that the old server is off and stays off. **Two servers must never work on the same restored data:** the
+   agents on both would do the same work, also when messaging is off. **On your computer:**
+
+   1. Look if the old VM still exists:
+
+      ```sh
+      az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].id" -o tsv
+      ```
+
+      If it prints nothing, or says that the resource group is not found, the VM is gone. If the server is still listed
+      in Tailscale, [delete its device by hand](teardown.md#delete-the-tailnet-device-by-hand). Then go on with step 3.
+
+      If it prints a line, that is `<old-vm-id>`. Do the next three items. Keep its device in Tailscale.
+   2. Stop it, and wait until the run has ended:
+
+      ```sh
+      gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=stop
+      gh run list --repo <org>/<instance-repo> --workflow ph-power.yml --limit 1
+      gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
+      ```
+
+      Go on also if the run is red: the next item shows if the VM is off.
+   3. Check it:
+
+      ```sh
+      az vm get-instance-view --ids <old-vm-id> \
+        --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code" -o tsv
+      ```
+
+      Expected: `PowerState/deallocated`. If not, run `az vm deallocate --ids <old-vm-id>` and check again. If it still
+      shows something else, stop and report.
+   4. Lock it, so that nobody starts it by mistake:
+
+      ```sh
+      az lock create --name sf-old-server-stays-off --lock-type ReadOnly --resource <old-vm-id> \
+        --subscription <target-subscription-id> --query level -o tsv
+      ```
+
+      Expected: `ReadOnly`. Azure then
+      [refuses to start the VM](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/lock-resources).
+      If the command fails, stop and report.
+
+   No schedule starts a VM. But `ph-power` with `action=start` does, for **every** server if you leave out `target`.
+   `ph-deploy`, `ph-teardown` and other workflows can start it too. From now on, dispatch nothing for the old server.
+   Do not run the command in an issue `expires: <target>` either: it is a `ph-deploy` run.
+
+   If the old server was healthy, the stop took one more backup. If you want that newest data,
+   [find and download it](#find-and-download-the-backup) now, and do step 1 again for its `kit`.
 3. Use the checkout of that release, with `B` and `SF_INSTANCE_DIR` set as in
    [A1](first-install.md#a1-check-out-the-release) and [A2](first-install.md#a2-create-the-instance-directory).
    In `<instance-dir>`, update `main` and make a branch:
@@ -137,8 +194,10 @@ You install the release that **made the backup**. A kit only restores a backup o
    ```sh
    cd <instance-dir>
    git switch main && git pull
-   git switch -c chore/replacement-server
+   git switch -c chore/replacement-<new-target>
    ```
+
+   If git says that this branch already exists, take another name, and use it in step 7 too.
 
 4. Delete the whole `"ops": {...}` entry from `workflow_refs` in `config/instance.tfvars.json`. Step 6
    refuses with `Stale ops SHAs` otherwise. Until you hand the ops callers off again in step 9, the
@@ -165,7 +224,15 @@ You install the release that **made the backup**. A kit only restores a backup o
    - in item 2, copy `config/host-<target>.tfvars.json` to `config/host-<new-target>.tfvars.json`, and
      change `name` and `resource_group_name`. Keep the other values, above all `apps`;
    - skip item 3;
-   - do items 4 to 6 on the branch from step 3.
+   - do item 4 without its `git switch -c` line: you are already on the branch from step 3. In place of its last two
+     commands, which name the branch of the first install, run:
+
+     ```sh
+     git push origin chore/replacement-<new-target>
+     gh pr create --repo <org>/<instance-repo> --base main --head chore/replacement-<new-target> --fill
+     ```
+
+   - do items 5 and 6.
 
    Expected before you merge: `ph-plan` is **red** on this pull request. Its summary says
    `head configuration refused: untrusted-context: target file set changed`. `ph-plan` never plans a pull request
@@ -179,12 +246,22 @@ You install the release that **made the backup**. A kit only restores a backup o
 8. Do the [first deploy](first-deploy.md) from B1 to B3a with `-f target=<new-target>`. Skip "First
    sign-in": the restore replaces this empty installation.
 9. Do [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) and
-   [C1](live-checks.md#c1-finalize-the-first-install) for the new target.
+   [C1](live-checks.md#c1-finalize-the-first-install) for the new target. The branch `chore/ops-callers` can still exist
+   from the first install: write `chore/ops-callers-<new-target>` in its place in every command of B6.
 10. Go on with [Restore a backup on a running server](#restore-a-backup-on-a-running-server). Everywhere on
     that part of the page, `<target>`, `<target-rg>`, `<vm-id>` and `<host-dns-name>` are now those of the **new** server.
 
 The new server has another name, so its web addresses change. It is a normal installation: it has backups,
 scheduled operations and upgrades.
+
+**The old server.** If its VM still exists, leave it off and locked. Do not run `ph-teardown` for it: that starts the VM
+and its applications to take a last backup. From B6 on, `ph-ops` looks at both servers, so issues about the old one can
+go on. If you give up the replacement and want the old server back, first stop the **new** one with `ph-power`. Then
+remove the lock:
+
+```sh
+az lock delete --name sf-old-server-stays-off --resource <old-vm-id> --subscription <target-subscription-id>
+```
 
 **The old data disk.** Keep it until you have worked with the new server for some days. No workflow of this
 release removes a disk without its VM unless the server was parked
@@ -204,18 +281,40 @@ hand, such a server works but:
 - it has **no nightly backup**.
 
 You would have to do a second restore, to a new target, to get out of this state. If you already have such a
-server, take a backup by hand and move to a new target with the steps above:
+server, take a backup by hand and restore that file on a new target:
 
-```sh
-tailscale ssh admin@<host-dns-name>
-sudo install -d -m 0700 -o root -g root /data/manual-backup
-sudo bash /opt/software-factory/current/backup.sh --local-dir /data/manual-backup \
-  --recipient <age_recipient> --target <target> --vm-id <vm-id> --work-dir /data
-sudo ls -l /data/manual-backup
-```
+1. **On the server** (`tailscale ssh admin@<host-dns-name>`), make the backup. `<age_recipient>` is the public value
+   `age_recipient` in `config/instance.tfvars.json`:
 
-`<age_recipient>` is the public value `age_recipient` in `config/instance.tfvars.json`. Copy the file off the
-server before you do anything else.
+   ```sh
+   sudo install -d -m 0700 -o root -g root /data/manual-backup
+   sudo bash /opt/software-factory/current/backup.sh --local-dir /data/manual-backup \
+     --recipient <age_recipient> --target <target> --vm-id <vm-id> --work-dir /data
+   sudo cat /data/paperclip-hermes/last-backup.json
+   ```
+
+   Expected: `Backup published: backups/paperclip-hermes-<time>-<id>.tar.age`, then one line with the details of this
+   backup. If the first line is missing, stop and report. Write down `blob`, `backup_id` and `kit_commit` from the last
+   line. **Azure does not have this backup**, although `blob` looks like it. The only copy is on this server.
+2. **On the server**, make a copy that you can fetch. The file name is `blob` without `backups/`:
+
+   ```sh
+   sudo install -m 0600 -o admin /data/manual-backup/paperclip-hermes-<time>-<id>.tar.age ~/backup.tar.age
+   ```
+
+3. **On your computer**, fetch it:
+
+   ```sh
+   mkdir -m 700 -p "$HOME/sf-restore"
+   scp admin@<host-dns-name>:backup.tar.age "$HOME/sf-restore/backup.tar.age"
+   ```
+
+   Then do items 6 and 7 of [Find and download the backup](#find-and-download-the-backup) with this file. Skip items 1 to
+   5 there. If a check fails, stop and report: the server still has its data.
+4. **On the server**, run `rm ~/backup.tar.age`.
+5. Do all steps of [Make a replacement server](#cases-1-and-2-make-a-replacement-server), and soon: what changes on this
+   server after item 1 is not in the file. In part 6 of the restore, `<backup_id>` and `--blob` are the values of item 1.
+   The restore only records them. It reads the file, not Azure.
 
 ## Restore a backup on a running server
 
@@ -270,17 +369,21 @@ has measured how long; allow half a day, and begin early.
    `service-op` must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
    `sudo /opt/software-factory/current/sfctl recover` and look again. An upgrade under `last-op` must be
    complete too. If it is not, stop and report.
-5. **On the server**, compare the kit:
+5. **On the server**, compare the kit. The restore needs exactly the same kit files as the server that made the backup:
 
    ```sh
-   readlink -f /opt/software-factory/current
+   sudo git -C /opt/software-factory/current/ rev-parse HEAD
+   sudo git -C /opt/software-factory/current/ status --porcelain -- .
    ```
 
-   The path contains `kit-<commit>`. The commit must be the `kit_commit` of your backup. If it is another
-   one, this server cannot take this backup: the restore refuses
-   `The backup was made with different kit code`. Choose a backup with the same commit, or
+   The first command must print the `kit_commit` of your backup. If it is another one, this server cannot take this
+   backup. Choose a backup with the same commit, or turn the automatic runs on again
+   ([part 7](#7-check-and-put-it-back-into-service), item 5) and
    [make a replacement server](#cases-1-and-2-make-a-replacement-server) at the release of the backup. Do not
    switch the kit of a running server by hand.
+
+   The second command must print nothing. If it prints a file name, somebody changed the kit on this server, and the
+   restore refuses it. Stop and report.
 6. **On the server**, compare the space:
 
    ```sh
@@ -304,7 +407,8 @@ it.
    sudo /opt/software-factory/current/sfctl status
    ```
 
-   Expected: `DONE` after some minutes, and `last-backup` in the status shows a time of just now.
+   Expected: `DONE` after some minutes, and `last-backup` in the status shows a time of just now. This copy is in Azure.
+   Write down its `blob` and `backup_id`. To go back to it later, restore that backup in the same way.
 
 If it fails, because a service is not healthy for example, **stop**. If you go on without this copy, the
 present data is gone for good. Report first, unless you are sure that you do not need it.
@@ -353,24 +457,42 @@ key.
 
 ### 4. Test the backup before you delete anything
 
-**On the server:**
+1. **On the server:**
+
+   ```sh
+   sudo bash /opt/software-factory/current/restore.sh --fenced --verify-only \
+     --archive /var/tmp/recovery.tar.age --identity /run/paperclip-hermes/restore.key \
+     --target /opt/software-factory/restored --work-dir /data
+   ```
+
+   Expected: `Verified recovery bundle hashes and manifest`. It changes nothing. Do not add `--staged` here, because that
+   deletes the one-use key.
+
+   This proves that the file is complete. It does **not** compare the kit files. Item 7 of
+   [Find and download the backup](#find-and-download-the-backup) and item 5 of part 1 do that: go on only if both gave
+   the expected result.
+2. **On your computer**, only if you made a replacement and the old VM still exists: run the check of
+   [step 2, item 3](#cases-1-and-2-make-a-replacement-server) there again. It must still print `PowerState/deallocated`.
+   `--fenced` in the commands is only your promise that no other server runs with this data. The kit cannot check it.
+
+**If a check fails, or if you want to stop here:** part 4 deletes nothing, so your present data is still there.
+Clean up **on the server:**
 
 ```sh
-sudo bash /opt/software-factory/current/restore.sh --fenced --verify-only \
-  --archive /var/tmp/recovery.tar.age --identity /run/paperclip-hermes/restore.key \
-  --target /opt/software-factory/restored --work-dir /data
+sudo /opt/software-factory/current/sfctl restore-abort
+sudo rm -f /var/tmp/recovery.tar.age
 ```
 
-Expected: `Verified recovery bundle hashes and manifest`. It changes nothing. If it fails, stop: your present
-data is still there. Do not add `--staged` here, because that deletes the one-use key.
+Expected: `{"restore":"discarded"}`. Then turn the automatic runs on again
+([part 7](#7-check-and-put-it-back-into-service), item 5), and report the check that failed.
 
 ### 5. Delete the present application data
 
 The commands of parts 5 and 6 come from the code and have never run on a real server. Your first real restore is their
 first run. Try it once while the server holds only test data.
 
-**From here on the applications are down, and the present data is deleted.** Go on only if part 4 printed its
-expected line and you have the copy of part 2.
+**From here on the applications are down, and the present data is deleted.** Go on only if every check of part 4 is
+good and you have the copy of part 2.
 
 1. **On the server**, delete the containers, volumes and networks of the project. Run the lines one at a time:
 
@@ -386,7 +508,10 @@ expected line and you have the copy of part 2.
    sudo /opt/software-factory/current/sfctl restore-clear
    ```
 
-   Expected: `{"restore":"cleared"}`. If it refuses, something is left: repeat item 1.
+   Expected: `{"restore":"cleared"}`. If it refuses:
+   - `... still has containers, volumes or networks`: repeat item 1, then this item;
+   - `Recover the interrupted backup/restore before another operation`: run
+     `sudo /opt/software-factory/current/sfctl recover`, then repeat items 1 and 2.
 
 These are the commands of the kit README,
 [Clear a restore](../../hosting/paperclip-hermes/kit/README.md#clear-a-restore).
@@ -407,9 +532,21 @@ Do not close the terminal. Expected, among other lines:
 - `Restore complete; messaging is off until you remove KIT_MESSAGING_OFF. Recovery point: ...`
 - `Reauthenticate OAuth logins and reconcile in-flight run IDs before submitting work.`
 
-**If it fails**, it starts no partial data, and the one-use key is deleted. Read the message, then do part 3,
-part 5 and part 6 again. If the terminal closed, first look at `sfctl status` as in part 1: `sfctl recover`
-cleans up after a restore that was cut off.
+**If it fails, or the terminal closed**, do not run it again at once. The kit starts no partial data, but it can
+leave half-restored volumes. Your backup is still on your computer. Keep the message, and do this in this order:
+
+1. **On the server**, look at the state with `sudo /opt/software-factory/current/sfctl status`:
+   - `service-op` shows `"phase": "running"`: run `sudo /opt/software-factory/current/sfctl recover`. This is normal after
+     a restore that failed halfway. Expected: a line that starts with `Interrupted restore`, and then `"phase": "complete"`
+     under `service-op`. If it says `Another host operation is running`, wait some minutes and look again.
+   - `service-op` shows `"phase": "complete"` or is `null`: there is nothing to recover. Do not run `recover`. If `last-op` shows
+     `"operation": "restore"` with `"phase": "complete"` too, the restore succeeded: skip the rest and do part 7.
+2. Do part 5 again, both items. This deletes the half-restored volumes.
+3. Do parts 3 and 4 again, because the one-use key is deleted. Then do part 6 again.
+
+If `recover` or a check of part 4 fails now, or if the restore fails a second time, stop and report. Until you have
+help, leave the automatic runs off and do not start the server with `ph-power`. Azure still turns it off at
+`shutdown_time`.
 
 ### 7. Check and put it back into service
 
@@ -435,7 +572,7 @@ cleans up after a restore that was cut off.
    agent in Paperclip, replace the token in its GitHub connection too
    ([Renew the GitHub token](first-deploy.md#renew-the-github-token), step 3).
 4. Messaging is off after a restore, so that two servers never answer in the same chat. If the old server is
-   gone or you restored on the same server, turn it on:
+   gone, or is off and locked, or you restored on the same server, turn it on:
 
    ```sh
    sudo /opt/software-factory/current/sfctl messaging on

@@ -90,7 +90,8 @@ through Azure. It needs no tailnet and no SSH, only your Azure login as Owner.
 3. If the server says that it is logged out, or somebody removed it from the tailnet, this release has no tested
    way to join it again. Take a backup with the same command and
    `--scripts "systemctl start paperclip-hermes-backup.service && echo DONE"`. Expected: `DONE`. Then report, or
-   [make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server).
+   [make a replacement server](restore.md#cases-1-and-2-make-a-replacement-server). Step 2 there turns this server off
+   and keeps it off. Do not skip it.
 
 ## When you are in again: close what you opened
 

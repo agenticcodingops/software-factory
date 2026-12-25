@@ -32,9 +32,13 @@ To pay less than the "off" price, you must [remove the host](teardown.md#destroy
 
 ## Check your budget before the first month
 
-The budget of the host's resource group is the lower of `pilot_monthly_cap` and `headroom`, but at least 5. Both are in
-`config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Azure stops the VM
-when 80 % is spent, and again at 100 %.
+The budget of the host's resource group is the lower of `pilot_monthly_cap` and `headroom`, rounded down, but at least 5.
+Both are in `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Azure
+stops the VM when 80 % is spent, and again at 100 %.
+
+If you write `"override_cost": true` in that file, `headroom` does not count: a cap of 35 and a headroom of 20 then give a
+budget of 35, not 20. The input `override_cost` of a `ph-deploy` run does not change the budget. It only skips the
+`headroom` check of that run.
 
 **The example values in A12 give a budget of 20.** The disks and the IP address alone take about 15 of it. So with
 8 hours a day, expect Azure to stop the VM for the budget after about ten days. `ph-cost-guard` acts some days earlier,
@@ -51,13 +55,18 @@ that much free credit: it refuses with `headroom` when the forecast leaves less 
 | `ph-ops`, at the same times | **30 days after the last `ph-deploy` run that ended well**: the date in the VM's `expires` tag has passed | yes | the issue `expires: <target>`, from three days before. See [below](#the-issue-expires-target) |
 | `ph-ops`, at the same times | the cost forecast is above 95 % of `monthly_credit` | yes, while the server is healthy | the issue `cost-forecast: <target>` |
 | `ph-cost-guard`, every day at 07:00 UTC | the forecast is above 95 %, or a limit below is near | yes, while the server is healthy | for the forecast, the issue. For a limit, only the line `cost thresholds: ...` in the run |
-| The Azure budget of the resource group | 80 % and 100 % of the budget are spent | **no** | **no mail and no issue** ([#186](https://github.com/agenticcodingops/software-factory/issues/186)). The VM is off |
+| The Azure budget of the resource group | 80 % and 100 % of the budget are spent. At 80 %, not during maintenance (see below) | **no** | **no mail and no issue** ([#186](https://github.com/agenticcodingops/software-factory/issues/186)). The VM is off |
 | The Azure budget of the subscription | 85 % and 100 % of `monthly_credit` are spent | **no** | a mail only, and no stop, until `billing_month_verified` is `true`. The default is `false` |
 | Azure's schedule | `shutdown_time` | **no** | the issue `dead-man: <target>` until a workflow stops the VM the next time |
 
 `ph-cost-guard` compares the real cost with 80 % and 100 % of the first budget and 85 % and 100 % of the second. It
 acts some days early, because Azure reports cost late (`thresholds` in
 `hosting/paperclip-hermes/tools/sfwf/ops.py`).
+
+**During maintenance**, Azure does not stop the VM at 80 % of the first budget or 85 % of the second. Maintenance is the
+time, at most two hours, that a workflow such as `ph-deploy` reserves with the tag `sf-maintenance-until` on the VM. If
+the VM still runs after it, the next daily `ph-cost-guard` run stops it. At 100 %, Azure stops the VM also during
+maintenance.
 
 No cost rule deletes anything or asks for a park. After a stop, `ph-power` can start the VM again. While the forecast
 is too high, the next `ph-ops` run stops it again.
@@ -135,8 +144,18 @@ that you can allow.
 | `<target>-subscription` | 100 % forecast | the credit will probably not last | as for `cost-forecast` |
 
 If the subscription has a [spending limit](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/spending-limit)
-and the credit ends, Azure stops the VM until the next billing period. Storage becomes read-only: if the vault is in the
-same subscription, you can still read the backups, but nothing can write a new one.
+and the credit ends, Azure disables the subscription and stops the VM. Storage becomes read-only: if the vault is in the
+same subscription, you can still read the backups, but nothing can write a new one. What to do depends on the
+subscription:
+
+- **It gets new credit every month**, for example with Visual Studio: Azure turns it on again at the start of the next
+  billing period. Then start the VM with `ph-power`.
+- **It is an Azure free account:** do not wait, because it gets no new credit. The server comes back only after you
+  [upgrade the account to pay-as-you-go](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/upgrade-azure-subscription).
+  From then on you pay for everything that it uses. If you do not want that,
+  [download a backup](restore.md#find-and-download-the-backup) soon: Azure
+  [deletes a disabled subscription](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/subscription-states#disabled)
+  after 1 to 90 days, with everything in it.
 
 **If the VM is off and you do not know why:** look at the last `ph-ops` and `ph-cost-guard` runs. If neither stopped
 it, look at the budgets of `<target-rg>` in the Azure portal, and at `shutdown_time`.
