@@ -3,29 +3,36 @@
 This repository holds tooling and instructions for running Paperclip (an agent control plane) and
 Hermes (an agent gateway) with strict quality and security controls. Today it contains a hardened
 Docker Compose kit for one Ubuntu host. Its CI runs the kit's unit tests and a container end-to-end
-test. Alongside it are Terraform modules, an operator bootstrap and GitHub Actions workflows for a
-proposed Azure deployment. That Azure code is tested only offline, with mock providers and stubbed
+test. Alongside it are Terraform modules, an operator bootstrap and GitHub Actions workflows for an
+Azure deployment. That Azure code is tested only offline, with mock providers and stubbed
 cloud CLIs, and this repository contains no evidence of a live Azure deployment.
+
+**What you need** to install it on Azure: an organization on GitHub Enterprise where you are an owner,
+an Azure subscription where you have the Owner role (two are recommended), the Application Administrator role
+in Microsoft Entra ID, a Tailscale network that you administer, a second GitHub account for the agents, and a Linux
+shell such as WSL. Hermes also needs an OpenAI API key. The exact list is in
+[Prerequisites](docs/operator/first-install.md#prerequisites).
 
 **Start here:** [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md).
 
-**First Azure install:** [step-by-step operator guide with live checks](docs/operator/first-install.md).
+**First Azure install:** [step-by-step operator guide with live checks](docs/operator/first-install.md). It needs a release
+later than v0.9.0. Read the [limits](docs/site/limits.md) first.
 
 ## Status
 
-Status of this tree. [version.txt](version.txt) is `0.9.0`, and the changelog's latest release is 0.9.0 on 2026-12-23. Commits after that release are already on `main` and are included below. The four labels mean:
+Status of this tree, including commits after the last release. [version.txt](version.txt) names the last release, and the [changelog](CHANGELOG.md) says what is in it. The four labels mean:
 
 - **Implemented**: the code is in this repository, and CI exercises it.
-- **Pilot**: the code is in this repository and is tested only offline. The live acceptance it needs is outstanding.
+- **Pilot**: the code is in this repository and is tested only offline. It has never run on a real server, and the live acceptance it needs is outstanding.
 - **Proposed**: designed in [ADR 0001](docs/adr/0001-azure-deployment.md), with no code yet.
 - **Not started**: neither designed nor built.
 
 | Component | Status | Path |
 | --- | --- | --- |
 | Compose kit: Paperclip, PostgreSQL, Hermes, Caddy and an isolated tool sandbox, with Tailscale-only ingress, metadata-service firewalling, encrypted backups to Azure Blob and fenced restore | Implemented | [hosting/paperclip-hermes/kit/](hosting/paperclip-hermes/kit/README.md) |
-| Kit end-to-end test (container upgrade rollback and cross-version restore) | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml) (`kit-e2e` job), [ci/kit-e2e.sh](ci/kit-e2e.sh) |
+| Kit end-to-end test (container upgrade rollback and cross-version restore), and a weekly soak run of the nightly backup | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml) (`kit-e2e` job), [.github/workflows/kit-soak.yml](.github/workflows/kit-soak.yml), [ci/kit-e2e.sh](ci/kit-e2e.sh) |
 | CI: unit tests, ShellCheck, Bats, actionlint, zizmor, gitleaks, Markdown lint, Terraform validate and test, TFLint, Checkov and vulnerability scans | Implemented | [.github/workflows/ci.yml](.github/workflows/ci.yml), [ci/check.sh](ci/check.sh), [docs/ci.md](docs/ci.md) |
-| Release automation (Release Please, kit tarball, SHA-256 checksum and provenance attestation) | Implemented; v0.1.0 published | [.github/workflows/release.yml](.github/workflows/release.yml), [CHANGELOG.md](CHANGELOG.md) |
+| Release automation (Release Please, kit tarball, SHA-256 checksum and provenance attestation) | Implemented; see the [releases](https://github.com/agenticcodingops/software-factory/releases). v0.9.0 and earlier cannot complete a first install on Azure | [.github/workflows/release.yml](.github/workflows/release.yml), [CHANGELOG.md](CHANGELOG.md) |
 | Deny-list of identifiers that must not appear in the public tree | Implemented | [deny-list/](deny-list/README.md) |
 | Risk map: the risk tier of each path, and a checker that classes a change. It reports and blocks no merge | Implemented | [risk-map/](risk-map/README.md), [risk-map.json](risk-map.json) |
 | Reusable check `sf-required`: one required status that a skipped or missing job cannot satisfy. Tested by a self-test workflow; this repository still uses its own `checks` status | Implemented | [gates/required/](gates/required/README.md), [.github/workflows/sf-required.yml](.github/workflows/sf-required.yml) |
@@ -33,19 +40,19 @@ Status of this tree. [version.txt](version.txt) is `0.9.0`, and the changelog's 
 | Terraform modules (using Azure Verified Modules) and the `trust`, `host` and `tailnet` stacks | Pilot: mock-provider tests only, never applied from this repository | [hosting/paperclip-hermes/terraform/](hosting/paperclip-hermes/terraform/README.md) |
 | Operator bootstrap and OIDC probe | Pilot: Bats tests with fail-closed cloud CLI stubs | [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
 | Reusable ops workflows (`ph-plan`, `ph-ops`, `ph-power`, `ph-backup-verify`, `ph-cost-guard`, `ph-host-monitor`, `ph-tailnet-import`) and the instance merge gate | Pilot: unit-tested; live token-exchange and controller acceptance outstanding | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
-| Ruleset payloads | Pilot: the public payload is ready to apply; the others are disabled templates | [hosting/paperclip-hermes/rulesets/](hosting/paperclip-hermes/rulesets/README.md) |
-| Private instance repository template | Pilot: ten thin callers, renovate.json and an optional bot-review workflow; bootstrap substitutes the verified release; offline caller-fixture dry run only | [templates/instance/](templates/instance/README.md) |
-| Deployment workflows `ph-deploy`, `ph-selftest` and `ph-rotate-age` | Pilot: unit-tested offline against a fake Azure and GitHub; a first install joins the tailnet through the host's policy receipt, and `finalize_handoff` removes the recovery tags and completes the upgrade journal (issue #83 P-E, P-F, P-L); the live probes of the tag removal and the tailnet policy readback are outstanding | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
-| Day-2 workflows `ph-restore` and `ph-teardown` | Pilot: unit-tested offline against a fake Azure and GitHub; a rebuild rejoins the tailnet through the host's policy receipt; a restore still stops with a named refusal: the staged fetch, the re-authorization of a restored VM and the recorded tailnet device delete of issue #83 are implemented but disabled until their operator steps | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
-| Vault move `ph-vault-move` and the bootstrap's vault-move phases | Pilot: unit-tested offline against a fake Azure and GitHub; moves within one Entra tenant only; the verify job stops with a named refusal while issue #83's staged fetch is disabled (implemented, waiting on its operator step) | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
-| Day-2 workflow `ph-move` and the bootstrap's config-only drill targets | Pilot: unit-tested offline against a fake Azure, GitHub and Tailscale; a drill and a real move both stop with named refusals: the kit's join receipt and journal completion exist, but the move is not wired to them while its flags stay off (issues #97, #98, #99), so the drill stops at prepare's join-receipt and restore's staged-fetch refusals, and a real move also needs a Tailscale device helper and a node rename | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
-| Components other than the Paperclip and Hermes deployment | Not started | — |
+| Ruleset payloads, which the bootstrap applies to an instance | Pilot: tested against a fake GitHub; committing a payload changes no setting. A person who works alone can opt in to merging their own pull requests | [hosting/paperclip-hermes/rulesets/](hosting/paperclip-hermes/rulesets/README.md) |
+| Private instance repository template | Pilot: ten thin callers, `AGENTS.md`, JSON Schemas for the settings, `renovate.json` and an optional bot-review workflow; bootstrap writes the verified release into the callers; no live instance has run them | [templates/instance/](templates/instance/README.md) |
+| Deployment workflows `ph-deploy`, `ph-selftest` and `ph-rotate-age` | Pilot: unit-tested offline against a fake Azure and GitHub. A first install takes two approved runs, with a planned stop between them for the secrets that you enter on the host. The [live checks](docs/operator/live-checks.md) are outstanding | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
+| Day-2 workflows `ph-restore` and `ph-teardown` | Pilot: unit-tested offline against a fake Azure and GitHub. A teardown removes the host; you delete its tailnet device by hand ([#125](https://github.com/agenticcodingops/software-factory/issues/125)). The restore of a backup is switched off and stops with a named refusal ([#123](https://github.com/agenticcodingops/software-factory/issues/123), [#124](https://github.com/agenticcodingops/software-factory/issues/124)), so a parked host cannot be brought back yet | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md) |
+| Vault move `ph-vault-move` and the bootstrap's vault-move phases | Pilot: unit-tested offline against a fake Azure and GitHub; moves within one Entra tenant only. A move cannot finish yet: its verify job stops with a named refusal while the restore step is switched off ([#123](https://github.com/agenticcodingops/software-factory/issues/123)) | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
+| Day-2 workflow `ph-move` and the bootstrap's config-only drill targets | Pilot: unit-tested offline against a fake Azure, GitHub and Tailscale. Switched off: a drill and a real move both stop with a named refusal at their first phase ([#97](https://github.com/agenticcodingops/software-factory/issues/97), [#139](https://github.com/agenticcodingops/software-factory/issues/139)) | [.github/workflows/](.github/workflows/), [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md#moving-a-target) |
+| Components other than the Paperclip and Hermes deployment | Not started | none |
 
 The words "alpha" and "beta" are not statuses in this table. The kit and its CI are Implemented. The Azure deployment is Pilot: the code is here and is tested offline, and this repository has no evidence of a live Azure deployment. Site claims for that table are in [docs/site/facts.md](docs/site/facts.md).
 
-## Roadmap (proposed, not implemented)
+## Design of the Azure deployment
 
-[ADR 0001](docs/adr/0001-azure-deployment.md) (status: Proposed) sets out an automated, reusable
+[ADR 0001](docs/adr/0001-azure-deployment.md) (status: Proposed, until a real deployment exists) sets out an automated, reusable
 Azure deployment. An adopter connects GitHub to an Azure subscription, runs one bootstrap script
 once, then runs workflows. The design uses Terraform with Azure Verified Modules and GitHub Actions
 over OIDC, with no stored cloud secrets. It also covers automated upgrades, backups, credential
