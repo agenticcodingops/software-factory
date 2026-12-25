@@ -311,7 +311,7 @@ key.
    sudo /opt/software-factory/current/sfctl restore-key-ephemeral
    ```
 
-   Expected: one line that starts with `age1`. If it says that a restore key exists, run
+   Expected: one line that starts with `age1`. If it says `A restore identity already exists`, run
    `sudo /opt/software-factory/current/sfctl restore-abort` and try again. The key is lost if the server
    restarts; then do this whole part again.
 2. **On your computer**, with that line as `<restore-recipient>`:
@@ -322,14 +322,16 @@ key.
      age --encrypt --recipient <restore-recipient> --output "$HOME/sf-restore/recovery.tar.age" && echo READY
    ```
 
-   Enter the passphrase of the key file. Expected: `READY`.
+   Enter the passphrase of the key file. Expected: `READY`. Without `READY` the new file is not usable, although it
+   exists: run the command again.
 3. **On your computer**, copy it to the server:
 
    ```sh
    scp "$HOME/sf-restore/recovery.tar.age" admin@<host-dns-name>:recovery.tar.age
    ```
 
-   Tailscale may ask you to sign in: open the link that it prints. `scp` works
+   The first time, `scp` asks if you trust the key of this server: type `yes`. The connection goes only through your
+   tailnet. Tailscale may ask you to sign in: open the link that it prints. `scp` works
    [over Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh); `tailscale file cp` does not
    work here, because the server is a tagged machine.
 4. **On the server**, make it private to root:
