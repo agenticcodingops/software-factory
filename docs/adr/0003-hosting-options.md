@@ -4,7 +4,7 @@
 - **Applies to:** `hosting/paperclip-hermes/`. It changes no code and no setting. [ADR 0001](0001-azure-deployment.md) stays the design of the Azure option.
 - **Facts:** repository facts were read at commit `67f4e84b`. Product facts, terms and prices were read on 2026-12-25 and change often, so check them again before you rely on them. "Not confirmed" marks what nobody could prove or test. Nothing here is legal advice.
 - **Notation:** "Operator" is the person accountable for a repository, as in ADR 0001. An "adopter" is anyone who installs this project. "The kit" is the [Docker Compose kit](../../hosting/paperclip-hermes/kit/README.md). The status words are those of the [README](../../README.md#status).
-- **Numbering:** ADR 0001 also plans an ADR on the pilot security model. It is not written, and it takes the next free number.
+- **Numbering:** ADR 0001 also plans an ADR on the pilot security model. It is not written, and it takes the next free number after this one.
 
 Every option here runs the agents in containers. So the choice is not "Docker or a virtual machine". The choice is **who creates and operates the machine that runs them**: this project (option A), you (option B), or a cloud provider's managed service (option C).
 
@@ -56,11 +56,11 @@ The table says what the code is made to do. The only runs on record are the CI t
 | | A. Azure VM, operated by this project | B. Your own machine, with only the kit |
 | --- | --- | --- |
 | **Status today** | Pilot: the code exists and is tested offline only | The kit is Implemented. A supported install on your own machine is Proposed: no complete guide, and CI does not run the installer |
-| **Pros** | Approved deployments. Scheduled backups, stops and cost checks. No long-lived cloud secret stored in GitHub | Fewer accounts. Any provider or your own hardware. You decide when it runs |
+| **Pros** | Approved deployments. Scheduled backups, stops and cost checks. No long-lived cloud secret stored in GitHub | Fewer accounts: no Azure or GitHub Enterprise, but still Tailscale and GitHub. Any provider or your own hardware. You decide when it runs |
 | **Cons** | Many accounts. A long setup: we count about 10 pull requests and 6 approved runs in the guide. Azure only. Not a 24/7 service | You do everything by hand: upgrades, monitoring, backup access, cost control. No approvals and no history of changes |
 | **What you need** | GitHub Enterprise, Azure Owner role, Entra Application Administrator role, Tailscale, a second GitHub account ([exact list](../operator/first-install.md#prerequisites)) | Ubuntu 24.04 on amd64, root access, a separate data disk mounted at `/data`, a firewall that denies inbound internet traffic, Tailscale |
 | **What the agents need** | One GitHub repository to work in, and a token that a second GitHub account owns. An OpenAI API key for Hermes | The same |
-| **Cost of the infrastructure** | About £50 a month at 8 hours a day, or £67 at 12 hours. Stopped: about £15. GitHub Enterprise is extra. See [Cost](#cost) | What your machine costs. This project adds no fee |
+| **Cost of the infrastructure** | About £50 a month at 8 hours a day, or £67 at 12 hours. Stopped: about £15. These are UK estimates from 2026-11-26. GitHub Enterprise is extra. See [Cost](#cost) | What your machine costs. This project adds no fee |
 | **Running hours** | Stops every day: after 8 hours by default, and the longest setting is 14. A stop can be late. No schedule starts it again ([Limits](../site/limits.md#known-constraints-in-the-design)) | You decide |
 | **Way in** | Tailscale only. The network rules deny inbound internet traffic | Tailscale only for the kit. You must close all other inbound access yourself |
 | **Way out** | The agents have open outbound access. The host has its own network with no other machines | The agents have open outbound access. They may also reach devices on your home or office network, and in your Tailscale network if its policy allows it: the kit blocks only the cloud metadata addresses (not tested) |
@@ -96,6 +96,8 @@ There is no measured bill for any option. AI usage is a separate cost, and the k
 | --- | --- | --- | --- |
 | All the time | About $434 when always active, $124 when always idle | About $387 | About £119, but A cannot run all the time today |
 | 8 hours a day | About $140 when always active | Not calculated | About £50 |
+
+The amounts for C are in US dollars and those for A in pounds, as the sources give them, so compare them only roughly. The £119 is our calculation from the same estimates: 730 hours at about £0.142, plus about £15 for the disks and the address.
 
 The real use of the applications has not been measured, so the true value for C on the Consumption plan is not known.
 
@@ -163,7 +165,7 @@ Warnings about subscriptions. They are the same for A and B:
 2. **Support two ways: A and B.** A is for people who want approvals and automation on Azure. B is for people who bring their own machine.
 3. **B is called supported only when all of these are true:**
    - one page leads from the download to sign-in, a backup, a restore and an upgrade;
-   - the gaps 2, 3, 4, 8 and 9 of the list above are gone;
+   - the gaps 2, 3, 4, 8 and 9 of the list above are gone, and the page tells the reader to install from a Git checkout because of gap 6;
    - a test shows whether the containers can reach the local network, and the page says how to prevent it;
    - a scheduled backup works without Azure, or the page says clearly that there is none;
    - a CI job runs `bootstrap.sh` on a clean Ubuntu 24.04 machine;

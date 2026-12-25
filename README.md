@@ -3,8 +3,8 @@
 Software Factory is infrastructure to run, operate and govern AI agents in an environment that you control. The aim is
 that you decide who can reach the agents, which credentials they hold, which changes need an approval, and where the
 data and the backups are stored. The AI providers that you connect still receive the prompts of their agents. It is for
-people and teams who can look after a Linux server or an Azure subscription, and who do not want to use a hosted
-service for this. It is a pilot: do not use it for production yet.
+people and teams who can look after a Linux server, or an Azure subscription with GitHub Enterprise, and who do not
+want to use a hosted service for this. It is a pilot: do not use it for production yet.
 
 This repository holds tooling and instructions for running Paperclip (an agent control plane) and
 Hermes (an agent gateway) with strict quality and security controls. Today it contains a hardened
