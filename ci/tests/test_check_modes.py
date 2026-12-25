@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
@@ -29,13 +30,13 @@ def ci_jobs():
 
 
 class CheckModeTests(unittest.TestCase):
-    def run_check(self, *args, status=7):
+    def run_check(self, *args, status=7, jobs="3", path=os.environ["PATH"]):
         with TemporaryDirectory() as tmp:
             record = Path(tmp) / "bats-args"
             stub = Path(tmp) / "bats"
             stub.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{record}"\necho 1..0\nexit {status}\n', encoding="utf-8")
             stub.chmod(stub.stat().st_mode | stat.S_IXUSR)
-            env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{os.environ['PATH']}")
+            env = dict(os.environ, PATH=f"{tmp}{os.pathsep}{path}", SF_CHECK_JOBS=jobs)
             result = subprocess.run(["bash", str(CHECK), *args], cwd=ROOT, env=env,
                                     capture_output=True, text=True, check=False)
             return result, record.read_text(encoding="utf-8") if record.exists() else None
@@ -43,7 +44,27 @@ class CheckModeTests(unittest.TestCase):
     def test_bootstrap_mode_runs_only_the_bootstrap_suite_and_keeps_its_status(self):
         result, recorded = self.run_check("--bootstrap-tests")
         self.assertEqual(result.returncode, 7, result.stderr)
-        self.assertEqual(recorded, "--tap\nhosting/paperclip-hermes/bootstrap/tests\n")
+        self.assertEqual(recorded, "--tap\n--jobs\n3\n--no-parallelize-across-files\n"
+                                   "hosting/paperclip-hermes/bootstrap/tests\n")
+
+    def test_one_job_or_no_flock_runs_one_bats_test_after_another(self):
+        serial = "--tap\nhosting/paperclip-hermes/bootstrap/tests\n"
+        result, recorded = self.run_check("--bootstrap-tests", jobs="1")
+        self.assertEqual((result.returncode, recorded), (7, serial), result.stderr)
+        self.assertNotIn("flock", result.stderr)
+        with TemporaryDirectory() as tools:
+            for tool in ("bash", "git", "mktemp", "python3", "rm", "tee"):
+                os.symlink(shutil.which(tool), Path(tools) / tool)
+            result, recorded = self.run_check("--bootstrap-tests", path=tools)
+        self.assertEqual((result.returncode, recorded), (7, serial), result.stderr)
+        self.assertIn("one test after another, because flock (util-linux) is not installed", result.stderr)
+
+    def test_a_job_count_that_is_not_a_positive_number_is_refused(self):
+        for jobs in ("0", "many", "-1", "2 "):
+            with self.subTest(jobs=jobs):
+                result, recorded = self.run_check("--bootstrap-tests", jobs=jobs)
+                self.assertEqual((result.returncode, recorded), (2, None))
+                self.assertIn("SF_CHECK_JOBS must be a positive number", result.stderr)
 
     def test_bootstrap_mode_fails_when_bats_passes_without_running_a_test(self):
         result, recorded = self.run_check("--bootstrap-tests", status=0)
