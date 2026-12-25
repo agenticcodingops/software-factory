@@ -189,8 +189,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    Retirement still needs the ADR's 45-day inventory/retention checks.
 5. `tailscale --token-stdin --apply` consumes a short-lived API token through stdin,
    verifies HTTPS/MagicDNS and creates exact plan/production federations from probe
-   claims. It reads back each subject, workflow claim rule, scope, tag and generated
-   audience, then stores only non-secret IDs/audiences. Creation uses the upstream
+   claims. The scopes and the reason for each are in
+   [ADR 0001](../../../docs/adr/0001-azure-deployment.md#tailscale). It reads back each subject,
+   workflow claim rule, scope, tag and generated audience, and names every field that differs,
+   then stores only non-secret IDs/audiences. Creation uses the upstream
    keys API with `keyType=federated`. Both inventory checks fetch each key's details
    before filtering descriptions: the [upstream list contract](https://github.com/tailscale/tailscale-client-go-v2/blob/v2.12.0/keys.go#L192-L209)
    supplies identifiers only. The token is revoked on success and failure;
@@ -1005,7 +1007,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | One/two reviewers | `single reviewer disables...`, `two distinct reviewers enable...` |
 | Instance template substituted from a verified release | `init substitutes the release SHA, tag and source into the template callers and renovate.json`, `init refuses without a tagged release before any write`, `init re-verifies the release tag immediately before staging the template`, `init keeps existing instance callers and still stages CODEOWNERS` |
 | Create-only enforced at the bootstrap branch base (#108) | `#108 init bases the bootstrap branch on the commit it checked, so a caller added on main meanwhile is not replaced`, `#108 init refuses an existing bootstrap branch whose create-only file differs from the template`, `#108 init refuses an existing bootstrap branch that inherits a create-only file instead of proposing it`, `#108 init refuses an existing bootstrap branch that inherits an equal CODEOWNERS instead of proposing it`, `#108 init revalidates a nothing-to-stage decision against the live main before writing the first clearance` |
-| Unsupported/unknown capability and invalid Actions policy | `init refuses Free Pro Team...`, `init reports only the wrong...` |
+| Unsupported/unknown capability and invalid Actions policy | `init refuses Free Pro Team...`, `init reports only the wrong...`, `init names the missing admin:org scope...`, `init refuses a selected Actions policy...` |
 | Protection-rule readback and reviewer wait | `init refuses failed protection...`, `single reviewer disables...` |
 | Spending-limited same-subscription refusal | `spending-limited same-subscription vault...` |
 | No baseline policy/settings/tag-owner writes or device joins | `tailscale federates exact probe claims...`, `tailscale creation failure...` |

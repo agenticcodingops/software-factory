@@ -14,7 +14,7 @@ run "hardened_tailnet" {
     hardening_applied = true
   }
   assert {
-    condition     = output.invariants.settings.acls_externally_managed_on && output.invariants.settings.https_enabled && output.invariants.dns.magic_dns && !output.invariants.acl.reset_acl_on_destroy
+    condition     = output.invariants.settings.acls_externally_managed_on && output.invariants.settings.https_enabled && output.invariants.dns.magic_dns && output.invariants.acl.reset_acl_on_destroy != true
     error_message = "Hardening locks policy editor, enables HTTPS/MagicDNS and never resets policy on destroy."
   }
   assert {
@@ -32,6 +32,19 @@ run "baseline_preserves_live_values" {
   assert {
     condition     = output.invariants.acl.acl == var.policy && !output.invariants.settings.acls_externally_managed_on && !output.invariants.settings.https_enabled && length(output.invariants.keys) == 0
     error_message = "Baseline copies policy/settings unchanged and creates no key."
+  }
+}
+
+# A missing link is null, so its planned value is unknown here; tailnet_provider_check.py proves that case.
+run "external_link_is_preserved" {
+  command = plan
+  variables {
+    mode     = "baseline"
+    settings = { acls_externally_managed_on = false, acls_external_link = "https://example.com/policy", https_enabled = true }
+  }
+  assert {
+    condition     = output.invariants.settings.acls_external_link == "https://example.com/policy"
+    error_message = "An existing link stays as it is."
   }
 }
 

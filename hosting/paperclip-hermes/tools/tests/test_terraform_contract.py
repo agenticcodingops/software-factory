@@ -66,7 +66,8 @@ class PinTests(unittest.TestCase):
         text = (BASE / "modules/tailnet/main.tf").read_text()
         self.assertIn("replace_triggered_by = [terraform_data.join_generation]", text)
         self.assertNotIn("virtual_machine", text)
-        self.assertIn("reset_acl_on_destroy = false", text)
+        # Unset keeps the policy on destroy; any value, also false, gives the imported baseline a diff.
+        self.assertNotRegex(text, r"(?m)^\s*reset_acl_on_destroy\s*=")
 
     def test_ops_federation_has_no_environment_only_fallback(self):
         text = (BASE / "modules/trust/main.tf").read_text()

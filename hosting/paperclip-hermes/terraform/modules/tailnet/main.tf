@@ -13,12 +13,14 @@ locals {
   }
 }
 resource "tailscale_acl" "this" {
-  acl                  = var.policy
-  reset_acl_on_destroy = false
+  # Never set reset_acl_on_destroy: unset already means no reset, and the provider imports it as null,
+  # so even false gives the imported baseline a diff.
+  acl = var.policy
 }
 resource "tailscale_tailnet_settings" "this" {
+  # acls_external_link: a tailnet without a link reads back as "", which the provider refuses as input. Null keeps the live value.
   acls_externally_managed_on                  = local.hardened ? true : var.settings.acls_externally_managed_on
-  acls_external_link                          = var.settings.acls_external_link
+  acls_external_link                          = var.settings.acls_external_link == "" ? null : var.settings.acls_external_link
   devices_approval_on                         = var.settings.devices_approval_on
   devices_auto_updates_on                     = var.settings.devices_auto_updates_on
   devices_key_duration_days                   = var.settings.devices_key_duration_days

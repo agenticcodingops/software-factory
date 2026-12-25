@@ -11,7 +11,7 @@
     "posture_identity_collection_on": false,
     "https_enabled": true,
     "network_flow_logging_on": false,
-    "route_selection": "most-specific"
+    "route_selection": "active-passive-failover"
   },
   "magic_dns": true
 }

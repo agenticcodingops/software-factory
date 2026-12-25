@@ -103,6 +103,37 @@ class TailnetImportTests(ReadonlyTestCase):
         with mock.patch.dict(os.environ, LIVE=json.dumps(live)):
             self.assertEqual(self.run_cli("tailnet-import"), 1)
 
+    def test_a_setting_that_the_token_may_not_see_is_refused(self):
+        # The provider reads a setting that Tailscale left out as "", 0 or false; that must never become a baseline.
+        for key, value, scope in (("users_role_allowed_to_join_external_tailnet", "", "feature_settings:read"),
+                                  ("route_selection", "", "feature_settings:read"), ("devices_key_duration_days", 0, "feature_settings:read"),
+                                  ("https_enabled", False, "networking_settings:read")):
+            with self.subTest(setting=key):
+                self.reset()
+                live = copy.deepcopy(self.live)
+                live["settings"][key] = value
+                with mock.patch.dict(os.environ, LIVE=json.dumps(live)):
+                    self.assertEqual(self.run_cli("tailnet-import"), 1)
+                self.assertIn(scope, self.output)
+                self.assertIn("HTTPS certificates" if key == "https_enabled" else key, self.output)
+                self.assertNotIn("Create branch", self.output)
+
+    def test_a_policy_with_other_characters_than_ascii_says_so(self):
+        self.reset()
+        live = dict(self.live, policy="// " + chr(0xe9) + "\n" + self.live["policy"])
+        with mock.patch.dict(os.environ, LIVE=json.dumps(live)):
+            self.assertEqual(self.run_cli("tailnet-import"), 1)
+        self.assertIn("not ASCII", self.output)
+        self.assertIn("line 1", self.output)
+        self.assertNotIn("Create branch", self.output)
+
+    def test_failed_read_says_what_to_do(self):
+        self.reset()
+        with mock.patch.object(plan, "saved", side_effect=context.WorkflowError("terraform-failed", "saved plan operation")):
+            self.assertEqual(self.run_cli("tailnet-import"), 1)
+        self.assertIn("could not read the tailnet", self.output)
+        self.assertIn("sf-bootstrap.sh tailscale", self.output)
+
     def test_second_pass_must_be_no_diff(self):
         for action in (["update"], ["create"], ["delete"], ["delete", "create"], ["no-op"]):
             with self.subTest(action=action), mock.patch.dict(os.environ, PASS2_ACTIONS=json.dumps(action)):
