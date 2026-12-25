@@ -1,5 +1,51 @@
 # Changelog
 
+## [0.10.0](https://github.com/agenticcodingops/software-factory/compare/v0.9.0...v0.10.0) (2026-12-25)
+
+
+### Features
+
+* **bootstrap:** let a person who works alone opt in to merging their own instance pull requests ([#163](https://github.com/agenticcodingops/software-factory/issues/163)) ([0947cdd](https://github.com/agenticcodingops/software-factory/commit/0947cdd2100ff94c20dd7d2d9e0bfceef30ff875))
+* **bootstrap:** manage and check the Actions policy the release-notes gate needs ([#153](https://github.com/agenticcodingops/software-factory/issues/153)) ([4b12c03](https://github.com/agenticcodingops/software-factory/commit/4b12c03d03ff5ceccca3233a921eb52026a04e89))
+* **bootstrap:** store the backup key in a passphrase file, and offer a way out of a failed attempt ([#193](https://github.com/agenticcodingops/software-factory/issues/193)) ([9bcedbc](https://github.com/agenticcodingops/software-factory/commit/9bcedbc7b4fd0cd6b151180aa75130f08634ef5b))
+* **ci:** add a risk map with its checker, and the reusable fail-closed check sf-required ([#180](https://github.com/agenticcodingops/software-factory/issues/180)) ([512e652](https://github.com/agenticcodingops/software-factory/commit/512e652ad285005ebfbbaea00bdd0b1ababf546f))
+* **deploy:** complete a first install in two runs, with a planned stop for the secrets ([#158](https://github.com/agenticcodingops/software-factory/issues/158)) ([90d5e5c](https://github.com/agenticcodingops/software-factory/commit/90d5e5ce130deb48299017db5fa0430d5959d6aa))
+* **host:** fetch the kit from the configured repository, and refuse two sf-data disks ([#173](https://github.com/agenticcodingops/software-factory/issues/173)) ([82eff0a](https://github.com/agenticcodingops/software-factory/commit/82eff0a0d5bf5a49341bb861cb89df7cdce887f6))
+* **instance:** add AGENTS.md and JSON Schemas for the configuration files ([#166](https://github.com/agenticcodingops/software-factory/issues/166)) ([8ba6994](https://github.com/agenticcodingops/software-factory/commit/8ba69944f37ebb632e0ad06239a654082e840c9a))
+* **kit:** prune older rollback points after a completed upgrade ([#151](https://github.com/agenticcodingops/software-factory/issues/151)) ([45b979a](https://github.com/agenticcodingops/software-factory/commit/45b979a676c13281393587578dcb158f9f7c151d))
+* **restore:** prepare a rebuilt host with a kept data disk, and finish the offline restore protocol ([#181](https://github.com/agenticcodingops/software-factory/issues/181)) ([8ffa080](https://github.com/agenticcodingops/software-factory/commit/8ffa080754e52a953ad6e01aa32f5fa22edd431b))
+* **restore:** run a restored system from the installed kit, and clean up an interrupted restore ([#155](https://github.com/agenticcodingops/software-factory/issues/155)) ([ad81ea0](https://github.com/agenticcodingops/software-factory/commit/ad81ea0931ecc3fc97dee421c833fbd770cfb16a))
+* **teardown:** remove a first install that joined the tailnet but never finished ([#164](https://github.com/agenticcodingops/software-factory/issues/164)) ([3783c89](https://github.com/agenticcodingops/software-factory/commit/3783c89535739d16bc01659c96ba667cc1ad3071))
+
+
+### Bug Fixes
+
+* **bootstrap:** keep clearance writes safe and allow gate-clear without a machine user in operator-only mode ([#171](https://github.com/agenticcodingops/software-factory/issues/171)) ([5eca04a](https://github.com/agenticcodingops/software-factory/commit/5eca04aa43da088c54de486992ad8688ca3bdd95))
+* **bootstrap:** make a classic age key when age 1.4 makes post-quantum keys by default ([#176](https://github.com/agenticcodingops/software-factory/issues/176)) ([d4225d0](https://github.com/agenticcodingops/software-factory/commit/d4225d02b85f6eed291b7abf4093d629f42b902b))
+* **bootstrap:** match the real Azure CLI and service in trust, vault moves and restores ([#207](https://github.com/agenticcodingops/software-factory/issues/207)) ([0208cfe](https://github.com/agenticcodingops/software-factory/commit/0208cfec4e5c192b8abcd9f29d51729063d06563))
+* **deploy:** let a stranger install, and retry or remove an install that Azure refused halfway ([#149](https://github.com/agenticcodingops/software-factory/issues/149)) ([a20c611](https://github.com/agenticcodingops/software-factory/commit/a20c611ce36c87d021ae8b9a7b997f63a4055f72))
+* **deploy:** make interrupted rollbacks, upgrades and stops recoverable ([#191](https://github.com/agenticcodingops/software-factory/issues/191)) ([2f21df8](https://github.com/agenticcodingops/software-factory/commit/2f21df837a99ae97246ad75aa1fdf5fcca4db1d3))
+* **deploy:** name a missing or unusable shutdown setting instead of a near shutdown ([#172](https://github.com/agenticcodingops/software-factory/issues/172)) ([7dbaf3c](https://github.com/agenticcodingops/software-factory/commit/7dbaf3cbdf7972ff92ca9cac670f48ab479ab5db))
+* **gate:** decide without OIDC, accept only real workflow pins and latch on a movable rule ([#156](https://github.com/agenticcodingops/software-factory/issues/156)) ([1b06e47](https://github.com/agenticcodingops/software-factory/commit/1b06e474b86538d0a5c31298a76f920710570f06))
+* **host:** read the VM and its custom data where the pinned modules keep them ([#195](https://github.com/agenticcodingops/software-factory/issues/195)) ([a3446b4](https://github.com/agenticcodingops/software-factory/commit/a3446b434b81d8b5e8ccb940a95aea8c4a7522d2))
+* **host:** renew the expiry date on every approved deployment ([#192](https://github.com/agenticcodingops/software-factory/issues/192)) ([943e13d](https://github.com/agenticcodingops/software-factory/commit/943e13da101a3e29a820f76336e42048148b282c))
+* **host:** use the activated kit path, make the kit scripts executable and create the admin account ([#152](https://github.com/agenticcodingops/software-factory/issues/152)) ([daf2e73](https://github.com/agenticcodingops/software-factory/commit/daf2e735ebb274cd528b7dd50b83f189016fc3ce))
+* **install:** keep the first install working when Ubuntu, Debian or Tailscale behave as they really do ([#197](https://github.com/agenticcodingops/software-factory/issues/197)) ([67f4e84](https://github.com/agenticcodingops/software-factory/commit/67f4e84b779289bc0c4753da10584fa52ea0d453))
+* **install:** stop false alerts during a first install and close the merge gate alert ([#190](https://github.com/agenticcodingops/software-factory/issues/190)) ([6cb0278](https://github.com/agenticcodingops/software-factory/commit/6cb02786659158b18d46b52a5570f26beb1aa708))
+* **kit:** move Paperclip to v2026.1214.0 and renew vulnerability exceptions ([#143](https://github.com/agenticcodingops/software-factory/issues/143)) ([f5f0c80](https://github.com/agenticcodingops/software-factory/commit/f5f0c80c062b9abc9b4522d0b3092b2c22efc6e0))
+* **kit:** prove that the writers stopped before a backup or rollback point reads data ([#170](https://github.com/agenticcodingops/software-factory/issues/170)) ([485f7c9](https://github.com/agenticcodingops/software-factory/commit/485f7c93724f9cf7059d2c16f9720102c63d08a1))
+* **monitor:** stop a host on time when its start failed or was re-run ([#157](https://github.com/agenticcodingops/software-factory/issues/157)) ([b4161f3](https://github.com/agenticcodingops/software-factory/commit/b4161f3a81c8576f9237a2fc56a9b60dd935c951))
+* **ops:** finish a stop when a deallocation, a read or a receipt fails ([#165](https://github.com/agenticcodingops/software-factory/issues/165)) ([b1da2fd](https://github.com/agenticcodingops/software-factory/commit/b1da2fd91789afdf992590e11bbe132f2f71ce7a))
+* **ops:** give the key change and the self-test two hours, and complete four notes in the guides ([#205](https://github.com/agenticcodingops/software-factory/issues/205)) ([0dca4c7](https://github.com/agenticcodingops/software-factory/commit/0dca4c797a549d5e2b32e201a4041e227cb59745))
+* **ops:** keep the daily stop reliable and start the apps again after it ([#150](https://github.com/agenticcodingops/software-factory/issues/150)) ([16e48a6](https://github.com/agenticcodingops/software-factory/commit/16e48a65d78be8afca0f79e6c6c1cd32f2b6cdc1))
+* **ops:** make the first deployment work in every region and explain every stop, alert and upgrade ([#209](https://github.com/agenticcodingops/software-factory/issues/209)) ([97f5948](https://github.com/agenticcodingops/software-factory/commit/97f5948aa8c6df167a640895e8f18d503c06d589))
+* **ops:** stop the host for a high cost forecast while a park cannot be undone ([#189](https://github.com/agenticcodingops/software-factory/issues/189)) ([ab73712](https://github.com/agenticcodingops/software-factory/commit/ab73712f412aed700251f958fca4919f2c853241))
+* **tailnet:** make the GitHub and Tailscale bootstrap work with the real services ([#206](https://github.com/agenticcodingops/software-factory/issues/206)) ([0820b67](https://github.com/agenticcodingops/software-factory/commit/0820b677eeeb1114618f73ac1343a59629b1c727))
+* **tailnet:** refuse an SSH check period longer than 12 hours and document the period ([#184](https://github.com/agenticcodingops/software-factory/issues/184)) ([e98e7ce](https://github.com/agenticcodingops/software-factory/commit/e98e7ce34e57c42ca45e748a2dffb2314f386ba2))
+* **teardown:** recover a lost park receipt, bind the tailnet device to its target and add a read-only probe ([#182](https://github.com/agenticcodingops/software-factory/issues/182)) ([da28d49](https://github.com/agenticcodingops/software-factory/commit/da28d4940d27f3d5fa08859f3a588aad26735698))
+* **tools:** match how the Azure CLI, Run Command and Cost Management really behave ([#204](https://github.com/agenticcodingops/software-factory/issues/204)) ([32ab658](https://github.com/agenticcodingops/software-factory/commit/32ab6581825aded0e42bff08eb35790ec1d0d463))
+* **trust:** derive federated-credential keys from the environment, not from list order ([#160](https://github.com/agenticcodingops/software-factory/issues/160)) ([e76ea36](https://github.com/agenticcodingops/software-factory/commit/e76ea36613385599db92c18b6f3595944c8f91fa))
+
 ## [0.9.0](https://github.com/agenticcodingops/software-factory/compare/v0.8.0...v0.9.0) (2026-12-23)
 
 
