@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.1](https://github.com/agenticcodingops/software-factory/compare/v0.10.0...v0.10.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **release:** run the kit tests from the archive in CI, and fix the test that failed only there ([#214](https://github.com/agenticcodingops/software-factory/issues/214)) ([010592d](https://github.com/agenticcodingops/software-factory/commit/010592db4c9d7f83a536bce01839859149e90536))
+
 ## [0.10.0](https://github.com/agenticcodingops/software-factory/compare/v0.9.0...v0.10.0) (2026-12-25)
 
 
