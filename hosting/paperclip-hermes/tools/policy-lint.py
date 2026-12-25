@@ -182,7 +182,7 @@ def findings(policy, operator):
             if src != {operator} or rule.get("action") != "check" or rule.get("users") != ["admin"]:
                 result.append(f"ssh[{index}]: pilot SSH requires operator check mode as admin")
             if not recent_check(rule.get("checkperiod", "12h")):  # Tailscale's default is 12 hours.
-                result.append(f'ssh[{index}]: pilot SSH allows a checkPeriod of at most "12h", or "always"')
+                result.append(f'ssh[{index}]: pilot SSH allows a checkPeriod of at most "12h", in whole minutes or hours such as "90m", or "always"')
     for test in policy.get("sshtests", []):
         if not isinstance(test.get("src"), str) or not isinstance(test.get("dst"), list) or "user" in test:
             raise ValueError("sshTests requires src and a dst array, with accept/check/deny user arrays")

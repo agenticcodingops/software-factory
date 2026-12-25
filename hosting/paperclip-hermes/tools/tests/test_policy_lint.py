@@ -189,10 +189,11 @@ class FindingsTests(unittest.TestCase):
     def test_ssh_check_period(self):
         """Issue 154: admin SSH asks for a sign-in at least every 12 hours, which is also Tailscale's default."""
         good = {"action": "check", "src": [OPERATOR], "dst": [PILOT], "users": ["admin"]}
-        finding = 'ssh[1]: pilot SSH allows a checkPeriod of at most "12h", or "always"'
-        for period in ("12h", "720m", "1h", "20m", "1m", "always"):
+        finding = 'ssh[1]: pilot SSH allows a checkPeriod of at most "12h", in whole minutes or hours such as "90m", or "always"'
+        for period in ("12h", "720m", "90m", "1h", "20m", "1m", "always"):
             self.assert_findings([], {"grants": [], "ssh": [good, {**good, "checkPeriod": period}]})
-        for period in ("13h", "721m", "20h", "168h", "0m", "0h", "01h", "", "1", "h", "1H", "1h ", "1h\n", " 1h", "-1h", "0.5h", "1h0m",
+        # The finding names the accepted form, because "1h30m" is refused although it is shorter than 12 hours.
+        for period in ("1h30m", "13h", "721m", "20h", "168h", "0m", "0h", "01h", "", "1", "h", "1H", "1h ", "1h\n", " 1h", "-1h", "0.5h", "1h0m",
                        "3600s", "1d", "\u0661h", "Always", "never", 1, 0, True, None, ["1h"], {}):
             self.assert_findings([finding], {"grants": [], "ssh": [good, {**good, "checkPeriod": period}]})
         # Tailscale reads keys without regard to case, and an alias can name the pilot.
