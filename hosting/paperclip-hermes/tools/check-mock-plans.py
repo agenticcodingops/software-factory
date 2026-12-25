@@ -509,7 +509,9 @@ def reader_findings(addresses, runs, files=(), sources=None):
     """Run the tools' own readers on the mocked plans and states; a missing run fails too. No value is printed."""
     # The names of the test files count too: a stack whose root module got another name must not skip its checks.
     stacks = ({address.split(".")[1] for address in addresses if address.startswith("module.")}
-              | {re.split(r"[.-]", Path(file).name)[0] for file in files})
+              | {re.split(r"[.-]", Path(file).name)[0] for file in files}) - {""}
+    if not stacks:  # a log without a resource and without a test file has nothing that a tool reads
+        return []
     errors = address_findings(addresses, stacks, tool_sources() if sources is None else sources)
     for stack, checks in READER_CHECKS.items():
         if stack not in stacks:

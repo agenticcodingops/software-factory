@@ -515,7 +515,9 @@ class MockPlanTests(unittest.TestCase):
                 with tempfile.TemporaryDirectory() as folder:
                     log = Path(folder) / "log"
                     log.write_text(json.dumps({"type": "test_plan", "@testrun": run, "@testfile": "host-lifecycle.tftest.hcl", "test_plan": plan}))
-                    with patch.object(sys, "argv", ["check-mock-plans.py", str(log)]), contextlib.redirect_stdout(io.StringIO()) as out:
+                    # One plan is not the full log that the reader checks need; they have their own tests above.
+                    with patch.object(sys, "argv", ["check-mock-plans.py", str(log)]), patch.object(inspector, "reader_findings", return_value=[]), \
+                            contextlib.redirect_stdout(io.StringIO()) as out:
                         self.assertEqual(inspector.main(), 0 if good else 1, out.getvalue())
 
     def test_network_intermediaries_and_inbound_are_rejected(self):
