@@ -81,8 +81,9 @@ recovery; after deliberately rotating it, restart Paperclip to reload the root.
 The Hermes Dockerfile pins `gh=2.46.0-3` and
 `openssh-server=1:10.0p1-7+deb13u4` against Debian trixie. Versions were checked
 against the [Debian package index](https://deb.debian.org/debian/dists/trixie/main/binary-amd64/Packages.xz).
-If a package is retired from that mirror, rebuilding fails until a reviewed pin
-update; do not remove the version constraint. Docker's key fingerprint was
+If a newer version replaces a package on that mirror, the build takes the pinned
+version from the [Debian snapshot archive](https://snapshot.debian.org/) of the date in the
+Dockerfile. Set that date with every pin update; do not remove the version constraint. Docker's key fingerprint was
 verified against its [published signing key](https://download.docker.com/linux/ubuntu/gpg).
 All container bases and runtime images retain immutable digest pins.
 

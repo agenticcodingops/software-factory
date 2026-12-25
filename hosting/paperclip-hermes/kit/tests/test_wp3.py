@@ -450,8 +450,13 @@ def test_bootstrap_key_pin_and_package_pins():
     bootstrap=(KIT/'bootstrap.sh').read_text()
     assert bootstrap.count('9DC858229FC7DD38854AE2D88D81803C0EBFCD88')==2
     dockerfile=(KIT/'Dockerfile.hermes').read_text()
-    assert 'gh=2.46.0-3' in dockerfile
-    assert 'openssh-server=1:10.0p1-7+deb13u4' in dockerfile
+    # Each pin twice: from the mirror, and from the snapshot archive after a newer version replaced it on the mirror.
+    for pin in ('gh=2.46.0-3', 'openssh-server=1:10.0p1-7+deb13u4'):
+        assert dockerfile.count('install -y --no-install-recommends ' + pin) == 2
+        assert ('(apt-get install -y --no-install-recommends ' + pin + ' \\\n        || (apt-get $SNAPSHOT update '
+                '&& apt-get $SNAPSHOT install -y --no-install-recommends ' + pin + '))') in dockerfile
+    assert re.search(r"RUN echo 'deb \[signed-by=\S+\] https://snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z trixie main' "
+                     r"> /etc/apt/snapshot\.list ", dockerfile)
     assert '--non-interactive' in bootstrap and '--prepare-only' in bootstrap
     assert 'Persistent=true' not in (KIT/'systemd/paperclip-hermes-backup.timer').read_text()
 
