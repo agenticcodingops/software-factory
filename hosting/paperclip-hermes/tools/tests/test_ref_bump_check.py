@@ -133,7 +133,7 @@ class BumpFixture(GateFixture):
         self.put(BASE, "config/instance.tfvars.json", json.dumps(variables))
         self.put(BASE, "config/receipts/oidc.json", json.dumps(dict(sub_claim_prefix="repo:example-org@1/example-instance@2")))
         vm_path = target["subscription_resource_id"] + "/resourceGroups/rg-demo/providers/Microsoft.Compute/virtualMachines/demo"
-        self.vm = dict(id=vm_path, properties=dict(vmId=guid(8), timeCreated="2026-01-01T00:00:00Z"), tags={"sf-approved-sha": NEW})
+        self.vm = dict(id=vm_path, location="ukwest", properties=dict(vmId=guid(8), timeCreated="2026-01-01T00:00:00Z"), tags={"sf-approved-sha": NEW})
         self.credential_changes = {}
         self.missing_side = None
         self.arm_calls = []

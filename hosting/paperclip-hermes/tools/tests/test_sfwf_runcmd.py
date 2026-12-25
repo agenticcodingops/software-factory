@@ -45,13 +45,14 @@ class RunCommandTests(unittest.TestCase):
 import json, os, sys
 with open(os.environ['STUB_LOG'], 'a') as stream:
     stream.write(json.dumps(sys.argv[1:]) + '\\n')
-if sys.argv[1:4] == ['vm', 'run-command', 'create'] and os.environ.get('CREATE_FAIL'):
+# Without --location the CLI reads the resource group, and the host operator roles have no right to that.
+if sys.argv[1:4] == ['vm', 'run-command', 'create'] and (os.environ.get('CREATE_FAIL') or '--location' not in sys.argv):
     sys.exit(1)
 if sys.argv[1:4] == ['vm', 'run-command', 'show']:
     if os.environ.get('NO_VIEW'):
         print('{}')
     else:
-        print(json.dumps({'instanceView': {'exitCode': int(os.environ.get('EXIT_CODE', '0')), 'output': os.environ['COMMAND_OUTPUT']}}))
+        print(json.dumps({'instanceView': {'executionState': 'Succeeded', 'startTime': '2026-11-30T12:00:00+00:00', 'exitCode': int(os.environ.get('EXIT_CODE', '0')), 'output': os.environ['COMMAND_OUTPUT']}}))
 else:
     print('{}')
 ''')
@@ -62,7 +63,7 @@ else:
         patch = mock.patch.object(config, "target", return_value=target_config())
         patch.start()
         self.addCleanup(patch.stop)
-        patch = mock.patch.object(azure, "vm_show", return_value=dict(id=RESOURCE))
+        patch = mock.patch.object(azure, "vm_show", return_value=dict(id=RESOURCE, location="uksouth"))
         patch.start()
         self.addCleanup(patch.stop)
         patch = mock.patch.object(azure, "_login_entry", return_value={"directory": str(self.root)})
@@ -79,7 +80,55 @@ else:
         self.log.write_text("")
         with mock.patch.dict(os.environ, CREATE_FAIL="yes"), self.assertRaises(runcmd.RunCommandTransportError):
             command.run(["sfctl", "status"])
-        self.assertEqual([call[2] for call in self.calls()], ["create", "delete"])
+        self.assertEqual([call[2] for call in self.calls()], ["create", "show", "delete"])
+
+    def test_a_result_that_azure_reports_late_is_kept(self):
+        """Azure can end the create call minutes after the script, or the call can fail while the script still runs."""
+        now = datetime(2026, 11, 30, 12, 0, 0, 500000, tzinfo=timezone.utc)
+        done = {"executionState": "Succeeded", "startTime": "2026-11-30T12:00:00+00:00", "exitCode": 0, "output": "done"}
+        failed, running = dict(done, executionState="Failed", exitCode=3), dict(done, executionState="Running", output="")
+        earlier = dict(done, startTime="2026-11-30T11:59:59.9+00:00")
+        # (does the create call end, the views in order, exit code or None for a refusal, waits)
+        for ends, views, expected, waits in (
+                (False, [done], 0, 0), (False, [failed], 3, 0), (False, [running, running, done], 0, 2), (False, [running] * 300, None, 260),
+                (False, [earlier], None, 0), (False, [dict(running, startTime=earlier["startTime"])], None, 0),
+                (False, [dict(done, startTime=None)], None, 0), (False, [None], None, 0),
+                (False, [dict(done, executionState="TimedOut")], None, 0), (False, [dict(done, executionState="Pending")], None, 0),
+                (True, [done], 0, 0), (True, [failed], 3, 0), (True, [running], None, 0), (True, [dict(done, executionState="Canceled")], None, 0)):
+            calls, clock, views = [], [0.0], list(views)
+
+            def az(*args, timeout=120, **kwargs):
+                calls.append((args[2], timeout))
+                if args[2] == "create" and not ends:
+                    raise context.WorkflowError("azure-error", "CLI request failed")
+                return {"instanceView": views.pop(0)} if args[2] == "show" else None
+
+            def sleep(seconds):
+                clock[0] += seconds
+            with self.subTest(ends=ends, expected=expected, waits=waits), mock.patch.object(azure, "az", side_effect=az), \
+                    mock.patch.object(azure, "_utcnow", return_value=now), mock.patch.object(runcmd, "time") as fake:
+                fake.monotonic.side_effect, fake.sleep.side_effect = lambda: clock[0], sleep
+                command = runcmd.RunCommand("demo", "sf-fixture")
+                if expected is None:
+                    self.assertRaises(runcmd.RunCommandTransportError, command.run, ["sfctl", "status"])
+                else:
+                    self.assertEqual((command.run(["sfctl", "status"]).exit_code, fake.sleep.call_count), (expected, waits))
+                self.assertEqual(fake.sleep.call_count, waits)
+                script = runcmd.validate(["sfctl", "status"])[1]
+                # The report shows 308 seconds between the end of a script and the end of the operation.
+                self.assertEqual(calls[0], ("create", script + runcmd.GRACE))
+                self.assertGreaterEqual(runcmd.GRACE, 308 + 120)
+                self.assertEqual(calls[-1], ("delete", runcmd.GRACE))
+
+    def test_a_status_that_azure_cut_off_is_not_an_empty_status(self):
+        text = json.dumps({"last-op": None, "secrets": ["x" * 40] * 200})
+        for output, code, refused in ((text[-4096:], 0, True), (text[-4096:], 1, False), (text[:4000], 0, False), ("", 0, False), (text, 0, False)):
+            with self.subTest(length=len(output), code=code), mock.patch.object(runcmd.RunCommand, "run", return_value=runcmd.CommandResult(code, output)):
+                if refused:
+                    with self.assertRaisesRegex(context.WorkflowError, "4 KB"):
+                        runcmd.kit_status("demo")
+                else:
+                    self.assertEqual(runcmd.kit_status("demo"), json.loads(text) if output == text else None)
 
     def test_plaintext_and_disallowed_commands_before_az(self):
         for argv, protected in ((["sfctl", "set-backup-credential"], "plaintext"), (["rm", "-rf", "/"], None), (["sfctl", "delivery-recipient"], None), (["sf-host-agent", "fetch", "abc"], None), (["sf-host-agent", "fetch", "a" * 40 + "\n"], None)):
@@ -171,7 +220,7 @@ else:
         def run(*args, **kwargs):
             if args[2] == "delete":
                 raise RuntimeError("ARM unavailable")
-            return {"instanceView": {"exitCode": 7, "output": "completed", "error": "command stderr"}}
+            return {"instanceView": {"executionState": "Failed", "exitCode": 7, "output": "completed", "error": "command stderr"}}
         with mock.patch.object(azure, "az", side_effect=run) as transport:
             result = runcmd.RunCommand("demo", "sf-fixture").run(["sfctl", "status"])
         self.assertEqual((result.exit_code, result.stdout, result.stderr), (7, "completed", "command stderr"))
@@ -209,7 +258,7 @@ else:
                 def transport(*args, **kwargs):
                     if args[2] == "delete":
                         raise RuntimeError("ARM unavailable")
-                    return {"instanceView": {"exitCode": code, "output": output}}
+                    return {"instanceView": {"executionState": "Failed" if code else "Succeeded", "exitCode": code, "output": output}}
                 with self.subTest(name=name, code=code), mock.patch.object(azure, "az", side_effect=transport) as run, \
                         mock.patch.object(runcmd, "require_source"):
                     with self.assertLogs("sfwf.runcmd", level="ERROR") as logged:
@@ -252,7 +301,7 @@ else:
                 if args[2] == "create":
                     commands.append(args[args.index("--name") + 1])
                 output = status if commands[-1] == "sf-agent-status" else {"fetched": "a" * 40}
-                return {"instanceView": {"exitCode": 0, "output": json.dumps(output)}}
+                return {"instanceView": {"executionState": "Succeeded", "exitCode": 0, "output": json.dumps(output)}}
             with self.subTest(workflow=workflow, source=status.get("source", "absent")), \
                     mock.patch.object(azure, "az", side_effect=transport), \
                     mock.patch.object(selfref, "verify", return_value={"workflow_repository": workflow}):

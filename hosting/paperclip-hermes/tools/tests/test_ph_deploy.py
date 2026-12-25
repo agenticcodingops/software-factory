@@ -228,15 +228,32 @@ class GuardTests(DeployTestCase):
             self.forecast = 950.0  # below the headroom: override_cost "true" skips only that guard
             self.ok(self.run_deploy())
 
+    def test_an_unreadable_forecast_says_why_and_what_to_do(self):
+        for error, cause in (("no history", "one week after the first charges"), ("read", "unavailable: cost read"), ("authz", "unavailable: cost-authz")):
+            with self.subTest(error=error):
+                self.fresh()
+                self.cost_error = error
+                refusal = self.run_deploy()
+                self.refused(refusal, "cost-authz")
+                for text in (cause, "B4 of docs/operator/first-deploy.md", "override_cost=true"):
+                    self.assertIn(text, str(refusal))
+                self.assert_untouched()
+
+    def test_a_billing_period_without_cost_yet_is_not_unreadable(self):
+        self.spent = 0
+        self.ok(self.run_deploy())
+        self.assertIn("headroom 800.00", self.stdout)
+        self.assertIn("projected spending-limit date unavailable: daily run rate", self.stdout)
+
     def test_override_cost_skips_only_headroom(self):
-        for change in ("headroom", "cost-authz", "cost-read"):
+        for change in ("headroom", "cost-authz", "cost-read", "no history"):
             with self.subTest(skipped=change):
                 self.fresh()
                 self.inputs["override_cost"] = True
                 if change == "headroom":
                     self.forecast = 950.0
                 else:
-                    self.cost_error = "authz" if change == "cost-authz" else "read"
+                    self.cost_error = {"cost-authz": "authz", "cost-read": "read"}.get(change, change)
                 self.ok(self.run_deploy())
                 self.assertIn("unavailable" if change != "headroom" else "headroom 50.00", self.stdout)
         others = {
@@ -1836,10 +1853,11 @@ class InstallStateTests(DeployTestCase):
         order = [self.at("write", self.phase("fetched")), settings[0], self.at("sas"), self.at("command", "sfctl", "join-tailnet"),
                  self.at("write", self.phase("joined")), settings[1], self.at("command", "bash")]
         self.assertEqual(order, sorted(order), self.log)
-        # The 2 h maintenance deadline is renewed after the pin and again right before the long bootstrap.
+        # The 2 h maintenance deadline is renewed after the pin, and again right before and after the long bootstrap.
         renewals = [i for i, e in enumerate(self.log) if e[0] == "tags" and "sf-maintenance-until" in e[1]]
         self.assertTrue(any(self.at("pin") < i < settings[0] for i in renewals), self.log)
         self.assertTrue(any(settings[1] < i < order[-1] for i in renewals), self.log)
+        self.assertTrue(any(order[-1] < i < self.at("command", "backup.sh") for i in renewals), self.log)
 
     def test_planned_stop_for_the_secrets(self):
         openai, token = (f"tailscale ssh admin@{self.HOST} -t sudo /opt/software-factory/current/sfctl secret set {name}"

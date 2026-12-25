@@ -366,6 +366,7 @@ class PlanTests(unittest.TestCase):
             ({"expires": date}, {}, {}, rejected),
             ({"expires": date}, {"Expires": "2099-01-01T00:00:00Z"}, {}, rejected),
             ({"expires": date}, {"expires": date, "Expires": "2099-01-01T00:00:00Z"}, {}, rejected),
+            ({}, {"expires": date, "Expires": "2099-01-01T00:00:00Z"}, {}, rejected),
             ({}, {}, {"tags": {"expires": True}}, rejected),
         ):
             with self.subTest(before=before, after=after, unknown=unknown):

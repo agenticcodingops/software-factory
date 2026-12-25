@@ -330,6 +330,9 @@ and full ARM VM resource ID. Initialization is forbidden in recovery.
 
 [Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
 resources are deleted in finally; protected parameters require Ciphertext.
+Azure can end the operation minutes after the script, so the create call waits 10 minutes longer than the
+script may run (`runcmd.GRACE`). If the call still fails, the result is read once more, and a script that
+still runs is waited for until the same limit. A result that began before the call is refused.
 The CLI takes the parameter as one `ciphertext=<base64>` item; it does not read JSON there. The named
 protected `ciphertext` is read from its environment variable and base64
 decoded into command stdin. A cleanup failure after an instanceView result keeps
@@ -448,7 +451,7 @@ An HTTP error (including 403), malformed event, bad nextLink or exhaustion of
 three Retry-After-bounded throttling retries is recipient-unproven with reason
 activity-log-unavailable, never retry-later. A complete query missing creation
 retries only when the VM is under 30 minutes old. Other failures use
-recipient-unproven with override_replace / rebuild-again / teardown-and-prepare
+recipient-unproven with remove-the-host / rebuild-again / teardown-and-prepare
 operation guidance. No tag is written on refusal.
 
 The write merge-updates only sf-delivery-recipient and reads it back. A changed
@@ -555,8 +558,8 @@ The run deletes the one-use key and the staged archive after every failure, also
 lost contact with `restore.sh`. A cancelled run does not: it has only seconds, and uses them to
 end the maintenance and to open `host-run-cancelled`. A NOTICE line says when the two may remain;
 the next restore removes them first. No host command outlives the maintenance deadline: it is renewed before a
-command that could need more, and each command stops 10 minutes before it (so
-`restore.sh` has at most 110 minutes).
+command that could need more, and each command stops 25 minutes before it (so
+`restore.sh` has at most 95 minutes).
 
 A rebuild creates a VM only when none exists or resumes a VM its own
 interrupted run created: the merged plan-guard refuses a VM replacement even
@@ -933,7 +936,7 @@ The run order is in the bootstrap README, under
 1. Out-of-model principals with VM or tag write can write a CURRENT tag directly; no check here stops it.
 2. During the at most 168 h unpinned window, deploy (and for rebuild and move-prepare also ops and restore) can run commands as root on the fresh host; any principal holding those identities' rights is trusted.
 3. P relies on agent and host integrity (6.4.P).
-4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (override_replace, a new rebuild, or teardown and prepare again).
+4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (remove the host and install again, a new rebuild, or teardown and prepare again).
 
 ## Notifications and merge-gate latch
 
@@ -1105,7 +1108,10 @@ Host runtime details: SF_IDENTITIES is whitespace-separated. Azure sessions use
 separate private directories for each identity/side login; GITHUB_ENV records
 only directory and public client ID so later CLI processes can select the same
 session. A reloaded directory must be absolute, owned by this user and mode
-0700. VM/tag operations always recheck host kind and target. Host state is read
+0700. The CLI stores the GitHub assertion of its login, which lives 300 seconds, and needs it again
+for each new token. So a session older than 3 minutes signs in again, with a new assertion and in a new
+directory, before its next use (`azure._renewed`). Every Azure job therefore needs `id-token: write`
+until its end. VM/tag operations always recheck host kind and target. Host state is read
 as typed Terraform JSON, so orphan detection does not guess an AVM resource
 address from the VM name.
 

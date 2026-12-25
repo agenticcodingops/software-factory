@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 import uuid
 
+import cost_fixture
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
 from support import Fixture, fixture_sas, NOW, RECIPIENT, RESOURCE, stanza
@@ -107,6 +108,15 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertFalse(self.commands())
         self.assertIn(("deallocate",),self.log)
         self.assertIn("read_receipts",[v[0] for v in self.log])
+
+    def test_a_status_that_azure_cut_off_is_named_and_stops_the_host_duties(self):
+        text=json.dumps({"last-op":None,"secrets":["x"*40]*200})
+        with mock.patch.object(runcmd,"kit_status",REAL_KIT_STATUS),mock.patch.object(runcmd,"RunCommand") as command:
+            command.return_value.run.return_value=runcmd.CommandResult(0,text[-runcmd.OUTPUT_LIMIT:])
+            self.assertIsNone(self.run_ops())
+        alert=next(v[1] for v in self.log if v[0]=="alert" and v[1][0]=="agent-unavailable")
+        self.assertIn("longer than the 4 KB",alert[4])
+        self.assertNotIn("host-uninitialized",self.alert_kinds())
 
     def test_duty_isolation(self):
         with mock.patch.object(runcmd,"agent",side_effect=context.WorkflowError("agent-unavailable")):
@@ -224,7 +234,7 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertTrue(any(n.endswith("backup-failed-100-1-1.json") for n,v in self.writes))
         self.assertIn("backup-failed",self.alert_kinds())
         self.fail_command=None;self.power_state="running";self.log.clear();self.writes=[];self.records=[]
-        self.run_ops(deadline=self.now+timedelta(minutes=124))
+        self.run_ops(deadline=self.now+timedelta(minutes=139))
         self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
         self.assertIn("per-run budget",self.status_text())
 
@@ -545,7 +555,7 @@ class OpsTests(Fixture, unittest.TestCase):
         def command(*args,**kw):
             obj=original(*args,**kw);run=obj.run
             def delayed(*a,**k):
-                result=run(*a,**k);self.now+=timedelta(minutes=146);return result
+                result=run(*a,**k);self.now+=timedelta(minutes=131);return result
             obj.run=delayed;return obj
         with mock.patch.object(runcmd,"RunCommand",side_effect=command):self.run_ops()
         self.assertEqual(len(self.commands()),1)
@@ -753,15 +763,17 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(resolved,[("cost-forecast","primary","ph-ops"),("cost-authz","primary","ph-ops")] if case=="low" else [])
 
     def test_unreadable_forecast_in_ops_fails_the_run_and_is_never_low(self):
-        for case,kind in (("error","cost-forecast"),("empty","cost-forecast"),("actual","cost-forecast"),("authz","cost-authz"),("settings","cost-forecast")):
+        short=("empty","actual","no content","dependency")
+        for case,kind in (("error","cost-forecast"),*((case,"cost-forecast") for case in short),("authz","cost-authz"),("settings","cost-forecast")):
             with self.subTest(case=case):
                 self.log.clear();self.writes.clear()
                 credit=self.values.pop("monthly_credit") if case=="settings" else self.values["monthly_credit"]
-                effect={"error":RuntimeError(),"authz":cost.CostAuthz()}.get(case)
+                effect={"error":RuntimeError(),"authz":cost.CostAuthz(),"no content":lambda t,b:None,"dependency":cost_fixture.refusal(400,"FailedDependency")}.get(case)
                 with mock.patch.object(cost,"forecast",side_effect=effect,return_value={"properties":{"columns":[{"name":"Cost"},{"name":"CostStatus"}],"rows":[[1,"Actual"]] if case=="actual" else []}}):
                     self.assertIsNone(self.run_ops())
                 self.values["monthly_credit"]=credit
                 self.assertEqual([v[:3] for v in self.forecast_alerts()],[(kind,"primary","ph-ops")])
+                self.assertEqual("one week after the first charges" in self.forecast_alerts()[0][4],case in short)
                 self.assertFalse(any(v[0]=="resolve" and v[1][0] in ("cost-forecast","cost-authz") for v in self.log))
 
     def test_decommission_alert(self):
@@ -1052,7 +1064,7 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         self.assertNotIn("read_receipts",[v[0] for v in self.log])
 
 
-REAL_READ_RECEIPTS=ops.read_receipts
+REAL_READ_RECEIPTS,REAL_KIT_STATUS=ops.read_receipts,runcmd.kit_status
 
 
 class SessionTests(unittest.TestCase):
@@ -1062,7 +1074,7 @@ class SessionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);binary=root/"az";binary.write_bytes((TOOLS/"tests/fixtures/ops/az.py").read_bytes());binary.chmod(0o755)
             target=root/"target";vault=root/"vault";target.mkdir(mode=0o700);vault.mkdir(mode=0o700)
-            vm=dict(id=RESOURCE,vmId=guid(2),timeCreated=(NOW-timedelta(days=2)).isoformat(),tags={"sf-approved-sha":"a"*40,"sf-delivery-recipient":RECIPIENT+";vm="+guid(2)})
+            vm=dict(id=RESOURCE,location="uksouth",vmId=guid(2),timeCreated=(NOW-timedelta(days=2)).isoformat(),tags={"sf-approved-sha":"a"*40,"sf-delivery-recipient":RECIPIENT+";vm="+guid(2)})
             record=dict(target="primary",vm_id=RESOURCE,success=True,data_backup=True,completed_at=NOW.isoformat(),backup_id=uuid.UUID(int=10).hex,blob="backups/paperclip-hermes-20261130T120000Z-abcd.tar.age",sha256="a"*64,size=100)
             db=root/"db.json";log=root/"calls.jsonl"
             db.write_text(json.dumps(dict(vm=vm,power="running",started=(NOW-timedelta(hours=1)).isoformat(),kit={"last-backup":record,"last-op":None},recipient=RECIPIENT,commands={},blobs={})))
