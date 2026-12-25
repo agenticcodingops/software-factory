@@ -22,6 +22,9 @@ BASE = Path(__file__).resolve().parents[2]
 HOST = BASE / 'terraform/modules/host'
 BOOT = HOST / 'bootstrap'
 FIXTURE = Path(__file__).parent / 'fixtures/host-cloud-init.yaml'
+# Only a guard against a child process that hangs: the scripts under test have their own limits, and no test depends on
+# this one. They end within a second, but took more than 60 s when other jobs kept every CPU busy.
+HANG_SECONDS = 300
 
 
 class CloudInitTemplateTests(unittest.TestCase):
@@ -100,7 +103,7 @@ class CloudInitTemplateTests(unittest.TestCase):
                           'if [ "' + failure + '" = file ] && [ -f "$1" ]; then return 1; fi; '
                           'if [ "' + failure + '" = directory ] && [ -d "$1" ]; then return 1; fi; }\n')
                 run = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=HANG_SECONDS)
                 self.assertEqual(run.returncode, 0 if failure == 'none' else 1)
                 key = identity / 'delivery.key'
                 self.assertEqual(key.exists(), failure != 'file')
@@ -119,7 +122,7 @@ class CloudInitTemplateTests(unittest.TestCase):
             prefix = ('install() { :; }\nchown() { :; }\nsync() { :; }\n'
                       'ln() { mkdir -- ' + shlex.quote(str(identity / 'delivery.key')) + '; command ln "$@"; }\n')
             result = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
-                                    capture_output=True, timeout=5)
+                                    capture_output=True, timeout=HANG_SECONDS)
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue((identity / 'delivery.key').is_dir())
             self.assertEqual(list((identity / 'delivery.key').iterdir()), [])
@@ -735,7 +738,7 @@ initialize()
                                 held_fd = os.open(root / 'state/data-disk.lock', os.O_CREAT | os.O_RDWR, 0o600)
                                 fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                             result = subprocess.run(['/usr/bin/python3', '-I', str(program)], env=env,
-                                                    capture_output=True, timeout=60)
+                                                    capture_output=True, timeout=HANG_SECONDS)
                         finally:
                             if held_fd is not None:
                                 os.close(held_fd)
