@@ -205,6 +205,27 @@ class WorkflowTests(unittest.TestCase):
         steps = [step["run"] for step in workflow("ci.yml")["jobs"]["kit-e2e"]["steps"] if "kit-e2e.sh" in step.get("run", "")]
         self.assertEqual(steps, ['sudo env "PATH=$PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" bash ci/kit-e2e.sh'])
 
+    def test_the_suite_runs_with_the_docker_packages_of_a_new_host(self):
+        for name, job in (("ci.yml", "kit-e2e"), ("kit-soak.yml", "soak")):
+            with self.subTest(name):
+                runs = [step.get("run", "") for step in workflow(name)["jobs"][job]["steps"]]
+                self.assertEqual(runs[-2], "sudo bash ci/install-host-docker.sh")
+                self.assertIn("bash ci/kit-e2e.sh", runs[-1])
+        # The script reads the packages and the key fingerprint from the host's bootstrap. The repository is named in both.
+        path = ROOT / "hosting/paperclip-hermes/kit/bootstrap.sh"
+        script, bootstrap = ((ROOT / name).read_text(encoding="utf-8") for name in ("ci/install-host-docker.sh", path))
+        reads = [line for line in script.splitlines() if line.startswith(("list=$(sed ", "fingerprint=$(sed "))]
+        self.assertEqual(len(reads), 2)
+        result = subprocess.run(["bash", "-c", "\n".join(["bootstrap=$1", *reads, 'echo "$list"', 'echo "$fingerprint"']), "bash", str(path)],
+                                capture_output=True, text=True, check=True)
+        packages, fingerprint = result.stdout.splitlines()
+        self.assertIn(f"packages=({packages})\n", bootstrap)
+        self.assertIn("docker-compose-plugin", packages.split())
+        self.assertRegex(fingerprint, "^[0-9A-F]{40}$")
+        for line in ("Types: deb", "URIs: https://download.docker.com/linux/ubuntu", "Suites: noble", "Components: stable"):
+            self.assertIn(line + "\n", bootstrap)
+            self.assertIn(line + "\\n", script)
+
     def test_the_soak_workflow_runs_weekly_and_reports_a_failure(self):
         soak = workflow("kit-soak.yml")
         # YAML 1.1 reads the key "on" as true. No pull request or push runs it.

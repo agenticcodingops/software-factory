@@ -94,7 +94,10 @@ federation is unavailable. Live token-exchange and controller acceptance still b
 The `kit-e2e` job exercises container upgrade rollback and cross-version restore. It is part of the
 required `checks` status on `main`, in the merge queue, on dispatch and on every pull request, except
 one that changes only `docs/` or top-level Markdown files ([policy](../ci/kit_e2e_scope.py)). The
-weekly scheduled CI run runs it too. It also reports [how long a backup and a restore take](#backup-and-restore-times),
+weekly scheduled CI run runs it too. It first installs the Docker packages that a new host gets
+([install-host-docker.sh](../ci/install-host-docker.sh)), because the runner has its own, older ones. The host takes the
+newest packages, so a new Docker or Compose release can turn this job red without a change here. A new host would then have
+the same problem: fix the kit, or hold the package back in its `bootstrap.sh`. It also reports [how long a backup and a restore take](#backup-and-restore-times),
 and a separate workflow repeats the backup [many times each week](#weekly-soak-run).
 Azure and GitHub settings checks require later packages and operator infrastructure.
 Property tests (`test_guard_properties.py` in the tools tests and `test_restore_fuzz.py` in the kit tests)
