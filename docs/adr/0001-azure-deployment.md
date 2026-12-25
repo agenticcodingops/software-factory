@@ -139,7 +139,9 @@ This ADR specifies a reusable deployment for adopters whose private repositories
     - Piped form: `<pm-cli read …> | tailscale ssh admin@<host> sudo /opt/software-factory/current/sfctl secret set <name> --stdin`. `sfctl` refuses a non-TTY stdin without `--stdin`.
     - `sfctl` writes atomic 0600 files into the kit's `.secrets/` directory under names listed in `SECRET_FILES`, so backups carry them, encrypted. It then regenerates `compose.env` or the `*_FILE` mounts so each secret reaches only its service.
     - For a GitHub token, `sfctl` calls `GET https://api.github.com/` from the host and records the `github-authentication-token-expiration` header as the real expiry.
-    - *Why:* the secret goes straight from the operator's device to the file over WireGuard, and check mode forces a fresh sign-in.
+    - *Why:* the secret goes straight from the operator's device to the file over WireGuard, and a new connection needs a recent sign-in.
+    - **Sign-in period: 12 hours.** The SSH rule sets no `checkPeriod`, so [Tailscale's default of 12 hours](https://tailscale.com/kb/1337/policy-syntax#checkperiod) applies. A new connection asks for a sign-in when the last one is more than 12 hours old, not for each secret. This applies only to the operator's admin SSH. Agents and workflows do not use this rule and never wait for a sign-in.
+    - An instance may choose a shorter period, such as `"checkPeriod": "1h"`, or `"always"`. That needs the [Tailscale Premium or Enterprise plan](https://tailscale.com/pricing). `policy-lint.py` refuses a period longer than 12 hours.
 
 13. **Cost guards are layered and sized to real headroom and to the real billing period.**
     - **Headroom** = the monthly credit minus the forecast spend of the *other* resources in the target subscription, over the billing period set by `billing_period_start_day`.
@@ -354,7 +356,8 @@ The ops-plane caller matrix is materialized as separate static jobs, one entry p
   - The RG budget is at least £5.
 - **The policy invariant** runs against the instance's real policy, not a mock. `tools/policy-lint.py` runs before Terraform in `ph-plan` and `ph-deploy`. It runs in **enforcing mode** for the hardening PR, all later PRs, nightly drift and every deployment. The sole exception is the read-only baseline-import PR described under "Tailscale": `ph-plan` verifies that it preserves the live policy and settings with no resource diff, then runs the linter in **report-only mode**, listing findings without blocking on them. A label or caller input alone cannot select this exception; policy/settings edits or unrelated deployment changes disqualify it. There is no baseline apply or application of `tag:pcpilot` grants. Enforcing mode must pass before any host joins the tailnet. The linter expands every `grants` and `acls` entry and, in enforcing mode, fails when:
   - any `src` covers `tag:pcpilot` (the case-insensitive literal tag, `*`, `autogroup:tagged`, `autogroup:danger-all`, overlapping IPv4/IPv6 tailnet networks, or a host/group alias resolving to them);
-  - any `dst` covering `tag:pcpilot` has a `src` other than the operator login.
+  - any `dst` covering `tag:pcpilot` has a `src` other than the operator login;
+  - any `ssh` rule for `tag:pcpilot` is not the operator's `check` rule for `admin`, or sets a `checkPeriod` that is malformed or longer than 12 hours.
   - IP-set references and unknown selector types are rejected until supported; host aliases cannot shadow reserved selectors, and omitting both grants and ACLs cannot inherit allow-all silently.
 
   The tailnet module also renders the `tests` and `sshTests` entries in the hardening PR (see "Tailscale"). Linter/workflow acceptance tests preserve an allow-all baseline without blocking, list its findings, reject a modified baseline or an attempt to apply it, fail the same allow-all policy in enforcing mode, and block host joins until hardening passes and is applied.

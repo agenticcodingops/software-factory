@@ -1067,7 +1067,10 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    - remove or narrow every existing grant or ACL whose `src` or `dst` is `*`, `autogroup:member`
      or `autogroup:tagged` in a way that covers `tag:pcpilot`;
    - add no grant whose source is `tag:pcpilot`;
-   - add the SSH rule `{"action": "check", "src": ["<tailnet-login>"], "dst": ["tag:pcpilot"], "users": ["admin"]}`;
+   - add the SSH rule `{"action": "check", "src": ["<tailnet-login>"], "dst": ["tag:pcpilot"], "users": ["admin"]}`.
+     Only you sign in for this, at most about every 12 hours; agents and workflows are not affected.
+     To sign in more often, add a shorter period such as `"checkPeriod": "1h"` to the rule, which needs
+     the Tailscale [Premium or Enterprise plan](https://tailscale.com/pricing);
    - add `tests`: `<tailnet-login>` accepted to `tag:pcpilot:22`, `:443` and `:9443`;
      `tag:pcpilot` denied to every entry of `isolation_destinations`; the non-operator login
      denied, if you set one;
@@ -1093,8 +1096,15 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    [Q-D](live-checks.md#q-d-tailnet-policy-read-back)). That read-back is the evidence the
    Terraform README's "attestation" refers to; the join key is issued only after it.
 
-4. Open the PR. `ph-plan` must pass policy-lint in **enforcing** mode. Fix every finding it
-   lists, then [review and merge](#review-and-merge) it.
+4. Run policy-lint in `<instance-dir>` and fix every finding it lists, because `ph-plan` does not
+   show them:
+
+   ```sh
+   python3 "$(dirname "$B")/../tools/policy-lint.py" config/tailnet/policy.hujson --operator <tailnet-login>
+   ```
+
+   Expected: `policy-lint (enforcing): 0 finding(s)`. Then open the PR. `ph-plan` must pass
+   policy-lint in **enforcing** mode before you [review and merge](#review-and-merge) it.
 
 5. If the enforcing lint reports `unknown or unsupported selector`,
    `tagOwners: tag:pc-deployer requires exactly [...]` or
