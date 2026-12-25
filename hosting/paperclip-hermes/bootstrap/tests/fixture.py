@@ -792,7 +792,7 @@ if exe == 'curl':
             request = json.loads(value)
             with LOG.open('a') as log: log.write('TS_BODY ' + json.dumps(request) + '\n')
             key = 'federation' + uuid.uuid4().hex
-            state['federations'][key] = dict(request, id=key, audience='fixture-audience')
+            state['federations'][key] = dict(tailscale_credential(request), id=key, audience='fixture-audience')
             out(state['federations'][key])
         if method == 'DELETE':
             key = url.rsplit('/', 1)[1]

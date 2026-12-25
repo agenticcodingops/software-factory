@@ -526,6 +526,28 @@ PYTS
   assert_no_secrets
 }
 
+@test 'tailscale accepts a credential as Tailscale shows it and refuses other rights' {
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 0 ]
+  refute_match 'TS_BODY.*"tags": \[\]' "$CALLS"
+  # A second run keeps both identities, also when a scope that another one includes is not shown.
+  json_edit "$FAKE_DB" "[f['scopes'].remove('devices:core:read') for f in d['federations'].values() if 'devices:core' in f['scopes']]"
+  : > "$CALLS"
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 0 ]
+  refute_match 'TS_BODY|HTTP DELETE.*/keys/federation' "$CALLS"
+  # A tag on the plan identity and a missing scope are other rights: both identities are replaced.
+  json_edit "$FAKE_DB" "[f.update(tags=['tag:unexpected']) if 'tags' not in f else f['scopes'].remove('dns:read') for f in d['federations'].values()]"
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -E 'HTTP DELETE.*/keys/federation' "$CALLS")" -eq 2 ]
+  json_edit "$FAKE_DB" "d['federations'].clear()"
+  export TS_EXTRA_TAG=1
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Tailscale federation readback mismatch in sf-plan-bootstrap: tags; '* ]]
+}
+
 @test 'tailscale refuses missing HTTPS and DNS and revokes token on both failures' {
   for condition in NO_HTTPS NO_DNS; do
     export "$condition=1"

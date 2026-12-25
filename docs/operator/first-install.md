@@ -671,8 +671,10 @@ arguments must contain no secrets.
    import PR (A13 step 1), the hardening PR (A13 steps 2-4), then the first deploy, which applies
    the hardening.
 
-   **If you see** `Tailscale federation readback mismatch` or a failed `POST tailnet/-/keys` in
-   step 5 although the tags are saved, stop and report the line.
+   **If you see** `Tailscale did not create <name>` in step 5, check that the tags are saved and that
+   you are an admin of the tailnet, then do steps 4 and 5 again. If it comes back, or if you see
+   `Tailscale federation readback mismatch in <name>: <fields>`, stop and report the whole line. It
+   names the fields that differ and holds no secret.
 3. Print the subjects, for your record:
 
    ```sh
@@ -1081,8 +1083,18 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    check both SHA-256 hashes, open the PR, let `ph-plan` pass, then
    [review and merge](#review-and-merge) it.
 
+   Before you merge, compare every value under `settings` in `config/tailnet/import.json` with the
+   Tailscale admin console (the settings pages, and the DNS page for HTTPS certificates). An empty
+   `acls_external_link` is normal: it means that no link is set. If another value differs, for example
+   `network_flow_logging_on` is `false` although flow logs are on, do not merge: stop and report it.
+
    Expected: `ph-plan` on that PR reports no resource diff and lists policy-lint findings
    without failing.
+
+   If `ph-tailnet-import` fails, its summary says why. When it names a scope, do steps 4 and 5 of
+   [A10](#a10-federate-tailscale-tailscale) again, bring the changed `config/tailnet/federation.json`
+   to `main` through a pull request, and dispatch the workflow again. When it says that HTTPS
+   certificates read as off, turn them on first (admin console, DNS page).
 
 2. Write the hardening PR on a new branch. Edit `config/tailnet/policy.hujson`:
    - keep the `tagOwners` from A10;

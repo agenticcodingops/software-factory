@@ -174,8 +174,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    Retirement still needs the ADR's 45-day inventory/retention checks.
 5. `tailscale --token-stdin --apply` consumes a short-lived API token through stdin,
    verifies HTTPS/MagicDNS and creates exact plan/production federations from probe
-   claims. It reads back each subject, workflow claim rule, scope, tag and generated
-   audience, then stores only non-secret IDs/audiences. Creation uses the upstream
+   claims. The scopes and the reason for each are in
+   [ADR 0001](../../../docs/adr/0001-azure-deployment.md#tailscale). It reads back each subject,
+   workflow claim rule, scope, tag and generated audience, and names every field that differs,
+   then stores only non-secret IDs/audiences. Creation uses the upstream
    keys API with `keyType=federated`. Both inventory checks fetch each key's details
    before filtering descriptions: the [upstream list contract](https://github.com/tailscale/tailscale-client-go-v2/blob/v2.12.0/keys.go#L192-L209)
    supplies identifiers only. The token is revoked on success and failure;

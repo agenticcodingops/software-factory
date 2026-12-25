@@ -63,6 +63,10 @@ for line in open(sys.argv[1]):
         print(event["@message"])
 PYCODE
   rm -f "$mock_log"
+  if [[ "$stack" == "$stacks/tailnet" ]]; then
+    # Mocks cannot show what the provider makes of a real answer, so also run the real provider against a local fake API.
+    python3 hosting/paperclip-hermes/tools/tests/tailnet_provider_check.py "$stack/.terraform/providers"
+  fi
   terraform -chdir="$stack" providers lock -platform=linux_amd64 -platform=windows_amd64
   if ! cmp -s "$snapshot" "$lock"; then
     diff -u "$snapshot" "$lock" || true

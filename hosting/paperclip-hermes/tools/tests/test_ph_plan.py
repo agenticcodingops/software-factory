@@ -439,7 +439,7 @@ class PlanTests(ReadonlyTestCase):
         self.put(HEAD, "config/tailnet/policy.hujson", broad)
         manifest = self.value("config/tailnet/import.json", HEAD)
         manifest["magic_dns"] = False
-        manifest["settings"]["https_enabled"] = False
+        manifest["settings"]["users_approval_on"] = True
         self.put(HEAD, "config/tailnet/import.json", manifest)
         self.live.update(policy=broad, settings=manifest["settings"], magic_dns=False)
         with mock.patch.dict(os.environ, LIVE=json.dumps(self.live)):
@@ -456,6 +456,13 @@ class PlanTests(ReadonlyTestCase):
             with mock.patch.dict(os.environ, PLAN_ACTIONS=json.dumps({"tailnet": ["update"]})):
                 self.assertEqual(self.run_cli(), 1)
                 self.assertIn("baseline has a diff", self.output)
+        # Bootstrap needs HTTPS on, and no identity may change it: a live value that reads as off is refused.
+        off = copy.deepcopy(self.live)
+        off["settings"]["https_enabled"] = False
+        self.reset()
+        with mock.patch.dict(os.environ, LIVE=json.dumps(off)):
+            self.assertEqual(self.run_cli(), 1)
+            self.assertIn("HTTPS certificates read as off", self.output)
         self.pr_files.append(dict(filename="docs/data.md", status="added"))
         self.reset()
         self.assertEqual(self.run_cli(), 1)

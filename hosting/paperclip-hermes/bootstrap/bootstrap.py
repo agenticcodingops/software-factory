@@ -685,8 +685,16 @@ class Bootstrap:
             except Refusal:
                 present = set()  # unreadable: every caller may be staged, so check them all
         pinned = ["sf-oidc-probe.yml", *(n for n in template_callers() if f".github/workflows/{n}" not in present)]
-        require(all(any(fnmatch.fnmatchcase(f"{source}/.github/workflows/{name}@{sha}", p) for p in patterns) for name in pinned),
-                ACTIONS_REFUSAL)
+        def allowed(action):
+            return any(fnmatch.fnmatchcase(action, p) for p in selected.get("patterns_allowed", []))
+        require(all(allowed(f"{source}/.github/workflows/{name}@{sha}") for name in pinned), ACTIONS_REFUSAL)
+        # "Allow actions created by GitHub" covers the organizations actions and github:
+        # https://docs.github.com/en/organizations/managing-organization-settings/disabling-or-limiting-github-actions-for-your-organization
+        used = {action for name in pinned for action in
+                re.findall(r"(?m)^\s*(?:- )?uses: ([\w.-]+/[^\s@]+@\S+)", (ROOT / ".github/workflows" / name).read_text())}
+        refused = sorted(a for a in used if not (allowed(a) or selected.get("github_owned_allowed") is True and a.startswith(("actions/", "github/"))))
+        require(not refused, "The organization allows only selected Actions, and not these that the pinned workflows use: " + ", ".join(refused)
+                + "; select 'Allow actions created by GitHub' in the organization's Actions settings, or allow each one, for example with actions/checkout@*")
 
     def check_environments(self, reviewers):
         for env in sorted(set(ENV.values())):
@@ -1622,8 +1630,24 @@ class Bootstrap:
 
     @staticmethod
     def ts_scopes(identity):
-        return (["policy_file:read", "devices:core:read"] if identity == "plan" else
-                ["policy_file", "devices:posture_attributes", "devices:core:read", "auth_keys", "devices:core"])
+        # The reason for each scope is in ADR 0001, section "Tailscale". Tailscale's list:
+        # https://tailscale.com/docs/reference/trust-credentials#scopes
+        # Every Terraform plan reads the DNS preferences and all tailnet settings, also under production.
+        reads = ["dns:read", "feature_settings:read", "networking_settings:read", "logs:network:read"]
+        return (["policy_file:read", "devices:posture_attributes:read", "devices:core:read", "auth_keys:read", *reads] if identity == "plan" else
+                ["policy_file", "devices:posture_attributes", "devices:core:read", "auth_keys", "devices:core", *reads])
+
+    @staticmethod
+    def ts_differences(body, key):
+        """Fields of a Tailscale federated identity that do not have the rights and claims in body."""
+        def comparable(values):
+            # Tailscale shows a credential without tags with no tags field. "x" includes all of "x:read":
+            # https://tailscale.com/docs/reference/trust-credentials#scopes
+            scopes = values.get("scopes") or []
+            return dict(values, tags=values.get("tags") or [],
+                        scopes=[s for s in scopes if not s.endswith(":read") or s.removesuffix(":read") not in scopes])
+        expected, actual = comparable(body), comparable(key)
+        return sorted(name for name, value in expected.items() if not subset(value, actual.get(name)))
 
     def tf(self, stack, *args, data=None, variables=None, change=False):
         environment = child_environment()
@@ -2558,22 +2582,28 @@ class Bootstrap:
         for identity, key, claim in tailscale_claims(receipt):
             description = "sf-" + claim["environment"] + "-" + key
             body = {"keyType": "federated", "description": description, "issuer": ISSUER, "subject": claim["sub"],
-                    "scopes": self.ts_scopes(identity), "tags": [] if identity == "plan" else ["tag:pc-deployer"],
-                    "customClaimRules": {"job_workflow_ref": claim["job_workflow_ref"]}}
+                    "scopes": self.ts_scopes(identity), "customClaimRules": {"job_workflow_ref": claim["job_workflow_ref"]}}
+            if identity != "plan":
+                body["tags"] = ["tag:pc-deployer"]
             matches = [k for k in existing if k.get("description") == description]
             require(len(matches) <= 1, "Ambiguous federated identity")
-            if matches and not subset(body, matches[0]):
+            if matches and self.ts_differences(body, matches[0]):
                 self.ts(f"tailnet/-/keys/{matches[0]['id']}", "DELETE")
                 require(not any(k["id"] == matches[0]["id"] for k in self.ts("tailnet/-/keys").get("keys", [])), "Obsolete federation deletion readback mismatch")
                 matches = []
             if not matches:
                 # No policy write or tag ownership changes, even on API rejection.
-                created = self.ts("tailnet/-/keys", "POST", body)
+                try:
+                    created = self.ts("tailnet/-/keys", "POST", body)
+                except Refusal:
+                    raise Refusal(f"Tailscale did not create {description}: check that the policy file defines tag:pc-deployer and "
+                                  "tag:pcpilot, and that the API access token belongs to an admin of the tailnet") from None
                 key_id = created["id"]
             else:
                 key_id = matches[0]["id"]
             readback = self.ts(f"tailnet/-/keys/{key_id}")
-            require(subset(body, readback) and readback.get("audience"), "Tailscale federation readback mismatch; use --print-subject fallback")
+            differences = self.ts_differences(body, readback) + ([] if readback.get("audience") else ["audience"])
+            require(not differences, f"Tailscale federation readback mismatch in {description}: {', '.join(differences)}; use --print-subject fallback")
             result[description] = {"client_id": key_id, "audience": readback["audience"], **claim}
         remaining = [self.ts(f"tailnet/-/keys/{entry['id']}") for entry in self.ts("tailnet/-/keys").get("keys", [])]
         managed = [k for k in remaining if k.get("description", "").startswith(("sf-plan-", "sf-production-"))]

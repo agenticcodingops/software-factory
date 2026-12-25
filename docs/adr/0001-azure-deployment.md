@@ -450,7 +450,7 @@ Shared rules:
 3. The 30-day retention is inherited by the container.
 4. The production federated identity can mint a key for `tag:pcpilot`. For now this is a speculative plan of the key with `tag:pcpilot` and does not prove a mint: a weakening, open until a live mint is shown. Now that the workflow verifies the applied policy and the host writes the join-tailnet receipt (P-F), live test (c) can show a real mint through a first install.
 5. The plan identity's read-only Tailscale scopes are enough for a `tailscale_acl` plan with validation.
-6. The scope needed for `tailscale_tailnet_settings`.
+6. The plan identity's settings scopes are enough for a `tailscale_tailnet_settings` plan.
 7. Budget `time_grain = BillingMonth` is accepted by the offer. AzureRM 4.81.0 replaces the subscription budget on this switch; review the temporary gap. Budget creation/replacement uses the current apply month's first day (`timestamp()` with `ignore_changes` on the existing start), never a static `budget_start` input.
 8. The mint identity inside approved production mints a delegation SAS (key at account scope), and the target's latest `ph-ops` canary receipt binds a canary upload within the SAS lifetime.
 9. A TCP scan of the public IP from the runner (`nmap -Pn`, top 1,000 ports plus 22, 443 and 9443) finds nothing open. This scan also runs at the end of every `ph-deploy`.
@@ -643,8 +643,27 @@ Acceptance (Open): copies succeed with exactly the temporary roles above in each
 
   | Identity | Subject | Scopes |
   |---|---|---|
-  | `plan` | `<sub_claim_prefix>:environment:plan:job_workflow_ref:<allowlisted-ref>` | `policy_file:read`, `devices:core:read` (raised by self-test 5 if validation needs full `policy_file`) |
-  | `production` | `<sub_claim_prefix>:environment:production:job_workflow_ref:<allowlisted-ref>` | `policy_file`, `devices:posture_attributes`, `devices:core:read`, `auth_keys`, `devices:core` (plus the settings scope if self-test 6 needs it) |
+  | `plan` | `<sub_claim_prefix>:environment:plan:job_workflow_ref:<allowlisted-ref>` | `policy_file:read`, `devices:posture_attributes:read`, `devices:core:read`, `auth_keys:read`, `dns:read`, `feature_settings:read`, `networking_settings:read`, `logs:network:read` |
+  | `production` | `<sub_claim_prefix>:environment:production:job_workflow_ref:<allowlisted-ref>` | `policy_file`, `devices:posture_attributes`, `devices:core:read`, `auth_keys`, `devices:core`, `dns:read`, `feature_settings:read`, `networking_settings:read`, `logs:network:read` |
+
+  Every Terraform plan of the tailnet stack reads all of its resources, so both identities need the read scopes ([scope list](https://tailscale.com/docs/reference/trust-credentials#scopes), [API reference](https://tailscale.com/api)):
+
+  | Scope | Identity | The request that needs it |
+  |---|---|---|
+  | `policy_file:read` | `plan` | Read and validate the policy file. Read `aclsExternallyManagedOn` and `aclsExternalLink`. |
+  | `policy_file` | `production` | The same, and write the policy file and the editor lock. |
+  | `devices:posture_attributes:read` (`plan`), `devices:posture_attributes` (`production`), `devices:core:read` (both) | both | No request. Tailscale requires them next to `policy_file:read` and `policy_file`. |
+  | `dns:read` | both | Read the DNS preferences (MagicDNS). |
+  | `feature_settings:read` | both | Read the tailnet settings, except the ones in the next two rows and the two policy settings. |
+  | `networking_settings:read` | both | Read `httpsEnabled`. |
+  | `logs:network:read` | both | Read `networkFlowLoggingOn`. The scope also allows reading network flow logs; Tailscale has no narrower one. |
+  | `auth_keys:read` | `plan` | Read the join key that the state holds between the first run of a first install and the next tailnet apply. It shows the key's metadata, never the key itself. |
+  | `auth_keys` | `production` | Create, read and delete the join key. |
+  | `devices:core` | `production` | Read and delete a host's device in `ph-teardown` and `ph-move`. |
+
+  - `production` has no write scope for the DNS preferences or for settings other than the two policy settings. The provider sends only changed fields, and the hardening changes only `aclsExternallyManagedOn`. MagicDNS and HTTPS certificates must therefore be on before bootstrap; `sf-bootstrap.sh tailscale` refuses otherwise.
+  - `ph-tailnet-import` refuses the import when a setting reads as missing, because the provider turns a missing setting into an empty string, zero or false. It cannot tell a missing `networkFlowLoggingOn` from false, so the operator compares the imported values with the admin console before the merge.
+  - `tools/tests/tailnet_provider_check.py` runs the stack with the real provider against a local fake of the API that refuses each read whose scope is missing. It fails when a listed scope is unused or a needed one is missing. How Tailscale itself answers stays unproven until the first live run.
 
   - The `production` identity uses the tag `tag:pc-deployer`, which owns `tag:pcpilot`.
   - Every job that touches Tailscale runs in `plan` (read) or `production` (write). That includes `ph-move release-source`, which deletes the source's device in its `production` job; `ph-move cutover` only reads the device list.
@@ -661,7 +680,7 @@ Acceptance (Open): copies succeed with exactly the temporary roles above in each
      - adds `sshTests` for the check rule.
 
      `policy-lint.py` must pass in **enforcing mode** on this PR before apply. Its approved apply imports the resources into state and applies the reviewed hardening; no host may join until that hardened policy is applied. Every later PR, nightly drift and deployment uses enforcing mode; the report-only exception never applies to deployment or host joins.
-  3. In the hardening PR, set `tailscale_tailnet_settings.acls_externally_managed_on = true` to lock the console editor and `reset_acl_on_destroy = false`; the baseline copies the live settings unchanged.
+  3. In the hardening PR, set `tailscale_tailnet_settings.acls_externally_managed_on = true` to lock the console editor. Never set `reset_acl_on_destroy`: when it is unset, a destroy leaves the policy as it is, and even `false` would give the imported baseline a diff. The baseline copies the live settings unchanged.
   4. MagicDNS is managed by `tailscale_dns_preferences`. HTTPS certificates are managed by the settings resource if provider 0.30.0 exposes them; otherwise the bootstrap and `ph-deploy` verify them as a precondition.
 - **Break-glass** (`docs/break-glass.md`): turn off "externally managed" in the console, edit, then re-run `ph-tailnet-import` and open a new read-only no-diff baseline PR from its summary, followed by an operator-reviewed hardening PR with enforcing lint; block new host joins until hardening is applied again.
 - **Revocation.** Teardown deletes outstanding keys, because revoking a credential does not revoke them [V].
@@ -770,7 +789,7 @@ Each item is allowed by R11 or reserved to the operator by R12 and the operator'
 4. **Tailscale.** Three items are unverified:
    - minting keys for an owned tag through a federated identity;
    - creating federated identities through the API with an access token;
-   - the read-only scopes and the settings scope.
+   - the read-only scopes and the settings scopes, which are taken from the API reference.
 
    Self-tests 4–6 cover them, and the console path (`--print-subject`) is the fallback. An imported baseline may retain allow-all rules only during the read-only report-only phase; enforcing hardening and its approved apply are mandatory before any host joins. Baseline/hardening acceptance tests gate that transition.
 5. **Budgets.** Whether forecast alerts drive action groups, and whether `BillingMonth` works for this offer, are unverified. `ph-cost-guard` is authoritative regardless, with read-only Cost Management Reader for `id-sf-ops` on every queried target subscription; successful usage/forecast queries gate deployment, and authorization failures alert rather than report a safe cost result.
