@@ -218,6 +218,10 @@ If the fix is in a later release, or you want to give up:
   `az disk show --ids <disk-id> --query "[diskState, lastOwnershipUpdateTime, LastOwnershipUpdateTime]"`
   prints `Unattached` and no time, then run `az disk delete --ids <disk-id>`.
 
+**An install that v0.9.0 or an earlier release began** cannot go on with a later release if Azure already has its
+public IP address (its name ends in `-egress`). That address has a zone setting that cannot be changed, so the run
+stops before it changes anything. Stop and report it.
+
 To move the instance to a later release before the install is complete, do these parts of
 [Install a later release](upgrade.md), then dispatch as in [B2](#b2-dispatch-and-approve):
 [step 1](upgrade.md#1-get-the-new-release) without its item 2,
