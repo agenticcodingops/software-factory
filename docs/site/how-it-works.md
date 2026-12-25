@@ -61,7 +61,7 @@ Source: [ADR 0001, decision 2](../adr/0001-azure-deployment.md#decisions). By de
 
 ## The main flow: an upstream upgrade
 
-The fixed order is: off-site backup, then Terraform apply, then kit upgrade with a local rollback point, then health check, then automatic rollback on failure ([ADR 0001, decision 10](../adr/0001-azure-deployment.md#decisions)). Solid arrows are steps in this repository. Dashed arrows are steps in an instance repository or on a host: the code exists and is tested offline, but these steps have never run live.
+The fixed order is: off-site backup, then Terraform apply, then kit upgrade with a local rollback point, then health check, then automatic rollback on failure ([ADR 0001, decision 10](../adr/0001-azure-deployment.md#decisions)). The automatic rollback belongs to the health check that the kit does during its own upgrade. `ph-deploy` checks the health once more afterwards; if only that later check fails, the run stops with an alert and nothing is rolled back. Solid arrows are steps in this repository. Dashed arrows are steps in an instance repository or on a host: the code exists and is tested offline, but these steps have never run live.
 
 ```mermaid
 flowchart TD
