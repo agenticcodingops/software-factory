@@ -1,0 +1,76 @@
+name: sf-required-selftest
+
+# Runs sf-required.yml as a consumer does, and proves that it refuses what it must refuse. Nothing requires this
+# status: the required status of this repository is "checks" in ci.yml.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      skip: ${{ steps.scope.outputs.skip }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - id: scope
+        uses: ./.github/actions/sf-scope
+        with:
+          scopes: '{"sometimes":{"paths":["gates/required/no-such-folder/**"],"reason":"no path of this example changed"}}'
+
+  always:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo 'This job runs on every event.'
+
+  sometimes:
+    # Skipped on a pull request that has a rule in risk-map.json for every path, and that changes no symbolic link and
+    # not this file. Runs on every other event.
+    needs: [scope]
+    if: ${{ !cancelled() && !contains(needs.scope.outputs.skip, '"sometimes"') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - run: echo 'This job runs unless the change cannot affect it.'
+
+  planted:
+    # These unit tests run the judge's script on planted bad input, and fail unless it refuses with the expected message.
+    # They do not call the reusable workflow. This job is exempt below, so only its own red status shows a failure.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.11.18'
+      - run: python3 -m pip install -r ci/requirements.txt
+      - run: python3 -m ci.count_tests sf-required discover -s gates/required/tests -v
+
+  sf-required:
+    needs: [scope, always, sometimes]
+    if: ${{ always() }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sf-required.yml
+    with:
+      needs: ${{ toJSON(needs) }}
+      expected: '["scope","always","sometimes"]'
+      scopes: '{"sometimes":{"paths":["gates/required/no-such-folder/**"],"reason":"no path of this example changed"}}'
+      exempt: '{"planted":"It tests the judge, and must not depend on it."}'
