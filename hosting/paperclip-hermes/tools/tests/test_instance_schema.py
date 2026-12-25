@@ -163,7 +163,8 @@ def vm_name(files):
     """Every host job looks up the VM, which Terraform gives this name."""
     host = files["target"]
     vm = {"id": f"{host['subscription_resource_id']}/resourceGroups/{host['resource_group_name']}/providers/Microsoft.Compute/virtualMachines/"
-                + files["host.tfvars"]["name"], "vmId": guid(7), "timeCreated": "2026-12-01T00:00:00Z", "tags": {}}
+                + files["host.tfvars"]["name"], "vmId": guid(7), "timeCreated": "2026-12-01T00:00:00Z", "location": "uksouth",
+              "tags": {}}
     with mock.patch.object(azure, "az", return_value=[vm]), mock.patch.object(azure.context, "require_host"):
         azure.vm_show("pilot")
 

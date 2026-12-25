@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import re
 import shlex
+import time
 
 from . import callers, context, envelope, selfref, timeguard
 
@@ -31,6 +32,12 @@ INSTALL_SETTINGS = {
     "--apps": r"paperclip|hermes|paperclip,hermes",
     "--fixture-repository": r"(?!owner/fixture-repository$)[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}",
     "--hermes-model": r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"}
+# Azure can end the operation minutes after the script: one report shows 5 minutes for scripts of 3 seconds. The CLI waits
+# for the operation, so its calls get this much more time than the script. Nothing on the host runs longer for it.
+# https://learn.microsoft.com/en-us/answers/questions/6040878/linux-managed-run-command-approximately-five-minut
+GRACE, POLL = 600, 30
+# Azure returns only the last 4096 bytes of the output.
+OUTPUT_LIMIT, STATUS_CUT = 4096, "The answer of sfctl status is longer than the 4 KB that Azure returns"
 # Issue 58: while set, the seconds a host command may run, from the seconds it asks for (limited()).
 _LIMIT = None
 
@@ -236,18 +243,32 @@ class RunCommand:
         else:
             script += "exec " + shlex.join(command) + "\n"
         # https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed
-        args = ["vm", "run-command", "create", *common, "--script", script,
+        # Without --location the CLI reads the resource group first, a right that the host operator roles do not have.
+        args = ["vm", "run-command", "create", *common, "--location", vm["location"], "--script", script,
                 "--timeout-in-seconds", str(timeout), "--async-execution", "false"]
         if protected:
             # name=value, never JSON: the CLI splits each item at its first "=" and names an item without one argN.
             args += ["--protected-parameters", "ciphertext=" + base64.b64encode(protected.data).decode("ascii")]
         completed = None
         failure = "managed run-command produced no result"
+        started, end = azure._utcnow().replace(microsecond=0), time.monotonic() + timeout + GRACE
         try:
-            azure.az(*args, target=self.target, identity=self.identity, timeout=timeout + 120)
-            result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target, identity=self.identity)
-            view = result.get("instanceView", result.get("properties", {}).get("instanceView"))
-            if not isinstance(view, dict) or view.get("executionState") in ("TimedOut", "Canceled") or type(view.get("exitCode")) is not int or not isinstance(view.get("output"), str):
+            late = False
+            try:
+                azure.az(*args, target=self.target, identity=self.identity, timeout=timeout + GRACE)
+            except Exception:
+                # The script may have run all the same, or still run: the call also fails when its token ends.
+                late = True
+            while True:
+                result = azure.az("vm", "run-command", "show", *common, "--expand", "instanceView", target=self.target, identity=self.identity)
+                view = result.get("instanceView", result.get("properties", {}).get("instanceView"))
+                if late and timeguard.instant(view["startTime"]) < started:
+                    raise ValueError("the result of an earlier command of this name, whose removal failed")
+                if not late or view.get("executionState") != "Running" or time.monotonic() >= end:
+                    break
+                time.sleep(POLL)
+            # Any other state, such as Running, has no final exit code.
+            if not isinstance(view, dict) or view.get("executionState") not in ("Succeeded", "Failed") or type(view.get("exitCode")) is not int or not isinstance(view.get("output"), str):
                 failure = "no instanceView result"
                 raise RunCommandTransportError(failure)
             completed = CommandResult(view["exitCode"], view["output"], view.get("error", ""))
@@ -258,7 +279,7 @@ class RunCommand:
             raise RunCommandTransportError(failure) from None
         finally:
             try:
-                azure.az("vm", "run-command", "delete", *common, "--yes", target=self.target, identity=self.identity)
+                azure.az("vm", "run-command", "delete", *common, "--yes", target=self.target, identity=self.identity, timeout=GRACE)
             except Exception:
                 if completed is None:
                     # Keep the original failure visible: the leftover resource is the extra fact.
@@ -345,7 +366,12 @@ def json_line(result):
 
 
 def kit_status(target):
-    return json_line(RunCommand(target, "sf-kit-status").run(["sfctl", "status"]))
+    result = RunCommand(target, "sf-kit-status").run(["sfctl", "status"])
+    value = json_line(result)
+    # A status that lost its start is no JSON. None would then read as a host without a status, so without data.
+    if value is None and not result.exit_code and len(result.stdout.encode()) >= OUTPUT_LIMIT - 16:
+        raise context.WorkflowError("agent-unavailable", STATUS_CUT, "The host answers, but its state cannot be read. Report it.")
+    return value
 
 
 def health(target):

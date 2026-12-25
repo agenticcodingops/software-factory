@@ -180,7 +180,8 @@ class RestoreWorld(w.DeployWorld):
 
     def interrupted(self, tag):
         """A VM the interrupted rebuild created: same resource ID, new vmId, recent timeCreated."""
-        self.vm = {"id": w.vm_id(), "vmId": w.NEW_GUID, "timeCreated": (NOW - timedelta(hours=1)).isoformat(), "name": "example"}
+        self.vm = {"id": w.vm_id(), "vmId": w.NEW_GUID, "timeCreated": (NOW - timedelta(hours=1)).isoformat(), "name": "example",
+                   "location": "uksouth"}
         self.vm_custom_data = CONTRACT_CUSTOM
         self.kit = {"last-op": None, "last-backup": None, "service-op": None, "restore-activate": True}
         self.agent_current, self.data_disk = None, "mounted-existing"
@@ -380,6 +381,9 @@ class RestoreWorld(w.DeployWorld):
         name = option(args, "--name")
         self.log.append(("run-command", verb, name))
         if verb == "create":
+            # Without --location the CLI reads the resource group, and the host operator roles have no right to that.
+            if "--location" not in args:
+                raise RuntimeError("AuthorizationFailed")
             line = option(args, "--script").strip().splitlines()[-1]
             argv = shlex.split(line[len("exec "):] if line.startswith("exec ") else line.split(" | ")[-1])
             contract = runcmd.contract()["path"]

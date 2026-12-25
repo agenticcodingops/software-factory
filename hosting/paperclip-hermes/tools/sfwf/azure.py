@@ -12,6 +12,7 @@ from pathlib import Path
 import re
 import subprocess
 import stat
+import sys
 import tempfile
 import time
 import urllib.error
@@ -38,6 +39,9 @@ RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
 PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until")
 WATERMARK_READS, WATERMARK_INTERVAL = 40, 30  # 20 minutes, as teardown.py waits for the same Activity Log
 SAS_VERSION = "2023-11-03"  # The kit's sas_url and read_sas_url refuse every other version.
+# GitHub's assertion lives 300 seconds. A session older than this gets a new one before its next use, so that a CLI call
+# still has two minutes to ask for a token of a scope that it did not use before.
+SESSION, SESSION_SECONDS = "sf-session.json", 180
 
 
 def _login_entry(target, identity=None, side="target"):
@@ -45,6 +49,7 @@ def _login_entry(target, identity=None, side="target"):
     for identity in identities:
         entry = LOGINS.get((target, identity, side))
         if entry:
+            entry = LOGINS[(target, identity, side)] = _renewed(identity, side, entry)
             return entry
         key = "SF_AZURE_" + target.upper().replace("-", "_") + "_" + identity.upper() + "_" + side.upper()
         directory = os.environ.get(key + "_DIR")
@@ -56,8 +61,51 @@ def _login_entry(target, identity=None, side="target"):
                     or metadata.st_uid != os.geteuid() or stat.S_IMODE(metadata.st_mode) != 0o700
                     or config.guid(client) != config.client_id(target, identity, side)):
                 raise context.WorkflowError("invalid-state", "unsafe Azure session directory")
-            return {"directory": directory, "client_id": client}
+            entry = _renewed(identity, side, {"directory": directory, "client_id": client})
+            os.environ[key + "_DIR"] = entry["directory"]
+            return entry
     raise context.WorkflowError("invalid-request", "Azure login required")
+
+
+def _cli_login(identity, side, client, tenant):
+    """Sign the CLI in with a new GitHub assertion, in a directory of its own. Returns the directory."""
+    directory = tempfile.mkdtemp(prefix="sf-azure-" + identity + "-" + side + "-", dir=os.environ.get("RUNNER_TEMP"))
+    env, started = dict(os.environ, AZURE_CONFIG_DIR=directory), time.time()
+    # @- makes the CLI read the assertion from stdin, as azure/login does, so no process list shows it.
+    # https://learn.microsoft.com/en-us/cli/azure/use-azure-cli-successfully-tips
+    result = subprocess.run(["az", "login", "--service-principal", "--username", client,
+        "--tenant", tenant, "--federated-token", "@-", "--allow-no-subscriptions",
+        "--output", "none", "--only-show-errors"], env=env, input=claims.request_token().encode("ascii"),
+        capture_output=True, timeout=120)
+    if result.returncode:
+        raise context.WorkflowError("login-failed")
+    (Path(directory) / SESSION).write_text(json.dumps({"client_id": client, "tenant": tenant, "at": started}), encoding="ascii")
+    return directory
+
+
+def _renewed(identity, side, entry):
+    """The session, signed in again when its assertion is old. The identity stays the one that login() checked.
+
+    The CLI keeps the assertion of `az login` and sends it again for each token that it does not hold: for a scope at its
+    first use, and for every scope once its token ends, 60 to 90 minutes after it was issued. A job runs for up to 330
+    minutes, so tokens taken right after the login would not last. A new directory also starts without cached tokens, so
+    a long call begins with a new one.
+    https://github.com/Azure/azure-cli/blob/azure-cli-2.93.0/src/azure-cli-core/azure/cli/core/auth/identity.py
+    https://learn.microsoft.com/en-us/entra/identity-platform/access-tokens#token-lifetime
+    """
+    try:
+        session = json.loads((Path(entry["directory"]) / SESSION).read_text(encoding="ascii"))
+    except FileNotFoundError:
+        return entry
+    if 0 <= time.time() - session["at"] < SESSION_SECONDS or isinstance(sys.exc_info()[1], (KeyboardInterrupt, SystemExit)):
+        return entry  # A cancelled step cleans up in seconds: no time for a sign-in.
+    try:
+        directory = _cli_login(identity, side, session["client_id"], session["tenant"])
+    except Exception:
+        # The tokens that the session holds may still serve this call. If they do not, the call itself fails.
+        print("Azure sign-in of " + identity + " (" + side + ") not renewed; the next call uses the tokens it still has")
+        return entry
+    return dict(entry, directory=directory)
 
 
 def az(*args, target=None, identity=None, side="target", timeout=120, input=None):
@@ -85,16 +133,7 @@ def login(identity, side):
     tenant = config.target(target)["tenant"] if side == "target" else config.vault_for(target)["vault_tenant_id"]
     config.guid(tenant)
     context.stamp()
-    directory = tempfile.mkdtemp(prefix="sf-azure-" + identity + "-" + side + "-", dir=os.environ.get("RUNNER_TEMP"))
-    env = dict(os.environ, AZURE_CONFIG_DIR=directory)
-    # @- makes the CLI read the assertion from stdin, as azure/login does, so no process list shows it.
-    # https://learn.microsoft.com/en-us/cli/azure/use-azure-cli-successfully-tips
-    result = subprocess.run(["az", "login", "--service-principal", "--username", client,
-        "--tenant", tenant, "--federated-token", "@-", "--allow-no-subscriptions",
-        "--output", "none", "--only-show-errors"], env=env, input=claims.request_token().encode("ascii"),
-        capture_output=True, timeout=120)
-    if result.returncode:
-        raise context.WorkflowError("login-failed")
+    directory = _cli_login(identity, side, client, tenant)
     LOGINS[(target, identity, side)] = {"directory": directory, "client_id": client, "tenant": tenant}
     key = "SF_AZURE_" + target.upper().replace("-", "_") + "_" + identity.upper() + "_" + side.upper()
     if os.environ.get("GITHUB_ENV"):
@@ -125,7 +164,9 @@ def vm_show(target):
         prefix = f'/subscriptions/{host["subscription_id"]}/resourceGroups/{host["resource_group_name"]}/providers/Microsoft.Compute/virtualMachines/'
         if not isinstance(resource, str) or not resource.lower().startswith(prefix.lower()) or not re.fullmatch(r"[A-Za-z0-9_.-]+", resource[len(prefix):]) or not isinstance(tags, dict) or any(not isinstance(k, str) or not isinstance(v, str) for k, v in tags.items()):
             raise ValueError()
-        return {"id": resource, "vmId": vm_id, "timeCreated": created, "tags": tags}
+        if not re.fullmatch(r"[a-z0-9]+", value["location"]):
+            raise ValueError()
+        return {"id": resource, "vmId": vm_id, "timeCreated": created, "tags": tags, "location": value["location"]}
     except (KeyError, TypeError, ValueError, AttributeError):
         raise context.WorkflowError("invalid-state", "missing or malformed VM fields") from None
 

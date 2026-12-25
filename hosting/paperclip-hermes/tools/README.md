@@ -330,6 +330,9 @@ and full ARM VM resource ID. Initialization is forbidden in recovery.
 
 [Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
 resources are deleted in finally; protected parameters require Ciphertext.
+Azure can end the operation minutes after the script, so the create call waits 10 minutes longer than the
+script may run (`runcmd.GRACE`). If the call still fails, the result is read once more, and a script that
+still runs is waited for until the same limit. A result that began before the call is refused.
 The CLI takes the parameter as one `ciphertext=<base64>` item; it does not read JSON there. The named
 protected `ciphertext` is read from its environment variable and base64
 decoded into command stdin. A cleanup failure after an instanceView result keeps
@@ -531,8 +534,8 @@ The run deletes the one-use key and the staged archive after every failure, also
 lost contact with `restore.sh`. A cancelled run does not: it has only seconds, and uses them to
 end the maintenance and to open `host-run-cancelled`. A NOTICE line says when the two may remain;
 the next restore removes them first. No host command outlives the maintenance deadline: it is renewed before a
-command that could need more, and each command stops 10 minutes before it (so
-`restore.sh` has at most 110 minutes).
+command that could need more, and each command stops 25 minutes before it (so
+`restore.sh` has at most 95 minutes).
 
 A rebuild creates a VM only when none exists or resumes a VM its own
 interrupted run created: the merged plan-guard refuses a VM replacement even
@@ -1079,7 +1082,10 @@ Host runtime details: SF_IDENTITIES is whitespace-separated. Azure sessions use
 separate private directories for each identity/side login; GITHUB_ENV records
 only directory and public client ID so later CLI processes can select the same
 session. A reloaded directory must be absolute, owned by this user and mode
-0700. VM/tag operations always recheck host kind and target. Host state is read
+0700. The CLI stores the GitHub assertion of its login, which lives 300 seconds, and needs it again
+for each new token. So a session older than 3 minutes signs in again, with a new assertion and in a new
+directory, before its next use (`azure._renewed`). Every Azure job therefore needs `id-token: write`
+until its end. VM/tag operations always recheck host kind and target. Host state is read
 as typed Terraform JSON, so orphan detection does not guess an AVM resource
 address from the VM name.
 
