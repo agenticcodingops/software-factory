@@ -1,7 +1,9 @@
 """Pin, renderer and mock-plan checks that complement Terraform's runtime assertions."""
 
+import contextlib
 from datetime import datetime, timezone
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -345,6 +347,28 @@ class MockPlanTests(unittest.TestCase):
         for typ, after in (("tls_private_key", {}), ("random_password", {}), ("azurerm_storage_account", {}), ("terraform_data", {"private_key_pem": "planted"})):
             self.assertTrue(inspector.inspect_plan({"resource_changes": [{"type": typ, "change": {"after": after}}]}))
         self.assertFalse(inspector.inspect_plan({"resource_changes": []}))
+
+    def test_host_tag_findings(self):
+        vm = "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]"
+
+        def change(address, before, after, unknown=None, actions=("update",)):
+            return {"address": address, "type": "terraform_data", "change": {
+                "actions": list(actions), "before": before, "after": after, "after_unknown": unknown or {}}}
+        old, new = {"tags": {"expires": "a"}}, {"tags": {"expires": "b"}}
+        same = [change(vm, old, dict(old)), change("disk", old, new, actions=("no-op",)), change("data", None, new, actions=("read",))]
+        unchanged, written = "unchanged_host_plans_no_change", "tool_tag_writes_change_only_the_vm"
+        for run, changes, good in ((unchanged, same, True), (unchanged, [change(vm, old, new)], False),
+                                   (unchanged, [change(vm, old, old, {"tags": True})], False),
+                                   (written, [change(vm, old, new)], True), (written, same, False),
+                                   (written, [change(vm, old, new), change("nic", old, new)], False)):
+            with self.subTest(run=run, changes=changes):
+                plan = {"resource_changes": changes}
+                self.assertEqual(not inspector.host_tag_findings(run, plan), good)
+                with tempfile.TemporaryDirectory() as folder:
+                    log = Path(folder) / "log"
+                    log.write_text(json.dumps({"type": "test_plan", "@testrun": run, "@testfile": "host-lifecycle.tftest.hcl", "test_plan": plan}))
+                    with patch.object(sys, "argv", ["check-mock-plans.py", str(log)]), contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(inspector.main(), 0 if good else 1, out.getvalue())
 
     def test_network_intermediaries_and_inbound_are_rejected(self):
         for typ in ("azurerm_lb", "azurerm_lb_nat_rule", "azurerm_bastion_host", "azurerm_nat_gateway"):

@@ -98,6 +98,7 @@ class RotateAgeTestCase(World, unittest.TestCase):
         self.assertEqual((receipt["fingerprint"], receipt["vm_guid"], receipt["recipient_fp"], receipt["run"], receipt["attempt"]),
                          (FINGERPRINT, w.GUID, FINGERPRINT, "200", "1"))
         self.assertEqual(self.protocol_writes(), [])
+        self.assertEqual(self.expiry_writes(), [])  # it deploys nothing, and a rotation must not extend a forgotten host
         self.assertEqual(self.power, "deallocated")
         self.assertIn("maintenance cleared (60-second lapse)", self.stdout)
         self.assert_lapse()

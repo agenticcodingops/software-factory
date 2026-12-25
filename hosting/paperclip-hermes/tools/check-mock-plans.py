@@ -683,6 +683,22 @@ def trust_read_findings(plan):
     return errors
 
 
+def host_tag_findings(run, plan):
+    """An unchanged host plans no new value, also no new expires date, and a tag of the tools reaches only the VM."""
+    vm = "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]"
+    expected = [] if run == "unchanged_host_plans_no_change" else [vm + " tags"]
+    found = []
+    for resource in plan["resource_changes"]:
+        change = resource["change"]
+        if change["actions"] in (["no-op"], ["read"]):
+            continue
+        # The mock state keeps no sensitivity marks, so Terraform calls the VM an update without any new value.
+        before, after, unknown = change.get("before") or {}, change.get("after") or {}, change.get("after_unknown") or {}
+        found += [resource["address"] + " " + key for key in sorted({*before, *after, *unknown})
+                  if before.get(key) != after.get(key) or unknown.get(key)]
+    return [] if found == expected else [f"{run}: expected changes {expected}, planned {found}"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
@@ -712,6 +728,8 @@ def main():
                     changes = event["test_plan"]["resource_changes"]
                     if event.get("@testrun") == "park_guard_accepts_vm_and_state_only_patch_delete" and not any(r["type"] == "azapi_update_resource" and "this_os_disk_network_access" in r["address"] and r["change"]["actions"] == ["delete"] for r in changes):
                         errors.append("park regression did not exercise AVM OS disk patch deletion")
+                if event.get("@testrun") in {"unchanged_host_plans_no_change", "tool_tag_writes_change_only_the_vm"}:
+                    errors.extend(host_tag_findings(event["@testrun"], event["test_plan"]))
                 if event.get("@testrun") == "baseline_no_diff":
                     # Use the full generated plan, including local Terraform resources.
                     baseline = event["test_plan"]

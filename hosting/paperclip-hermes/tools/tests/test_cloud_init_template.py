@@ -25,6 +25,9 @@ BOOT = HOST / 'bootstrap'
 FIXTURE = Path(__file__).parent / 'fixtures/host-cloud-init.yaml'
 AGE_FLOOR = '1.1.1-1ubuntu0.24.04.3'
 AGE_INSTALLED = 'dpkg-query() { printf "age\\t' + AGE_FLOOR + '\\n"; }\n'
+# Only a guard against a child process that hangs: the scripts under test have their own limits, and no test depends on
+# this one. They end within a second, but took more than 60 s when other jobs kept every CPU busy.
+HANG_SECONDS = 300
 
 
 class CloudInitTemplateTests(unittest.TestCase):
@@ -103,7 +106,7 @@ class CloudInitTemplateTests(unittest.TestCase):
                           'if [ "' + failure + '" = file ] && [ -f "$1" ]; then return 1; fi; '
                           'if [ "' + failure + '" = directory ] && [ -d "$1" ]; then return 1; fi; }\n')
                 run = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
-                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=HANG_SECONDS)
                 self.assertEqual(run.returncode, 0 if failure == 'none' else 1)
                 key = identity / 'delivery.key'
                 self.assertEqual(key.exists(), failure != 'file')
@@ -122,7 +125,7 @@ class CloudInitTemplateTests(unittest.TestCase):
             prefix = (AGE_INSTALLED + 'install() { :; }\nchown() { :; }\nsync() { :; }\n'
                       'ln() { mkdir -- ' + shlex.quote(str(identity / 'delivery.key')) + '; command ln "$@"; }\n')
             result = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
-                                    capture_output=True, timeout=5)
+                                    capture_output=True, timeout=HANG_SECONDS)
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue((identity / 'delivery.key').is_dir())
             self.assertEqual(list((identity / 'delivery.key').iterdir()), [])
@@ -142,7 +145,7 @@ class CloudInitTemplateTests(unittest.TestCase):
                 rewritten = rewritten.replace('/usr/bin/age-keygen', 'printf fixture-identity')
                 query = 'printf "age\\t' + version + '\\n"' if version else 'return 1'
                 prefix = 'dpkg-query() { ' + query + '; }\ninstall() { :; }\nchown() { :; }\nsync() { :; }\n'
-                run = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten], capture_output=True, text=True, timeout=5)
+                run = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten], capture_output=True, text=True, timeout=HANG_SECONDS)
                 self.assertEqual(run.returncode, 0 if accepted else 1, run.stderr)
                 self.assertEqual((identity / 'delivery.key').exists(), accepted)
                 self.assertEqual('age is missing or too old' in run.stderr, not accepted)
@@ -593,7 +596,7 @@ elif name == 'udevadm':
         subprocess.Popen([sys.executable, '-I', '-c', holder, str(root / 'disk'), str(held)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60  # a new Python process can start late on a busy machine
         while not held.exists():
             assert time.monotonic() < deadline, 'fixture holder never locked'
             time.sleep(0.02)
@@ -756,7 +759,7 @@ initialize()
                                 held_fd = os.open(root / 'state/data-disk.lock', os.O_CREAT | os.O_RDWR, 0o600)
                                 fcntl.flock(held_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
                             result = subprocess.run(['/usr/bin/python3', '-I', str(program)], env=env,
-                                                    capture_output=True, timeout=60)
+                                                    capture_output=True, timeout=HANG_SECONDS)
                         finally:
                             if held_fd is not None:
                                 os.close(held_fd)

@@ -50,7 +50,7 @@ variable "source_repository" {
 
 variable "protocol_tags" {
   type        = map(string)
-  description = "Current protocol tags and sf-maintenance-until read from ARM; absent on a new VM."
+  description = "Current protocol tags, sf-maintenance-until and expires read from ARM; absent on a new VM."
   default     = {}
 }
 

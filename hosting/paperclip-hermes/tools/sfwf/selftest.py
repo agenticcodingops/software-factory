@@ -80,7 +80,7 @@ class Transport:
             if vm:
                 tags = vm[0].get("values", {}).get("tags") or {}
                 variables.update(bootstrap_custom_data=planmod.custom_data(state), bootstrap_render_for_new_vm=False,
-                                 protocol_tags={k: v for k, v in tags.items() if k in azure.PROTOCOL})
+                                 protocol_tags=azure.live_tags(tags))
             else:
                 variables.update(bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={})
             return _speculative(directory, variables, self.target, "deploy", "target")

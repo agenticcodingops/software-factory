@@ -210,17 +210,18 @@ VM replacements do not. Keys are single-use and expire after 3,600 seconds, and 
 
 ## Upgrade and disk contracts
 
-Pass the four current protocol tags **and the live `sf-maintenance-until` deadline** from ARM in
+Pass the four current protocol tags, **the live `sf-maintenance-until` deadline** and `expires` from ARM in
 `protocol_tags`, plus the bootstrap `custom_data` as in
 [`modules/host/bootstrap`](modules/host/bootstrap/README.md#runtime-ordering-and-receipt-preservation):
 the step-3 deployment receipt's bytes (`receipts/<t>/install-<vmGuid>.json`) for an existing VM, and
 null custom data with `bootstrap_render_for_new_vm` true for a new VM. Read ARM after setting
 maintenance and before planning; preserve the exact existing deadline, without generating a new one
-in Terraform. For example, select these five keys from `az vm show --ids "$vm_id" --query tags` into
+in Terraform. For example, select these six keys from `az vm show --ids "$vm_id" --query tags` into
 the private `protocol_tags` map, omitting absent keys. Hold the target's workflow lock through read,
 plan and apply so another protocol writer cannot invalidate that snapshot. A new VM uses an empty
 map and receives no protocol or maintenance tags. Ordinary `tags` cannot supply these keys.
-The `expires` tag uses `time_static` plus a 30-day `time_offset`.
+The tools own `expires`: each approved `ph-deploy` run that ends well moves it to 30 days later. Terraform
+sets it only on a VM that has none, to 30 days after the plan. The NIC gets `tags` only, not the tags of the VM.
 Shutdown defaults to 22:00 and backup to 21:15; invalid times or a smaller gap fail planning.
 `tools/plan-guard.py PLAN.json` rejects protected deletions/replacements and retention/lifecycle changes.
 `--override-replace` authorizes delete-only VM changes, which have no successor to preserve.

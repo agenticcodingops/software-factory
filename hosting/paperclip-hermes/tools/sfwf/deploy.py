@@ -146,6 +146,7 @@ class Job:
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
         self.unused_disk = None  # set by select_path (issue 137)
+        self.renewed = False  # set by renew_expiry
         self.keep_stopped = False  # set by the ph-move fence: restore_power must not start the source's services
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
@@ -1070,6 +1071,30 @@ def tag_readback(target, expected):
     return tags
 
 
+def renew_expiry(job):
+    """Move the expires tag to 30 days from now: the last step of an approved run that leaves the host in order.
+
+    Runs that emit a manifest or an install-complete record call it just before that, so that a failed write ends the run
+    where a new dispatch repeats it. main() covers every other end. A refused run, ph-rotate-age, ph-move and ph-restore
+    never renew; a VM that ph-move or ph-restore creates starts with its own 30 days.
+    """
+    if job.renewed:
+        return
+    t = job.target
+    try:
+        until = azure.set_expires(t, now=now())
+        if azure.expires(azure.vm_tags(t)) != until:
+            raise refused("deploy-failed", "tag readback mismatch")
+    except Exception:
+        raise refused("deploy-failed", "the VM's expires tag was not renewed; dispatch ph-deploy again at the same release") from None
+    job.renewed = True
+    job.line("expires: renewed to " + until[:10] + "; ph-ops stops the host after that day unless ph-deploy runs again")
+    try:
+        alerts.resolve("expires", t, "ops")
+    except Exception:
+        job.line("the expires issue may still be open; the next ph-ops run closes it")
+
+
 def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True, rollback=False):
     """run_bound False: this run ends refused, so the handoff reads the saved manifest (--run-id needs a successful run).
 
@@ -1226,6 +1251,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     if not isinstance(previous, str) or not re.fullmatch(SHA, previous):
         raise refused("deploy-failed", "journal previous SHA")
     until = publish_tags(job, previous, source)
+    renew_expiry(job)
     emit_manifest(job, sha, tag, source, until.isoformat())
 
 
@@ -1294,7 +1320,15 @@ def publish_tags(job, previous, source):
         raise refused("tags-changed", "the ops callers moved before the tag write")
     if tags.get("sf-approved-sha") == sha and tags.get("sf-recovery-sha") == previous:
         job.line("tags already published")
-        return live_recovery_until(tags, rs=previous)
+        # The host is healthy and approved, and this run writes no authority. Only the handoff is missing, and without
+        # its manifest nothing else could finish the upgrade after the deadline. A rollback still needs a live deadline.
+        try:
+            until = timeguard.instant(tags.get("sf-recovery-until"))
+        except (ValueError, TypeError):
+            raise refused("recovery-expired", "no valid recovery deadline") from None
+        if until <= now():
+            job.line("the recovery deadline " + until.isoformat() + " has passed: finish the handoff; a rollback is refused")
+        return until
     if tags.get("sf-approved-sha") != previous:
         raise refused("tags-changed", "sf-approved-sha changed before the tag write")
     if tags.get("sf-recovery-sha") is None and tags.get("sf-recovery-until") is None:
@@ -1719,6 +1753,7 @@ def require_operator_input(job, host):
                       "the Tailscale admin console, then re-run the approved deployment")
     if not host["missing"]:
         return
+    renew_expiry(job)  # a planned stop that leaves the VM on: an old date must not stop it before the person is done
     job.line("The host is ready for its secrets. Run these commands on a computer in the tailnet, then approve the new run:")
     for name in host["missing"]:
         job.line("tailscale ssh admin@" + host["hostname"] + " -t sudo " + runcmd.KIT + "/sfctl secret set " + name)
@@ -1845,6 +1880,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
 
 def complete_install(job, vm, source, tag):
     """The last steps of a first install. The record comes last: without it, the next run repeats them (finish_install)."""
+    renew_expiry(job)
     emit_manifest(job, job.sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
     record_complete(job, vm)
 
@@ -2020,6 +2056,7 @@ def main():
                 reauthorize(job, opts, vm, names, source, tag)
             else:
                 first_install(job, opts, vm, names, directory, variables, source, tag, path, settings)
+            renew_expiry(job)
     run_job(job, body)
 
 

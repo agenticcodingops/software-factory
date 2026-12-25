@@ -86,7 +86,8 @@ class ReceiptTests(unittest.TestCase):
     def test_time_caps_and_shutdown(self):
         now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
         timeguard.not_before(now, now=now)
-        for call in (lambda: timeguard.not_before(now + timedelta(seconds=1), now=now), lambda: timeguard.maintenance(now + timedelta(hours=3), now=now), lambda: timeguard.recovery(now + timedelta(hours=25), now=now), lambda: timeguard.instance_window("1200", "UTC", now=now), lambda: timeguard.instant(datetime(2026, 11, 30))):
+        for call in (lambda: timeguard.not_before(now + timedelta(seconds=1), now=now), lambda: timeguard.maintenance(now + timedelta(hours=3), now=now), lambda: timeguard.recovery(now + timedelta(hours=25), now=now), lambda: timeguard.instance_window("1200", "UTC", now=now), lambda: timeguard.instant(datetime(2026, 11, 30)),
+                     lambda: timeguard.instant("9999-12-31T23:59:59-10:00"), lambda: timeguard.instant("0001-01-01T00:00:00+10:00")):
             with self.subTest(call=call), self.assertRaises(ValueError):
                 call()
         self.assertEqual(timeguard.instance_window("1800", "UTC", now=now).hour, 18)

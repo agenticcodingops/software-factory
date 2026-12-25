@@ -21,8 +21,6 @@ mock_provider "azapi" {
 }
 mock_provider "time" {
   override_during = apply
-  mock_resource "time_static" { defaults = { rfc3339 = "2026-11-01T00:00:00Z" } }
-  mock_resource "time_offset" { defaults = { rfc3339 = "2026-12-01T00:00:00Z" } }
 }
 mock_provider "random" {}
 
@@ -45,6 +43,15 @@ variables {
 # Persist the AVM resources, then feed the actual park destruction plan to plan-guard.
 run "initialize_host_for_park" {
   command = apply
+}
+# check-mock-plans.py reads the changes of the next two plans.
+run "unchanged_host_plans_no_change" {
+  command = plan
+  variables { protocol_tags = { expires = run.initialize_host_for_park.invariants.tags.expires } }
+}
+run "tool_tag_writes_change_only_the_vm" {
+  command = plan
+  variables { protocol_tags = { expires = "2099-01-01T00:00:00+00:00", sf-approved-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-maintenance-until = "2026-11-26T14:00:00Z" } }
 }
 run "park_guard_accepts_vm_and_state_only_patch_delete" {
   command = plan
