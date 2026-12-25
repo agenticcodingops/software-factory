@@ -1024,6 +1024,17 @@ class FirstInstallTests(DeployTestCase):
         self.absent("pin")
         self.absent("command", "sfctl")
 
+    def test_guard_5_plans_a_resume_with_the_bytes_in_the_state(self):
+        self.interrupt_on("applied-host")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        start = len(self.log)
+        self.resume_world()
+        self.ok(self.run_deploy())
+        self.assertNotIn("guard 5: no recorded custom_data", self.stdout)
+        first = next(e for e in self.log[start:] if e[0] == "plan" and e[1] == "host")
+        self.assertEqual(first, ("plan", "host", self.label(w.CUSTOM_FRESH), False, False, "deploy", "target"))
+
     def test_first_install_interrupted_after_create_resumes(self):
         self.interrupt_on("applied-host")
         with self.assertRaises(KeyboardInterrupt):
