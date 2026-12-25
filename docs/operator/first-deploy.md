@@ -74,6 +74,7 @@ this order:
 | `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
 | `join-tailnet policy receipt written` | the host wrote its join receipt |
 | `tailnet node: recorded` or `tailnet node: unrecorded` | the host's tailnet node was or was not recorded (both are allowed) |
+| `expires: renewed to <date>; ...` | the [server's expiry date](#renew-the-servers-expiry-date) is now 30 days after this run |
 | `The host is ready for its secrets. ...`, then one `tailscale ssh ...` line per secret and one `gh workflow run ...` line | the commands for [B3a](#b3a-set-the-two-secrets-and-start-run-2) |
 | `refused: refused: operator-secrets-required: ...` | the planned stop |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -133,6 +134,7 @@ Run 2 prints the first lines of the table above again, with `first install: resu
 | --- | --- |
 | `health: healthy` | the kit started and passed its health check |
 | `port scan: no open port` | no public port answers |
+| `expires: renewed to <date>; ...` | the server's expiry date is now 30 days after this run |
 | `SF_HANDOFF_MANIFEST={...}` then `handoff manifest emitted; owner-trust-step raised` | `sf-approved-sha` is on the VM, and these are the four ops caller refs to hand off |
 | `installation complete` | the install is recorded as complete |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -458,6 +460,9 @@ To renew, deploy the same release again, even if nothing else has to change:
 
 An upgrade, a finalize and a completed rollback also set a new date. `ph-power`, `ph-ops` and
 `ph-rotate-age` do not.
+
+**If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), the command above
+is refused. Finish [C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date.
 
 **If the run fails** with `the VM's expires tag was not renewed`, everything before that step is
 done. Dispatch it again: the next run finishes it.

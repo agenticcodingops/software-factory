@@ -15,7 +15,10 @@ def instant(value):
         value = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if not isinstance(value, datetime) or value.tzinfo is None:
         raise ValueError("timezone-aware timestamp required")
-    return value.astimezone(timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError:  # such as year 9999 with an offset; callers handle an unreadable date as ValueError
+        raise ValueError("timestamp out of range") from None
 
 
 def not_before(value, *, now):

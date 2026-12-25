@@ -658,7 +658,8 @@ class OpsTests(Fixture, unittest.TestCase):
         for value,text in ((self.now+2*day,"The server expires on 2026-12-02 12:00 UTC. After that, every ph-ops run stops it."),
                            (self.now-day,"The server expired on 2026-11-29 12:00 UTC. Every ph-ops run now stops it."),
                            (self.now+32*day,"The server's expiry date, 2027-01-01 12:00 UTC, is later than any deployment sets."),
-                           (None,"The server has no readable expiry date"),("bad","The server has no readable expiry date")):
+                           (None,"The server has no readable expiry date"),("bad","The server has no readable expiry date"),
+                           ("9999-12-31T23:59:59-10:00","The server has no readable expiry date")):
             with self.subTest(value=value):
                 self.log.clear();self.writes=[];self.records=[];self.power_state="running"
                 self.vm["tags"].pop("expires",None)
@@ -672,7 +673,7 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(("deallocate",) in self.log,not isinstance(value,(str,type(None))) and value<self.now)
 
     def test_an_unreadable_date_leaves_the_other_limits(self):
-        for value in (None,"bad"):
+        for value in (None,"bad","2099-01-01","9999-12-31T23:59:59-10:00"):
             with self.subTest(value=value):
                 self.log.clear();self.writes=[];self.records=[];self.power_state="running"
                 self.vm["tags"].pop("expires",None)
