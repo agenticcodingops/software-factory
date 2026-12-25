@@ -74,6 +74,7 @@ this order:
 | `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
 | `join-tailnet policy receipt written` | the host wrote its join receipt |
 | `tailnet node: recorded` or `tailnet node: unrecorded` | the host's tailnet node was or was not recorded (both are allowed) |
+| `expires: renewed to <date>; ...` | the [server's expiry date](#renew-the-servers-expiry-date) is now 30 days after this run |
 | `The host is ready for its secrets. ...`, then one `tailscale ssh ...` line per secret and one `gh workflow run ...` line | the commands for [B3a](#b3a-set-the-two-secrets-and-start-run-2) |
 | `refused: refused: operator-secrets-required: ...` | the planned stop |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -133,6 +134,7 @@ Run 2 prints the first lines of the table above again, with `first install: resu
 | --- | --- |
 | `health: healthy` | the kit started and passed its health check |
 | `port scan: no open port` | no public port answers |
+| `expires: renewed to <date>; ...` | the server's expiry date is now 30 days after this run |
 | `SF_HANDOFF_MANIFEST={...}` then `handoff manifest emitted; owner-trust-step raised` | `sf-approved-sha` is on the VM, and these are the four ops caller refs to hand off |
 | `installation complete` | the install is recorded as complete |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -412,6 +414,8 @@ After that, no workflow changes these settings on the host: `timezone`, `shutdow
 
 ## Renew the GitHub token
 
+The [server's expiry date](#renew-the-servers-expiry-date) is also due every 30 days. Do both on the same day.
+
 The token of `<machine-user>` expires after 30 days. From 7 days before that, `ph-ops` keeps an issue
 `token-expiry: <target>` open. Renew the token then, after B6 is done. The token is in two places, on
 the host and in Paperclip, and you must replace both before you delete the old one:
@@ -434,3 +438,32 @@ the host and in Paperclip, and you must replace both before you delete the old o
    branch to `<fixture-repository>`: this tests the copy in Paperclip. With Hermes, ask Hermes to push a
    branch there: this tests the copy on the host. Do not go on until each push works.
 6. Only then delete the old token on GitHub. The next `ph-ops` run closes the issue.
+
+## Renew the server's expiry date
+
+The server has an expiry date, so that a server you forget does not cost money for ever. It is 30 days after
+the last `ph-deploy` run that ended well. From 3 days before it, `ph-ops` keeps an issue `expires: <target>`
+open. After the date, every `ph-ops` run stops the server. Nothing is deleted, and you can still renew.
+
+To renew, deploy the same release again, even if nothing else has to change:
+
+1. Check that it is more than 150 minutes before `shutdown_time`.
+2. Dispatch and approve, as in [B2](#b2-dispatch-and-approve). The server can be off: the run
+   starts it, and stops it again at the end.
+
+   ```sh
+   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target>
+   ```
+
+   Expected: the run is green, its log has the line `expires: renewed to <date>`, and the issue closes.
+3. [Renew the GitHub token](#renew-the-github-token) on the same day.
+
+An upgrade, a finalize and a completed rollback also set a new date. `ph-power`, `ph-ops` and
+`ph-rotate-age` do not.
+
+**If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), finish
+[C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date and closes the upgrade.
+The command above only sets the date and prints the handoff manifest again.
+
+**If the run fails** with `the VM's expires tag was not renewed`, everything before that step is
+done. Dispatch it again: the next run finishes it.

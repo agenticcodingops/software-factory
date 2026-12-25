@@ -443,7 +443,7 @@ def vm_listing(target):
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+", resource[len(prefix):]) or not isinstance(tags, dict)
                 or any(not isinstance(k, str) or not isinstance(v, str) for k, v in tags.items())):
             raise ValueError()
-        return {k: v for k, v in tags.items() if k in azure.PROTOCOL}
+        return azure.live_tags(tags)
     except (KeyError, TypeError, ValueError, AttributeError):
         raise context.WorkflowError("invalid-state", "missing or malformed VM fields") from None
 
