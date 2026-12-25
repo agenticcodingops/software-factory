@@ -341,6 +341,7 @@ shell with `tailscale ssh admin@<host-dns-name>`, go to `/opt/software-factory/c
 Note the day on which the GitHub token expires, and [renew it](#renew-the-github-token) before that day.
 
 **If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
+On Windows, Tailscale must run on Windows itself, not only in WSL.
 Azure turns it off every day at `shutdown_time`. `ph-power`, which starts and stops it, works only
 after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
 do this: use the `ph-power` command at the end of B6.
@@ -354,8 +355,9 @@ az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <tar
 
 ## B6. Hand off the ops callers (owner trust step)
 
-The open `owner-trust-step: <target>` issue lists the four ops refs at `<release-sha>`. Within
-24 hours:
+The open `owner-trust-step: <target>` issue lists the four ops refs at `<release-sha>`. Check that
+GitHub also sent you this issue by mail. All later alerts come the same way, so if no mail came, correct
+your GitHub notification settings now. Within 24 hours:
 
 1. In `<instance-dir>`, start from the current `main` on a new branch (A13 left you on another one):
 

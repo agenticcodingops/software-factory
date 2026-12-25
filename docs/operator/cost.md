@@ -108,7 +108,8 @@ Read the text of the issue. There are three kinds.
    it may be something else than this server.
 3. Remove or stop what you do not need there.
 4. Wait. The issue closes itself after a daily run with a low enough forecast, or in the next billing period.
-5. Raise `monthly_credit` only if the subscription really has more credit. It is in `config/instance.tfvars.json` and in
+5. Raise `monthly_credit` only if the subscription really has more credit or, without a credit, if you accept a
+   higher total. It is in `config/instance.tfvars.json` and in
    `config/host-<target>.tfvars.json`: change both in one pull request.
 
 Do not run `ph-teardown mode=park` for this. This release cannot bring a parked host back.
