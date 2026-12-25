@@ -236,7 +236,7 @@ def changed_paths(caller):
             raise ValueError("the change is empty")
         for path, modes in changes.items():
             # The files behind a symbolic link or a submodule change too, and no path here names them.
-            if re.search(r"\b(120000|160000)\b", modes[:14]):
+            if {"120000", "160000"} & set(modes.removeprefix(":").split()[:2]):
                 raise ValueError(f"{shown(path)} is a symbolic link or a submodule")
         # It holds the steps of the suites and their scopes, so no scope can say what a change to it affects.
         workflow = caller_path()

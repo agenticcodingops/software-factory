@@ -126,4 +126,5 @@ never pass.
 
 `ci/check.sh` runs the tests in [tests/](tests/). The
 [self-test workflow](../../.github/workflows/sf-required-selftest.yml) calls `sf-required.yml` as a consumer does, on pull
-requests, on `main` and by hand. Its `planted` job gives the judge bad input, and fails unless the judge refuses it.
+requests, on `main` and by hand. Its `planted` job runs the unit tests, which give the judge's script bad input. That job is exempt
+from the check, so a failure there shows only as its own red status.

@@ -118,6 +118,7 @@ risk-map:
   With `fetch-depth: 2`, both commits are present. Do not use `github.event.pull_request.base.sha`: it does not move
   when the base branch moves, so it can be missing from the checkout.
 - The outputs are `effective-tier`, `evidence` (a JSON list) and `result` (the path of a file with the JSON result).
+- The action needs Python 3 and `jq` on the runner. GitHub-hosted Ubuntu runners have both.
 - When the step fails there are no outputs. Do not read an empty tier as a low one.
 
 ## Change the map of this repository

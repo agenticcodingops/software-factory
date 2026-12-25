@@ -47,7 +47,8 @@ jobs:
       - run: echo 'This job runs unless the change cannot affect it.'
 
   planted:
-    # The planted cases run the judge on bad input, and fail unless it exits 1 with the expected message.
+    # These unit tests run the judge's script on planted bad input, and fail unless it refuses with the expected message.
+    # They do not call the reusable workflow. This job is exempt below, so only its own red status shows a failure.
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
