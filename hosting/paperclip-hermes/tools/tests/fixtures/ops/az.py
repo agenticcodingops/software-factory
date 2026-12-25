@@ -25,6 +25,8 @@ elif args[:2]==["vm","deallocate"]:
 elif args[:2]==["vm","start"]:
     db["power"]="running"
 elif args[:3]==["vm","run-command","create"]:
+    # Without --location the CLI reads the resource group, and the host operator roles have no right to that.
+    if "--location" not in args:sys.exit(94)
     db["commands"][flag("--name")]=flag("--script")
 elif args[:3]==["vm","run-command","delete"]:
     del db["commands"][flag("--name")]

@@ -29,6 +29,7 @@ import uuid
 from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, plan, runcmd, selfref, status, terraform
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import cost_fixture  # noqa: E402
 import host_state_fixture as host_state  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
@@ -158,7 +159,7 @@ class DeployWorld:
         self.join_stdout, self.join_exit = "", 0
         self.node_stdout = ""
         # The VM, its tags and its host state: an initialized host at OLD by default.
-        self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example"}
+        self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example", "location": "uksouth"}
         self.vm_present, self.in_state = True, True
         self.tags = {"sf-approved-sha": OLD, "sf-delivery-recipient": RECIPIENT + ";vm=" + GUID}
         self.vm_custom_data = CUSTOM_OLD
@@ -228,8 +229,8 @@ class DeployWorld:
             (deploy, "host_stack", self.host_stack), (deploy, "tailnet_stack", self.tailnet_stack),
             (deploy, "tailnet_environment", contextlib.nullcontext), (deploy, "tailnet_variables", self.tailnet_variables),
             (deploy, "download", self.download), (deploy, "_nmap", self.nmap),
-            (cost, "query", lambda t, body: self.cost("query", self.spent)),
-            (cost, "forecast", lambda t, body: self.cost("forecast", self.forecast)),
+            (cost, "query", lambda t, body: self.cost("query", body, self.spent)),
+            (cost, "forecast", lambda t, body: self.cost("forecast", body, self.forecast)),
             (azure, "vm_show", self.vm_show), (azure, "power_state", self.power_state), (azure, "start", self.start),
             (azure, "deallocate", self.deallocate), (azure, "_write_tags", self.write_tags), (azure, "pin_recipient", self.pin),
             (azure, "_delete_tags", self.delete_tags),
@@ -278,13 +279,18 @@ class DeployWorld:
             raise config.ConfigError("missing target")
         return {"status": self.target_status, "tenant": SUBSCRIPTION}
 
-    def cost(self, name, value):
+    def cost(self, name, body, value):
         self.log.append(("cost", name))
         if self.cost_error == "authz":
             raise cost.CostAuthz("fixture")
         if self.cost_error == "read":
             raise RuntimeError("fixture")
-        return {"properties": {"columns": [{"name": "Cost"}], "rows": [[value]]}}
+        if name == "query":
+            # No row, not a zero, while Azure has no cost for the period yet.
+            return {"properties": {"nextLink": None, "columns": [{"name": "Cost"}], "rows": [[value]] if value else []}}
+        if self.cost_error == "no history":
+            raise cost_fixture.refusal(424, "FailedDependency")
+        return cost_fixture.forecast(body, value)
 
     def policy_lint(self, mode, **kwargs):
         self.log.append(("policy-lint", mode))
@@ -404,9 +410,21 @@ class DeployWorld:
         return copy.deepcopy(self.records[short])
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
-        if args[:2] == ("vm", "list-ip-addresses"):
-            self.log.append(("ips",))
-            return [{"virtualMachine": {"network": {"publicIpAddresses": [{"ipAddress": ip} for ip in self.ips]}}}]
+        if args[:1] == ("network",):
+            # The deploy identity has network rights only on its resource group, so no list of the whole subscription.
+            self.log.append(("ips", args[1]))
+            vm = self.current_vm()["id"]
+            if args[3:] != ("--subscription", vm.split("/")[2], "--resource-group", vm.split("/")[4]):
+                raise context.WorkflowError("azure-error", "CLI request failed")
+            group = vm.split("/Microsoft.Compute/")[0] + "/Microsoft.Network/"
+            names = ["ip-" + str(index) for index in range(len(self.ips))]
+            if args[1:3] == ("nic", "list"):
+                other = {"virtualMachine": {"id": vm + "-other"}, "ipConfigurations": [{"publicIPAddress": {"id": group + "publicIPAddresses/other"}}]}
+                return [other, {"virtualMachine": None, "ipConfigurations": []}, {"virtualMachine": {"id": vm.upper()}, "ipConfigurations": [
+                    {"publicIPAddress": {"id": group + "publicIPAddresses/" + name}} for name in names] + [{"publicIPAddress": None}]}]
+            if args[1:3] == ("public-ip", "list"):
+                return [{"id": group.lower() + "publicipaddresses/" + name, "ipAddress": ip}
+                        for name, ip in [("other", "203.0.113.99"), *zip(names, self.ips)]]
         if args[:2] == ("disk", "list"):
             self.log.append(("disk-list",))
             # Without --subscription the CLI asks the login's default subscription, which here has no such disk.
@@ -506,7 +524,7 @@ class DeployWorld:
             if kind == "host" and terraform._creates_vm(data):
                 self.created += 1
                 self.vm = {"id": vm_id(), "vmId": NEW_GUID if self.created == 1 else str(uuid.UUID(int=10 + self.created)),
-                           "timeCreated": self.now.isoformat(), "name": "example"}
+                           "timeCreated": self.now.isoformat(), "name": "example", "location": "uksouth"}
                 self.vm_present, self.in_state, self.tags = True, True, {}
                 self.vm_custom_data = data["planned_values"]["outputs"]["invariants"]["value"]["custom_data"]
                 self.power = "running"

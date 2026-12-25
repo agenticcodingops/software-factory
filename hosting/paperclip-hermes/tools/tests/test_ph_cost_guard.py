@@ -9,6 +9,7 @@ import unittest
 from unittest import mock
 import urllib.error
 
+import cost_fixture
 from test_ph_ops import Fixture, RESOURCE
 from test_sfwf_config import FakeAPITestCase
 from sfwf import alerts, azure, config, context, cost, deploy, ops, restore
@@ -23,7 +24,7 @@ class CostTests(Fixture,unittest.TestCase):
         self.setup_fixture()
         self.actual=1;self.rg=1;self.forecast=1
         self.query=self.patch(mock.patch.object(cost,"query",side_effect=lambda t,b:response(self.rg if "filter" in b["dataset"] else self.actual)))
-        self.project=self.patch(mock.patch.object(cost,"forecast",side_effect=lambda t,b:response(self.forecast)))
+        self.project=self.patch(mock.patch.object(cost,"forecast",side_effect=lambda t,b:cost_fixture.forecast(b,self.forecast)))
 
     def guard(self):
         try:return ops.cost_guard("primary",sleep=self.sleep)
