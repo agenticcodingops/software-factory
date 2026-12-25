@@ -19,11 +19,13 @@ behaves differently, stop and report it.
 | When | Page |
 | --- | --- |
 | The server is off, or you want to start it | [Start the host again](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), at the end of B6 |
+| An issue with the label `ops-alert` opens | [Alert issues](alerts.md): the meaning of each one, and whether it closes by itself |
 | A mail or an issue about cost arrives | [Cost](cost.md#what-each-alert-means-and-what-to-do) |
 | The issue `expires: <target>` opens, about 27 days after the last deploy | [Renew the server's expiry date](first-deploy.md#renew-the-servers-expiry-date) |
 | The GitHub token expires soon | [Renew the GitHub token](first-deploy.md#renew-the-github-token) |
 | You want another time zone, stop time or model | [Change a host setting later](first-deploy.md#change-a-host-setting-later) |
-| You install a newer release, or go back to the old one | [Live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback), C2 to C5 |
+| You install a newer release | [Install a later release](upgrade.md) |
+| The new release does not work, and you want the old one back | [Upgrade, step 5](upgrade.md#5-check-the-applications), at once: it is possible for 24 hours only |
 | A deploy run stops | [When the run stops](first-deploy.md#b4-when-the-run-stops) |
 | The server is gone, or its data is bad | [Restore](restore.md) |
 | You cannot reach the server, or you lost a login | [Break glass](break-glass.md) |

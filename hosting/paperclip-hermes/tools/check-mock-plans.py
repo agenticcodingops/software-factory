@@ -727,6 +727,8 @@ def inspect_plan(plan, trust_plan=None):
         if kind == "microsoft.network/publicipaddresses":
             if props.get("publicIPAllocationMethod") != "Static" or props.get("publicIPAddressVersion") != "IPv4":
                 errors.append("public IP must be static IPv4")
+            if body.get("zones"):
+                errors.append("public IP must name no zones: a region without zones refuses them")
         if any(part in kind for part in ("loadbalancers", "bastionhosts", "inboundnatrules", "natgateways")):
             errors.append("unexpected inbound/network intermediary")
         if kind == "microsoft.network/networksecuritygroups/securityrules":

@@ -12,7 +12,7 @@ from unittest import mock
 
 from test_ph_plan import BASE, HEAD, LIVE, ReadonlyTestCase, check_shape
 from test_sfwf_stdlib import TOOLS
-from sfwf import context, plan, tailnet
+from sfwf import context, plan, tailnet, terraform
 
 
 class TailnetImportTests(ReadonlyTestCase):
@@ -133,6 +133,15 @@ class TailnetImportTests(ReadonlyTestCase):
             self.assertEqual(self.run_cli("tailnet-import"), 1)
         self.assertIn("could not read the tailnet", self.output)
         self.assertIn("sf-bootstrap.sh tailscale", self.output)
+
+        self.assertNotIn("open the state", self.output)
+
+    def test_a_state_that_cannot_be_opened_says_what_to_do(self):
+        self.reset()
+        with mock.patch.object(terraform, "tf", side_effect=context.WorkflowError("terraform-failed", "saved plan operation", "Azure error code AuthorizationPermissionMismatch")):
+            self.assertEqual(self.run_cli("tailnet-import"), 1)
+        for text in ("could not open the state of tailnet", "or a download failed; run this workflow again once", "first-install.md, A8", "--apply", "AuthorizationPermissionMismatch"):
+            self.assertIn(text, self.output)
 
     def test_second_pass_must_be_no_diff(self):
         for action in (["update"], ["create"], ["delete"], ["delete", "create"], ["no-op"]):

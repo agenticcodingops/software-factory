@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -100,6 +101,30 @@ def _backend_location(working_dir):
         raise context.WorkflowError("invalid-state", "invalid initialized backend configuration") from None
 
 
+def _safe_cause(stderr):
+    """The part of a Terraform error that may be printed: Azure error codes or Tailscale's refusal of the policy, else "".
+
+    Everything else stays withheld. azapi prints "ERROR CODE: <code>" on a line of its own, azurerm "with error: <code>:
+    <message>". The instance prints its policy in the run summary already, so Tailscale's text about it adds no secret.
+    Terraform wraps long lines, and it draws colours and a left rule also when the output is not a terminal.
+    https://github.com/hashicorp/terraform/blob/v1.17.2/internal/command/format/diagnostic.go
+    https://github.com/Azure/azure-sdk-for-go/blob/main/sdk/azcore/internal/exported/response_error.go
+    https://github.com/hashicorp/go-azure-sdk/blob/main/sdk/client/client.go
+    https://github.com/tailscale/terraform-provider-tailscale/blob/v0.30.0/tailscale/resource_acl.go
+    """
+    text = re.sub(r"^[│╷╵] ?", "", re.sub(r"\x1b\[[0-9;]*m", "", stderr), flags=re.M)
+    for error in re.split(r"^(?=(?:Error|Warning): )", text, flags=re.M):
+        title, *parts = error.split("\n\n")
+        if title.strip() == "Error: Invalid ACL":
+            if parts and parts[0].startswith("  "):
+                del parts[0]  # the source lines
+            detail = " ".join(" ".join(parts).split())
+            if detail.isprintable() and re.match(r"ACL validation failed: |.+ \(400\)$", detail):
+                return "Invalid ACL: " + detail[:800]
+    codes = re.findall(r"\b(?:ERROR CODE:\s+(?=[A-Za-z]+[ \t]*$)|with\s+error:\s+(?=[A-Za-z]+:))([A-Z][A-Za-z]{2,59})\b", text, re.M)
+    return "Azure error code " + ", ".join(list(dict.fromkeys(codes))[:3]) if codes else ""
+
+
 def tf(working_dir, *args, target, identity, side="target"):
     child = _environment(target, identity, side)
     version = subprocess.run(["terraform", "version", "-json"], env=child, capture_output=True, text=True)
@@ -116,7 +141,7 @@ def tf(working_dir, *args, target, identity, side="target"):
                 "-backend-config=tenant_id=" + child["ARM_TENANT_ID"])
     result = subprocess.run(["terraform", "-chdir=" + str(working_dir), *args], env=child, capture_output=True, text=True)
     if result.returncode:
-        raise context.WorkflowError("terraform-failed", "saved plan operation")
+        raise context.WorkflowError("terraform-failed", "saved plan operation", _safe_cause(result.stderr))
     return result.stdout
 
 
@@ -170,7 +195,10 @@ def host_plan(target, *, env, apply, override_replace, destroy_path=False, resto
         child_env = _environment(**auth)
         result = subprocess.run(["bash", str(TOOLS / "check-azure-prerequisites.sh"), azure.config.host(target)["subscription_id"]], env=child_env, capture_output=True)
         if result.returncode:
-            raise context.WorkflowError("prerequisites-failed")
+            # The script's own line. Azure's error text, which may follow it, stays withheld.
+            missing = re.search(r"^Owner bootstrap required: register (Microsoft\.[A-Za-z]+(?:/[A-Za-z]+)?)\b",
+                                result.stderr.decode("utf-8", "replace"), re.M)
+            raise context.WorkflowError("prerequisites-failed", missing[1] + " is not registered" if missing else "")
     tags = azure.vm_tags(target) if protocol_tags is None else protocol_tags
     values = dict(variables or {})
     if restore_mode:

@@ -98,8 +98,12 @@ module "public_ip" {
   allocation_method = "Static"
   ip_version        = "IPv4"
   sku               = "Standard"
-  enable_telemetry  = false
-  depends_on        = [module.workload_rg, data.azurerm_resource_group.workload]
+  # No zone names: Azure then spreads the address over the zones of a region that has them, and a region without zones,
+  # which refuses the module's default of 1, 2 and 3, works too. Azure cannot change the zones of an address later.
+  # https://learn.microsoft.com/en-us/azure/virtual-network/ip-services/public-ip-addresses#availability-zone
+  zones            = []
+  enable_telemetry = false
+  depends_on       = [module.workload_rg, data.azurerm_resource_group.workload]
 }
 module "vm" {
   #checkov:skip=CKV_TF_1:ADR 0001 requires exact registry releases; test_terraform_contract.py verifies every source/version.

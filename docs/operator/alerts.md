@@ -1,0 +1,86 @@
+# Alert issues: what each one means
+
+The workflows tell you about a problem with an issue in `<org>/<instance-repo>`. Each has the label `ops-alert`. List the open ones:
+
+```sh
+gh issue list --repo <org>/<instance-repo> --label ops-alert --state open --limit 200
+```
+
+The issue text starts with a hidden line `<!-- sf-alert kind=... target=... key=... -->`. The table uses the name after `kind=`. Mostly it
+is also the start of the title, for example `expires: <target>`. Some titles are different, and the table shows them.
+
+How to read the last column:
+
+- **Yes**: a workflow closes the issue when its check is good again. Do not close it yourself: while the problem is there, the
+  next run opens it again.
+- **By hand**: no workflow closes it. Close it when you have done what the table says.
+
+**"Report" means:** open an issue at `<source-repo>`, with the name of the alert and the `refused:` or status line. That repository is
+public. Leave out your names, addresses, IDs and the content of your data.
+
+## Do something soon
+
+| Alert | Meaning | What to do | Closes by itself |
+| --- | --- | --- | --- |
+| `dead-man` | the server was stopped without a backup, a stop has no backup, or the backup records cannot be read | start the server with `ph-power`, then stop it with `ph-power` ([how](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)). If the text is about reading records, wait for the next `ph-ops` run. If it stays, report it. Between an upgrade and its finalize this is expected: [finish the upgrade](upgrade.md) first | Yes, by `ph-ops` |
+| `backup-failed` | the backup before a stop failed. The server was stopped all the same | start the server with `ph-power`: this takes a new backup. If the run is green, close the issue. If not, report it. Between an upgrade and its finalize this is expected: [finish the upgrade](upgrade.md) first | By hand. Only the one with `vault fence pending` closes itself |
+| `backup-verify-failed` | the weekly check found a backup that is missing, cannot be read, or is more than 20 percent smaller than the one before it | read the text. If you deleted much data, a smaller backup is right. Otherwise start the server with `ph-power` for a new backup, and report it | Yes, when the next weekly check is good, or when the backup is older than 45 days. Close one about a missing backup for a day or a stop by hand if it stays |
+| `stop-outstanding` | a workflow had to stop the server, and the stop is not confirmed. **You may still pay for it** | run `ph-power` with `action=stop`. If that fails, stop the VM in the Azure portal | Yes |
+| `port-scan-open` | a public port of the server answers | stop the server with `ph-power` and report the ports | By hand |
+| `disk-unprotected` | a teardown stopped while the data disk had no protection | do nothing else with this target. Follow [After an unprotected-disk notice](teardown.md#after-an-unprotected-disk-notice) | Yes, when the destroy is complete |
+| `recipient-mismatch`, `recipient-unproven` | the workflow cannot prove that it talks to the right server, so it sent no secret | on a first install, see [B4](first-deploy.md#b4-when-the-run-stops). Later: report it | By hand |
+| `merge-gate-missing` (from `ph-plan` the title is `Merge gate missing`) | the rules that protect `main` are not as they were set | repeat [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets). If you did not change them, find out who did | Yes, by `ph-host-monitor` |
+| `latch-write-failed` | the merge gate could not store its result | merge nothing, and report it | By hand |
+| `group-squat-suspect` (from `ph-plan` the title is `Workflow shape suspect`) | a workflow file in your repository is not one that the product knows, or it was changed | look at the file and who changed it. If you did it on purpose, close the issue. If nobody knows it, remove the file and look for a stranger with write access | By hand |
+
+## Cost and dates
+
+| Alert | Meaning | What to do | Closes by itself |
+| --- | --- | --- | --- |
+| `cost-forecast` (the title can be `Park dispatch failed`) | the forecast is too high, or there is none yet | [Cost](cost.md#the-issue-cost-forecast-target) | Yes |
+| `cost-authz` | Azure did not let the workflow read the cost | [Cost](cost.md#the-issue-cost-authz-target) | Yes |
+| `expires` | the expiry date of the server is near or has passed | [Renew the server's expiry date](first-deploy.md#renew-the-servers-expiry-date) | Yes |
+| `token-expiry` | the GitHub token on the server expires within seven days, or its date is not known | [Renew the GitHub token](first-deploy.md#renew-the-github-token) | Yes, by the next `ph-ops` run |
+| `worm-unlocked` | the pilot end date in the configuration has passed, and the pilot was not closed | see [Plan identities and pilot closure](../../hosting/paperclip-hermes/bootstrap/README.md#plan-identities-and-pilot-closure) | Yes |
+
+## Deploy, upgrade and configuration
+
+| Alert | Meaning | What to do | Closes by itself |
+| --- | --- | --- | --- |
+| `deploy-failed` | a `ph-deploy` run stopped | [When the run stops](first-deploy.md#b4-when-the-run-stops) | By hand, when a later run ends well. A few close themselves |
+| `push-target-ambiguous` | a merge started a `ph-deploy` run that did not know its target. Nothing was deployed | with `default-target-missing`, nothing: this is normal after a merge | By hand |
+| `owner-trust-step` | a deploy ended well. You must now hand off the ops workflows | first install: [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), then [C1](live-checks.md#c1-finalize-the-first-install). Upgrade: [steps 5 to 7](upgrade.md#5-check-the-applications) | Yes, by the finalize |
+| `handoff-pending`, `handoff-expiring`, `handoff-expired` | the handoff after an upgrade is open, has less than two hours left, or is late | [Upgrade, step 6](upgrade.md#6-hand-off-the-ops-workflows) | Yes, after the handoff |
+| `sha-mismatch` | an ops workflow runs at another release than the server | during an upgrade, [finish the handoff](upgrade.md#6-hand-off-the-ops-workflows). Otherwise report it | Yes |
+| `monitor-report-only` | `ph-host-monitor` is at another release than the ops workflows, so it only watches | [Upgrade, step 6](upgrade.md#6-hand-off-the-ops-workflows), item 5 | Yes |
+| `rollback-failed` | going back to the old release did not give a healthy server | do nothing else on the server, and report it | Only when a later rollback ends well |
+| `rollback-failed` with the title `Host kit requires operator attention` | the software on the server reported a problem. It is not always a rollback: for example, the applications did not start again after a backup | after an upgrade or a rollback, do nothing else on the server. Otherwise start it with `ph-power` and check that the applications open. Report it in both cases | By hand |
+| `trust-drift` (the title is `Trust drift`) | Azure differs from the trust configuration on `main` | if a pull request that changes `config/instance.tfvars.json` is open after a trust run, merge it first. Otherwise run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) with `--apply` | Yes, after the next daily run without a change |
+| `agent-unavailable` | the server did not answer the workflow | `ph-ops` tries again. If it stays for a day, start the server with `ph-power`. On a first install, see [B4](first-deploy.md#b4-when-the-run-stops) | Yes for the one from `ph-ops`. One from another workflow: by hand |
+| `host-uninitialized` | the server has no complete install and no backup yet | finish the install ([B4](first-deploy.md#b4-when-the-run-stops)) | Yes for the one from `ph-ops`. One from another workflow: by hand |
+| `selftest-failed` | a `ph-selftest` run found a fault | read the run and report it | By hand |
+
+## Queue and cancelled runs
+
+| Alert | Meaning | What to do | Closes by itself |
+| --- | --- | --- | --- |
+| `host-run-cancelled` | somebody or something cancelled a run while it used the server | look at the run. If you did not cancel it, find out who did. Dispatch it again if you still need it ([D3](alert-drills.md#d3-cancelled-run)) | By hand. It can open again until the run is 48 hours old |
+| `approval-hold-cancelled` | a run waited too long for your approval and blocked a stop, so it was cancelled | dispatch it again, and approve it at once | By hand |
+| `queue-overflow` | too many runs wait for this server | cancel the runs that you do not need | Yes |
+
+## Restore, teardown and moves
+
+| Alert | Meaning | What to do | Closes by itself |
+| --- | --- | --- | --- |
+| `restore-failed` | a restore run stopped. The applications stay stopped | [Restore](restore.md), and report it | By hand |
+| `restore-pending` | a restored server waits for the next step | do what the text says | By hand |
+| `host-first-backup-failed` | a restored server has no first backup yet | report it | By hand |
+| `teardown-failed` | a teardown stopped, or you must still delete the Tailscale device by hand | [Teardown](teardown.md) | By hand |
+| `decommission-unreachable` (the title is `Decommission requires approval`) | a server that you are removing cannot be reached | do what the text says | By hand |
+| `old-trust-destroy` | after a move of the vault, the old one can go | do what the text says | Yes |
+| `barrier-leak` | a move of the vault found files that it did not expect | stop the move and report it | By hand |
+
+## Names that you do not get
+
+- `disk`: no workflow of this release opens it.
+- `kit-soak-failed`: only in the public repository of the product.

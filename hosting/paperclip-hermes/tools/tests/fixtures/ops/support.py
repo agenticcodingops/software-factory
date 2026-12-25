@@ -86,6 +86,7 @@ class Fixture:
         self.patch(mock.patch.object(envelope, "encrypt", side_effect=self.encrypt))
         self.patch(mock.patch.object(ops.Notifications, "open", side_effect=lambda *args,**kw: alerts.open_or_update(*args,**kw)))
         self.patch(mock.patch.object(ops.Notifications, "resolve", side_effect=lambda *args,**kw: alerts.resolve(*args,**kw)))
+        self.patch(mock.patch.object(ops.Notifications, "expire", side_effect=lambda *args: self.log.append(("expire", args))))
         self.patch(mock.patch.object(alerts, "open_or_update", side_effect=lambda *args,**kw: self.log.append(("alert",args,kw))))
         self.patch(mock.patch.object(alerts, "resolve", side_effect=lambda *args,**kw: self.log.append(("resolve",args))))
         self.patch(mock.patch.object(status, "update", side_effect=lambda *args: self.log.append(("status",args))))

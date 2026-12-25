@@ -123,7 +123,7 @@ def live_read(*, target=None):
                     if exc.outcome != "terraform-failed":
                         raise
                     raise context.WorkflowError("terraform-failed", "Terraform could not read the tailnet or its state; "
-                                                "if a Tailscale scope is missing, " + SCOPES) from None
+                                                "if a Tailscale scope is missing, " + SCOPES, exc.guidance) from None
                 try:
                     terraform._guard(result)
                     if pass_number == 1:

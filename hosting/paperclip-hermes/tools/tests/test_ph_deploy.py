@@ -228,6 +228,21 @@ class GuardTests(DeployTestCase):
             self.forecast = 950.0  # below the headroom: override_cost "true" skips only that guard
             self.ok(self.run_deploy())
 
+    def test_guard_5_refusals_say_what_to_do(self):
+        for error, texts in ((context.WorkflowError("prerequisites-failed", "Microsoft.Insights is not registered"),
+                              ("Microsoft.Insights is not registered in the target subscription", "A8, again with --apply")),
+                             (context.WorkflowError("prerequisites-failed"), ("dispatch again once", "A8, again with --apply")),
+                             (context.WorkflowError("plan-refused", "plan-guard rejected saved plan"), ("do not dispatch again and report it",))):
+            with self.subTest(str(error)):
+                self.fresh()
+                with mock.patch.object(w.terraform, "host_plan", side_effect=error):
+                    refusal = self.run_deploy()
+                self.refused(refusal, error.outcome)
+                for text in texts:
+                    self.assertIn(text, str(refusal))
+                self.assertNotIn("Failed", str(refusal))  # this host holds data: no hint to delete it
+                self.assert_untouched()
+
     def test_an_unreadable_forecast_says_why_and_what_to_do(self):
         for error, cause in (("no history", "one week after the first charges"), ("read", "unavailable: cost read"), ("authz", "unavailable: cost-authz")):
             with self.subTest(error=error):
@@ -1047,6 +1062,37 @@ class FirstInstallTests(DeployTestCase):
         self.absent("command", "sf-host-agent", "fetch")
         self.absent("sas")
         self.at("alert", "deploy-failed", w.NEW)
+
+    def test_a_failed_host_apply_names_the_code_of_azure(self):
+        real = w.terraform.tf
+
+        def tf(directory, *args, **kwargs):
+            if args[0] == "apply" and Path(directory).name == "host":
+                raise context.WorkflowError("terraform-failed", "saved plan operation", "Azure error code AllocationFailed")
+            return real(directory, *args, **kwargs)
+        with mock.patch.object(w.terraform, "tf", tf):
+            self.refused(self.run_deploy(), "deploy-failed")
+        self.assertIn("refused: refused: deploy-failed: host apply: terraform-failed (Azure error code AllocationFailed)", self.stdout.splitlines())
+
+    def test_a_vm_that_azure_left_failed_is_replaced_only_after_the_operator_deleted_it(self):
+        """Azure created the VM and then failed it: Terraform taints it, and the run wrote only the render record."""
+        self.records["render-100-1.json"] = {"custom_data": w.CUSTOM_OLD, "agent_sha256": w.azure.agent_digest(w.CUSTOM_OLD), "run_id": "100", "attempt": "1"}
+        self.vm_present = self.in_state = True
+        tainted = json.loads((FIXTURES / "plan-resume-existing-vm.json").read_text())
+        tainted["resource_changes"][0]["change"]["actions"] = ["delete", "create"]
+        self.plan_override = tainted
+        refusal = self.run_deploy()
+        self.refused(refusal, "plan-refused")
+        self.assertIn("if Azure shows the VM as Failed, follow B4 of docs/operator/first-deploy.md", str(refusal))
+        self.assert_untouched()
+        # B4: the operator deleted the VM and both disks. Terraform's state still names the VM and the data disk.
+        self.new_run()
+        self.plan_override, self.vm_present = None, False
+        self.state_addresses.extend([w.VM_ADDRESS, "module.host.azurerm_managed_disk.data"])
+        self.ok(self.run_deploy())
+        self.assertIn("continuing after a host apply that created no VM; the data disk is gone", self.stdout)
+        self.assertIn("host plan: plan-guard passed", self.stdout)
+        self.assertEqual(self.records["install-" + w.NEW_GUID + ".json"]["new_data_disk"], w.DISK_UNIQUE)
 
     def test_first_install_without_agent_refuses(self):
         self.agent_present = False
@@ -2196,6 +2242,17 @@ class InstallStateTests(DeployTestCase):
             self.refused(self.run_deploy(), "deploy-failed")
             self.at("deallocate")
             self.assertEqual(self.power, "deallocated")
+
+    def test_a_joined_host_is_not_stopped_again_when_its_start_takes_too_long(self):
+        self.host_secrets = set()
+        self.refused(self.run_deploy(), "operator-secrets-required")
+        self.next_run()
+        self.power, self.stdout = "deallocated", ""
+        with mock.patch.object(w.azure, "start", side_effect=context.WorkflowError("azure-error", "CLI request timed out")):
+            self.refused(self.run_deploy(), "azure-error")
+        self.assertIn("refused: azure-error: CLI request timed out", self.stdout.splitlines())
+        self.absent("deallocate")
+        self.maintenance_cleared()
 
     def test_a_joined_host_stays_on_whatever_stops_the_run(self):
         def settings_refused():

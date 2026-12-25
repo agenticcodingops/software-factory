@@ -105,6 +105,11 @@ def reason_of(exc):
     return exc.outcome
 
 
+def cause_of(exc):
+    """reason_of, and for a failed Terraform call the part of its error that terraform._safe_cause lets through."""
+    return reason_of(exc) + (" (" + exc.guidance + ")" if exc.outcome == "terraform-failed" and exc.guidance else "")
+
+
 def _sigterm(signum, frame):
     raise SystemExit(128 + signum)
 
@@ -763,7 +768,7 @@ def apply_tailnet(job, *, first_install=False):
             finally:
                 saved.close()
     except context.WorkflowError as exc:
-        raise refused("deploy-failed", "tailnet apply: " + reason_of(exc)) from None
+        raise refused("deploy-failed", "tailnet apply: " + cause_of(exc)) from None
     job.line("tailnet applied")
     if first_install:
         # Issue 83 P-F: outside the try above, which would rewrite the reason to deploy-failed.
@@ -830,7 +835,7 @@ def join_key(job, recipient):
             return terraform.tailnet_plan(target=t, identity="deploy", side="vault", working_dir=directory,
                                           variables=variables, recipient=recipient, age_binary=age_binary())
     except context.WorkflowError as exc:
-        raise refused("deploy-failed", "join key: " + reason_of(exc)) from None
+        raise refused("deploy-failed", "join key: " + cause_of(exc)) from None
     except Exception:
         # A retry re-runs tailnet_plan, which reads the committed key from state and encrypts again.
         raise refused("join-key-encrypt-failed", "re-run the approved deployment; the key is read from state again") from None
@@ -942,8 +947,16 @@ def guard_plan(job, opts, vm, names, directory, variables, path):
         saved = terraform.host_plan(t, env="production", apply=False, override_replace=opts["override_replace"],
                                     working_dir=directory, variables=variables, custom_data=custom, render_for_new_vm=render)
     except context.WorkflowError as exc:
-        if exc.outcome in ("prerequisites-failed", "plan-refused"):
-            raise refused(exc.outcome) from None
+        if exc.outcome == "prerequisites-failed":
+            raise refused(exc.outcome, (exc.reason + " in the target subscription" if exc.reason else "the check of the Azure "
+                          "providers did not finish; dispatch again once, and only if it fails again") + ": run the trust command of "
+                          "first-install.md, A8, again with --apply, it registers the providers, then dispatch again") from None
+        if exc.outcome == "plan-refused":
+            # Only a VM without its step-3 receipt can be one that Azure failed to create: no run delivered anything to it.
+            unproven = path == "resume" and "install-" + vm["vmId"] + ".json" not in names
+            raise refused(exc.outcome, "the plan would delete, replace or change something protected; " +
+                          ("if Azure shows the VM as Failed, follow B4 of docs/operator/first-deploy.md, otherwise " if unproven else "") +
+                          "do not dispatch again and report it") from None
         raise
     saved.close()
     job.line("host plan: plan-guard passed")
@@ -1206,7 +1219,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
                                      holds_mint=True, override_replace=opts["override_replace"], working_dir=directory,
                                      variables=variables, completed_installation=completed_installation)
             except context.WorkflowError as exc:
-                raise refused("deploy-failed", "host apply: " + reason_of(exc)) from None
+                raise refused("deploy-failed", "host apply: " + cause_of(exc)) from None
             job.line("host applied")
     if mode == "upgrade":
         refresh_maintenance(job)
@@ -1763,11 +1776,13 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
         raise refused("invalid-input", "first install requires stacks=tailnet,host")
     if vm is not None:
         phases_done(t, vm["vmId"], sha, names)  # an install at another release refuses before anything changes
-        prepare(job, vm)
-        if "install-phase-" + vm["vmId"] + "-joined.json" in names:
-            # The operator needs a joined host on, and ph-power refuses it until it is approved: whatever stops this run,
-            # leave it on until the daily shutdown, also when this run started it.
-            job.power = "running"
+        try:
+            prepare(job, vm)
+        finally:
+            if "install-phase-" + vm["vmId"] + "-joined.json" in names:
+                # The operator needs a joined host on, and ph-power refuses it until it is approved: whatever stops this
+                # run, leave it on until the daily shutdown, also when this run started it or its start takes too long.
+                job.power = "running"
     pre = vm
     job.line("first install: " + path + "; VM " + ("absent" if pre is None else "present"))
     apply_tailnet(job, first_install=True)
@@ -1779,7 +1794,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
     except context.WorkflowError as exc:
         if reason_of(exc) == "orphan-vm":
             raise
-        raise refused("deploy-failed", "host apply: " + reason_of(exc)) from None
+        raise refused("deploy-failed", "host apply: " + cause_of(exc)) from None
     vm = azure.vm_show(t)
     if vm is None or vm["vmId"] != result.apply_vm_id:
         raise context.WorkflowError("invalid-state", "post-apply VM identity mismatch")

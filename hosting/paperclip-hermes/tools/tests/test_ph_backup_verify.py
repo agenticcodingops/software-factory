@@ -18,6 +18,9 @@ from test_ph_ops import Fixture, RESOURCE, TOOLS
 from sfwf import alerts, azure, backupcheck, config, context, ops
 
 
+REAL_EXPIRE = ops.Notifications.expire
+
+
 def guid(n):
     return str(uuid.UUID(int=n))
 
@@ -178,13 +181,35 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
                 self.header=value;self.assertIsNone(self.verify())
         self.assertFalse(self.plain)
 
+    def test_expire_closes_only_open_alerts_of_backups_outside_the_window(self):
+        def issue(number, key, **values):
+            return {"number": number, "state": "open", "user": {"login": "github-actions[bot]"},
+                    "body": f"<!-- sf-alert kind=backup-verify-failed target=primary key={key} -->\ntext", **values}
+        issues = [issue(1, "a" * 32), issue(2, "b" * 32), issue(3, "retention"), issue(4, "c" * 32, state="closed"),
+                  issue(5, "d" * 32, user={"login": "someone"}), issue(6, "e" * 32, body=issue(6, "e" * 32)["body"].replace("primary", "other"))]
+        with mock.patch.object(alerts, "_issues", return_value=issues), mock.patch.object(alerts, "_patch") as patch:
+            REAL_EXPIRE(ops.Notifications(), "backup-verify-failed", "primary", "[0-9a-f]{32}", {"b" * 32}, "Closed: old.")
+        self.assertEqual([call.args[0] for call in patch.call_args_list], [1])
+        self.assertEqual(patch.call_args.args[1]["state"], "closed")
+        self.assertIn("Closed: old.", patch.call_args.args[1]["body"])
+
+    def test_alerts_of_old_backups_are_closed_only_when_all_receipts_are_read(self):
+        self.assertIsNotNone(self.verify())
+        (call,) = [v[1] for v in self.log if v[0] == "expire"]
+        self.assertEqual(call[:4], ("backup-verify-failed", "primary", "[0-9a-f]{32}", {self.backup()["backup_id"]}))
+        self.log.clear();self.records.append(("start-invalid.json",{}))
+        self.assertIsNone(self.verify())
+        self.assertFalse([v for v in self.log if v[0] == "expire"])
+
     def test_size_change(self):
         previous=self.backup(backup_id="b"*32,completed_at=(self.now-timedelta(days=1)).isoformat(),blob="backups/paperclip-hermes-20261129T120000Z-abcd.tar.age")
         self.records.insert(0,(previous["backup_id"]+".json",previous))
-        for size,valid in ((120,True),(121,False),(80,True),(79,False)):
+        for size,valid in ((120,True),(1000,True),(80,True),(79,False)):
             with self.subTest(size=size):
                 self.props.side_effect=[dict(self.properties,properties={"contentLength":100}),dict(self.properties,properties={"contentLength":size})]
+                self.log.clear()
                 self.assertEqual(self.verify() is not None,valid)
+                self.assertEqual("more than 20 percent larger" in self.status_text(),size==1000)
 
     def test_oldest_retention(self):
         # Retention measures listed blobs, including blobs with no live receipt.

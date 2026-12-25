@@ -24,7 +24,7 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
    ([A8](first-install.md#a8-create-the-vault-and-identities-trust)), both `cores` (the regional
    total) and the family of the VM size must have at least as many vCPUs available as the size
    needs. Other deployments may have used some since, so read the numbers again now and subtract
-   `Used` from `Limit`:
+   `CurrentValue` from `Limit`:
    `az vm list-usage --location <region> --subscription <target-subscription-id> -o table`.
    Check that the size is offered to you in the region:
    `az vm list-skus --location <region> --size <vm-size> --subscription <target-subscription-id> -o table`
@@ -170,14 +170,47 @@ If the fix is in a later release, or you want to give up:
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
   the later release as below, then dispatch again.
-- **The VM exists**: remove the stopped host first:
+- **The VM exists**, and Azure does not show it as Failed (see the next item): remove the stopped host first:
   [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). This also works
   at the planned stop `operator-secrets-required`, and as long as no application was ever started on
   the host. Once run 2 has started them, finish the install at its own release. If that
   release cannot finish it, stop and report, and
   [turn the host off while you wait](teardown.md#turn-a-joined-host-off-while-you-wait).
+- **The VM exists and Azure shows it as Failed**: Azure created the VM but could not start it. The next run
+  then stops, mostly with `plan-refused`. It can also stop with `power state unavailable`, `azure-error` or
+  `no accepted custom_data candidate`. Delete the VM and its disks by hand, but **only if no run printed
+  `step-3 receipt recorded` for this VM**. Otherwise stop and report.
+
+  1. Read the state. `<vm-id>` is the output of the first command:
+
+     ```sh
+     az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv
+     az vm show --ids <vm-id> --query provisioningState -o tsv
+     ```
+
+     Expected: `Failed`. With any other word, do not delete anything: report it.
+  2. Find the cause with the command [below](#find-the-reason-that-azure-gave), before you delete the VM.
+  3. Delete the VM, then list the disks. Delete each disk that is left, also the data disk: it never held data:
+
+     ```sh
+     az vm delete --ids <vm-id> --yes
+     az disk list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].id" -o tsv
+     az disk delete --ids <disk-id> --yes
+     ```
+
+  4. Check that both lists are empty:
+
+     ```sh
+     az vm list --resource-group <target-rg> --subscription <target-subscription-id> -o tsv
+     az disk list --resource-group <target-rg> --subscription <target-subscription-id> -o tsv
+     ```
+
+     Expected: both print nothing.
+  5. Fix the cause and dispatch the same command again. Expected:
+     `first install: continuing after a host apply that created no VM; the data disk is gone`. If the run stops with
+     `restore-required`, stop and report.
 - **Only a disk exists**: Azure refused the VM after the data disk was created, for example for
-  quota or capacity. Fix the cause, then dispatch the same command again. The run prints
+  quota or capacity. [Find the reason](#find-the-reason-that-azure-gave) and fix it, then dispatch the same command again. The run prints
   `first install: continuing after a host apply that created no VM`, and uses the empty disk. It
   does this only if no VM ever attached that disk and it is the data disk in the Terraform state; otherwise it refuses with `restore-required`,
   and you must stop and report. To change the region or the release first, delete the disk: check
@@ -185,16 +218,46 @@ If the fix is in a later release, or you want to give up:
   `az disk show --ids <disk-id> --query "[diskState, lastOwnershipUpdateTime, LastOwnershipUpdateTime]"`
   prints `Unattached` and no time, then run `az disk delete --ids <disk-id>`.
 
-To move the instance to a later release, do steps 1 to 3 of
-[C2](live-checks.md#c2-upgrade-to-r2), with the later release as R2. Changing the caller alone is
+**An install that v0.9.0 or an earlier release began** cannot go on with a later release if Azure already has its
+public IP address (its name ends in `-egress`). That address has a zone setting that cannot be changed, so the run
+stops before it changes anything. Stop and report it.
+
+To move the instance to a later release before the install is complete, do these parts of
+[Install a later release](upgrade.md), then dispatch as in [B2](#b2-dispatch-and-approve):
+[step 1](upgrade.md#1-get-the-new-release) without its item 2,
+[step 2](upgrade.md#2-let-azure-and-tailscale-trust-the-new-release) and
+[step 3](upgrade.md#3-move-the-workflows-to-the-new-release). Changing the callers alone is
 not enough: Azure and Tailscale trust only the exact release you authorized, so the run would be
 refused. From then on, `<release-tag>` and `<release-sha>` mean the later release in every step,
-B6 included.
+B6 included. After B7, remove the old release with [step 8](upgrade.md#8-remove-the-old-release).
 
 **A fix that you merge can start a run by itself.** A merge that changes only
 `config/host-<target>.tfvars.json` starts a `ph-deploy` run for `<target>`: approve that run and do not
 dispatch another one. After any other configuration merge, the run that it starts stops with
 `default-target-missing`: close its alert issue, then dispatch by hand.
+
+### Find the reason that Azure gave
+
+When Azure refuses something, the run prints a short code:
+`refused: refused: deploy-failed: host apply: terraform-failed (Azure error code <code>)`. There can be up to three codes.
+If the run does not know the code, the line ends after `terraform-failed`. The full reason is in Azure for you to read:
+
+```sh
+az monitor activity-log list --resource-group <target-rg> --subscription <target-subscription-id> --status Failed \
+  --offset 6h --query "[].{operation:operationName.value, message:properties.statusMessage}" -o json
+```
+
+Expected: one entry for each refused operation. It can take some minutes until Azure shows it. If the run is older than
+six hours, write a larger number. The usual reasons:
+
+| The message is about | What to do |
+| --- | --- |
+| quota, for example `QuotaExceeded` or `OperationNotAllowed` | ask Azure for more vCPUs in the region, or choose a smaller VM size (`vm_size` in `config/host-<target>.tfvars.json`, in a pull request) |
+| capacity, for example `AllocationFailed` or `SkuNotAvailable` | dispatch again later, or choose another VM size |
+| a policy, for example `RequestDisallowedByPolicy` | ask the person who manages your Azure policies |
+| anything else | report the code. Remove your IDs from the message first |
+
+### Reasons of a stopped run
 
 | Reason | What to do |
 | --- | --- |
@@ -207,6 +270,9 @@ dispatch another one. After any other configuration merge, the run that it start
 | `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
+| `prerequisites-failed` | if the message says that a provider or feature is not registered: run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) again with `--apply`, then dispatch again. If it says that the check did not finish: dispatch again once, and run `trust` only if it fails again |
+| `plan-refused` | the plan would delete or change something protected. If Azure shows the VM as `Failed`, follow the item "The VM exists and Azure shows it as Failed" above. Otherwise do not dispatch again: report it |
+| `azure-error`, `port-scan-incomplete`, `public-ip-unavailable`, `join-key-encrypt-failed` or `credential-delivery-failed` | Azure or the network did not answer in time, or not as expected. Dispatch again once. If it stops here again, report it. After `azure-error: CLI request timed out`, a host that has joined can still be on |
 | `headroom` | the forecast leaves less credit than your `headroom`: check `headroom`, `monthly_credit` and `billing_period_start_day` |
 | `cost-authz` | the workflow could not read the cost forecast, so it does not know if the credit is enough. If the message says that Azure has no cost forecast, the subscription has too little cost history: Azure needs one week after the first charges. A new subscription answers no cost question at all in its first 48 hours, and the message then says `cost read`. Wait and dispatch again, or look at the costs yourself in the Azure portal, under Cost Management, and dispatch with `-f override_cost=true` at the end of the command. This option skips only the check of the credit. The next dispatches need it too, until Azure has a forecast: also run 2, whose printed command does not contain it. If the subscription is older than that, check `monthly_credit` and `billing_period_start_day`; if both are right, report it |
 | `run-command-transport` | Azure did not return the result of a command on the host, although the run waited 10 minutes longer than the command may take. Dispatch again once. If it stops here again, report it |
@@ -226,7 +292,9 @@ dispatch another one. After any other configuration merge, the run that it start
 | `port-scan-open` | a public port answers: stop and report the ports |
 | `deploy-failed` with `join-tailnet failed` | the usual cause is that HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. Then dispatch again once. If the host already joined, the run goes on without a second join key. If it fails again, report it |
 | `deploy-failed` with `kit bootstrap failed` | dispatch again once. If it fails again, the log does not hold the error. The host has joined, so run the bootstrap on it and read the error: `tailscale ssh admin@<host-dns-name> -t sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data`. Report the error. This starts the applications, so afterwards the host can no longer be removed without a backup. Never run it on a host that has not joined |
-| `deploy-failed` | read the reason after it (for example `host apply: ...`); report it |
+| `deploy-failed` with `host apply: terraform-failed` | [find the reason that Azure gave](#find-the-reason-that-azure-gave), fix it and dispatch again. If the VM exists now and Azure shows it as Failed, first follow that item above. With `no accepted custom_data candidate` in place of `terraform-failed`, check the same: if the VM is not Failed, report it |
+| `deploy-failed` with `tailnet apply: terraform-failed` | if `Invalid ACL: ...` follows, Tailscale refused your policy: the text names the failing test. Correct `config/tailnet/policy.hujson` in a pull request, then dispatch again. Otherwise dispatch again once, then report it |
+| `deploy-failed` | read the reason after it (for example `join key: ...`); report it |
 | any other reason | follow the text at the end of the `refused:` line, if there is one. If it does not help, report the run URL and the whole line |
 
 > **Report back after run 2:** the URL, the result and the duration of both runs, every `refused:`
@@ -271,11 +339,13 @@ not install.
 
 You are now signed in. To connect the coding agent, Hermes and GitHub inside Paperclip, follow
 [Private HTTPS and operator sign-in](../../hosting/paperclip-hermes/kit/README.md#private-https-and-operator-sign-in)
-in the kit README, from its step 2.
+in the kit README, from its step 2. A command there that does not start with `tailscale ssh` runs on the host: open a
+shell with `tailscale ssh admin@<host-dns-name>`, go to `/opt/software-factory/current`, and write `sudo` before it.
 
 Note the day on which the GitHub token expires, and [renew it](#renew-the-github-token) before that day.
 
 **If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
+On Windows, Tailscale must run on Windows itself, not only in WSL.
 Azure turns it off every day at `shutdown_time`. `ph-power`, which starts and stops it, works only
 after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
 do this: use the `ph-power` command at the end of B6.
@@ -289,8 +359,9 @@ az vm start --ids "$(az vm list --resource-group <target-rg> --subscription <tar
 
 ## B6. Hand off the ops callers (owner trust step)
 
-The open `owner-trust-step: <target>` issue lists the four ops refs at `<release-sha>`. Within
-24 hours:
+The open `owner-trust-step: <target>` issue lists the four ops refs at `<release-sha>`. Check that
+GitHub also sent you this issue by mail. All later alerts come the same way, so if no mail came, correct
+your GitHub notification settings now. Within 24 hours:
 
 1. In `<instance-dir>`, start from the current `main` on a new branch (A13 left you on another one):
 
@@ -342,6 +413,9 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    for example in an upgrade. Check that the four new refs are exactly the ones from step 1, and merge. If
    the summary gives another reason, stop and report it.
 
+   Merge on the same day. `ph-plan` also runs every day at 06:00 UTC. If the pull request is still open then, it opens an
+   issue `Trust drift`. That is no fault: merge the pull request, and the issue closes after the next daily run.
+
    Expected after the merge: the push run of `ph-deploy` stops with `default-target-missing`, as in
    [A12](first-install.md#a12-commit-the-instance-configuration): close its alert issue.
 
@@ -367,6 +441,7 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    ([Forks](../../templates/instance/README.md#forks)).
 
 From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.
+[Alert issues](alerts.md) says what each issue means that they can open.
 
 **When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
 most about two hours later. The instance template sets 8 hours, and 14 is the maximum. Azure still
@@ -395,6 +470,10 @@ gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
 From now on, do not use `az vm start`. The workflows stop the apps for a backup before they stop the VM,
 and Docker does not start them again with the VM; `ph-power` does. If the VM runs but no page opens, run
 the same command: it also works on a running VM.
+
+After an upgrade, `ph-power` cannot start the host until you have done the
+[handoff](upgrade.md#6-hand-off-the-ops-workflows), and the host makes no backup until the
+[finalize](upgrade.md#7-finalize).
 
 ## B7. Finalize
 

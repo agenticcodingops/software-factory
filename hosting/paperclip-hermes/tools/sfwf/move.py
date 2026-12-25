@@ -629,7 +629,7 @@ def _prepare(job):
             name = deploy.reason_of(exc)
             if name == "orphan-vm":
                 raise
-            raise deploy.refused("deploy-failed", "host apply: " + name) from None
+            raise deploy.refused("deploy-failed", "host apply: " + deploy.cause_of(exc)) from None
     job.line("host applied (restore mode, " + result.custom_data_source + ")")
     # Step 5.
     vm = azure.vm_show(t)

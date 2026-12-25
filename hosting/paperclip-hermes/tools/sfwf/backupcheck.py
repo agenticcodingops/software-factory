@@ -128,8 +128,11 @@ def verify(target=None, *, clock=None):
                 if type(size) is not int or size <= 0:
                     finding("Invalid blob size.", key)
                 else:
-                    if previous is not None and abs(size-previous) > previous*.20:
-                        finding("Backup size changed by more than 20 percent.", key)
+                    if previous is not None and size < previous*.80:
+                        finding("The backup is more than 20 percent smaller than the one before it.", key)
+                    elif previous is not None and size > previous*1.20:
+                        # Normal use, above all in the first weeks: a note, not an alert.
+                        run.lines.append("backup size: " + key + " is more than 20 percent larger than the one before it")
                     previous = size
                 if not header(target, name, storage_account):
                     finding("Invalid age ciphertext header.", key)
@@ -159,6 +162,9 @@ def verify(target=None, *, clock=None):
                     finding("Stop receipt has no correlated data backup.", key)
         for key in sorted(passed-failed):
             run.clear("backup-verify-failed", key)
+        if run.receipts_valid:
+            run.notifications.expire("backup-verify-failed", target, "[0-9a-f]{32}", {backup["backup_id"] for backup in backups},
+                                     "Closed: this backup is older than the 45 days that the weekly check reads.")
     def guarded_check():
         try:
             # One validated vault session for the whole metadata/header loop.
