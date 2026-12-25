@@ -597,11 +597,20 @@ class DeployWorld:
             return self.result(0, json.dumps({"journal": "complete"}) + "\n")
         if argv[:2] == ["sfctl", "rollback"]:
             self.hook("rollback")
+            last = self.kit.get("last-op") or {}
+            if last.get("operation") != "upgrade" or last.get("phase") in ops.RESOLVED_PHASES:
+                return self.result(1, "", "error: Recovery requires an unresolved upgrade\n")  # kit-control.py read_operation
             if not self.rollback_exit:
-                self.kit["last-op"] = journal("rolled-back", candidate=self.kit["last-op"]["candidate_sha"], previous=self.sha)
+                self.kit["last-op"] = journal("rolled-back", candidate=last["candidate_sha"], previous=self.sha)
+                self.agent_current, self.services_stopped = self.sha, False
             return self.result(self.rollback_exit)
         if head == "backup.sh":
             self.hook("backup")
+            last = self.kit.get("last-op") or {}
+            if last.get("operation") == "upgrade" and last.get("phase") not in ops.RESOLVED_PHASES:
+                return self.result(1)  # backup-restore.py require_resolved_upgrade
+            # backup-restore.py journaled: every other backup replaces the journal, also one that fails.
+            self.kit["last-op"] = {"protocol": 1, "operation": "backup", "phase": "failed"}
             # Only a final backup may repeat a final backup on the stopped stack (backup-restore.py stopped_for_same_stop).
             if "backup" in self.failing or self.services_stopped and not (self.services_stopped == "final" and "final" in argv):
                 return self.result(1)
@@ -610,6 +619,7 @@ class DeployWorld:
             if "--stop-operation-id" in argv:
                 record["stop_operation_id"] = argv[argv.index("--stop-operation-id") + 1]
             self.kit["last-backup"] = record
+            self.kit["last-op"]["phase"] = "complete"
             self.records[record["backup_id"] + ".json"] = copy.deepcopy(record)
             self.services_stopped = "final" if "final" in argv else "pre-stop" in argv
             return self.result(0)

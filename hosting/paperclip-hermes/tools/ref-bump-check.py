@@ -19,7 +19,7 @@ from sfwf import azure, callers, config, context, gate, timeguard
 gate.register_history(gate_history.gate_runs_cover)
 NON_OPS = frozenset(name + ".yml" for name in "ph-plan ph-deploy ph-restore ph-move ph-vault-move ph-teardown ph-rotate-age ph-tailnet-import ph-selftest ph-host-monitor".split())
 BUMP = re.compile(r"^( *)uses: (" + re.escape(callers.SOURCE) + r"/\.github/workflows/(ph-[a-z-]+\.ya?ml))@([0-9a-f]{40}) # (v[0-9]+\.[0-9]+\.[0-9]+)$")
-MONITOR_REASON = "the monitor ref becomes gate-verifiable once a target's ops handoff to this SHA has merged; use sf-handoff.py monitor --target <T> and re-run this job"
+MONITOR_REASON = "the monitor ref becomes gate-verifiable once a target's ops handoff to this SHA has merged; then close and reopen the PR, because a re-run keeps the old base commit; sf-handoff.py monitor --target <T> opens a new one"
 REPIN_REASON = "the gate rule was re-pinned during this run; close and reopen the PR"
 RERUN = "after approving, re-run this job, or close and reopen the PR"
 

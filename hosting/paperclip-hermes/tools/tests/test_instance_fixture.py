@@ -228,6 +228,18 @@ class InstanceFixtureTests(unittest.TestCase):
         # Issue 9: the schemas describe configuration files only; there is no repository contract or tier file.
         self.assertEqual([p.relative_to(TEMPLATE).as_posix() for p in TEMPLATE.rglob("*.json") if re.search("contract|tier", p.name)], [])
 
+    def test_squat_check_accepts_every_rendered_caller(self):
+        """Also on a fork: the check binds to the repository and commit that run it."""
+        from sfwf import squat
+        for source in (SOURCE, "example-org/example-fork"):
+            job = {"workflow_repository": source, "workflow_sha": A}
+            for name in bootstrap.template_callers():
+                with self.subTest(source=source, caller=name):
+                    path = ".github/workflows/" + name
+                    text = bootstrap.render_template(path, (TEMPLATE / path).read_text(), source=source, sha=A, tag="v0.1.0")
+                    self.assertTrue(squat.staged(path, text.encode(), None, job, self.fail))
+                    self.assertFalse(squat.staged(path, text.encode(), None, dict(job, workflow_sha=X), self.fail))
+
     def test_render_refuses_invalid_input(self):
         caller = (WORKFLOWS / "ph-deploy.yml").read_text()
         preset = (TEMPLATE / "renovate.json").read_text()

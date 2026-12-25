@@ -38,6 +38,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -57,6 +58,7 @@ LAPSE = timedelta(seconds=60)
 FIRST_BACKUP_REASON = "nightly"  # kit/backup.sh: the scheduled full backup; pre-upgrade needs a previous release
 PIN_POLLS = 45  # one a minute: on the first boot cloud-init may check the whole data disk
 SECRETS = ("github-token", "openai-api-key")  # the names sfctl configure-install may report as missing
+HEALTH_POLLS = 10  # 30 seconds apart, as long as the kit waits for its services (backup-restore.py restart_services)
 SAS_MARGIN = timedelta(hours=72)  # a resumed first install delivers a new SAS when the last one ends sooner
 ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-failed", "public-ip-unavailable": "deploy-failed",
           "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
@@ -230,18 +232,23 @@ def cleanup(job):
         except Exception:
             job.line("power restore failed; ph-ops stops the VM on its next run")
             try:
-                alerts.open_or_update("stop-outstanding", t, job.alert_key, "stop-outstanding: " + t,
+                # Key "ops": ph-ops closes this alert on its first run that finds the VM deallocated.
+                alerts.open_or_update("stop-outstanding", t, "ops", "stop-outstanding: " + t,
                                       job.workflow + " could not restore the deallocated state.")
             except Exception:
                 pass
 
 
 def restore_power(job):
-    """Stop-correlated pre-stop backup (the ops.stop pattern, deploy run commands), then deallocate."""
+    """Stop-correlated pre-stop backup (the ops.stop pattern, deploy run commands), then deallocate.
+
+    No failure of the backup or its receipt prevents the deallocation. The stop receipt says whether this stop needed a
+    backup, so that ph-ops reports a missing one, also when the host stopped answering.
+    """
     t, vm = job.target, job.vm
     run, attempt = job.stamp()
     op = run + "-" + attempt
-    backed = None
+    backed = False
     if job.proof is not None and not job.transport_failed:
         try:
             if not job.keep_stopped:
@@ -254,18 +261,44 @@ def restore_power(job):
             record = (runcmd.kit_status(t) or {}).get("last-backup", {}) if result.exit_code == 0 else {}
             if (record.get("stop_operation_id") == op and record.get("success") is True and record.get("data_backup") is True
                     and record.get("vm_id") == vm["id"] and re.fullmatch(r"[0-9a-f]{32}", str(record.get("backup_id")))):
-                backed = {key: record[key] for key in ops.BACKUP_FIELDS}
-                backed["pre_stop"] = True
-                write_record(t, "backup", op + "-" + backed["backup_id"], backed, create_only=True)
+                receipt = {key: record[key] for key in ops.BACKUP_FIELDS}
+                receipt["pre_stop"] = True
+                write_record(t, "backup", op + "-" + receipt["backup_id"], receipt, create_only=True)
+                backed = True
             else:
                 job.line("pre-stop backup failed; deallocating anyway")
         except runcmd.RunCommandTransportError:
             job.line("pre-stop backup transport failed; deallocating anyway")
-    azure.deallocate(t)
-    if azure.power_state(t) != "deallocated":
+        except Exception:
+            job.line("pre-stop backup or its receipt failed; deallocating anyway")
+    before = None
+    if job.proof is None:
+        try:
+            before = azure.power_state(t)
+        except Exception:
+            pass
+    stop = SimpleNamespace(target=t, lines=[], sleep=sleep, now=now)
+    stopped, stopped_at = ops.deallocate(stop)
+    for text in stop.lines:
+        job.line(text)
+    if stopped is False:
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
-    write_record(t, "stop", op, dict(target=t, vm_id=vm["id"], stop_operation_id=op, stopped_at=now().isoformat(),
-                                    initialized=job.proof is not None and not job.transport_failed, mode="normal"), create_only=True)
+    if stopped and before == job.power:
+        # The start failed, or a step before it. Nothing ran, so a stop receipt would report a missing backup that no stop
+        # needed. The request above is sent all the same: a start that timed out here can still be under way in Azure.
+        job.line("power restored: the VM had not started; no stop receipt")
+        return
+    if stopped is None:
+        job.line("stop: power state unreadable after the completed deallocation; the receipt relies on the request")
+    initialized = job.proof is not None
+    if not initialized:
+        # A host that did not answer has no proof. Its receipts can still show that it holds data (ops.held_data).
+        try:
+            initialized = backup_since(t, vm, timeguard.instant(vm["timeCreated"]))
+        except Exception:
+            job.line("stop: backup receipts unavailable; the stop is recorded as of a host without data")
+    write_record(t, "stop", op, dict(target=t, vm_id=vm["id"], stop_operation_id=op, stopped_at=stopped_at.isoformat(),
+                                    initialized=initialized, mode="normal"), create_only=True)
     job.line("power restored: deallocated" + (" after a correlated pre-stop backup" if backed else ""))
 
 
@@ -283,7 +316,7 @@ def prepare(job, vm):
         azure.start(t)
 
 
-def start_services(job, vm, *, fenced=False):
+def start_services(job, vm, *, fenced=False, rolled_back=False):
     """Start what the last pre-stop backup stopped, as ph-power does (ops.start_services); the kit decides.
 
     Docker keeps those containers stopped after a boot. A running VM is asked too: an earlier run may have started it and
@@ -292,9 +325,11 @@ def start_services(job, vm, *, fenced=False):
 
     fenced: a restored host may have messaging off, and the kit then refuses. `messaging off` starts the whole stack and
     keeps it off. Never for a fenced ph-move source, which must not run beside its destination.
+
+    rolled_back: the kit rollback of an earlier run is done, so no sfctl rollback follows that would start them.
     """
     t, tags = job.target, vm["tags"]
-    if job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
+    if not rolled_back and job.sha is not None and job.sha == tags.get("sf-recovery-sha") != tags.get("sf-approved-sha"):
         return  # recovery mode (opscheck.decide): sfctl rollback starts the services
     try:
         if runcmd.host_initialized(runcmd.kit_status(t), vm["id"], vm["timeCreated"]) is None:
@@ -1134,6 +1169,8 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         return finalize(job, entries, approved, source)
     if mode == "rollback":
         return rollback(job, opts, vm, entries, source, tag, last)
+    if mode == "upgrade":
+        runcmd.require_source(t)  # before anything changes; _run checks again just before the fetch
     start_services(job, vm)
     if mode in ("upgrade", "reapply"):
         facts = deliver(job, vm, canary=proof != "restore")
@@ -1159,6 +1196,13 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         check_health(job, failed=bool(result.exit_code))
     elif mode == "reapply":
         check_health(job)
+    elif not settled_health(t):  # resume: the run that upgraded the host may have stopped before its check
+        if rs:
+            live_recovery_until(tags, rs=rs)  # after the window a run at the recovery SHA is refused too
+        # Only with the recovery tags does a run at the recovery SHA roll back (decide).
+        raise refused("deploy-failed", "the upgraded host is not healthy, so this run approves and hands over nothing; " + (
+            "dispatch ph-deploy again, or roll back with ph-deploy at the recovery SHA " + rs if rs else
+            "dispatch ph-deploy again, or go back by hand: run on the host: sudo " + runcmd.KIT + "/sfctl rollback"))
     job.line(port_scan(public_ip(t, vm)))
     if mode == "reapply":
         if (not any(key in tags for key in azure.RECOVERY_TAGS) and all(value == sha for value in entries.values())
@@ -1198,7 +1242,12 @@ def check_health(job, *, failed=False):
     last = (runcmd.kit_status(job.target) or {}).get("last-op") or {}
     if last.get("phase") == "rollback-failed":
         raise refused("rollback-failed", "the kit's rollback failed; operator recovery required")
-    raise refused("deploy-failed", "upgrade failed; the kit rolled back" if failed else "health failed; the kit rolled back")
+    look = "; to see why, run on the host: sudo " + runcmd.KIT + "/sfctl health"
+    if not failed:  # only sfctl upgrade rolls back, and it did not fail here
+        raise refused("deploy-failed", "the host is not healthy, and nothing was rolled back" + look)
+    if last.get("phase") == "rolled-back" and last.get("candidate_sha") == job.sha:
+        raise refused("deploy-failed", "upgrade failed; the kit rolled back")
+    raise refused("deploy-failed", "upgrade failed, and the kit recorded no rollback of it" + look)
 
 
 def pre_upgrade_backup(job, opts, vm, proof):
@@ -1219,12 +1268,17 @@ def pre_upgrade_backup(job, opts, vm, proof):
 
 
 def recent_backup(target, vm):
+    return backup_since(target, vm, now() - timedelta(hours=24))
+
+
+def backup_since(target, vm, start):
+    """True when the kit's own receipts show a data backup of this VM that ended at or after start."""
     for name in record_names(target):
         if re.fullmatch(r"[0-9a-f]{32}\.json", name):
             value = read_record(target, name)
             try:
                 if (value.get("target") == target and value.get("vm_id") == vm["id"] and value.get("success") is True
-                        and value.get("data_backup") is True and timedelta(0) <= now() - timeguard.instant(value["completed_at"]) <= timedelta(hours=24)):
+                        and value.get("data_backup") is True and start <= timeguard.instant(value["completed_at"]) <= now()):
                     return True
             except (KeyError, ValueError, TypeError):
                 continue
@@ -1264,6 +1318,17 @@ def publish_tags(job, previous, source):
 
 def healthy(health):
     return isinstance(health, dict) and health.get("healthy") is True
+
+
+def settled_health(target):
+    """Healthy now or within five minutes. Docker starts the services of an unresolved upgrade with the VM, because the kit
+    takes no pre-stop backup then, and nothing waits for them."""
+    for attempt in range(HEALTH_POLLS):
+        if attempt:
+            sleep(30)
+        if healthy(runcmd.health(target)):
+            return True
+    return False
 
 
 def clear_recovery(job, approved, recovery_sha, source, *, unhealthy="finalize-unverified"):
@@ -1367,6 +1432,7 @@ def finalize(job, entries, approved, source):
 def rollback(job, opts, vm, entries, source, tag, last):
     t, sha = job.target, job.sha
     tags = azure.vm_tags(t)
+    approved = tags.get("sf-approved-sha")
     # The approved tag alone does not prove the kit rolled back: a stop between the
     # recovery-tag and approved-tag writes leaves approved == recovery SHA while the
     # host still runs the candidate (journal unresolved for another SHA).
@@ -1378,11 +1444,18 @@ def rollback(job, opts, vm, entries, source, tag, last):
         # Recovery authority is needed; an expired deadline refuses before sfctl rollback.
         live_recovery_until(tags, rs=sha)
     if tags.get("sf-approved-sha") != sha or on_candidate:
-        result = _run(t, "sf-rollback", ["sfctl", "rollback"])
-        alerts.from_kit_stderr(t, result.stderr, key=sha)
-        health = runcmd.health(t)
-        if result.exit_code or not healthy(health):
-            raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
+        if kit_rolled_back(t, last, sha, approved):
+            job.line("rollback: the kit rollback already ran; checking the host")
+            start_services(job, vm, rolled_back=True)
+            if not settled_health(t):
+                raise refused("rollback-failed", "the kit is rolled back but the host is not healthy; to see why, run on the "
+                              "host: sudo " + runcmd.KIT + "/sfctl health, then dispatch ph-deploy again")
+        else:
+            result = _run(t, "sf-rollback", ["sfctl", "rollback"])
+            alerts.from_kit_stderr(t, result.stderr, key=sha)
+            health = runcmd.health(t)
+            if result.exit_code or not healthy(health):
+                raise refused("rollback-failed", "sfctl rollback did not return a healthy host")
         tags = azure.vm_tags(t)
         if tags.get("sf-recovery-sha") != sha or caller_entries(t, source) != entries:
             raise refused("tags-changed", "state changed before the approved-tag restore")
@@ -1406,12 +1479,27 @@ def rollback(job, opts, vm, entries, source, tag, last):
     start_services(job, vm)
     clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
     close_rollback_alerts(job, sha, (runcmd.kit_status(t) or {}).get("last-op") or {})
+    if approved and approved != sha:
+        alerts.resolve("owner-trust-step", t, approved)  # the same alert when a backup replaced the journal
     job.line("rollback: complete")
 
 
 def rolled_back_to(last, sha):
     return (last.get("operation") == "upgrade" and last.get("phase") == "rolled-back"
             and last.get("previous_sha") == sha)
+
+
+def kit_rolled_back(target, last, sha, approved):
+    """True when an earlier run, or sfctl rollback typed on the host, did the kit part but not the tag write.
+
+    The kit refuses a second rollback (kit-control.py read_operation). Every later backup replaces its finished journal,
+    also the pre-stop backup of the run that stopped. The kit takes no backup while an upgrade is unresolved
+    (backup-restore.py require_resolved_upgrade), so the agent's active kit is the proof then, as in finalize().
+    """
+    if last.get("operation") == "backup":
+        agent_status, _ = runcmd.agent(target, "status")
+        return agent_status.get("current") == sha
+    return rolled_back_to(last, sha) and last.get("candidate_sha") == approved
 
 
 def close_rollback_alerts(job, sha, last):
@@ -1644,6 +1732,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
     if opts["stacks"] != STACKS:
         raise refused("invalid-input", "first install requires stacks=tailnet,host")
     if vm is not None:
+        phases_done(t, vm["vmId"], sha, names)  # an install at another release refuses before anything changes
         prepare(job, vm)
         if "install-phase-" + vm["vmId"] + "-joined.json" in names:
             # The operator needs a joined host on, and ph-power refuses it until it is approved: whatever stops this run,

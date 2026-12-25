@@ -1197,7 +1197,7 @@ class Bootstrap:
             if receipt is not None:
                 self.put_file("config/receipts/rulesets.json", pack(receipt).decode() + "\n")
             else:
-                progress("NOTICE no valid rulesets receipt: instance Azure logins refuse with merge-gate-missing until rulesets --apply and init --apply publish one (issue 57)")
+                progress("NOTICE no valid rulesets receipt: instance Azure logins refuse with merge-gate-missing until rulesets --apply and init --apply publish one (first-install.md, step A11)")
             mode = "carve-out" if merge_mode == "required-workflow" else "operator-only"
             owners = " ".join("@" + u for u in self.cfg("reviewer").split(","))
             self.put_file(".github/CODEOWNERS", codeowners_text(owners, mode))

@@ -354,6 +354,11 @@ class RefBumpTests(BumpFixture, unittest.TestCase):
                 self.add_file(caller, new=text.replace(line, "" if variant == "removed" else "      delegation_probe: false\n"))
                 self.needs_owner()
 
+    def test_monitor_reason_names_the_step_that_works(self):
+        # A re-run keeps the base commit of the first event, so it can never see the merged handoff.
+        self.assertIn("close and reopen the PR", bump.MONITOR_REASON)
+        self.assertNotIn("re-run this job", bump.MONITOR_REASON)
+
     def test_monitor_bump_requires_handed_off_sha(self):
         self.reset_files(); self.add_file("ph-host-monitor.yml")
         self.assertEqual(self.verdict().kind, "blocked")

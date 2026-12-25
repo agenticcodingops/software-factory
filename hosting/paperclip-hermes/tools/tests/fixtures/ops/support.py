@@ -10,7 +10,7 @@ import tempfile
 from unittest import mock
 import uuid
 
-from sfwf import alerts, azure, callers, config, context, envelope, ops, runcmd, selfref, status
+from sfwf import alerts, azure, callers, config, context, cost, envelope, ops, runcmd, selfref, status
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 RECIPIENT = "age1" + "q" * 58
@@ -78,6 +78,8 @@ class Fixture:
         self.patch(mock.patch.object(ops, "read_receipts", side_effect=lambda t,**kw: self.record("read_receipts", copy.deepcopy(self.records))))
         self.patch(mock.patch.object(azure, "user_delegation_sas", side_effect=fixture_sas))
         self.patch(mock.patch.object(azure, "blob_write", side_effect=self.write))
+        self.forecast = 1
+        self.patch(mock.patch.object(cost, "forecast", side_effect=lambda t, body: self.cost_response(self.forecast)))
         self.patch(mock.patch.object(runcmd, "RunCommand", side_effect=self.command))
         self.patch(mock.patch.object(envelope, "encrypt", side_effect=self.encrypt))
         self.patch(mock.patch.object(ops.Notifications, "open", side_effect=lambda *args,**kw: alerts.open_or_update(*args,**kw)))
@@ -103,6 +105,9 @@ class Fixture:
         result = patch.start()
         self.addCleanup(patch.stop)
         return result
+
+    def cost_response(self, value):
+        return {"properties": {"columns": [{"name": "Currency"}, {"name": "PreTaxCost"}], "rows": [["GBP", value]]}}
 
     def config_load(self, path):
         if path.startswith("config/host-"):

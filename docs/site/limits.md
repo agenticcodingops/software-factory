@@ -1,64 +1,107 @@
 # Limits
 
-> **Snapshot, not current status.** This page records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Some statements are now out of date. For example, release [v0.1.0](https://github.com/agenticcodingops/software-factory/releases/tag/v0.1.0) was published on 2026-12-06, and quotes attributed to the README come from its earlier text. For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
 
-As of 2026-11-30 21:00 UTC. Components were checked against `main` at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577).
+Read this page before you install. It says what the first installable release does not do.
 
 ## What it does not do yet
 
-- It does not deploy. "Automated Azure deployment and the instance merge gate remain future work; this scaffold is not deployable" ([README](../../README.md)).
-- No production deployment is supported ([SECURITY.md](../../SECURITY.md)).
-- The `ph-*` workflows and `sf-merge-gate.yml` are not on `main` ([issue 7](https://github.com/agenticcodingops/software-factory/issues/7)). [PR 31](https://github.com/agenticcodingops/software-factory/pull/31) merged on 2026-11-30 at 18:04:54 UTC as [`e7e4cc1`](https://github.com/agenticcodingops/software-factory/commit/e7e4cc1). It added their shared runtime and supporting files, but no deployment workflow ([components](how-it-works.md#components-on-main)).
-- There is no release. The manifest is at `0.0.0` ([.release-please-manifest.json](../../.release-please-manifest.json)), and every `Release` run on `main` has failed for lack of the machine-user token ([evidence](evidence.md#release-workflow-fails-on-every-push-to-main)). v0.1.0 is [issue 11](https://github.com/agenticcodingops/software-factory/issues/11), open.
-- The ruleset payloads change no setting when committed. The instance, org merge-gate and release-tag payloads are disabled templates ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
-- Update after this snapshot (WP6 PR13): the instance template's callers are proven only by an offline caller-fixture dry run; no live instance has run them yet ([templates/instance/](../../templates/instance/README.md); [issue 9](https://github.com/agenticcodingops/software-factory/issues/9)).
-- The ref-bump check tool remains future work ([README](../../README.md)).
-- Release attestations and an SBOM are absent ([factory adoption plan, Product inventory](../research/factory-adoption-plan.md#product-inventory)). Update after this snapshot: releases after v0.9.0 get a build provenance attestation ([Verify a kit archive](../ci.md#verify-a-kit-archive)); there is still no SBOM.
-- The Claude review workflow is "not a complete deterministic two-reviewer merge evaluator" ([factory adoption plan](../research/factory-adoption-plan.md#product-inventory)). A numeric review count cannot enforce two distinct reviewing bots ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
+**Nothing has run on a real server.** No part of the Azure deployment has run against a real Azure subscription, a live instance repository or a tailnet ([README](../../README.md#status)). The kit is tested in containers on a CI runner. The rest is tested only offline, with fakes. [SECURITY.md](../../SECURITY.md) says that no production deployment is supported yet. Treat a first install as a pilot, with data that you can lose.
+
+**You need a release later than v0.9.0.** v0.9.0 and earlier cannot complete a first install ([Values you will use](../operator/first-install.md#values-you-will-use)).
+
+**These features are switched off.** Their code is in the repository, but a constant in the code keeps each one off until its live check is done ([Before a flag is turned on](../operator/before-flags.md)). The workflows stop with a named refusal instead.
+
+| What you cannot do yet | What happens | Issue |
+| --- | --- | --- |
+| Restore a backup with a workflow | `ph-restore phase=restore` refuses `restore-fetch-unavailable` | [123](https://github.com/agenticcodingops/software-factory/issues/123) |
+| Let the workflows manage a restored or rebuilt host again | `ph-deploy` refuses `restore-required` | [124](https://github.com/agenticcodingops/software-factory/issues/124) |
+| Delete the host's tailnet device automatically | A teardown leaves the device, and [you delete it by hand](../operator/teardown.md#delete-the-tailnet-device-by-hand) | [125](https://github.com/agenticcodingops/software-factory/issues/125) |
+| Move a host to another subscription | `ph-move` refuses at its first phase, before it changes anything ([Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target)) | [97](https://github.com/agenticcodingops/software-factory/issues/97), [139](https://github.com/agenticcodingops/software-factory/issues/139) |
+| Finish a move of the vault | The last phase, verify, refuses, because it needs the same restore step. Do not start a vault move | [123](https://github.com/agenticcodingops/software-factory/issues/123) |
+
+What this means for you:
+
+- **Backups are made and checked, but no workflow can restore one yet.** The kit README describes a [restore by hand](../../hosting/paperclip-hermes/kit/README.md#restore-on-a-prepared-fresh-host) on a prepared fresh host. CI tests the kit's restore commands in containers. Nobody has done it on a real host.
+- **Do not park a host that you want back.** A parked host cannot be brought back into service in this release ([Park instead of destroy](../operator/teardown.md#park-instead-of-destroy)).
+- **A destroy is final.** After you destroy a host that has a backup, the same target cannot be installed again in this release ([Destroy the host](../operator/teardown.md#destroy-the-host)).
+- **Backups do not stay for ever.** Azure deletes each backup 45 days after it was made, also when the host is gone and no newer backup exists ([storage.tf](../../hosting/paperclip-hermes/terraform/modules/trust/storage.tf), rule `expire-backups`).
+
+Also missing:
+
+- No workflow removes the vault, and no guide covers it. Its backups are protected against deletion for 30 days, and its storage keeps costing a little ([Teardown](../operator/teardown.md)).
+- There is no SBOM. Releases after v0.9.0 have a build provenance attestation; earlier ones have none ([Verify a kit archive](../ci.md#verify-a-kit-archive)).
+- No tool checks that two different bots reviewed a pull request. A numeric review count cannot do it ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
+- Committing the ruleset payloads changes no GitHub setting. For an instance, bootstrap `rulesets --apply` sends them ([first install, A11](../operator/first-install.md#a11-rulesets-and-the-merge-gate-rulesets)).
 
 ## Controls that remain open
 
-- ADR 0001 lists six kit controls as Open until this repository's tests and `kit-e2e` supply passing evidence: pinned image digests, no public inbound ports, containers blocked from IMDS and WireServer, no VM managed identity, encrypted nightly backup with a write-only credential, and fenced restore ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)).
-- The ADR's risk 13: the initial-install path, per-target recovery handoff, stop-correlated backup check, gated disk destruction and vault migration remain Open. "This ADR alone supplies no operational protection" ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
-- The live candidate-token and run-command denial test (P1) is release-blocking and cannot be waived by offline success ([ADR 0001, WP6 amendment](../adr/0001-azure-deployment.md#architecture)).
+These checks need a real deployment, so they are still open:
+
+- ADR 0001 lists six kit controls as Open until passing evidence is linked: pinned image digests, no public inbound ports, containers blocked from the Azure metadata services, no VM managed identity, encrypted nightly backup with a write-only credential, and fenced restore ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). The code and its offline tests exist.
+- The ADR's risk 13 keeps the first install, the handoff after an upgrade, the backup check before a stop, disk destruction and the vault move Open until acceptance evidence exists ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
+- The live denial test P1 has not run. It checks that a workflow which is not approved gets no access. The ADR says that offline success cannot replace it ([ADR 0001, WP6 amendment](../adr/0001-azure-deployment.md#architecture)).
 - Tailscale: minting keys for an owned tag through a federated identity, creating federated identities through the API, and the read-only and settings scopes are unverified ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
 - Budgets: whether forecast alerts drive action groups, and whether `BillingMonth` works for the offer, are unverified ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
 - Paperclip image provenance and tag immutability are unconfirmed ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
 
+The operator guide collects the checks that a first install can settle: [Live checks](../operator/live-checks.md) and [Alert drills](../operator/alert-drills.md).
+
 ## Known constraints in the design
 
-- Private instances need GitHub Enterprise with required environment reviewers ([ADR 0001, decision 1](../adr/0001-azure-deployment.md#decisions)).
-- Local checks target Linux amd64 ([README](../../README.md#local-checks)).
-- Cost data lags 8–24 hours, up to about 72. A budget alert is "a coarse guard, not a precise one" ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). The ADR's cost table is UK retail estimates, not measured bills ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
-- The Logic App deallocator narrows a read-then-deallocate race but gives no atomic exclusion ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
+What you must have:
+
+- **GitHub Enterprise.** `init` refuses Free, Pro and Team ([Accounts and permissions](../operator/first-install.md#accounts-and-permissions)). A private repository can enforce required reviewers only on that plan ([GitHub: required reviewers](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)).
+- **A second GitHub account for the agents**, also when you work alone ([Application accounts](../operator/first-install.md#application-accounts)).
+- **A Linux shell for the bootstrap**, for example WSL ([Local tools](../operator/first-install.md#local-tools)). The repository checks also need Linux amd64 ([Local checks](../ci.md#local-checks)).
+
+What the design does not cover:
+
+- **One Entra tenant for a vault move.** The new vault must be in the same tenant as the old one and as every active host ([Vault migration, Run order](../../hosting/paperclip-hermes/bootstrap/README.md#run-order)). Hosts can be in at most one tenant other than the vault's ([Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target)).
+- **It is not a 24/7 service.** The host stops every day: soon after it has run for `daily_run_hours` (8 in the template, 14 at most), or at `shutdown_time` if that comes first. If the normal stop is missed, `ph-ops` stops the host as a backstop: up to two hours late by day and up to eight hours late at night, plus the time the run needs, unless `shutdown_time` comes earlier. No schedule starts it again: you do that with `ph-power` ([First deploy, B6](../operator/first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step); [ops.py](../../hosting/paperclip-hermes/tools/sfwf/ops.py)).
+- **Only the same release can finish an interrupted first install** ([First deploy, B4](../operator/first-deploy.md#b4-when-the-run-stops)).
+- **Four host settings stay as installed.** After the install, no workflow changes `timezone`, `shutdown_time`, `fixture_repository` or `hermes_model` on the host ([Change a host setting later](../operator/first-deploy.md#change-a-host-setting-later)).
+- **You renew the agents' GitHub token by hand** every 30 days, in two places ([Renew the GitHub token](../operator/first-deploy.md#renew-the-github-token)).
+- **If you lose the backup key, nobody can ever read your backups.** Keep it in your password manager as the guide says ([first install, A9](../operator/first-install.md#a9-create-the-backup-key-age-key)).
+- **A fork works only in part.** The merge gate, the monitor's write gate, the caller parser and the Renovate preset recognise only the original repository ([Forks](../../templates/instance/README.md#forks)).
+- **Fixes to the host agent do not reach an existing VM.** The agent is fixed when the VM is created, so a fix needs a rebuild ([host bootstrap README](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#release-provenance-and-follow-ups)).
+
+Risks that the design accepts:
+
+- If you work alone and choose `--solo-operator`, you can merge your own pull requests without a second person ([Who approves a review](../operator/first-install.md#who-approves-a-review)).
+- Cost data lags 8 to 24 hours, and up to about 72. A budget alert is "a coarse guard, not a precise one" ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). The ADR's cost table is UK retail estimates, not measured bills ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
+- The Logic App that stops the VM on a budget alert can still act in the short moment after a maintenance run starts ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
 - Terraform changes cannot be rolled back automatically, so destructive plans are refused before apply ([ADR 0001, decision 10](../adr/0001-azure-deployment.md#decisions)).
-- `ops` has unattended root on each VM through run command at that target's approved SHA ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
-- Vault custody puts the long-term `age` key in runner memory during a restore. It is opt-in ([ADR 0001, decision 8](../adr/0001-azure-deployment.md#decisions)).
-- A flawed host agent is fixed in `custom_data` for the VM's lifetime. Until a replacement step exists, a fix needs a rebuild ([host bootstrap README](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#release-provenance-and-follow-ups)).
+- The ops workflows have unattended root on each VM, limited to that host's approved release and, for at most 24 hours after an upgrade, the one before it ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
+- Vault custody puts the long-term `age` key in runner memory during a restore. It is opt-in; the template uses operator custody ([ADR 0001, decision 8](../adr/0001-azure-deployment.md#decisions)).
 - The deny-list "does not prove that a tree is free of secrets" ([SECURITY.md](../../SECURITY.md)).
 
 ## Known exposure in the kit
 
 - Hermes binds its API (8642) and dashboard (9119) to `0.0.0.0`. Code in the SSH sandbox can reach both over plain HTTP, bypassing Caddy. The kit says to treat code in this pilot as trusted and confine it to the fixture repository ([kit README, Connections](../../hosting/paperclip-hermes/kit/README.md#connections-and-image-pins)).
-- A restore does not bring back OAuth logins, unpushed sandbox worktrees, browser profiles, host packages, tailnet enrolment or cloud resources ([kit README, What is not recovered](../../hosting/paperclip-hermes/kit/README.md#what-is-not-recovered)).
-- Hermes-only and combined profile sequencing are covered by unit tests only. Live Hermes and cloud probes remain release gates ([kit README](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
+- A restore does not bring back OAuth logins, the Claude sign-in, unpushed sandbox worktrees, browser profiles, host packages, tailnet enrolment or cloud resources ([kit README, What is not recovered](../../hosting/paperclip-hermes/kit/README.md#what-is-not-recovered)).
+- The container test runs Paperclip, PostgreSQL and Caddy. Hermes-only and combined installs are covered by unit tests only ([kit README](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
+- A real host gets the newest Docker packages at install time ([bootstrap.sh](../../hosting/paperclip-hermes/kit/bootstrap.sh)). The container test installs the same packages on the day it runs ([install-host-docker.sh](../../ci/install-host-docker.sh)), so a host that is installed later can still get versions that CI has not tested.
 - The legacy combined backup and restore drill cannot run until its fixture is migrated ([kit README](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
 
 ## Open issues that matter to a user
 
+All of these were open on 2026-12-25. The link shows the state now.
+
 | Issue | What it means |
 | --- | --- |
-| [7](https://github.com/agenticcodingops/software-factory/issues/7) | WP6: reusable workflows and the merge gate. Without it there is no deployment |
-| [9](https://github.com/agenticcodingops/software-factory/issues/9) | WP8: instance template and `init` |
-| [10](https://github.com/agenticcodingops/software-factory/issues/10) | WP9: documentation, quickstart and runbooks |
-| [11](https://github.com/agenticcodingops/software-factory/issues/11) | WP11: release v0.1.0 |
-| [21](https://github.com/agenticcodingops/software-factory/issues/21) | Bootstrap does not yet apply the release-notes gate and release-tag rulesets; they are applied by hand |
-| [22](https://github.com/agenticcodingops/software-factory/issues/22) | The kit source repository is hard-coded in two places; a fork must change both |
-| [27](https://github.com/agenticcodingops/software-factory/issues/27) | A test discovery that finds zero tests passes on Python 3.11 |
-| [28](https://github.com/agenticcodingops/software-factory/issues/28) | Reordering the federation allowlist's environments would rename credentials; CI catches it, the key derivation is still order-dependent |
-| [29](https://github.com/agenticcodingops/software-factory/issues/29) | Two disks labelled `sf-data` make the host initializer refuse with `mount-failed`; not yet documented |
-| [12](https://github.com/agenticcodingops/software-factory/issues/12) | Tracking issue. WP10 and WP12–16 are tracked outside this repository |
+| [123](https://github.com/agenticcodingops/software-factory/issues/123) | Turn on the restore of a backup by workflow, after its live checks |
+| [124](https://github.com/agenticcodingops/software-factory/issues/124) | Let the workflows manage a restored host again, after the operator's decision |
+| [125](https://github.com/agenticcodingops/software-factory/issues/125) | Turn on the automatic delete of the tailnet device |
+| [97](https://github.com/agenticcodingops/software-factory/issues/97), [139](https://github.com/agenticcodingops/software-factory/issues/139) | What a move to another subscription still needs |
+| [93](https://github.com/agenticcodingops/software-factory/issues/93) | Follow-ups for the vault move |
+| [90](https://github.com/agenticcodingops/software-factory/issues/90) | Follow-ups for teardown and restore |
+| [58](https://github.com/agenticcodingops/software-factory/issues/58), [86](https://github.com/agenticcodingops/software-factory/issues/86) | Follow-ups for the ops and deploy workflows |
+| [159](https://github.com/agenticcodingops/software-factory/issues/159) | What to do with a first install that stopped halfway |
+| [177](https://github.com/agenticcodingops/software-factory/issues/177) | More checks for hosts that install from a fork |
+| [10](https://github.com/agenticcodingops/software-factory/issues/10) | WP9: the rest of the documentation |
+| [12](https://github.com/agenticcodingops/software-factory/issues/12) | Tracking issue. WP10 and WP12 to WP16 are tracked outside this repository |
 
 ## Licence
 
-MIT License, copyright 2026 Syed Hassan Abbas ([LICENSE](../../LICENSE)).
+MIT License ([LICENSE](../../LICENSE)). [PROVENANCE.md](../../PROVENANCE.md) says where the code came from.

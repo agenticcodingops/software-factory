@@ -162,8 +162,8 @@ once more for a change to the Azure resources, and see
 does not check the GitHub token. If the token expires soon,
 [renew it](#renew-the-github-token) after B6.
 
-Resuming needs the same release: a run at another release refuses `install-sha-changed`. If the fix is in a
-later release, or you want to give up:
+Resuming needs the same release: a run at another release refuses `install-sha-changed` and changes nothing.
+If the fix is in a later release, or you want to give up:
 
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
@@ -323,6 +323,17 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    Before committing, check that `git status` lists no ledger file from
    [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
    [review and merge](first-install.md#review-and-merge) the PR.
+
+   Expected before you merge: `ph-plan` runs on this pull request, and its `plan` job is **red**. The
+   summary says `head configuration refused: untrusted-context: credential configuration changed:
+   config/instance.tfvars.json`. `ph-plan` never plans a pull request that changes `workflow_refs`, because
+   they decide which workflows Azure trusts. This is also true for later pull requests that change them,
+   for example in an upgrade. Check that the four new refs are exactly the ones from step 1, and merge. If
+   the summary gives another reason, stop and report it.
+
+   Expected after the merge: the push run of `ph-deploy` stops with `default-target-missing`, as in
+   [A12](first-install.md#a12-commit-the-instance-configuration): close its alert issue.
+
 5. Confirm the handoff tool agrees, from the public checkout:
 
    ```sh
@@ -335,6 +346,15 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    `--apply`; it opens a PR. [Review and merge](first-install.md#review-and-merge) it (see also the bootstrap README,
    "Deploy handoff", step 3).
 
+6. Wait for the next `ph-host-monitor` run, at most about 15 minutes, and open the `Status` issue of the
+   instance repository.
+
+   Expected: a line `write mode: active`. Until now it was
+   `write mode: report-only; main has no ops callers yet`. From now on a red
+   `ph-host-monitor` run is a real problem: read its log. With a fork as `<source-repo>` this does not
+   work: the monitor stays `report-only` and its runs are red from now on
+   ([Forks](../../templates/instance/README.md#forks)).
+
 From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.
 
 **When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
@@ -344,6 +364,13 @@ stop in the afternoon, while you are still on B7. If Azure does not say when the
 not start it with `ph-power`, the hours count from the first `ph-ops` run that sees it. You can change `daily_run_hours` in
 `config/instance.tfvars.json`; for `shutdown_time`, see
 [A12](first-install.md#a12-commit-the-instance-configuration).
+
+When Azure turns the host off at `shutdown_time`, no backup is taken before the stop, and `ph-ops` keeps a
+`dead-man: <target>` issue open and fails until a workflow stops the host the next time. To avoid this,
+stop the host yourself before that time: use the `ph-power` command below with `action=stop`.
+
+The workflows also stop the host when the cost forecast is too high. The issue `cost-forecast: <target>`
+then says what you can do.
 
 **Start the host again** with `ph-power`, and wait until the run is green:
 

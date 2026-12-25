@@ -165,6 +165,9 @@ the VM is still not deallocated, the run fails and opens `stop-outstanding`. The
 applications are already stopped, and the next run that finds the VM deallocated closes it. If the
 request completed but no read worked, the run writes the stop receipt and ends red. A stop of a host that
 did not answer is still reported as a stop without a backup if a receipt shows an earlier one of this VM.
+A run that started a stopped VM itself, for example ph-deploy or ph-rotate-age, stops it again in the same
+way, also when the pre-stop backup or its receipt failed (`deploy.restore_power`). It writes no stop receipt
+if the VM never started.
 
 A start repeated with GitHub's "Re-run jobs" keeps its run id, so all its attempts share one session. The
 monitor reads the jobs of every attempt and gives each its own deadline. A session stop counts only for
@@ -177,6 +180,31 @@ Squat detection covers every workflow, not only the `ph-*` callers, because a co
 repository-wide and any workflow can name an `sf-host-*` group. So a PR that adds or edits another
 workflow gets a red advisory ph-plan and a `group-squat-suspect` alert, and so does an active run of
 such a workflow from a branch. This is by design: review the file, then close the alert.
+
+Files that bootstrap stages are the exception in ph-plan (`squat.staged`), because the first install
+would otherwise open an alert for each of them. The exception looks only at the content, so it is the
+same on a new and on an installed instance:
+
+- A new template caller passes only if it equals the template of the release that runs the check and is
+  pinned to that commit.
+- `sf-bootstrap-probe.yml` passes only if every line follows the bootstrap generator, with
+  `probe_only: true`, and every pin is that release or an earlier commit of the same source.
+
+One changed byte brings the alert back. The monitor has no such exception.
+
+ph-plan does not open `merge-gate-missing` for the very first bootstrap pull request. A missing
+CODEOWNERS file is not enough for that: `main` must also have no file in `.github/` or `config/` and no
+`bootstrap.json`, and the clearance variable must not exist. The credential-free latch job does not know
+this case, so it fails on that one pull request.
+
+While `main` names no target and no commit on it ever held a file in `config/targets/`, ph-plan and
+ph-host-monitor end green with a line that says so. The monitor also accepts missing ops callers, as long
+as no commit on `main` ever held one of the four and `workflow_refs` names no ops ref. It then only
+reports. If the targets or the callers are removed later, both workflows fail.
+
+The monitor closes `merge-gate-missing` when the gate is as configured, the rulesets receipt is on
+`main`, the clearance fits and there is no latch status. It cannot read pull requests, so it does not
+repeat the history check of a login. The closing text says to run `gate-clear` if a login still refuses.
 
 ph-plan reads `mode`, `hardening_applied`, `tailnet_operator_login`, `non_operator_login` and
 `isolation_destinations` from the trusted base, also on a pull request. A PR that changes one of them
@@ -198,7 +226,7 @@ file fails CI until the template copy is updated by hand in the same PR.
   documented job context does not establish them; missing values fail closed.
 - P16: `vars.SF_MERGE_GATE_CLEARANCE` reaches both instance-called reusable jobs
   and ruleset required-workflow runs. The latter is undocumented. An empty
-  clearance latches in PR3. [Variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
+  clearance refuses logins and appends no latch status. [Variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
   are caller-repository data and never become shell or expression text.
 - The caller job's GITHUB_TOKEN can read raw caller repository contents at the
   verified SHA from a reusable workflow. An HTTP failure refuses configuration.
@@ -283,7 +311,7 @@ status. It works without a kit checkout. Agent timeoutInSeconds exceeds each
 contract maximum; exit outcomes come from the contract. Readiness maps running
 or unknown cloud-init to retry-later; error, missing key or unavailable agent
 to agent-unavailable; a digest mismatch refuses. `runcmd.require_source` refuses `source-mismatch`
-before each agent fetch and each `sfctl upgrade` when the host's `source` is not the verified
+before each agent fetch and each `sfctl upgrade`, and once before an upgrade changes anything, when the host's `source` is not the verified
 `workflow_repository` (an agent from before this setting reports none and counts as upstream); Terraform always gets that repository as `source_repository`. Recipient reads always use the
 agent. No delivery-recipient kit entry exists in this runtime.
 
@@ -606,7 +634,7 @@ earlier run may have stopped before this step: ph-deploy, the final backup of ph
 authorize phases of ph-move. A run that deallocates the VM again with a pre-stop backup, for example
 ph-rotate-age, ph-vault-move or a refused ph-deploy, runs it right before that backup. ph-restore
 `phase=rebuild` leaves the containers as they are. Recovery mode does not need the command, because
-`sfctl rollback` starts the services. A kit without that command, a kit that refuses, or a host that does
+`sfctl rollback` starts the services; only a repeated rollback whose kit part already ran uses it. A kit without that command, a kit that refuses, or a host that does
 not answer this command only gets a line in the log. On a restored host whose messaging is off, where the
 kit refuses, the re-authorization and the authorize phase run `sfctl messaging off` instead, which starts the
 whole stack and keeps messaging off.
@@ -1179,6 +1207,14 @@ Its env is the standard hostless context plus
 `sf-workflow.py cost-guard`. All other host dependencies, output forms and
 expression-bearing run blocks remain refused. PR7 implements both commands;
 static policy does not require a CLI stub.
+
+The guard sets `park` only while `restore.STAGED_FETCH` and `deploy.REAUTHORIZE_RESTORED` are both True,
+because without them no workflow can bring a parked host back into service (`ops.park_reversible`). Until
+then, a forecast above 95 % of `monthly_credit` stops the VM instead, with the normal pre-stop backup, and
+opens `cost-forecast`. The guard runs once a day, when the host is normally off, so `ph-ops` repeats the
+forecast check for a VM that is on and stops it again. `override_cost` does not switch this off. A forecast
+that cannot be read, or that holds only the cost so far, opens an alert and fails the run in both workflows.
+It never counts as low.
 
 ### Caller permission union limitation
 

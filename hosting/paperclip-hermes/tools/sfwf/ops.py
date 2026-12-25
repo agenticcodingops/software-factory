@@ -1344,9 +1344,7 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     run = Run(target, "ph-ops.yml", clock or _utcnow, sleep, deadline)
     try:
         run.begin()
-        if run.vm is None and run.vm_observed:
-            run.finish()
-            return run
+        absent = run.vm is None and run.vm_observed
         if run.vm is not None:
             inside = duty_window(run)
             due_values = []
@@ -1354,7 +1352,10 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             if run.power == "deallocated":
                 # A deallocation that was not confirmed in time can still end, or the operator stopped the VM.
                 run.duty("stop alert resolution", lambda: run.clear("stop-outstanding"))
-            due = due_values == [True]
+            excess = []
+            if due_values != [True] and run.power not in (None, "deallocated"):
+                run.duty("cost forecast", lambda: excess.extend(forecast_excess(run)))
+            due = due_values == [True] or bool(excess)
             if run.proof == "restore" and run.mode == "recovery" and (due or not inside):
                 run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))
             if due:
@@ -1372,7 +1373,9 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             else:
                 run.lines.append("re-mint, first-sight backup: skipped: duty window, host state or mode")
             if due:
-                run.duty("stop", lambda: stop(run, "uptime cap, daily runtime or expires"))
+                run.duty("stop", lambda: stop(run, "cost forecast" if excess else "uptime cap, daily runtime or expires"))
+                if excess:
+                    run.duty("cost alert", lambda: forecast_alert(run, *excess))
             else:
                 run.lines.append("stop: not due")
                 run.duty("start observation", lambda: observe_start(run))
@@ -1382,9 +1385,11 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             elif not due:
                 run.lines.append("recover: skipped: window or first-sight backup priority")
             run.lines.append("disk usage: not reported by the kit")
-        else:
+        elif not absent:
             run.duty("dead-man", lambda: dead_man(run))
         for name, callback in (("token expiry", token_expiry), ("expires", expires), ("WORM", worm), ("old trust", old_trust), ("handoff", handoff)):
+            if absent and callback not in (worm, old_trust):
+                continue  # These two read only configuration, so they also hold for a parked target.
             run.duty(name, lambda callback=callback: callback(run))
     except Exception as exc:
         if isinstance(exc, runcmd.RunCommandTransportError):
@@ -1534,6 +1539,90 @@ def thresholds(subscription, rg, credit, budget, days):
                 ("subscription85", subscription, .85, credit), ("subscription100", subscription, 1, credit))}
 
 
+def park_reversible():
+    """True when this release can bring a parked host back into service.
+
+    That needs both flags: without restore.STAGED_FETCH ph-restore cannot restore the data, and without
+    deploy.REAUTHORIZE_RESTORED the restored VM gets no sf-approved-sha, so ph-power and ph-deploy refuse it.
+    """
+    from . import deploy, restore  # Both import this module.
+    return restore.STAGED_FETCH is True and deploy.REAUTHORIZE_RESTORED is True
+
+
+def has_forecast(value):
+    """False when every row is marked as cost so far: with includeActualCost such an answer looks low, but forecasts nothing.
+
+    An answer without the documented CostStatus column gives no such evidence and is accepted.
+    https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+    """
+    index = next((i for i, col in enumerate(value["properties"]["columns"]) if col["name"].lower() == "coststatus"), None)
+    return index is None or any(str(row[index]).lower() == "forecast" for row in value["properties"]["rows"])
+
+
+def projected_cost(run, start, end, credit, key="ops"):
+    """The forecast to the end of the billing period, or None after an alert that fails the run: unreadable is never low.
+
+    Any readable forecast closes the alerts of ph-ops, so that they do not outlive its last run with a VM that is on.
+    """
+    # Forecast GranularityType is Daily or Monthly, unlike Query's None.
+    # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+    body = {"type":"Usage", "timeframe":"Custom", "includeActualCost":True,
+        "timePeriod":{"from":start.isoformat(), "to":end.isoformat()},
+        "dataset":{"granularity":"Daily", "aggregation":{"totalCost":{"name":"Cost", "function":"Sum"}}}}
+    try:
+        value = cost.forecast(run.target, body)
+        projected = amount(value, forecast=True)
+        if not over_forecast(projected, credit) and not has_forecast(value):
+            raise ValueError("no forecast rows")
+    except cost.CostAuthz:
+        run.failed = True
+        run.finding("cost-authz", "Forecast authorization failed; evaluation failed closed.", key)
+    except Exception:
+        run.failed = True
+        run.finding("cost-forecast", "Forecast malformed or unavailable; evaluation failed closed.", key)
+    else:
+        for kind in ("cost-forecast", "cost-authz"):
+            run.duty("ph-ops cost alert resolution", lambda kind=kind: run.clear(kind, "ph-ops"))
+        return projected
+    return None
+
+
+def over_forecast(projected, credit):
+    return projected > .95 * credit
+
+
+def forecast_excess(run):
+    """ph-ops: (forecast, credit) when a host that is on must stop for its cost, else ().
+
+    ph-cost-guard runs once a day, at an hour when the host is normally off. While a park cannot be undone, the VM
+    stays and can be started again, so ph-ops repeats the forecast check for a VM that is on. Its own alert key
+    keeps the findings of ph-cost-guard, which alone closes them.
+    """
+    if park_reversible() or config.is_drill(run.target):
+        return ()
+    try:
+        start, end, credit, _ = cost_settings(run.target, run.now())
+    except Exception:
+        run.failed = True
+        run.finding("cost-forecast", "Missing or invalid cost configuration; evaluation failed closed.", "ph-ops", reason="cost configuration")
+        return ()
+    projected = projected_cost(run, start, end, credit, "ph-ops")
+    return (projected, credit) if projected is not None and over_forecast(projected, credit) else ()
+
+
+def forecast_alert(run, projected, credit):
+    run.finding("cost-forecast",
+        f"The cost forecast for this billing period is {projected:.2f}. That is above 95 % of monthly_credit ({credit:.2f}). "
+        + ("The VM is stopped to save cost. " if run.power == "deallocated" else
+           "The VM must stop, but it is NOT confirmed stopped: dispatch ph-power with action=stop now. ph-ops also tries again. ")
+        + "Nothing was deleted: your data is still on the data disk. The disks and the public IP address still cost money. "
+        "If you start the VM while the forecast is this high, the next ph-ops run stops it again (every two hours, 07:00-23:00 UTC). "
+        "NEXT: lower the other costs in this subscription, or wait until the forecast falls or the next billing period starts. "
+        "Only if the subscription really has more credit, raise monthly_credit in config/instance.tfvars.json through a reviewed PR. "
+        "Do not run ph-teardown mode=park: this release cannot bring a parked host back. "
+        "The daily ph-cost-guard run closes this issue when the forecast is low enough.")
+
+
 def park_dispatch(target):
     try:
         event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
@@ -1594,22 +1683,14 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         run.lines.append("cost thresholds: " + json.dumps(hits, sort_keys=True))
         if any(hits.values()) and run.vm is not None:
             run.duty("stop", lambda: stop(run, "cost threshold"))
-        # Forecast GranularityType is Daily or Monthly, unlike Query's None.
-        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
-        forecast_body = {"type":"Usage", "timeframe":"Custom", "includeActualCost":True,
-            "timePeriod":{"from":start.isoformat(), "to":end.isoformat()},
-            "dataset":{"granularity":"Daily", "aggregation":{"totalCost":{"name":"Cost", "function":"Sum"}}}}
-        try:
-            projected = amount(cost.forecast(target, forecast_body), forecast=True)
-        except cost.CostAuthz:
-            run.failed = True
-            run.finding("cost-authz", "Forecast authorization failed; evaluation failed closed.")
+        projected = projected_cost(run, start, end, credit)
+        if projected is None:
             return
-        except Exception:
-            run.failed = True
-            run.finding("cost-forecast", "Forecast malformed or unavailable; evaluation failed closed.")
-            return
-        if projected > .95 * credit:
+        if over_forecast(projected, credit) and not park_reversible():
+            if run.vm is not None and not any(hits.values()):  # A threshold hit has already asked for this stop.
+                run.duty("stop", lambda: stop(run, "cost forecast"))
+            run.duty("cost alert", lambda: forecast_alert(run, projected, credit))
+        elif over_forecast(projected, credit):
             text = "park requested; dispatch pending: ph-teardown mode=park confirm=" + config.host(target)["resource_group_name"]
             if run.gate:
                 text += "; park is blocked by merge-gate-missing"
