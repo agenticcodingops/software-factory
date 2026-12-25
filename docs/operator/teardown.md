@@ -161,15 +161,17 @@ The protection is a setting of the Terraform code, and only the interrupted dest
 without it. Azure itself holds no lock on the disk. A cancelled run prints the notice without
 checking anything, so it may come before or after the VM and the data disk were deleted.
 
-1. Stop automatic runs until the recovery is complete. `ph-ops` and `ph-cost-guard` run on a
-   schedule, and the cost guard can dispatch a park. Skip a workflow your instance does not have
+1. Stop automatic runs until the recovery is complete. `ph-ops`, `ph-cost-guard` and
+   `ph-host-monitor` run on a schedule. The cost guard can dispatch a park, and the monitor can dispatch a `ph-power`
+   stop. Until you turn them on again, no workflow watches the host and no alert arrives. Skip a workflow your instance does not have
    yet (the ops callers arrive in
    [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)):
 
    ```sh
-   gh workflow list --all --repo <org>/<instance-repo>   # note the state of both before you change it
+   gh workflow list --all --repo <org>/<instance-repo>   # note the state of all three before you change it
    gh workflow disable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow disable ph-cost-guard.yml --repo <org>/<instance-repo>
+   gh workflow disable ph-host-monitor.yml --repo <org>/<instance-repo>
    gh api --paginate "repos/<org>/<instance-repo>/actions/runs?per_page=100" \
      --jq '.workflow_runs[] | select(.status != "completed") | [.id, .name, .status, .display_title] | @tsv'
    ```
@@ -177,9 +179,9 @@ checking anything, so it may come before or after the VM and the data disk were 
    With one target this pauses nothing else; with more, it pauses their nightly stop and cost
    guard too. Cancel every queued or waiting run for this target with
    `gh run cancel <run-id> --repo <org>/<instance-repo>`. Wait until every run in progress
-   that can touch this target has ended: the interrupted destroy, and any `ph-ops` or
-   `ph-cost-guard` run, because those cover every target and a cost guard run can dispatch a park.
-   Then run the last command again, and cancel a park it dispatched. Go on only when no such run is
+   that can touch this target has ended: the interrupted destroy, and any `ph-ops`,
+   `ph-cost-guard` or `ph-host-monitor` run, because those cover every target and can dispatch a park or a stop.
+   Then run the last command again, and cancel a park or a stop that they dispatched. Go on only when no such run is
    left. A run for another target only can stay.
 2. Find the data disk's resource ID: it is on the interrupted run's
    `destroy authorized: <target>; data disk <disk-id>; ...` line. Then list what exists:
@@ -218,6 +220,7 @@ checking anything, so it may come before or after the VM and the data disk were 
    on, but only the workflows that were `active` in step 1:
 
    ```sh
+   gh workflow enable ph-host-monitor.yml --repo <org>/<instance-repo>
    gh workflow enable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow enable ph-cost-guard.yml --repo <org>/<instance-repo>
    ```
