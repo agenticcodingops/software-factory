@@ -371,11 +371,11 @@ class ToolReaderTests(unittest.TestCase):
                 entry("module.tailnet.tailscale_tailnet_settings.this", ["no-op"], dict.fromkeys(tailnet.SETTINGS), "tailscale_tailnet_settings"),
                 entry("module.tailnet.tailscale_dns_preferences.this", ["no-op"], {"magic_dns": True}, "tailscale_dns_preferences")]}}
 
-    def inspect(self):
+    def inspect(self, **metadata):
         """main() on the events: the exit code and the findings about the tools. The small events lack what other checks want."""
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / "log.jsonl"
-            log.write_text("".join(json.dumps({"type": kind, "@testrun": name, kind: data}) + "\n" for name, data in self.runs.items()
+            log.write_text("".join(json.dumps({"type": kind, "@testrun": name, kind: data, **metadata}) + "\n" for name, data in self.runs.items()
                                    for kind in ["test_plan" if "resource_changes" in data else "test_state"]))
             output = io.StringIO()
             with patch.object(sys, "argv", ["check-mock-plans.py", str(log)]), contextlib.redirect_stdout(output):
@@ -383,8 +383,8 @@ class ToolReaderTests(unittest.TestCase):
         self.assertNotIn(CUSTOM, output.getvalue())
         return code, [line for line in output.getvalue().splitlines() if line.startswith("tool readers of ") or " names a Terraform address " in line]
 
-    def refuse(self, *texts):
-        code, findings = self.inspect()
+    def refuse(self, *texts, **metadata):
+        code, findings = self.inspect(**metadata)
         self.assertEqual(code, 1)
         for text in texts:
             self.assertIn(text, "\n".join(findings))
@@ -409,7 +409,7 @@ class ToolReaderTests(unittest.TestCase):
                     "-target=module.host.azurerm_managed_disk.data": False, "-target=module.host.azurerm_managed_disk.disk": True,
                     "module.trust.missing.this": False, "text with module.host.wrong inside": False}.items():
                 source.write_text("NAME = " + repr(name))
-                findings = inspector.address_findings({host_state.VM, host_state.DATA_DISK}, [source])
+                findings = inspector.address_findings({host_state.VM, host_state.DATA_DISK}, {"host"}, [source])
                 with self.subTest(name):
                     self.assertEqual(len(findings), wrong)
                     self.assertTrue(all(name.removeprefix("-target=") in finding for finding in findings))
@@ -420,6 +420,14 @@ class ToolReaderTests(unittest.TestCase):
                 self.setUp()
                 del self.runs[run]
                 self.refuse(f"tool readers of {stack}: no mocked run {run}")
+
+    def test_a_stack_without_its_module_fails(self):
+        testfile = {"@testfile": "tests/host-lifecycle.tftest.hcl"}
+        self.runs = json.loads(json.dumps(self.runs).replace("module.host.", "module.machine."))
+        self.refuse("terraform.py names a Terraform address that the pinned modules do not have: " + host_state.VM, "tool readers of host: ", **testfile)
+        self.runs = {"any_run": {"resource_changes": []}}
+        self.refuse("terraform.py names a Terraform address that the pinned modules do not have: " + host_state.VM,
+                    "tool readers of host: no mocked run", **testfile)
 
     def test_a_read_that_waits_for_the_apply_fails(self):
         self.runs["park_guard_accepts_vm_and_state_only_patch_delete"]["resource_changes"].append(
@@ -465,7 +473,7 @@ class ToolReaderTests(unittest.TestCase):
         outputs = {"authorization": {}, "deallocator_role_id": {}}
 
         def findings(resources, outputs):
-            return inspector.reader_findings({address}, {"trust_storage_and_authorization": {"resource_changes": resources, "output_changes": outputs}}, [])
+            return inspector.reader_findings({address}, {"trust_storage_and_authorization": {"resource_changes": resources, "output_changes": outputs}}, sources=[])
         self.assertEqual(findings([role], outputs), [])
         self.assertEqual(findings([role], {}), ["tool readers of trust: bootstrap: the outputs: failed"])
         for resources in ([], [dict(role, change={"after": {"scope": None}})]):

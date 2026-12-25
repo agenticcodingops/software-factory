@@ -43,8 +43,8 @@ if args[0] == 'plan':
         sys.exit()
     raw = variables['bootstrap_custom_data']
     custom = os.environ['RENDER_DATA'] if raw is None else raw
-    before = {} if os.environ.get('NEW_VM') else {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags': variables['protocol_tags'], 'custom_data': os.environ['STATE_DATA'], 'replace_triggers_external_values':[hashlib.sha256(('|' + os.environ['STATE_DATA']).encode()).hexdigest()]}
-    after = {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags':variables['protocol_tags'], 'custom_data':custom, 'replace_triggers_external_values':[hashlib.sha256(('|' + custom).encode()).hexdigest()]}
+    before = {} if os.environ.get('NEW_VM') else {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags': variables['protocol_tags'], 'replace_triggers_external_values':[hashlib.sha256(('|' + os.environ['STATE_DATA']).encode()).hexdigest()]}
+    after = {'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'tags':variables['protocol_tags'], 'replace_triggers_external_values':[hashlib.sha256(('|' + custom).encode()).hexdigest()]}
     value = {'resource_changes':[{'address':os.environ['VM_ADDRESS'], 'type':'azapi_resource', 'change':{'actions':json.loads(os.environ.get('ACTIONS','["no-op"]')), 'before':before, 'after':after}}, {'address':'module.host.terraform_data.invariants', 'type':'terraform_data', 'change':{'actions':['update'], 'after': {'input':custom}, 'after_unknown': {'input':bool(os.environ.get('UNKNOWN_RENDER'))}}}], 'planned_values':{'outputs':{'invariants':{'value':{'custom_data':custom, 'agent_sha256':os.environ['DIGEST'] if raw is None else None}}}}}
     if os.environ.get('MISSING_RENDER'): value['resource_changes'].pop()
     path = pathlib.Path(next(a.split('=',1)[1] for a in args if a.startswith('-out=')))

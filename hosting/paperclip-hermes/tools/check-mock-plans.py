@@ -433,12 +433,8 @@ def tool_addresses(sources):
                 yield path.name, match[2], match[1]
 
 
-def address_findings(addresses, sources):
+def address_findings(addresses, stacks, sources):
     """A tool names an address, or the start of one, that no mocked plan or state of its stack has."""
-    stacks = {address.split(".")[1] for address in addresses if address.startswith("module.")}
-    if not stacks:
-        return []
-
     def exists(name):
         return any(address == name or address.startswith(name) and (name[-1] in ".[" or address[len(name)] in ".[")
                    for address in addresses)
@@ -509,11 +505,14 @@ def trust_reader_checks(runs):
 READER_CHECKS = {"host": host_reader_checks, "tailnet": tailnet_reader_checks, "trust": trust_reader_checks}
 
 
-def reader_findings(addresses, runs, sources=None):
+def reader_findings(addresses, runs, files=(), sources=None):
     """Run the tools' own readers on the mocked plans and states; a missing run fails too. No value is printed."""
-    errors = address_findings(addresses, tool_sources() if sources is None else sources)
+    # The names of the test files count too: a stack whose root module got another name must not skip its checks.
+    stacks = ({address.split(".")[1] for address in addresses if address.startswith("module.")}
+              | {re.split(r"[.-]", Path(file).name)[0] for file in files})
+    errors = address_findings(addresses, stacks, tool_sources() if sources is None else sources)
     for stack, checks in READER_CHECKS.items():
-        if not any(address.startswith(f"module.{stack}.") for address in addresses):
+        if stack not in stacks:
             continue
         missing = READER_RUNS[stack] - set(runs)
         if missing:
@@ -811,12 +810,13 @@ def main():
     parser.add_argument("log", type=Path)
     args = parser.parse_args()
     plans, errors = 0, []
-    addresses, runs = set(), {}
+    addresses, runs, files = set(), {}, set()
     try:
         for line in args.log.read_text().splitlines():
             event = json.loads(line)
             if event.get("type") in ("test_plan", "test_state"):
                 data = {key: value for key, value in event[event["type"]].items() if key != "provider_schemas"}
+                files.add(event.get("@testfile", ""))
                 addresses |= {r["address"] for r in [*data.get("resource_changes", []), *state_resources(data.get("root_module", {}))]}
                 if any(event.get("@testrun") in names for names in READER_RUNS.values()):
                     runs[event["@testrun"]] = data
@@ -846,7 +846,7 @@ def main():
                     baseline = event["test_plan"]
                     acl = next(r["change"] for r in baseline["resource_changes"] if r["type"] == "tailscale_acl")
                     errors.extend(policy_lint.baseline_findings(baseline, acl["after"]["acl"], acl["before"]["acl"]))
-        errors.extend(reader_findings(addresses, runs))
+        errors.extend(reader_findings(addresses, runs, files))
         if not plans:
             errors.append("no verbose mock plans found")
         for error in sorted(set(errors)):

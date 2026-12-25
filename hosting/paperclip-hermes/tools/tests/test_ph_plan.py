@@ -66,8 +66,14 @@ if args[0] == 'plan':
             changes.append({'address':'module.tailnet.'+typ+'.this','type':typ,'change':{'actions':action,
                 'before':{field:before} if field else before, 'after':{field:after} if field else after}})
     elif stack == 'host':
-        body={'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'custom_data':values['bootstrap_custom_data'], 'tags':values['protocol_tags']}
-        changes=[{'address':os.environ['VM_ADDRESS'],'type':'azapi_resource','change':{'actions':action,'before':body,'after':body}}]
+        raw=values['bootstrap_custom_data']
+        after={'type':'Microsoft.Compute/virtualMachines@2024-11-01', 'tags':values['protocol_tags'],
+            'replace_triggers_external_values':[hashlib.sha256(('|'+(raw or '')).encode()).hexdigest()]}
+        before=dict(after)
+        if raw is not None:
+            before['replace_triggers_external_values']=next(r for m in json.loads(os.environ['STATE'])['values']['root_module']['child_modules']
+                for r in m['resources'] if r['address']==os.environ['VM_ADDRESS'])['values']['replace_triggers_external_values']
+        changes=[{'address':os.environ['VM_ADDRESS'],'type':'azapi_resource','change':{'actions':action,'before':before,'after':after}}]
     else:
         typ='azurerm_storage_container_immutability_policy' if os.environ.get('BAD_TRUST') else 'terraform_data'
         changes=[{'address':'module.trust.fixture','type':typ,'change':{'actions':action, 'before':{}, 'after':{'fixture':True} if typ!='terraform_data' else {}}}]
