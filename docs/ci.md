@@ -352,3 +352,56 @@ Review the [ruleset payloads and apply/readback procedure](../hosting/paperclip-
 Only the public payload is ready for operator application. The instance and org templates remain
 disabled until the trusted, release-pinned merge gate exists. WP5 supplies
 `sf-bootstrap.sh rulesets [--apply]`; WP1 does not modify repository or organization settings.
+
+### Require green checks before a merge
+
+Until this rule is on, GitHub lets anyone with write access merge a pull request whose tests failed.
+The rule below asks for one thing: the `checks` status from GitHub Actions must be green. It asks for no
+human approval, so a person who works alone, or an agent, can still merge.
+
+It is not one of the managed [ruleset payloads](../hosting/paperclip-hermes/rulesets/README.md).
+`public-repo.json` there is stricter: it also needs an approving review of a second person, but organization
+administrators can bypass both the review and the checks through a pull request. It requires `checks` too. Both rules
+can be on together; keep this one if administrators must not merge red tests either.
+
+An administrator of the repository runs this once, in a Linux, macOS or WSL shell:
+
+```bash
+gh api --method POST repos/agenticcodingops/software-factory/rulesets --input - --jq '.id' <<'JSON'
+{
+  "name": "software-factory-checks",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "required_status_checks": [{"context": "checks", "integration_id": 15368}]
+      }
+    }
+  ]
+}
+JSON
+```
+
+It prints the number of the new rule. Put that number in the first line below, and check that this rule is active. The
+output must be `checks`; no output means that the rule is not active:
+
+```bash
+RULE=<number>
+gh api repos/agenticcodingops/software-factory/rules/branches/main \
+  --jq ".[] | select(.ruleset_id == $RULE and .type == \"required_status_checks\") | .parameters.required_status_checks[].context"
+```
+
+To find the number again later:
+`gh api repos/agenticcodingops/software-factory/rulesets --jq '.[] | [.id, .name] | @tsv'`.
+
+Nobody can bypass the rule, administrators included. If it ever blocks a repair, turn it off and on again under
+**Settings > Rules > Rulesets > software-factory-checks**, or delete it with the number from the first command:
+`gh api --method DELETE repos/agenticcodingops/software-factory/rulesets/<number>`.
+
+The rule does not ask that a branch is up to date with `main` first. Two pull requests that are green alone can
+therefore fail together. CI runs again on `main` after each merge and shows that.
