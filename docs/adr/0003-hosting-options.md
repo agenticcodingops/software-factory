@@ -16,12 +16,12 @@
 | **A company with strict data rules** | A, as a pilot without real data | API of a cloud provider under your own contract. No personal plan. Not tested in this kit | Azure OpenAI. [Not built yet](#decided) | The VM, GitHub, a paid Tailscale plan and usage |
 | **You have your own Ubuntu machine** | B, later | As above | As above | Your machine |
 
-Plan prices are list prices from the vendors' pages. We did not confirm whether the prices in pounds include VAT.
+Plan prices are list prices from the vendors' pages. We did not confirm whether the prices in pounds include VAT. The Azure prices do not include it, so the totals are only a guide.
 
 The bad news first:
 
 - **Hermes cannot use a Claude plan** in a way that Anthropic documents. Its built-in Claude login pretends to be Claude Code, which Anthropic prohibits.
-- **Hermes cannot use a ChatGPT plan in this kit yet.** There is a documented way for heavy coding work: Hermes starts OpenAI's own Codex program ([Hermes](#hermes)). It is proposed and not built.
+- **Hermes cannot use a ChatGPT plan in this kit yet.** There is a documented way for heavy coding work: Hermes starts OpenAI's own Codex program ([Hermes](#hermes)). It is decided and not built.
 - **A Claude Pro, Max or Ultra plan is not for business use** if you live in the UK, the EEA or Switzerland.
 - **We do not know how much heavy work fits into a plan.** The vendors do not publish it for tasks like these, so "a plan is cheaper" is likely, but not proven.
 - **Nothing here is ready for production.** Option A has never run on a real subscription, and no AI sign-in has been recorded on a real host.
@@ -33,18 +33,17 @@ The operator decided this on 2026-12-25:
 1. **Support option A now.** It is the way to install release v0.10.0.
 2. **Support option B later.** B is your own Ubuntu machine with only the kit. Its first backup without Azure is an encrypted local folder, with a clear warning to copy it elsewhere. Tailscale stays required, because it keeps every port closed to the internet.
 3. **The budget webhook of option A becomes optional, and stays on by default.** It is the only part that needs the Entra Application Administrator role. Without it, a stop because of cost depends on GitHub Actions alone.
-4. **Hermes gets a short reviewed list of providers:** OpenAI, Azure OpenAI and an Anthropic API key. The operator also asked for a Claude plan in Hermes. We found no way that Anthropic allows ([why](#hermes)), so this part cannot be built today.
+4. **Hermes supports more than one way to pay, and the operator chooses:** an OpenAI API key, Azure OpenAI, an Anthropic API key (also one that the monthly [API credit](#plans-that-include-api-credit) of a Claude plan pays for), and a ChatGPT plan for heavy coding work through OpenAI's Codex program. Today only the OpenAI API key is built. The Claude plan itself was also asked for. We found no way that Anthropic allows ([why](#hermes)), so this part cannot be built today.
 5. **Heavy work goes to a plan where the vendor allows it.** API keys are for limited work.
-6. **Option C is tested, and it is built only if it is cheaper and easy to manage.** By list prices it is not cheaper ([Cost](#cost)).
+6. **Option C is not built now.** The condition was that it is cheaper and easy to manage, and by list prices it is not cheaper ([Cost](#cost)). It gets a [one-day test](#a-one-day-test-of-option-c) for about £5, after option A works. The test answers what documents cannot.
+7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. Automate the updates of Docker and Tailscale.
 
 ## Proposed
 
-1. **Do not build option C.** Limit its test to one day, after option A works, for about £5 ([the test](#a-one-day-test-of-option-c)). It answers what documents cannot.
-2. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. Automate the updates of Docker and Tailscale.
-3. **Give the Codex login the same protection as the Claude login:** its own volume that no backup contains, and one run at a time.
-4. **Let Hermes hand heavy coding work to the Codex program on a ChatGPT plan.** Off by default, for one person, with its own login in the tool sandbox. Add OpenAI's official sign-in later, when it is in a Hermes release.
-5. **Watch one design as the possible long-term successor:** a small VM for Paperclip and the database, and agent work in Azure microVMs that stop when they finish. Paperclip [merged a provider for it](https://github.com/paperclipai/paperclip/pull/26709) on 2026-12-22. It is in no release yet.
-6. **One kit for all.** A and B run the same files, images and commands. A difference is a setting, not a second kit.
+1. **Give the Codex login the same protection as the Claude login:** its own volume that no backup contains, and one run at a time.
+2. **How Hermes hands heavy coding work to the Codex program:** off by default, for one person, with its own login in the tool sandbox. Add OpenAI's official sign-in later, when it is in a Hermes release.
+3. **Watch one design as the possible long-term successor:** a small VM for Paperclip and the database, and agent work in Azure microVMs that stop when they finish. Paperclip [merged a provider for it](https://github.com/paperclipai/paperclip/pull/26709) on 2026-12-22. It is in no release yet.
+4. **One kit for all.** A and B run the same files, images and commands. A difference is a setting, not a second kit.
 
 ## The hosting options
 
@@ -138,7 +137,7 @@ Three more points on Codex:
 | --- | --- | --- |
 | **OpenAI API key** | **Documented.** The credit of a ChatGPT Pro or Business plan pays first | Yes. It is the only choice today |
 | **Azure OpenAI, or an Anthropic API key** | **Documented** | Decided, not built. Hermes supports both at the pinned version |
-| **Heavy coding work through the Codex program, on a ChatGPT plan.** Hermes starts `codex exec` | **Documented** for scripts, with the same conditions as in Paperclip. Hermes has a [skill](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/skills/autonomous-ai-agents/codex/SKILL.md) for it. OpenAI does not name Hermes. If other people can write to Hermes, their work must not use your plan | [Proposed](#proposed), not built. The tool sandbox has no Codex and no login. A login there can be read by commands that Hermes runs |
+| **Heavy coding work through the Codex program, on a ChatGPT plan.** Hermes starts `codex exec` | **Documented** for scripts, with the same conditions as in Paperclip. Hermes has a [skill](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/skills/autonomous-ai-agents/codex/SKILL.md) for it. OpenAI does not name Hermes. If other people can write to Hermes, their work must not use your plan | [Decided](#decided), not built. The tool sandbox has no Codex and no login. A login there can be read by commands that Hermes runs |
 | **The whole conversation through the Codex program,** with the [Codex runtime](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/website/docs/user-guide/features/codex-app-server-runtime.md) of Hermes | **Allowed for local and open-source applications that already use it,** and never ["for commercial or hosted services"](https://learn.chatgpt.com/docs/app-server). OpenAI does not say what a private server of your own is | Refused. Its commands would run beside the keys of Hermes, outside the tool sandbox. Memory and subagents do not work in it |
 | **ChatGPT plan through Nous Portal** | **Documented:** OpenAI [lists Hermes Agent](https://learn.chatgpt.com/docs/sign-in-with-chatgpt), with a link to Nous Portal. But Nous also gets ["the responses, usage information"](https://portal.nousresearch.com/privacy), and it [may train on data](https://portal.nousresearch.com/terms) unless its Privacy Mode is on | Refused. Not a good default for company data |
 | **ChatGPT plan with OpenAI's official sign-in** | **Documented** for [open-source and locally hosted apps](https://developers.openai.com/siwc/token-sharing-open-source), also on a [VM of your own](https://developers.openai.com/siwc/token-sharing-open-source/self-hosted-vms). But the [terms](https://openai.com/policies/sign-in-with-chatgpt-terms) say that stored logins must be "local", "not in a remote or managed environment". So ask OpenAI before a company or a managed container uses it | Waits for Hermes: the [change](https://github.com/NousResearch/hermes-agent/pull/128926) is open and not merged |
@@ -159,8 +158,8 @@ This is the cheapest clean way to pay for Hermes, and it works with the OpenAI k
 | Claude Max, Ultra | from $100, $200 | [$100, $200](https://support.claude.com/en/articles/17154008-monthly-api-credits-for-max-ultra-and-team-plans) |
 | [Claude Team](https://support.claude.com/en/articles/9266767-what-is-the-team-plan), from two seats | $25 Standard, $125 Premium per seat | $20 or $100 per seat, at most $500 |
 
-- You claim the credit once, after seven days on the plan, and use a key of the **linked** API organization. Unused credit is lost at the end of the month.
-- Leave automatic top-up off. Then requests stop when the credit is used up.
+- You claim the credit once, after seven days on the plan, and use a key of the **linked** API organization. Unused credit is lost at the end of the billing cycle. The first OpenAI credit covers only the rest of the current cycle. A Business workspace that pays for a year gets the credit of the whole year at once.
+- Leave automatic top-up off, and check that the organization has no purchased credit. Then requests stop soon after the plan credit is used up. Purchased credit would be spent next.
 - The OpenAI credit does not pay for Codex with an API key. The Claude credit does not pay for Claude in Azure, AWS or Google Cloud. Whether it pays for Claude Code runs that Paperclip starts with an API key is unclear, because two Anthropic pages differ.
 
 **Is a plan cheaper than an API key for heavy work?** An example with an assumed task of 0.2M new input tokens, 4M cached input tokens and 0.04M output tokens, at the [API prices](https://developers.openai.com/api/docs/pricing) of GPT-6.2 Sol: 0.2 × $2.50 + 4 × $0.10 + 0.04 × $10 = **$1.30**. A plan for $100 is then cheaper from 77 such tasks a month, if they fit into the plan. Run 20 of your own tasks and read the usage page. For Claude, do it after 3 January 2027: until then, plan use [counts half](https://support.claude.com/en/articles/19096155).

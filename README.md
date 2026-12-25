@@ -33,7 +33,7 @@ production.
 | --- | --- | --- | --- |
 | **A. Azure VM, operated by this project.** Terraform and GitHub Actions create, back up, stop and remove one VM | **The recommended way.** You have Azure and GitHub Enterprise, and you want approvals, scheduled backups and cost checks | About £40 a month at 8 hours a day, plus GitHub Enterprise at $21 a user | Pilot: tested offline only, never run on a real subscription |
 | **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have such a machine and accept doing upgrades, backups and monitoring by hand | What your machine costs | Not supported yet, and planned for later. The kit is Implemented, but the guide, the test of the installer and a scheduled backup without Azure are missing |
-| **C. Managed containers,** such as Azure Container Apps | Your rules forbid virtual machines | About 3 to 4 times option A while the applications run | Not started. A short test comes first |
+| **C. Managed containers,** such as Azure Container Apps | Your rules forbid virtual machines | About 3 to 4 times option A while the applications run | Not started, and not planned now. A one-day test comes after option A works |
 
 The cost is our calculation from list prices for both applications in UK South, read on 2026-12-25. It is not a bill.
 
@@ -41,7 +41,7 @@ The cost is our calculation from list prices for both applications in UK South, 
 
 - **Heavy coding work:** Codex in Paperclip, on your own ChatGPT plan. OpenAI documents this for trusted private automation, one run at a time and not on public repositories. It still prefers an API key for automation.
 - **Claude Code in Paperclip:** on your own Claude plan, only for runs that you start and watch. For work without a person, use an API key or Anthropic's own scheduled tasks. In the UK, the EEA and Switzerland, Claude Pro, Max and Ultra are not for business use: take Claude Team, Claude Enterprise or an API key.
-- **Hermes:** an OpenAI API key only, today. ChatGPT Pro and Business include a monthly API credit that can pay for it. Handing heavy work from Hermes to Codex on a ChatGPT plan is proposed, not built. We found no way that Anthropic allows for a Claude plan in Hermes.
+- **Hermes:** an OpenAI API key only, today. ChatGPT Pro and Business include a monthly API credit that can pay for it. Azure OpenAI, an Anthropic API key (which the monthly API credit of a Claude plan can pay for) and heavy work through Codex on a ChatGPT plan are decided, not built. We found no way that Anthropic allows for a Claude plan in Hermes.
 - One plan serves one person. No sign-in has been recorded on a real host yet.
 
 **Company data:** you choose the region of the database, the files and the backups. The contract with the AI provider decides
