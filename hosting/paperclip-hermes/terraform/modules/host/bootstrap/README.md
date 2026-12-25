@@ -90,6 +90,8 @@ verified checkout of the failed SHA under the install directory:
 From that directory run `bash bootstrap.sh --non-interactive --prepare-only /data`.
 Do not run from `current`, which may still point at the previous release.
 Read the unfiltered output there; treat that output as sensitive.
+On a first install, report first: after a Run Command by a person, `ph-teardown` no longer removes a host whose kit
+was never prepared, because Azure's Activity Log shows that command (`backup-receipt-required`).
 After any Bash exit or timeout, the agent signals the process group with TERM,
 then KILL, giving children at least two seconds to handle TERM even when Bash
 has already exited, with at most five seconds of waiting after each signal.

@@ -59,6 +59,14 @@ class HostAgentContractTestCase(unittest.TestCase):
                 _, timeout, _ = runcmd.validate(["sf-host-agent", command, *args])
                 self.assertEqual(timeout, self.contract["max_runtime_seconds"][command] + 120)
 
+    def test_first_deploy_guide_explains_every_agent_outcome(self):
+        table = (TOOLS.parents[2] / "docs/operator/first-deploy.md").read_text().split("| Reason | What to do |", 1)[1]
+        reasons = " ".join(line.split("|")[1] for line in table.splitlines() if line.startswith("| `"))
+        # The workflow never sends an invalid request: runcmd.validate refuses it first.
+        for outcome in sorted(set(self.contract["runtime_outcome"].values()) - {"success", "invalid-request"}):
+            with self.subTest(outcome=outcome):
+                self.assertIn("`" + outcome + "`", reasons)
+
 
 if __name__ == "__main__":
     unittest.main()

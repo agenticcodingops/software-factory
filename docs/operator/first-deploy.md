@@ -207,6 +207,9 @@ dispatch another one. After any other configuration merge, the run that it start
 | `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
 | `source-mismatch` | the host was created to fetch its kit from another repository than the one in the callers: use the `<source-repo>` it was created with. To change it, the host must be created again |
 | `recovery-required` | the data disk is not mounted. If two disks carry the label `sf-data`, follow [Two disks labelled sf-data](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#two-disks-labelled-sf-data); otherwise report it |
+| `agent-unavailable` | the setup of the new VM failed, or the host did not answer. Dispatch again once. If it stops here again, report the run URL first. Then [remove the host](teardown.md#remove-a-first-install-that-stopped) and dispatch `ph-deploy` for a new one. Do not run a command on the VM and do not open its serial console before that: the removal would then refuse with `backup-receipt-required`. If a second new host stops here too, leave it as it is and report again: the cause is in `/var/log/cloud-init-output.log` on the VM |
+| `prepare-failed` or `verification-failed` | the host could not install Docker, or could not download or check the kit. Often a download failed. Dispatch again once: the run repeats this step. If it fails again, report it, and run no command on the VM, for the same reason as for `agent-unavailable`. The people who fix it can find the cause as in [the notes on exit 7](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#machine-contract) |
+| `unsafe-host` | a system file on the host has the wrong owner or permissions. Do not dispatch again: report it |
 | `shutdown-window` | wait until more than 150 minutes before shutdown |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
@@ -216,6 +219,7 @@ dispatch another one. After any other configuration merge, the run that it start
 | `tailnet-join-receipt-unavailable` | the host's receipt writer failed; dispatch again |
 | `retry-later` | the new VM was still starting after about 45 checks, one a minute; dispatch again |
 | `port-scan-open` | a public port answers: stop and report the ports |
+| `deploy-failed` with `join-tailnet failed` | the usual cause is that HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. Then dispatch again once. If the host already joined, the run goes on without a second join key. If it fails again, report it |
 | `deploy-failed` with `kit bootstrap failed` | dispatch again once. If it fails again, the log does not hold the error. The host has joined, so run the bootstrap on it and read the error: `tailscale ssh admin@<host-dns-name> -t sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data`. Report the error. This starts the applications, so afterwards the host can no longer be removed without a backup. Never run it on a host that has not joined |
 | `deploy-failed` | read the reason after it (for example `host apply: ...`); report it |
 
