@@ -48,7 +48,8 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    Each line has the number, the state and the body. The body starts with a hidden marker,
    `<!-- sf-alert kind=... target=... key=... -->`; "the key" below is its `key=` value. Run the
    command now for `token-expiry`, `dead-man` and `host-run-cancelled`. If
-   one is already `open`, solve that first: it is a real alert.
+   one is already `open`, solve that first: it is a real alert ([Alert issues](alerts.md)). A `dead-man` issue with the key
+   `receipts` means that a run could not read the backup records. It closes after a `ph-ops` run that reads all of them.
 3. Start the target and wait for the run to finish. Do this also when the VM is already running:
    D2 needs the start record that only this workflow writes.
 
@@ -64,6 +65,10 @@ top of [Live checks](live-checks.md). `<run-id>` is the ID of the run you just s
    **If you see** a red run, a `backup-failed` issue or an app that does not answer: stop here and
    report it. The backup before a stop leaves the app containers stopped. The start brings back the
    ones that this backup stopped, but no live run on a real host has shown this yet.
+
+**While Azure has no cost forecast**, each `ph-ops` run is red. Where a step below expects a green `ph-ops` run, a red run is fine
+if the only problem in the `ph-ops` section of `Status` is `Azure has no cost forecast for this subscription.`
+([Cost](cost.md#the-issue-cost-forecast-target)). The issue of the drill must still open and close as the step says.
 
 ## D1: worker token close to expiry
 

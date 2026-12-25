@@ -133,7 +133,10 @@ The workflow changes nothing on Azure and prints no token.
    gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
    ```
 
-   Expected: the run is green. If it is red, stop: a refusal in step 5 would then prove nothing.
+   Expected: the run is green. While Azure has no cost forecast, the run is red, and that is fine for this check **if** the
+   part `writer=ph-ops.yml` of the `Status` issue starts with `mode: normal`, and its only problem is
+   `Azure has no cost forecast for this subscription.` ([Cost](cost.md#the-issue-cost-forecast-target)). With any other
+   red run, stop: a refusal in step 5 would then prove nothing.
 2. In `<instance-dir>`, start a branch:
 
    ```sh
@@ -276,6 +279,8 @@ join, the finalize of an install, an upgrade, a rollback inside the 24-hour reco
 rollback attempt after it, and the finalize of an upgrade (recovery-tag removal and journal
 completion).
 
+**For a normal upgrade, use [Install a later release](upgrade.md) instead.** This test goes back to the old release on purpose.
+
 **What you need.** Two published releases of `<source-repo>`: `R1` (the one you installed) and a
 later one `R2`, each with its tag and full commit SHA (`git rev-parse '<tag>^{commit}'`). If no
 later release exists yet, do C1 only and report.
@@ -308,6 +313,9 @@ possible, so the rollbacks come before the last finalize. It follows `decide`, `
 - `trust` treats a SHA as approved only while it is `sf-approved-sha` or an unexpired
   `sf-recovery-sha` on the VM. That is why C5 removes the R1 ops refs after the window.
 
+If your earlier `ph-deploy` runs needed `-f override_cost=true`, add it to **every** `ph-deploy` command on this page too, until
+Azure has a forecast. Without it a run stops with `cost-authz` ([B4](first-deploy.md#b4-when-the-run-stops)).
+
 Each run below that ends well also prints `expires: renewed to <date>; ...`, and the VM's tag `expires` gets
 that date. This is the [server's expiry date](first-deploy.md#renew-the-servers-expiry-date).
 
@@ -337,13 +345,15 @@ Do this after [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)
 
 ### C2. Upgrade to R2
 
-1. Authorize R2 for deploy: add `phDeployR2` entries for `ph-deploy.yml@<R2-sha>` under both
-   `deploy` and `mint` in `workflow_refs`. Keep every R1 entry: the rollback in C3 runs at R1.
+1. Do [step 1](upgrade.md#1-get-the-new-release) of the upgrade page, with R2 as the new release. Then authorize R2: add
+   the entries of its [step 2](upgrade.md#2-let-azure-and-tailscale-trust-the-new-release) to `workflow_refs`:
+   `phDeployR2` and `phTeardownR2` under both `deploy` and `mint`, and `phPlanR2` and `phTailnetImportR2` under `plan`.
+   Keep every R1 entry: the rollback in C3 runs at R1.
 2. Repeat [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe), then the `trust --apply`
    command of [A8](first-install.md#a8-create-the-vault-and-identities-trust), then [A10](first-install.md#a10-federate-tailscale-tailscale) steps 4-5 (a new Tailscale API token) so that
-   `sf-production-phDeployR2` exists in `config/tailnet/federation.json`. Commit and merge the
+   `sf-production-phDeployR2` and the other three R2 names exist in `config/tailnet/federation.json`. Commit and merge the
    changed files.
-3. Open a PR that changes the `ph-deploy` caller to R2. Merge it.
+3. Open a PR that changes the `ph-deploy` caller to R2. Merge it. The other callers move in C5.
 4. Dispatch `ph-deploy` with `-f target=<target>` and approve it.
 5. Expected log: `mode: upgrade`, `backup credential delivered`, `pre-upgrade backup: ok`,
    `tailnet applied`, `host applied`, `health: healthy`, `port scan: no open port`,
@@ -359,6 +369,11 @@ Do this after [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)
    after the run. Write down `sf-recovery-until`.
 
 **Do not hand off the ops callers for R2 yet.** The rollback in C3 needs them to stay at R1.
+
+**Until the handoff in C5, `ph-power` cannot start the server.** It ends red, and `Status` says
+`start: refused: command outside the authorized mode; the handoff after an upgrade is not complete: finish it (docs/operator/live-checks.md, C5), then start again`.
+The server still goes off each day. A `ph-deploy` run starts it for its own work and turns it off again at the end.
+After a complete rollback in C3, `ph-power` works again.
 
 > **Report back (C2):** the run URL, its `mode:` and `tags:` lines, and the three tag values.
 
@@ -390,7 +405,7 @@ during this run.
    Write down the new `sf-recovery-until` and this run's ID (you need it in C5).
 3. Wait until `sf-recovery-until` has passed. Do not hand off the ops callers meanwhile. While
    you wait, the monitor and `ph-ops` raise handoff and SHA-mismatch alerts for this target, and
-   `ph-ops` may only stop the VM: that is expected. Note the alert titles.
+   `ph-ops` may only stop the VM: that is expected. `ph-power` cannot start it either (see C2). Note the alert titles.
 4. Open a PR that changes the `ph-deploy` caller to R1. Merge it.
 5. Dispatch `ph-deploy` with `-f target=<target>` and approve it.
 6. Expected: after the guard lines,
@@ -402,7 +417,8 @@ during this run.
 
 ### C5. Finalize the upgrade
 
-1. Open a PR that changes the `ph-deploy` caller to R2. Merge it.
+1. Move `ph-deploy` and the eight other callers to R2: [step 3](upgrade.md#3-move-the-workflows-to-the-new-release) of the
+   upgrade page. Merge the PR.
 2. Do the owner trust step for R2: in `workflow_refs.ops`, add the four ops refs at R2 and remove
    the four at R1. After the window, `trust` refuses `Stale ops SHAs` while the R1 entries stay,
    and lists the exact entries to remove. Repeat [A6](first-install.md#a6-probe-the-workflow-refs-oidc-probe), then `trust --apply`.
@@ -446,12 +462,15 @@ during this run.
 10. Dispatch the same finalize again. Expected: `mode: finalize`,
     `finalize_handoff: callers and host verified` and `finalize_handoff: complete`, with no
     `tags:` or `journal:` line.
+11. Remove the R1 entries that are left under `plan`, `deploy` and `mint`:
+    [step 8](upgrade.md#8-remove-the-old-release) of the upgrade page.
 
 | Refusal | Meaning |
 | --- | --- |
 | `handoff-unresolved` | the four ops callers on `main` are not all at R2: finish steps 4-5 |
 | `tags-changed` | a caller entry or a tag changed while the run waited; dispatch again |
 | `finalize-unverified` | the host is unhealthy or the journal does not match; report it |
+| `cost-authz` | Azure has no cost forecast: see [B4](first-deploy.md#b4-when-the-run-stops) |
 | `deploy-failed` with `journal completion failed` | the tags are gone but the journal is not complete; dispatch finalize again once the host is healthy |
 
 > **Report back (C5):** the handoff and monitor PR URLs, the finalize run URLs, every `tags:`,

@@ -129,7 +129,7 @@ The host stays as it is, and nothing is approved. To recover:
 1. Open a PR that sets the four entries and the `ph-deploy` caller back to release A: the same `@<sha>` and
    `# <tag>` as before. [Review and merge](first-install.md#review-and-merge) it.
 2. Dispatch `ph-deploy` for the target and approve it. Expected: it ends with `re-authorization complete`.
-3. Only then move to release B, as a normal [upgrade](live-checks.md#c2-upgrade-to-r2): the `ph-deploy` caller first, the
+3. Only then move to release B, as a normal [upgrade](upgrade.md): the `ph-deploy` caller first, the
    four entries at the handoff.
 
 > **Report back (#124):** approve or reject main's four caller entries as the approval source.

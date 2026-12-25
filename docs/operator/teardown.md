@@ -22,7 +22,7 @@ little each month.
 
 The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
 [A5](first-install.md#a5-fill-in-the-instance-configuration)) and in
-`config/tailnet/federation.json` as `sf-production-phTeardownR1`.
+`config/tailnet/federation.json` as `sf-production-phTeardownR1`. After an [upgrade](upgrade.md) the name ends in `R2`.
 
 ## Destroy the host
 
@@ -59,6 +59,19 @@ it by hand, on a new server under another target name: [Restore](restore.md).
    `<instance-dir>` in a PR, then [review and merge](first-install.md#review-and-merge) it.
 6. Delete the tailnet device by hand (next section). The run also opened an issue
    `teardown-failed: <target>` saying the device was not deleted; close it once you have.
+7. If this was your last host and you do not install again, turn the scheduled workflows off. Otherwise they go on, open
+   alerts for a server that is gone, and use [paid Actions minutes](cost.md#what-still-costs-money-while-the-vm-is-off):
+
+   ```sh
+   for f in ph-ops ph-cost-guard ph-backup-verify ph-host-monitor ph-plan; do
+     gh workflow disable "$f.yml" --repo <org>/<instance-repo>
+   done
+   gh workflow list --all --repo <org>/<instance-repo>
+   ```
+
+   Expected: these five are `disabled_manually`. Then close the open [alert issues](alerts.md). Before a new install, run the
+   same loop with `enable` in place of `disable`: without `ph-plan` and `ph-host-monitor`, the install does not work as
+   the guide says.
 
 If the run stops:
 

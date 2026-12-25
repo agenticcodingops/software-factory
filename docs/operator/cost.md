@@ -28,6 +28,15 @@ total, and 12 hours every day about £67.
 These costs are **not** in the Azure budgets: OpenAI, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
 limit at OpenAI yourself.
 
+**GitHub Actions costs money too in a private repository.** `ph-host-monitor` runs two jobs every 15 minutes, day and night, and GitHub
+[counts at least one minute for each job](https://docs.github.com/en/billing/reference/actions-runner-pricing). That is about
+5,760 minutes, or about 35 US dollars, a month at the list price of $0.006 a minute. The other workflows add a little. GitHub
+Enterprise Cloud
+[includes 300 US dollars a month](https://docs.github.com/en/billing/concepts/product-billing/github-actions), for all
+repositories of the organization together. When that is used up, GitHub can stop all workflows, for example
+because of a budget. **Then no workflow stops the server, backs it up or sends an alert.** Only `shutdown_time` and
+the Azure budgets still work. So look at the Actions usage and budget of `<org>` now, and once a month.
+
 To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host).
 
 ## Check your budget before the first month
@@ -84,7 +93,7 @@ So every rule on this page can be a day late. **None of them is a hard limit.**
 
 ### The issue `cost-forecast: <target>`
 
-Read the text of the issue. There are two kinds.
+Read the text of the issue. There are three kinds.
 
 **"The cost forecast for this billing period is ..."**: Azure expects the **whole subscription** to spend more than
 95 % of `monthly_credit`.
@@ -104,7 +113,15 @@ Read the text of the issue. There are two kinds.
 
 Do not run `ph-teardown mode=park` for this. This release cannot bring a parked host back.
 
-**"... evaluation failed closed"**: the check could not read the cost, or a setting is missing. This does not say that
+**"Azure has no cost forecast for this subscription. The usual cause is too little cost history: a forecast needs one week after the first
+charges. Evaluation failed closed."**: this is normal for a new subscription. `ph-ops` and `ph-cost-guard` are red until Azure has a
+forecast, but they do not stop the server for it.
+
+1. Do nothing in the workflows. The issue closes itself when Azure has a forecast.
+2. Until then, look at **Cost analysis** yourself every few days.
+3. If the issue is still open two weeks after the first charges, report it.
+
+**"Forecast malformed or unavailable; evaluation failed closed."**, or another text that ends like this: the check could not read the cost, or a setting is missing. This does not say that
 you spent too much. The run is red, and this check stops nothing while it cannot read.
 
 1. Check that `monthly_credit`, `pilot_monthly_cap`, `headroom` and `billing_period_start_day` (1 to 28) are set
