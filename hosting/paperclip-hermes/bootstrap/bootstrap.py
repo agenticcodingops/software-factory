@@ -9,6 +9,7 @@ Subprocess diagnostics are captured: SDK errors can echo secret request bodies.
 import argparse
 import base64
 import contextlib
+import ctypes
 import fcntl
 import hashlib
 import importlib.util
@@ -3782,6 +3783,9 @@ def main():
 
 
 def cli():
+    # A key can be in memory while an adapter asks a question. "ulimit -c 0" in sf-bootstrap.sh does not stop a core dump
+    # that a program takes, as in WSL: https://man7.org/linux/man-pages/man5/core.5.html (Piping core dumps to a program)
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE
     try:
         main()
     except (Refusal, KeyError, ValueError, TypeError, AttributeError, OSError, zipfile.BadZipFile, subprocess.SubprocessError) as error:

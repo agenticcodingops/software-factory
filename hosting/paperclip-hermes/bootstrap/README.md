@@ -160,7 +160,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    (`age --passphrase`, which asks on the terminal), writes only that new file, and
    opens it again with the passphrase entered once more. The operator then puts the file and the
    passphrase in the password manager. `--key-cmd "/path/key-file.py read FILE"` is the
-   matching reader; it writes the key only into a pipe.
+   matching reader; it writes the key only into a pipe, never to a terminal or a file.
    `key-file.py check FILE [RECIPIENT]` proves at any time that a stored copy opens. The
    steps are in [A9 of the first install](../../../docs/operator/first-install.md#a9-create-the-backup-key-age-key).
    Bootstrap withholds an adapter's stderr, so an adapter must report failures on

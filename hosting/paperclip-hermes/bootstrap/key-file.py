@@ -11,10 +11,12 @@ memory of these processes: it is never in a file, an argument, an environment va
 """
 import argparse
 import contextlib
+import ctypes
 import os
 from pathlib import Path
 import re
 import resource
+import stat
 import subprocess
 import sys
 import termios
@@ -25,6 +27,15 @@ ATTEMPTS = 3
 
 class Stop(Exception):
     """Carries a fixed message of this file, never the output of a tool."""
+
+
+def no_core_dump():
+    """Keep the key out of a crash dump, for example after Ctrl-\\ at a question. A limit of 0 is not enough: Linux ignores
+    it when a program takes the dumps, as in WSL, which writes them to the Windows disk. age gets the limit.
+    https://man7.org/linux/man-pages/man5/core.5.html (Piping core dumps to a program)
+    https://learn.microsoft.com/en-us/windows/wsl/wsl-config (crashDumpFolder)"""
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    ctypes.CDLL(None).prctl(4, 0, 0, 0, 0)  # PR_SET_DUMPABLE
 
 
 def say(text):
@@ -87,7 +98,8 @@ def unlock(path):
         result = tool("age", "--decrypt", str(path))
         if result.returncode == 0:
             return result.stdout
-        if b"incorrect passphrase" not in result.stderr:
+        # An empty answer is a second press of Enter, not a damaged file.
+        if b"incorrect passphrase" not in result.stderr and b"passphrase can't be empty" not in result.stderr:
             raise Stop(f"age cannot open {path}. It is damaged, or it is not a file that a passphrase opens.")
         say(f"This passphrase does not open {path}.")
     raise Stop(f"{path} was not opened. The file is unchanged.")
@@ -133,8 +145,8 @@ def store(path):
 
 
 def read(path):
-    if sys.stdout.isatty():
-        raise Stop("read never shows the key on the screen. Give it to sf-bootstrap.sh as --key-cmd, or use check.")
+    if not stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode):
+        raise Stop("read never shows the key on the screen or writes it to a file. Give it to sf-bootstrap.sh as --key-cmd, or use check.")
     say(f"Enter the passphrase of {path}.")
     key = unlock(path)
     recipient(key)
@@ -163,12 +175,14 @@ def main():
     parser.add_argument("file", type=Path, help="absolute path of the encrypted key file")
     parser.add_argument("recipient", nargs="?", help="check only: the public recipient (age1...) that the file must hold")
     args = parser.parse_args()
-    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    no_core_dump()
     try:
         if not args.file.is_absolute():
             raise Stop("Give the absolute path of the file, starting with /.")
         if args.recipient is not None and args.action != "check":
             raise Stop("Only check takes a recipient.")
+        if args.recipient is not None and not RECIPIENT.fullmatch(args.recipient):
+            raise Stop("The second value is not a public recipient (age1 and 58 more characters). Nothing was checked.")
         with terminal():
             if args.action == "check":
                 check(args.file, args.recipient)

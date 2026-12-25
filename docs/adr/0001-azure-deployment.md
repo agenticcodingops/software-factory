@@ -83,7 +83,7 @@ This ADR specifies a reusable deployment for adopters whose private repositories
 
 8. **Custody of the `age` key: the long-term private key never reaches the VM or a workflow by default.**
    - The key pair is generated on the operator's device by `sf-bootstrap.sh age-key`, and the plain private key is never written to disk.
-   - `custody = operator` is the default and is recommended. The private key lives only in the operator's password manager, as a file that a passphrase opens, together with that passphrase.
+   - `custody = operator` is the default and is recommended. The private key lives only in the operator's password manager, as a file that a passphrase opens, together with that passphrase. Copies of the encrypted file may stay on the operator's device.
      - Restores use **per-restore re-encryption**. The restore host generates an ephemeral age key in `/run` and returns only its public recipient. On the operator's device, `sf restore-assist` streams the chosen blob through `age -d` (with the long-term key) and `age -r <ephemeral>` into a `restore-staging` container.
      - The host restores from that blob and shreds its ephemeral key.
      - The long-term key never touches the VM, ARM or GitHub.

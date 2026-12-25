@@ -82,6 +82,8 @@ elif args[0] == '--decrypt':
     if len(lines) != 3:
         fail('failed to read header: parsing age header: unexpected intro')
     passphrase, body = ask('Enter passphrase:'), base64.b64decode(lines[1])
+    if not passphrase:
+        fail("passphrase can't be empty")
     if hashlib.sha256(passphrase).digest() != body[:32]:
         fail('incorrect passphrase')
     sys.stdout.buffer.write(cipher(body[32:], passphrase))
@@ -237,6 +239,12 @@ class KeyFileTests(TerminalCase):
         self.assertIn('were not the same', result.screen)
         self.assertIn('does not open', result.screen)
 
+    def test_a_second_press_of_enter_is_not_a_damaged_file(self):
+        key = self.new_key()
+        result = self.store(key, (ENTER, ''), (OPEN, ''), (OPEN, generated))
+        self.assertEqual((result.code, result.out.decode().strip()), (0, self.recipient(key)), result.screen)
+        self.assertNotIn('damaged', result.screen)
+
     def test_store_fails_when_the_passphrase_is_not_proved(self):
         key = self.new_key()
         result = self.store(key, (ENTER, 'one'), (CONFIRM, 'one'), (OPEN, 'x'), (OPEN, 'y'), (OPEN, 'z'))
@@ -261,7 +269,8 @@ class KeyFileTests(TerminalCase):
         (self.home / 'repo/keys').mkdir()
         for argv, message in ((['store', 'key.age'], 'absolute path'), (['store', self.home / 'none/key.age'], 'There is no folder'),
                               (['store', self.home / 'repo/keys/key.age'], 'Git repository'), (['store'], 'required'),
-                              (['read', self.file], 'There is no file'), (['read', self.file, 'age1x'], 'Only check')):
+                              (['read', self.file], 'There is no file'), (['read', self.file, 'age1x'], 'Only check'),
+                              (['check', self.file, ''], 'not a public recipient'), (['check', self.file, 'null'], 'not a public recipient')):
             with self.subTest(argv=argv):
                 result = self.on_terminal([KEY_FILE, *argv], stdin=key)
                 self.assertNotEqual(result.code, 0)
@@ -275,12 +284,17 @@ class KeyFileTests(TerminalCase):
         self.assertEqual((result.code, result.out, self.file.exists()), (1, b'', False))
         self.assertIn('not one classic age key', result.screen)
 
-    def test_read_never_shows_the_key_on_the_screen(self):
+    def test_read_gives_the_key_only_to_a_pipe(self):
         key = self.stored()
-        result = self.on_terminal([KEY_FILE, 'read', self.file], out='tty')
-        self.assertEqual(result.code, 1)
-        self.assertIn('never shows the key', result.screen)
-        self.assert_secret(key, result.screen)
+        plain = self.home / 'plain key'
+        for argv, out in (([KEY_FILE, 'read', self.file], 'tty'),
+                          (['bash', '-c', '"$0" read "$1" > "$2"', KEY_FILE, self.file, plain], 'pipe')):
+            with self.subTest(out=out):
+                result = self.on_terminal(argv, out=out)
+                self.assertEqual(result.code, 1)
+                self.assertIn('never shows the key', result.screen)
+                self.assert_secret(key, result.screen)
+        self.assertEqual(plain.read_bytes(), b'')
 
     def test_check_names_another_key_and_a_damaged_file(self):
         self.stored()
@@ -354,6 +368,21 @@ class BackupKeyStepTests(TerminalCase):
         self.assertEqual(again.code, 1)
         for text in ('No new key was generated', 'config/age-pending.json', '--key-cmd', '--discard-pending --apply'):
             self.assertIn(text, again.err)
+
+    @unittest.skipIf(os.geteuid() == 0, 'root owns every process here')
+    def test_no_process_that_holds_the_key_can_leave_a_core_dump(self):
+        """Linux gives the /proc files of a process that must not be dumped to root (proc_pid(5))."""
+        owners = {}
+        def look(screen):
+            for process in Path('/proc').glob('[0-9]*'):
+                with contextlib.suppress(OSError):
+                    command = (process / 'cmdline').read_bytes()
+                    if str(self.file).encode() in command:
+                        owners[Path(command.split(b'\0')[1].decode()).name] = (process / 'environ').stat().st_uid
+            return '\x03'
+        self.age_key('--custody', 'operator', '--escrow-cmd', self.command('store'), '--apply', answers=[(ENTER, look)])
+        self.assertEqual(set(owners), {'bootstrap.py', 'key-file.py'})
+        self.assertNotIn(os.geteuid(), owners.values())
 
     def test_a_stored_key_is_resumed_with_the_reader(self):
         self.failed()
