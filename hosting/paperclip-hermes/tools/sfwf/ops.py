@@ -359,6 +359,16 @@ class Notifications:
                 self._patch(issue, dict(state="closed", title=kind+": "+target, labels=["ops-alert"],
                     body=marker+"\nResolved by the workflow's authoritative state check." if index == 0 else alerts.DUPLICATE))
 
+    def expire(self, kind, target, pattern, keep, text):
+        """Close the open alerts of kind whose key matches pattern and is not in keep: nothing checks those keys again."""
+        if self._snapshot is None:
+            self._snapshot = alerts._issues()
+        marker = re.compile(re.escape(f"<!-- sf-alert kind={kind} target={target} key=") + "(" + pattern + ") -->")
+        for issue in self._snapshot:
+            match = marker.fullmatch((issue.get("body") or "").split("\n", 1)[0])
+            if match and match[1] not in keep and issue.get("state") != "closed" and alerts._owned_marker(issue, match[0]):
+                self._patch(issue, dict(state="closed", title=kind+": "+target, body=match[0]+"\n"+text, labels=["ops-alert"]))
+
 
 def job_deadline(target):
     """Use the current attempt's job start, never duty-start wall time.
@@ -405,6 +415,8 @@ class Run:
     slots: int = 0
     transport_failed: bool = False
     receipt_cache: object = None
+    receipts_valid: bool = False
+    host_answered: bool = False
     notifications: object = field(default_factory=Notifications)
 
     def records(self):
@@ -426,6 +438,7 @@ class Run:
         invalid = []
         grouped = receipt_groups(self.records(), target=self.target,
             vm_id=self.vm["id"] if self.vm else None, now=self.now(), invalid=invalid)
+        self.receipts_valid = not invalid
         if invalid:
             kind = "backup-verify-failed" if self.writer == "ph-backup-verify.yml" else "dead-man"
             self.duty("receipt validation", lambda: self.finding(kind,
@@ -488,6 +501,7 @@ class Run:
             except runcmd.RunCommandTransportError:
                 self.transport()
                 return
+            self.host_answered = True
             if self.proof is None:
                 self.finding("host-uninitialized", "No current-VM data backup or completed restore proof; approved restore required.")
             else:
@@ -544,6 +558,9 @@ class Run:
         return result
 
     def finish(self, *, park=False):
+        # Not earlier: a later duty of the same run can still find the agent unavailable.
+        if self.host_answered and not any(line.startswith("agent-unavailable: ") for line in self.lines):
+            self.duty("agent alert resolution", lambda: self.clear("agent-unavailable"))
         self.lines.insert(0, f"mode: {self.mode}; state: {self.state}; power: {self.power}")
         try:
             status.update(self.writer, self.target, "\n".join(self.lines))
@@ -905,6 +922,8 @@ def dead_man(run):
                 if "dead-man history: older unmatched stops superseded" not in run.lines:
                     run.lines.append("dead-man history: older unmatched stops superseded")
             run.clear("dead-man", key)
+    if run.receipts_valid:
+        run.clear("dead-man", "receipts")
     return result
 
 
@@ -1449,7 +1468,9 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         run.duty("authorization", run.decide)
         if not opscheck.allowed(run.mode, "start"):
             run.failed = True
-            run.lines.append("start: refused: command outside the authorized mode")
+            run.lines.append("start: refused: command outside the authorized mode" + (
+                "; the handoff after an upgrade is not complete: finish it (docs/operator/live-checks.md, C5), then start again"
+                if run.vm["tags"].get("sf-recovery-sha") else ""))
             run.finish()
         try:
             hours = min(14, configured(target, "daily_run_hours", 14))

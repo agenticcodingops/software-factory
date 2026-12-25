@@ -118,6 +118,26 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertIn("longer than the 4 KB",alert[4])
         self.assertNotIn("host-uninitialized",self.alert_kinds())
 
+    def test_a_healthy_run_closes_the_alert_of_an_unavailable_agent(self):
+        closed=("resolve",("agent-unavailable","primary","ops"))
+        with mock.patch.object(runcmd,"kit_status",side_effect=runcmd.RunCommandTransportError):
+            self.run_ops()
+        self.assertNotIn(closed,self.log)
+        self.log.clear()
+        with mock.patch.object(runcmd,"agent",side_effect=context.WorkflowError("agent-unavailable")):
+            self.run_ops()  # the status is readable, the delivery is not
+        self.assertNotIn(closed,self.log)
+        self.log.clear();self.power_state="running";self.run_ops()
+        self.assertIn(closed,self.log)
+
+    def test_a_run_that_reads_all_receipts_closes_the_alert_about_them(self):
+        closed=("resolve",("dead-man","primary","receipts"))
+        self.records=[("start-bad.json",{})];self.run_ops()
+        self.assertIn("receipts",[v[1][2] for v in self.log if v[0]=="alert" and v[1][0]=="dead-man"])
+        self.assertNotIn(closed,self.log)
+        self.log.clear();self.records=[];self.run_ops()
+        self.assertIn(closed,self.log)
+
     def test_duty_isolation(self):
         with mock.patch.object(runcmd,"agent",side_effect=context.WorkflowError("agent-unavailable")):
             self.assertIsNone(self.run_ops())

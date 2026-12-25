@@ -202,6 +202,7 @@ class PowerTests(Fixture, unittest.TestCase):
         self.assertIsNone(self.power())
         self.assertNotIn(("start",),self.log)
         self.assertFalse(self.commands())
+        self.assertIn("start: refused: command outside the authorized mode; the handoff after an upgrade is not complete",self.status_text())
 
 
     def test_r3_post_start_failures_keep_backup_and_status(self):
