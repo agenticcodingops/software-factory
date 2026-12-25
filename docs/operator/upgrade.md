@@ -19,6 +19,9 @@ start more than 150 minutes before `shutdown_time`.
 
 **Until step 6 is merged, `ph-power` cannot start the server**, and the server still goes off each day.
 
+**From step 4 until step 7 is done, the server makes no backup.** The last one is from just before the upgrade. A stop in that time opens
+the issues `backup-failed` and `dead-man`. So do steps 4 to 7 on one day, while the server is on, and do no important work before step 7 is done.
+
 ## 1. Get the new release
 
 1. Read the [release notes](https://github.com/agenticcodingops/software-factory/releases) of every release after yours.
@@ -58,7 +61,7 @@ start more than 150 minutes before `shutdown_time`.
    ```
 
    If this prints nothing, go on. Otherwise make the same changes in `<instance-dir>` in a separate pull request,
-   but keep your own values, and keep each `uses:` line as it is. For a changed workflow file, `ph-plan` then opens the
+   but keep your own values, and keep each `uses:` line as it is. For a changed workflow file, `ph-plan` is then red and opens the
    issue `Workflow shape suspect`. Compare the file with the template, and close the issue if they are the same.
 
 ## 2. Let Azure and Tailscale trust the new release
@@ -223,7 +226,7 @@ Do this within the 24 hours.
 
    Expected: `PR <number> <url>`. [Review and merge](first-install.md#review-and-merge) it.
 
-From now on `ph-power` can start the server again.
+From now on `ph-power` can start the server again. Until step 7 is done, that run still ends red, because the backup that it takes is refused.
 
 ## 7. Finalize
 
@@ -238,6 +241,9 @@ From now on `ph-power` can start the server again.
    `finalize_handoff: complete`. The issue `owner-trust-step: <target>` closes. For a refusal, see the table in
    [C5](live-checks.md#c5-finalize-the-upgrade).
 2. Read the tags again as in step 1. Expected: `sf-approved-sha` is `<new-sha>`, and there is no `sf-recovery-sha`.
+3. Make a new backup now: dispatch [`ph-power` with `action=start`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), also when the
+   server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, close it. An issue `dead-man`
+   closes after the next time a workflow stops the server.
 
 With more than one target, do steps 4 to 7 for each target before step 8.
 

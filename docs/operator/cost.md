@@ -126,7 +126,8 @@ you spent too much. The run is red, and this check stops nothing while it cannot
 
 1. Check that `monthly_credit`, `pilot_monthly_cap`, `headroom` and `billing_period_start_day` (1 to 28) are set
    ([A5](first-install.md#a5-fill-in-the-instance-configuration), A12).
-2. If they are, wait for the next daily run. If that fails too, report it.
+2. If they are, wait for the next daily run. In the first 48 hours of a new subscription, Azure can answer no cost question at all:
+   then wait until they are over. If it still fails after that, report it.
 3. Until it works, look at **Cost analysis** yourself.
 
 ### The issue `cost-authz: <target>`

@@ -1469,7 +1469,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         if not opscheck.allowed(run.mode, "start"):
             run.failed = True
             run.lines.append("start: refused: command outside the authorized mode" + (
-                "; the handoff after an upgrade is not complete: finish it (docs/operator/live-checks.md, C5), then start again"
+                "; the handoff after an upgrade is not complete: finish it (docs/operator/upgrade.md, step 6), then start again"
                 if run.vm["tags"].get("sf-recovery-sha") else ""))
             run.finish()
         try:

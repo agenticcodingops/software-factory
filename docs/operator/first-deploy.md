@@ -170,14 +170,15 @@ If the fix is in a later release, or you want to give up:
 - **No VM and no disk exists in `<target-rg>`** (`az vm list` and `az disk list` with
   `--resource-group <target-rg>` print nothing): there is nothing to remove. Move the instance to
   the later release as below, then dispatch again.
-- **The VM exists**: remove the stopped host first:
+- **The VM exists**, and Azure does not show it as Failed (see the next item): remove the stopped host first:
   [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). This also works
   at the planned stop `operator-secrets-required`, and as long as no application was ever started on
   the host. Once run 2 has started them, finish the install at its own release. If that
   release cannot finish it, stop and report, and
   [turn the host off while you wait](teardown.md#turn-a-joined-host-off-while-you-wait).
 - **The VM exists and Azure shows it as Failed**: Azure created the VM but could not start it. The next run
-  then stops with `plan-refused`. Delete the VM and its disks by hand, but **only if no run printed
+  then stops, mostly with `plan-refused`. It can also stop with `power state unavailable`, `azure-error` or
+  `no accepted custom_data candidate`. Delete the VM and its disks by hand, but **only if no run printed
   `step-3 receipt recorded` for this VM**. Otherwise stop and report.
 
   1. Read the state. `<vm-id>` is the output of the first command:
@@ -247,7 +248,7 @@ six hours, write a larger number. The usual reasons:
 
 | The message is about | What to do |
 | --- | --- |
-| quota, for example `QuotaExceeded` | ask Azure for more vCPUs in the region, or choose a smaller VM size |
+| quota, for example `QuotaExceeded` or `OperationNotAllowed` | ask Azure for more vCPUs in the region, or choose a smaller VM size (`vm_size` in `config/host-<target>.tfvars.json`, in a pull request) |
 | capacity, for example `AllocationFailed` or `SkuNotAvailable` | dispatch again later, or choose another VM size |
 | a policy, for example `RequestDisallowedByPolicy` | ask the person who manages your Azure policies |
 | anything else | report the code. Remove your IDs from the message first |
@@ -287,7 +288,7 @@ six hours, write a larger number. The usual reasons:
 | `port-scan-open` | a public port answers: stop and report the ports |
 | `deploy-failed` with `join-tailnet failed` | the usual cause is that HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. Then dispatch again once. If the host already joined, the run goes on without a second join key. If it fails again, report it |
 | `deploy-failed` with `kit bootstrap failed` | dispatch again once. If it fails again, the log does not hold the error. The host has joined, so run the bootstrap on it and read the error: `tailscale ssh admin@<host-dns-name> -t sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data`. Report the error. This starts the applications, so afterwards the host can no longer be removed without a backup. Never run it on a host that has not joined |
-| `deploy-failed` with `host apply: terraform-failed` | [find the reason that Azure gave](#find-the-reason-that-azure-gave), fix it and dispatch again |
+| `deploy-failed` with `host apply: terraform-failed` | [find the reason that Azure gave](#find-the-reason-that-azure-gave), fix it and dispatch again. If the VM exists now and Azure shows it as Failed, first follow that item above. With `no accepted custom_data candidate` in place of `terraform-failed`, check the same: if the VM is not Failed, report it |
 | `deploy-failed` with `tailnet apply: terraform-failed` | if `Invalid ACL: ...` follows, Tailscale refused your policy: the text names the failing test. Correct `config/tailnet/policy.hujson` in a pull request, then dispatch again. Otherwise dispatch again once, then report it |
 | `deploy-failed` | read the reason after it (for example `join key: ...`); report it |
 | any other reason | follow the text at the end of the `refused:` line, if there is one. If it does not help, report the run URL and the whole line |
@@ -465,7 +466,8 @@ and Docker does not start them again with the VM; `ph-power` does. If the VM run
 the same command: it also works on a running VM.
 
 After an upgrade, `ph-power` cannot start the host until you have done the
-[handoff](upgrade.md#6-hand-off-the-ops-workflows).
+[handoff](upgrade.md#6-hand-off-the-ops-workflows), and the host makes no backup until the
+[finalize](upgrade.md#7-finalize).
 
 ## B7. Finalize
 

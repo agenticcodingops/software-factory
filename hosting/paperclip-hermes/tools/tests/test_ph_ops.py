@@ -1152,7 +1152,7 @@ class OperatorPagesTests(unittest.TestCase):
     def test_the_guide_quotes_the_refused_start_and_the_removed_disk(self):
         for source, parts, name in (
                 ("ops.py", ("start: refused: command outside the authorized mode", "; the handoff after an upgrade is not "
-                            "complete: finish it (docs/operator/live-checks.md, C5), then start again"), "live-checks.md"),
+                            "complete: finish it (docs/operator/upgrade.md, step 6), then start again"), "live-checks.md"),
                 ("deploy.py", ("first install: continuing after a host apply that created no VM; the data disk ", "is gone"), "first-deploy.md")):
             with self.subTest(name):
                 code = (TOOLS / "sfwf" / source).read_text(encoding="utf-8")

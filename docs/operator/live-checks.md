@@ -371,9 +371,12 @@ Do this after [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)
 **Do not hand off the ops callers for R2 yet.** The rollback in C3 needs them to stay at R1.
 
 **Until the handoff in C5, `ph-power` cannot start the server.** It ends red, and `Status` says
-`start: refused: command outside the authorized mode; the handoff after an upgrade is not complete: finish it (docs/operator/live-checks.md, C5), then start again`.
+`start: refused: command outside the authorized mode; the handoff after an upgrade is not complete: finish it (docs/operator/upgrade.md, step 6), then start again`.
 The server still goes off each day. A `ph-deploy` run starts it for its own work and turns it off again at the end.
-After a complete rollback in C3, `ph-power` works again.
+After a complete rollback in C3, `ph-power` works again. In this test, the handoff is C5, not step 6 of the upgrade page.
+
+**From this run until the rollback in C3, and from the upgrade in C4 until the finalize in C5, the server makes no backup.** Each
+stop in that time opens the issues `backup-failed` and `dead-man`. That is expected.
 
 > **Report back (C2):** the run URL, its `mode:` and `tags:` lines, and the three tag values.
 
