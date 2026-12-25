@@ -81,8 +81,10 @@ def _before(data, address):
 def _complete(settings):
     """Refuse values that only a token without the scope of a setting can give: the provider reads a left-out setting as "", 0 or false."""
     # https://tailscale.com/api#tag/tailnetsettings/GET/tailnet/{tailnet}/settings
-    if not (settings["users_role_allowed_to_join_external_tailnet"] and settings["route_selection"] and settings["devices_key_duration_days"]):
-        raise context.WorkflowError("refused", "Tailscale left out tailnet settings: the plan identity needs feature_settings:read; " + SCOPES)
+    missing = [key for key in ("users_role_allowed_to_join_external_tailnet", "route_selection", "devices_key_duration_days") if not settings[key]]
+    if missing:
+        raise context.WorkflowError("refused", "Tailscale left out tailnet settings (" + ", ".join(missing) +
+                                    "): the plan identity needs feature_settings:read; " + SCOPES)
     if settings["https_enabled"] is not True:
         raise context.WorkflowError("refused", "HTTPS certificates read as off: turn them on in the Tailscale admin console, page DNS; "
                                     "if they are on, the plan identity needs networking_settings:read; " + SCOPES)
@@ -129,8 +131,12 @@ def live_read(*, target=None):
                         settings = _before(result.data, "module.tailnet.tailscale_tailnet_settings.this")
                         dns = _before(result.data, "module.tailnet.tailscale_dns_preferences.this")
                         policy = acl["acl"]
-                        if not isinstance(policy, str) or not policy.isascii():
+                        if not isinstance(policy, str):
                             raise context.WorkflowError("invalid-state", "unknown live policy")
+                        if not policy.isascii():
+                            number = next(n for n, line in enumerate(policy.split("\n"), 1) if not line.isascii())
+                            raise context.WorkflowError("refused", f"the live policy is not ASCII, first in line {number}: replace such characters "
+                                                        "in the Tailscale admin console, page Access controls, then run this workflow again")
                         manifest["settings"] = {k: settings[k] for k in SETTINGS}
                         manifest["magic_dns"] = dns["magic_dns"]
                         render_imports(manifest)

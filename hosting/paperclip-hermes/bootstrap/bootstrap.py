@@ -2562,6 +2562,11 @@ class Bootstrap:
             return
         self.token = sys.stdin.read().strip()
         require(re.fullmatch(r"tskey-api-[A-Za-z0-9]+-[A-Za-z0-9]+", self.token), "Expected short-lived Tailscale API access token")
+        for _, key, claim in tailscale_claims(receipt):
+            # https://tailscale.com/api, createKey: a description has at most 50 letters, digits, hyphens and spaces.
+            name = "sf-" + claim["environment"] + "-" + key
+            require(re.fullmatch(r"[A-Za-z0-9-]{1,50}", name), f"Tailscale does not allow the name {name}: use only letters, digits and hyphens, at most 50; "
+                    f"rename the workflow_refs entry {key} and repeat oidc-probe (first-install.md, A6)")
         require(self.ts("tailnet/-/settings").get("httpsEnabled") is True, "HTTPS certificates must be enabled")
         require(self.ts("tailnet/-/dns/preferences").get("magicDNS") is True, "MagicDNS must be enabled")
         existing = [self.ts(f"tailnet/-/keys/{entry['id']}") for entry in self.ts("tailnet/-/keys").get("keys", [])]

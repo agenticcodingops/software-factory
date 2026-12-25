@@ -507,7 +507,8 @@ What each value means:
   and refuses `instance-setting-missing` while one is absent or has another form. Later runs do not
   change them on the host.
 - `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. Entry names must
-  start with a letter and contain only letters, digits, `_` and `-`. The ops refs come later
+  start with a letter and contain only letters, digits, `_` and `-`. In `plan` and `deploy`, use no `_`
+  and at most 36 characters, because Tailscale does not allow more. The ops refs come later
   (step B6). The `ph-teardown` refs are here so that [Teardown](teardown.md) works later.
 
 ### A6. Probe the workflow refs (`oidc-probe`)
@@ -1093,15 +1094,20 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 
    If `ph-tailnet-import` fails, its summary says why. When it names a scope, do steps 4 and 5 of
    [A10](#a10-federate-tailscale-tailscale) again, bring the changed `config/tailnet/federation.json`
-   to `main` through a pull request, and dispatch the workflow again. When it says that HTTPS
+   to `main` through a pull request, and dispatch the workflow again. If step 5 does not change that
+   file, the scopes are not the reason: stop and report the summary. When it says that HTTPS
    certificates read as off, turn them on first (admin console, DNS page).
 
-2. Write the hardening PR on a new branch. Edit `config/tailnet/policy.hujson`:
+2. Write the hardening PR on a new branch. Edit `config/tailnet/policy.hujson`, with ASCII characters
+   only:
    - keep the `tagOwners` from A10;
    - add the grant `{"src": ["<tailnet-login>"], "dst": ["tag:pcpilot"], "ip": ["tcp:22", "tcp:443", "tcp:9443"]}`;
    - remove or narrow every existing grant or ACL whose `src` or `dst` is `*`, `autogroup:member`
      or `autogroup:tagged` in a way that covers `tag:pcpilot`;
    - add no grant whose source is `tag:pcpilot`;
+   - remove `funnel` from `nodeAttrs`, if it is there. Tailscale adds it when somebody turns on
+     [Funnel](https://tailscale.com/docs/features/tailscale-funnel). policy-lint always refuses it, and
+     without it nobody in your tailnet can use Funnel;
    - add the SSH rule `{"action": "check", "src": ["<tailnet-login>"], "dst": ["tag:pcpilot"], "users": ["admin"]}`.
      Only you sign in for this, at most about every 12 hours; agents and workflows are not affected.
      To sign in more often, add a shorter period such as `"checkPeriod": "1h"` to the rule, which needs

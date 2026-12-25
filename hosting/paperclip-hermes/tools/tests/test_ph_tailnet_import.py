@@ -115,7 +115,17 @@ class TailnetImportTests(ReadonlyTestCase):
                 with mock.patch.dict(os.environ, LIVE=json.dumps(live)):
                     self.assertEqual(self.run_cli("tailnet-import"), 1)
                 self.assertIn(scope, self.output)
+                self.assertIn("HTTPS certificates" if key == "https_enabled" else key, self.output)
                 self.assertNotIn("Create branch", self.output)
+
+    def test_a_policy_with_other_characters_than_ascii_says_so(self):
+        self.reset()
+        live = dict(self.live, policy="// " + chr(0xe9) + "\n" + self.live["policy"])
+        with mock.patch.dict(os.environ, LIVE=json.dumps(live)):
+            self.assertEqual(self.run_cli("tailnet-import"), 1)
+        self.assertIn("not ASCII", self.output)
+        self.assertIn("line 1", self.output)
+        self.assertNotIn("Create branch", self.output)
 
     def test_failed_read_says_what_to_do(self):
         self.reset()

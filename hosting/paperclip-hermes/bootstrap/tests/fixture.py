@@ -199,6 +199,7 @@ def tailscale_credential(request):
     for suffix in ('', ':read'):
         if 'policy_file' + suffix in scopes and not {'devices:posture_attributes' + suffix, 'devices:core:read'} <= set(scopes): sys.exit(22)
     if not scopes or not request.get('issuer') or not request.get('subject'): sys.exit(22)
+    if not re.fullmatch(r'[A-Za-z0-9 -]{0,50}', request.get('description', '')): sys.exit(22)
     if not tags and {'devices:core', 'auth_keys'} & set(scopes): sys.exit(22)
     if os.environ.get('TS_EXTRA_TAG') and not tags: request['tags'] = ['tag:unexpected']
     if not request.get('tags'): request.pop('tags', None)  # The reference shows a credential without tags with no tags field.

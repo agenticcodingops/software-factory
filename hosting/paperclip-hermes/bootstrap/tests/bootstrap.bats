@@ -548,6 +548,28 @@ PYTS
   [[ "$output" == *'REFUSED: Tailscale federation readback mismatch in sf-plan-bootstrap: tags; '* ]]
 }
 
+@test 'tailscale names a workflow entry whose name Tailscale does not allow' {
+  # https://tailscale.com/api, createKey: a description has at most 50 letters, digits, hyphens and spaces.
+  for name in phPlan_R1 "phPlan$(printf 'x%.0s' {1..40})"; do
+    NAME=$name python3 - <<'PY'
+import json, os
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR'])
+for path, key in (('config/instance.tfvars.json', 'workflow_refs'), ('config/receipts/oidc.json', 'claims')):
+    data=json.loads((home/path).read_text()); entries=data[key]['plan']
+    data[key]['plan']={os.environ['NAME']: next(iter(entries.values()))}
+    (home/path).write_text(json.dumps(data))
+PY
+    json_edit "$FAKE_DB" "d.pop('token_revoked', None)"
+    : > "$CALLS"
+    run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED: Tailscale does not allow the name sf-plan-$name: "*"rename the workflow_refs entry $name"* ]]
+    refute_match 'TS_BODY' "$CALLS"
+    python3 -c "import json,os; assert json.load(open(os.environ['FAKE_DB']))['token_revoked']"
+  done
+}
+
 @test 'tailscale refuses missing HTTPS and DNS and revokes token on both failures' {
   for condition in NO_HTTPS NO_DNS; do
     export "$condition=1"
