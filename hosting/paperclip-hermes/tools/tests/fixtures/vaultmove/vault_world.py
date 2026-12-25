@@ -20,6 +20,7 @@ sys.path.insert(0, str(HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent / "deploy"))
 sys.path.insert(0, str(HERE.parent / "restore"))
 
+import azure_cli  # noqa: E402
 from sfwf import config, context  # noqa: E402
 import restore_world as rw  # noqa: E402
 import world as w  # noqa: E402
@@ -188,6 +189,7 @@ class VaultWorld(rw.RestoreWorld):
         return super().blob_list(target, account, container, prefix, identity=identity)
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
+        azure_cli.check(args)
         a = list(args)
         if a[:3] == ["storage", "blob", "download"] and rw.option(a, "--container-name") == "tfstate":
             account, name = rw.option(a, "--account-name"), rw.option(a, "--name")

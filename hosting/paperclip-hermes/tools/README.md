@@ -1020,6 +1020,24 @@ signature (exactly one VALIDSIG whose primary fingerprint is the pin, made by a
 key that is neither expired nor revoked) and the archive checksum, then installs
 only the binary. Nmap requires noble and its exact release-pocket package version.
 
+## Azure CLI snapshot
+
+No CI job signs in to Azure, so nothing there runs the real Azure CLI. `tests/fixtures/azure-cli.json` holds the
+option names, aliases and required options of every `az` command that `bootstrap.py`, `sfwf/` and the scripts in
+this directory use, with the CLI version it was read from. `tests/azure_cli_calls.py` reads the commands out of the
+source, and `test_azure_cli.py` fails for a command or option that the snapshot does not have. The fake CLIs
+refuse such a command too. Option values and answers are not checked.
+
+After a change that adds an `az` command, or to follow a new CLI version, write the snapshot again from the
+repository root. It needs no Azure login:
+
+```sh
+docker run --rm -v "$PWD:/repo" -w /repo/hosting/paperclip-hermes/tools/tests python:3.12-slim \
+  sh -c "pip install --quiet azure-cli==2.94.1 && python azure_cli_snapshot.py"
+```
+
+The command stops when the real CLI does not know a command. Then run `test_azure_cli.py`.
+
 ## Additional assumptions and follow-ups
 
 L-pin gates merging the provenance predicate as final. The operator must verify

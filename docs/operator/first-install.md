@@ -547,8 +547,9 @@ Azure Cost Management
 It runs this read in the dry run as well as with `--apply`.
 
 Bootstrap does not check the body itself. It checks the response: it refuses
-`Verified cost forecast and monthly_credit required for cost headroom` when the response has no
-rows (or `monthly_credit` is missing), and
+`Verified cost forecast and monthly_credit required for cost headroom` when Azure gives no forecast
+(or `monthly_credit` is missing), which is normal for a new subscription
+([A8](#when-azure-has-no-cost-forecast-yet)), and
 `Forecast must identify exactly one cost amount column` unless exactly one response column is
 named `Cost`, `TotalCost` or `PreTaxCost` (any case; Microsoft's documented response names it
 `PreTaxCost`). It then prints `monthly_credit` minus the sum of that column over every row. With
@@ -587,7 +588,7 @@ the dates whenever you rerun `trust` in a new billing period.
    refuses the same way). In that mode `trust` also reads the subscription's spending limit:
 
    ```sh
-   az account show --subscription <target-subscription-id> --query subscriptionPolicies.spendingLimit -o tsv
+   az rest --method get --url "https://management.azure.com/subscriptions/<target-subscription-id>?api-version=2022-12-01" --query subscriptionPolicies.spendingLimit -o tsv
    ```
 
    - `Off` or `CurrentPeriodOff`: nothing more is needed.
@@ -598,12 +599,16 @@ the dates whenever you rerun `trust` in a new billing period.
      on every later `trust` run.
 
    Expected: `READ` and `APPLY` lines listing provider registrations, the vault group
-   `rg-<prefix>-vault`, the state account and the Terraform apply. Nothing is changed.
+   `rg-<prefix>-vault`, the state account and the Terraform apply. Nothing is changed. If the last
+   line is a refusal with `Azure gave no forecast`, the dry run is still complete: read
+   [When Azure has no cost forecast yet](#when-azure-has-no-cost-forecast-yet), then go on with step 2.
 
 2. Run the same command with `--apply`.
 
-   Expected, in order: provider and `EncryptionAtHost` registrations (this can take several
-   minutes), the state account and its lock, a Terraform apply of the trust stack (it runs with
+   Expected, in order: provider and `EncryptionAtHost` registrations (this can take 15
+   minutes), the state account and its lock, a wait for your new temporary role (`WAITING for the new
+   Azure role to work`, up to 12 minutes; the same `READ` line repeats, so leave it running), a
+   Terraform apply of the trust stack (it runs with
    `-auto-approve`: the dry run is your review), a no-diff plan, then
    `vCPU headroom: [...]` and `Cost headroom: <number>`, and the success line.
 
@@ -612,10 +617,48 @@ the dates whenever you rerun `trust` in a new billing period.
 3. Check the new files: `config/targets/<target>.json` (status `active`) and
    `config/receipts/trust-deallocator-roles.json`.
 
-If it refuses `Verified cost forecast and monthly_credit required for cost headroom`, the
-Terraform apply has already run: fix `cost-query.json` or `monthly_credit` and rerun.
 If it refuses with an `errored.tfstate` message, follow its `terraform state push` instruction
 before anything else.
+
+If it refuses `A new Azure role does not work yet`, wait a few minutes and run the same command again.
+The run removed its temporary roles, so the next run waits again. To let it wait longer, add
+`--attempts 100 --retry-delay 15` (25 minutes).
+
+If it refuses `EncryptionAtHost registration has not completed`, run the same command again later. Azure
+continues the registration by itself.
+
+#### When Azure has no cost forecast yet
+
+`trust` ends with `Verified cost forecast and monthly_credit required for cost headroom: ...`. This is the
+last check. With `--apply`, everything else is finished and saved by then.
+
+- `... set monthly_credit`: add `monthly_credit` ([A5](#a5-fill-in-the-instance-configuration)) and run the
+  same command again.
+- `... Azure gave no forecast`, and the target subscription already has costs from more than a week ago:
+  check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and run the same command
+  again.
+- `... Azure gave no forecast`, and the target subscription is new or has no costs yet: this is normal.
+  Microsoft
+  [says](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes)
+  to wait 48 hours for a newly created subscription, and one week from the first charges for a forecast.
+  In an empty subscription no charges start before the host exists, so waiting alone does not help. Do
+  step 3 above, then go on with [A9](#a9-create-the-backup-key-age-key). Every later `trust` run, also
+  the one in [First deployment B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), ends with
+  the same refusal until Azure has a forecast.
+
+Without a forecast, the first deployment stops too, with `cost-authz`. You then have two choices:
+
+- **Wait**, if the subscription already has costs from other resources: a week after the first of them.
+- **Deploy with the existing override.** First look at the costs of this subscription in the Azure portal
+  (**Cost Management**, **Cost analysis**) and be sure that the monthly credit is enough for the host. Then
+  add `-f override_cost=true` to the `gh workflow run ph-deploy.yml` command in
+  [First deployment](first-deploy.md#b2-dispatch-and-approve). It switches off only the cost check of that
+  one run. It gives you no credit and removes no spending limit, and the host costs money from then on.
+  Use it for each `ph-deploy` run until Azure has a forecast, and not after that.
+
+Until Azure has a forecast, the daily checks cannot read one either. They fail and keep the issue
+`cost-forecast: <target>` open with `Forecast malformed or unavailable`. That is expected in the first week
+or so after the host starts. If it stays longer, report it.
 
 ### A9. Create the backup key (`age-key`)
 

@@ -27,7 +27,7 @@ https://developer.hashicorp.com/terraform/cli/commands/apply (saved plan)
 https://developer.hashicorp.com/terraform/cli/commands/state/list
 https://developer.hashicorp.com/terraform/internals/json-format (resource_changes actions)
 https://developer.hashicorp.com/terraform/language/meta-arguments/lifecycle (prevent_destroy)
-https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-show (--version-id)
+https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list (--include mv: show has no --version-id)
 https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (--version-id)
 https://learn.microsoft.com/en-us/cli/azure/disk#az-disk-list
 https://learn.microsoft.com/en-us/cli/azure/vm#az-vm-deallocate
@@ -904,9 +904,10 @@ def verify_blob(target, kit):
     """
     try:
         blob, version = stored_backup(target, kit)
-        value = deploy.azure.az("storage", "blob", "show", "--account-name", ops.account(target), "--container-name", "backups",
-                                "--name", blob, "--version-id", version, "--auth-mode", "login",
-                                target=target, side="vault", identity="mint")
+        listed = deploy.azure.az("storage", "blob", "list", "--account-name", ops.account(target), "--container-name", "backups",
+                                 "--prefix", blob, "--include", "mv", "--num-results", "*", "--auth-mode", "login",
+                                 target=target, side="vault", identity="mint")
+        (value,) = [item for item in listed if item["name"] == blob and item["versionId"] == version]
         if (value["properties"]["contentLength"] != kit["size"] or value["metadata"]["recipient_fp"] != kit["recipient_fp"]
                 or blob_sha256(target, blob, version) != kit["sha256"]):
             raise ValueError()

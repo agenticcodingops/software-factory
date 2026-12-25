@@ -174,6 +174,10 @@ def source_objects():
     return objects
 
 
+def no_vault_group():
+    return bool(os.environ.get('VAULT_GROUP_MISSING')) and not state.get('vault_group')
+
+
 def option(name, default=None):
     return args[args.index(name) + 1] if name in args else default
 
@@ -544,6 +548,11 @@ if exe == 'gh':
             out(state.get('ruleset_post_response', rules[key]))
         out(list(rules.values()))
 if exe == 'az':
+    # The parser of the real CLI comes first: tools/tests/fixtures/azure-cli.json is made from it.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools/tests'))
+    import azure_cli
+    refused = azure_cli.problem(args)
+    if refused: print('ERROR: ' + refused, file=sys.stderr); sys.exit(2)
     if args[:2] == ['group', 'exists']:
         out(option('--name') not in state.get('missing_rgs', []))
     if args[:2] == ['vm', 'list']:
@@ -551,9 +560,8 @@ if exe == 'az':
     if args[:2] == ['vm', 'show']:
         out({'tags': state.get('vm_tags', {}).get(option('--ids'), state.get('target_tags', {'sf-approved-sha': SHA}))})
     if args[:2] == ['account', 'show']:
-        out({'user': {'type': 'servicePrincipal' if os.environ.get('APP_LOGIN') else 'user'}, 'tenantId': 'target-tenant-placeholder' if os.environ.get('CROSS_TENANT') and option('--subscription') != VAULT_SUB else 'tenant-placeholder',
-             'subscriptionPolicies': {'spendingLimit': os.environ.get('SPENDING', 'Off')}})
-    if args[:3] == ['ad', 'signed-in-user', 'show']: out({'id': 'operator-placeholder'})
+        # The local profile: it never holds subscriptionPolicies.
+        out({'user': {'type': 'servicePrincipal' if os.environ.get('APP_LOGIN') else 'user'}, 'tenantId': 'target-tenant-placeholder' if os.environ.get('CROSS_TENANT') and option('--subscription') != VAULT_SUB else 'tenant-placeholder'})
     if args[:2] == ['account', 'get-access-token']: out({'accessToken': 'fixture-' + 'access-material'})
     if args[:2] == ['identity', 'show']: out({'clientId': 'client-' + option('--resource-group') + '-' + option('--name')})
     if args[:3] == ['role', 'definition', 'list']:
@@ -594,16 +602,17 @@ if exe == 'az':
     if args[:2] == ['feature', 'register']: state['feature_registered'] = True; out({})
     if args[:2] == ['provider', 'register']: out({})
     if args[:2] == ['provider', 'show']: out({'registrationState': 'NotRegistered' if os.environ.get('PROVIDER_STUCK') else 'Registered'})
-    if args[:2] == ['group', 'list']: out([{'name': 'rg-example-vault'}] + ([] if os.environ.get('HOST_RG_MISSING') and not state.get('host_rg') else [{'name': 'rg-example'}]))
+    if args[:2] == ['group', 'list']: out(([] if no_vault_group() else [{'name': 'rg-example-vault'}]) + ([] if os.environ.get('HOST_RG_MISSING') and not state.get('host_rg') else [{'name': 'rg-example'}]))
     if args[:2] == ['group', 'show']: out({'name': option('--name')})
-    if args[:2] == ['group', 'create']: out({})
-    if args[:3] == ['storage', 'account', 'list']: out([] if os.environ.get('STATE_MISSING') else [{'name': 'examplestate'}])
-    if args[:3] == ['storage', 'account', 'create']: out({})
+    if args[:2] == ['group', 'create']: state['vault_group'] = True; out({})
+    if args[:3] == ['storage', 'account', 'list']:
+        if no_vault_group(): sys.exit(3)  # ResourceGroupNotFound, never an empty list.
+        out([] if os.environ.get('STATE_MISSING') else [{'name': 'examplestate'}])
+    if args[:3] == ['storage', 'account', 'create']: state['oauth_default'] = None; out({})
     if args[:3] == ['storage', 'account', 'show']:
-        out({'allowSharedKeyAccess': bool(os.environ.get('BAD_STORAGE')), 'allowBlobPublicAccess': False, 'enableHttpsTrafficOnly': True, 'minimumTlsVersion': 'TLS1_2', 'sku': {'name': 'Standard_GRS'}, 'publicNetworkAccess': 'Enabled', 'networkRuleSet': {'defaultAction': 'Allow'}, 'defaultToOAuthAuthentication': True})
+        out({'allowSharedKeyAccess': bool(os.environ.get('BAD_STORAGE')), 'allowBlobPublicAccess': False, 'enableHttpsTrafficOnly': True, 'minimumTlsVersion': 'TLS1_2', 'sku': {'name': 'Standard_GRS'}, 'publicNetworkAccess': 'Enabled', 'networkRuleSet': {'defaultAction': 'Allow'}, 'defaultToOAuthAuthentication': state.get('oauth_default', True)})
     if args[:3] == ['storage', 'account', 'blob-service-properties']:
         out({'isVersioningEnabled': True, 'deleteRetentionPolicy': {'enabled': True, 'days': 7}, 'containerDeleteRetentionPolicy': {'enabled': True, 'days': 7}})
-    if args[:2] == ['resource', 'create']: out({'properties': {'publicAccess': 'None'}})
     if args[:2] == ['resource', 'show']: out({'properties': {'publicAccess': 'None'}})
     if args[:2] == ['lock', 'create']: out({})
     if args[:2] == ['lock', 'list']:
@@ -623,6 +632,13 @@ if exe == 'az':
         locks = state['storage_locks'][option('--subscription')]
         locks[:] = [lock for lock in locks if lock['id'] != option('--ids')]
         out({})
+    arm = (option('--url') or '').removeprefix('https://management.azure.com').split('?')[0]
+    if args[:3] == ['rest', '--method', 'get'] and re.fullmatch('/subscriptions/[^/]+', arm):
+        out({'subscriptionId': arm.rsplit('/', 1)[1], 'subscriptionPolicies': {'spendingLimit': os.environ.get('SPENDING', 'Off')}})
+    if args[:3] == ['rest', '--method', 'patch'] and re.search('/storageAccounts/[^/]+$', arm):
+        state['oauth_default'] = json.loads(option('--body'))['properties']['defaultToOAuthAuthentication']; out({})
+    if args[:3] == ['rest', '--method', 'put'] and arm.endswith('/containers/tfstate'):
+        out({'properties': json.loads(option('--body'))['properties']})
     if args[:3] == ['rest', '--method', 'put']:
         lock_id = option('--url').removeprefix('https://management.azure.com').split('?')[0]
         subscription = lock_id.split('/')[2]
@@ -645,14 +661,20 @@ if exe == 'az':
         state.setdefault('revocations', []).append(option('--name'))
         out({})
     if args[:3] == ['storage', 'blob', 'list']:
+        # Azure needs time before a new data role works. ROLE_LAG is the number of reads that it refuses.
+        lag = int(os.environ.get('ROLE_LAG', 0))
+        if state.get('role_reads', 0) < lag:
+            state['role_reads'] = state.get('role_reads', 0) + 1; write(DB, state)
+            if os.environ.get('SIGNAL_ROLE'): os.kill(os.getppid(), signal.SIGTERM)
+            sys.exit(1)
         if option('--account-name') == 'destinationbackups':
             from urllib.parse import urlsplit, unquote
             out([{'name': unquote(urlsplit(url).path.split('/backups/',1)[1])} for url in state['blob_copies'] if 'destinationbackups' in url])
         if '--include' in args:
-            blobs = source_objects()
+            blobs = [blob for blob in source_objects() if blob['name'].startswith(option('--prefix', ''))]
             for blob in blobs:
                 if blob['name'].startswith('backups/') and 'm' in option('--include') and not os.environ.get('MISSING_METADATA'): blob['metadata'] = {'recipient_fp': FP}
-                if 'i' in option('--include'): blob['properties']['immutabilityPolicy'] = {'policyMode': 'Locked', 'expiryTime': '2099-01-01T00:00:00Z'}
+                # The CLI accepts the letter i and ignores it: a listing never has an immutability policy.
             if os.environ.get('DUPLICATE_VERSION'): blobs.append(dict(blobs[-1], versionId='second-version'))
             out(blobs)
         out([])
@@ -660,10 +682,16 @@ if exe == 'az':
     if args[:3] == ['storage', 'blob', 'show']:
         if os.environ.get('NO_FENCE_BLOB') and '/vault-fence-' in option('--name'): sys.exit(3)
         if option('--name') == 'migration.lock': out({'properties': {'lease': {'status': 'unlocked' if os.environ.get('NO_LEASE') else 'locked'}}})
-        out({'metadata': {'recipient_fp': 'unknown' if os.environ.get('UNKNOWN_FP') else FP}, 'versionId': 'copied-version',
-             'properties': {'immutabilityPolicy': {} if os.environ.get('NO_WORM') else {'policyMode': 'Locked', 'expiryTime': '2099-01-01T00:00:00Z'}}})
-    if args[:2] == ['vm', 'list-usage']: out([{'name': {'value': 'Total Regional vCPUs'}, 'limit': 20, 'currentValue': 4}, {'name': {'value': 'standardBASv2Family'}, 'limit': 12, 'currentValue': 0}])
-    if args[:1] == ['rest']: sys.stdin.read(); out({'properties': {'rows': [[10]], 'columns': [{'name': 'Cost', 'type': 'Number'}]}})
+        # The CLI keeps the policy at the top level, and the service returns its mode in lower case.
+        out({'metadata': {'recipient_fp': 'unknown' if os.environ.get('UNKNOWN_FP') else FP}, 'versionId': 'copied-version', 'properties': {},
+             'immutabilityPolicy': {'policyMode': None, 'expiryTime': None} if os.environ.get('NO_WORM') else
+                 {'policyMode': os.environ.get('WORM_MODE', 'locked'), 'expiryTime': os.environ.get('WORM_EXPIRY', '2099-01-01T00:00:00+00:00')}})
+    if args[:2] == ['vm', 'list-usage']: out([{'name': {'value': 'Total Regional vCPUs'}, 'limit': '20', 'currentValue': '4'}, {'name': {'value': 'standardBASv2Family'}, 'limit': '12', 'currentValue': '0'}])
+    if args[:3] == ['rest', '--method', 'post'] and arm.endswith('/forecast'):
+        sys.stdin.read()
+        if os.environ.get('NO_COST') == 'error': sys.exit(1)  # FailedDependency: too little cost history.
+        if os.environ.get('NO_COST'): out(b'', raw=True)  # HTTP 204
+        out({'properties': {'rows': [[10]], 'columns': [{'name': 'Cost', 'type': 'Number'}]}})
 if exe == 'terraform':
     command_args = args[1:]
     directory = args[0].split('=', 1)[1]
@@ -741,6 +769,12 @@ if exe == 'curl':
     with LOG.open('a') as log:
         log.write('HTTP ' + method + ' ' + url + '\n')
     failure('HTTP ' + method + ' ' + url)
+    if url == 'https://graph.microsoft.com/v1.0/me': out({'id': 'operator-placeholder'})
+    if '--include' in args and state.get('source_account', 'sourcebackups') in url:
+        rows = ''.join(f"<Blob><Name>{item['name']}</Name><VersionId>{item['versionId']}</VersionId><Properties>" + ('' if os.environ.get('NO_SOURCE_WORM') else
+                       f"<ImmutabilityPolicyMode>unlocked</ImmutabilityPolicyMode><ImmutabilityPolicyUntilDate>{os.environ.get('SOURCE_WORM_EXPIRY', 'Thu, 01 Jan 2099 00:00:00 GMT')}</ImmutabilityPolicyUntilDate>")
+                       + '</Properties></Blob>' for item in source_objects())
+        out(f'HTTP/1.1 200 OK\r\n\r\n<EnumerationResults><Blobs>{rows}</Blobs><NextMarker/></EnumerationResults>'.encode(), raw=True)
     if '--include' in args:
         if method == 'PUT':
             if 'x-ms-immutability-policy-until-date: Thu, 01 Jan 2099 00:00:00 GMT' not in config: sys.exit(98)

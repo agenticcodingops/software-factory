@@ -67,8 +67,8 @@ if 'trust' in applied:
     for _, body in blocks((BASE / 'stacks/trust/main.tf').read_text(), 'import'):
         address = re.search(r'^\s*to\s*=\s*(.+)', body, re.M)[1].strip()
         imported[address] = expand(value(body, 'id'), supplied)
-    resource = next(shlex.split(line) for line in LINES if line.startswith('az resource create '))
-    container_id = resource[resource.index('--id') + 1]
+    writes = {argv[argv.index('--method') + 1]: argv for argv in (shlex.split(line) for line in LINES if line.startswith('az rest ') and 'api-version=2025-01-01' in line)}
+    container_id = writes['put'][writes['put'].index('--url') + 1].removeprefix('https://management.azure.com').split('?')[0]
     lock = next(shlex.split(line) for line in LINES if line.startswith('az lock create '))
     account_id = lock[lock.index('--resource') + 1]
     lock_id = account_id + '/providers/Microsoft.Authorization/locks/' + lock[lock.index('--name') + 1]
@@ -89,7 +89,10 @@ if 'trust' in applied:
             assert argv[argv.index('--sku') + 1] == value(state, 'account_sku_name')
             assert argv[argv.index('--default-action') + 1] == 'Allow'
             assert argv[argv.index('--public-network-access') + 1] == 'Enabled'
-            assert argv[argv.index('--default-to-oauth-authentication') + 1] == 'true'
+    patched = writes['patch']
+    assert patched[patched.index('--url') + 1].removeprefix('https://management.azure.com').split('?')[0] == account_id
+    # shlex drops the quotes of the logged JSON.
+    assert patched[patched.index('--body') + 1] == '{properties:{defaultToOAuthAuthentication:true}}'
     target = json.loads((HOME / 'config/targets/primary.json').read_text())
     assert target['role_home_target'] == supplied['role_home_target']
     assert supplied['target_client_id'] is None  # Owner CLI; workflow selects twins from receipt.

@@ -25,6 +25,7 @@ from unittest import mock
 import urllib.parse
 import uuid
 
+import azure_cli
 from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, plan, runcmd, selfref, status, terraform
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
@@ -398,6 +399,7 @@ class DeployWorld:
         return copy.deepcopy(self.records[short])
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
+        azure_cli.check(args)
         if args[:2] == ("vm", "list-ip-addresses"):
             self.log.append(("ips",))
             return [{"virtualMachine": {"network": {"publicIpAddresses": [{"ipAddress": ip} for ip in self.ips]}}}]

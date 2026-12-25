@@ -206,6 +206,87 @@ PYCODE
   [[ "$output" == *'--accept-vault-risk required'* ]]
   run boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example --location example-region --vault-mode same-subscription --accept-vault-risk
   [ "$status" -eq 0 ]
+  # Without a spending limit the mode needs no accepted risk; an absent value still refuses.
+  export SPENDING=Off
+  run boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example --location example-region --vault-mode same-subscription
+  [ "$status" -eq 0 ]
+  export SPENDING=
+  run boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example --location example-region --vault-mode same-subscription
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'--accept-vault-risk required'* ]]
+}
+
+@test 'trust dry run and apply work in a vault subscription without the vault group' {
+  export VAULT_GROUP_MISSING=1 STATE_MISSING=1
+  run trust
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'APPLY az group create'*'APPLY az storage account create'* ]]
+  refute_match '^az storage account list' "$CALLS"
+  run trust --apply
+  [ "$status" -eq 0 ]
+  grep -E '^az storage account list' "$CALLS"
+  assert_clean
+}
+
+@test 'trust repairs a state account that lost its OAuth default to an interruption' {
+  export STATE_MISSING=1 FAIL='rest --method patch'
+  run trust --apply
+  [ "$status" -eq 1 ]
+  refute_match '^terraform ' "$CALLS"
+  unset FAIL STATE_MISSING
+  run trust --apply
+  [ "$status" -eq 0 ]
+  assert_clean
+}
+
+@test 'trust says how to go on when the target subscription has no cost forecast yet' {
+  local answer
+  for answer in error empty; do
+    export NO_COST="$answer"
+    run trust
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Azure gave no forecast'*'The rest of this dry run is complete'* ]]
+    run trust --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Azure gave no forecast'*'configuration files are ready'* ]]
+    [ -f "$SF_INSTANCE_DIR/config/targets/primary.json" ]
+    assert_clean
+  done
+}
+
+@test 'trust waits more than ten minutes for a new data role and stops at an interrupt' {
+  local args=(trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-example --location example-region --apply)
+  python3 - "$BATS_TEST_DIRNAME/../bootstrap.py" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location('bootstrap_waits', sys.argv[1])
+module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
+for attempts, delay in (module.ROLE_WAIT, module.FEATURE_WAIT): assert (attempts - 1) * delay > 600
+PY
+  export ROLE_LAG=40
+  run bash "$bootstrap" "${args[@]}" --retry-delay 0
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'WAITING for the new Azure role' <<< "$output")" -eq 1 ]
+  assert_clean
+  ROLE_LAG=99 run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: A new Azure role does not work yet'* ]]
+  assert_clean
+  : > "$CALLS"
+  ROLE_LAG=999 SIGNAL_ROLE=1 run bash "$bootstrap" "${args[@]}" --retry-delay 0
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Interrupted by signal'* ]]
+  [ "$(grep -c '^az storage blob list' "$CALLS")" -eq 1 ]
+  assert_clean
+}
+
+@test 'the operator is looked up in the tenant of each subscription' {
+  run trust --apply
+  [ "$status" -eq 0 ]
+  local subscription
+  for subscription in "$VAULT_SUB" "$TARGET_SUB"; do
+    grep -E "^az account get-access-token --subscription $subscription --resource https://graph.microsoft.com/" "$CALLS"
+    grep -E "^az role assignment list --assignee-object-id operator-placeholder --scope /subscriptions/$subscription --include-inherited --subscription $subscription" "$CALLS"
+  done
 }
 
 @test 'trust applies WP4 variables, verifies no drift and removes temporary roles' {
@@ -541,6 +622,13 @@ PYTS
   assert_no_secrets
 }
 
+@test 'restore-assist refuses a backup version that does not exist' {
+  run boot restore-assist --backup-account sourcebackups --blob backups/retained.age --version other-version --staging-blob restore/unique.age --ephemeral-recipient age1ephemeral --key-cmd key-reader --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'The backup version does not exist'* ]]
+  refute_match '^key-reader' "$CALLS"
+}
+
 @test 'restore-assist refuses unknown fingerprint before retrieving any key' {
   export UNKNOWN_FP=1
   run boot restore-assist --backup-account sourcebackups --blob backups/retained.age --staging-blob restore/unique.age --ephemeral-recipient age1ephemeral --key-cmd key-reader --apply
@@ -601,6 +689,16 @@ PYTS
   [ "$status" -eq 1 ]
   assert_clean
   unset NO_WORM
+  # The copy must be kept at least as long as the original.
+  WORM_EXPIRY=2098-12-31T00:00:00+00:00 run boot vault-move --phase backups --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Destination retention is shorter than required WORM'* ]]
+  NO_SOURCE_WORM=1 run boot vault-move --phase backups --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Source retention missing'* ]]
+  assert_clean
+  WORM_MODE=unlocked run boot vault-move --phase backups --apply
+  [ "$status" -eq 0 ]
   export DISABLED_KEY=1
   run boot vault-move --phase keys --apply
   [ "$status" -eq 1 ]
@@ -1478,7 +1576,7 @@ PY
   run boot vault-move --phase backups --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'missing recipient_fp metadata'* ]]
-  grep -E -- '--include vmi' "$CALLS"
+  grep -E -- '--include vm ' "$CALLS"
   refute_match 'HTTP PUT.*destinationbackups' "$CALLS"
   assert_clean
 }
@@ -2247,7 +2345,7 @@ PY
   run boot trust --target beta --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-second --location example-region --apply
   [ "$status" -eq 0 ]
   [[ "$output" == *'Target beta has no live sf-approved-sha; callers cannot be staged'* ]]
-  [[ "$output" == *'vCPU headroom:'* && "$output" == *'Cost headroom:'* ]]
+  [[ "$output" == *'vCPU headroom:'*'"available": 16'*'"available": 12'* && "$output" == *'Cost headroom:'* ]]
   [ ! -f "$SF_INSTANCE_DIR/.github/workflows/ph-ops.yml" ]
   run trust --apply
   [ "$status" -eq 0 ]
@@ -4373,6 +4471,7 @@ for caller in callers.CALLERS:
 plane = (f"name: ph-vault-move\non: workflow_dispatch\npermissions: {{}}\njobs:\n  move:\n"
          f"    uses: {source}/.github/workflows/ph-vault-move.yml@{'c' * 40} # v1.0.0\n")
 cloud['files']['.github/workflows/ph-vault-move.yml'] = base64.b64encode(plane.encode()).decode()
+cloud['source_account'] = 'examplebackups'
 db.write_text(json.dumps(cloud))
 PYVW
 }
@@ -4556,7 +4655,7 @@ import os
 from pathlib import Path
 lines=Path(os.environ['CALLS']).read_text().splitlines()
 deletes=[i for i,l in enumerate(lines) if l.startswith('az lock delete ')]
-restores=[i for i,l in enumerate(lines) if l.startswith('az rest --method put ')]
+restores=[i for i,l in enumerate(lines) if l.startswith('az rest --method put ') and '/locks/' in l]
 apply=[i for i,l in enumerate(lines) if l.startswith('terraform ') and ' apply ' in l]
 assert len(deletes)==len(restores)==1 and len(apply)==1, (deletes, restores, apply)
 assert '/storageAccounts/examplebackups/providers/Microsoft.Authorization/locks/' in lines[deletes[0]], lines[deletes[0]]

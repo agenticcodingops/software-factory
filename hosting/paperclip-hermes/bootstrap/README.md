@@ -136,11 +136,13 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    `config/host-NAME.tfvars.json` and `bootstrap.json`'s `backends.host-NAME`. Before creating that RG, bootstrap targets only `module.trust.azurerm_role_definition.target` and records its `deallocator_role_id` in the private host inputs. Host inputs must match the final root variables (there is no `budget_start`); original `bootstrap_custom_data` and all five live `protocol_tags`, including `sf-maintenance-until`, pass through unchanged. Only the RG is applied here; later VM plans must read live tags under the target lock and run plan-guard.
    This establishes the RG before trust's RG-scoped grants. No host is created.
    Cost forecast input is in private `cost-query.json` (Azure Forecast API body).
-   Usage and forecast authorization failures fail the operation. The command prints
+   A missing or failed forecast fails the operation, as its last step: Azure has none before about a week of
+   charges (first-install.md, step A8). The command prints
    vCPU family/Total Regional and credit-minus-forecast headroom. Repeated targets
    extend the same trust state and retain existing entries. Every trust initialization uses `render-trust.py` with the full inventory and subscription aliases; removal retains old aliases for that apply. New trees exclude state, plans, tfvars and provider caches. Bootstrap refuses source symlinks that escape the source tree and private output parents that escape the instance directory. When ops refs exist, bootstrap selects the target's live `sf-approved-sha` for static caller additions in the private directory for CODEOWNER review. A missing approved tag refuses staging; existing entries remain for the reviewed deployment handoff. Other targets' literal refs are preserved byte-for-byte. Each file uses the shared `sfwf.callers.header()` with its ADR schedule (ph-power is dispatch-only), followed by independent `target-NAME` jobs with `if: inputs.target == '' || inputs.target == 'NAME'`, the reusable workflow's permission union, a full SHA and `# vX.Y.Z`, and the shared `with` fields (`action` or `delegation_probe` where required). Caller refs must use the configured `source_repo`; forks are supported. An outdated header is restaged in full for CODEOWNER review, while existing target entries retain their exact bytes; this is how an existing instance gets the ph-power `session` input that binds automatic stops to their session (issue 107). An old-format entry or invalid source/release is refused with the file and entry name. It never pushes these caller edits to main. More than one foreign
    target tenant requires a separately reviewed root composition.
-   `--vault-mode same-subscription` requires identical subscriptions. With a
+   `--vault-mode same-subscription` requires identical subscriptions. It reads the spending limit from Azure
+   Resource Manager, because `az account show` never has it. With a
    spending limit On, it additionally requires `--accept-vault-risk`: exhausted
    credit can make backups and state unavailable with the VM.
    The first apply records its home target; `--role-home-target NAME` can explicitly select it. Adopting existing targets requires that explicit input (select the formerly first lexical target). Its key, subscription and region cannot change; decommissioned home targets remain registered. Omitted `--scope` preserves an existing target's RG ownership.
@@ -269,7 +271,8 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    when the policy matches, no other active policy blocks the event and that run
    started. It writes no receipt.
 7. `sf restore-assist --backup-account ACCOUNT --staging-account STAGING --blob backups/NAME --version VERSION --staging-blob restore/UNIQUE --ephemeral-recipient RECIPIENT --key-cmd EXECUTABLE --apply`
-   reads the recorded fingerprint before retrieving a key. The adapter returns
+   reads the recorded fingerprint before retrieving a key, with `--version` from a listing, because
+   `az storage blob show` cannot read a version. The adapter returns
    the password-manager key on stdout into an anonymous pipe. Bootstrap verifies
    the recipient, then streams decryption directly into encryption for the host's
    ephemeral recipient. Upload uses Entra authentication, a unique create-only
@@ -688,7 +691,8 @@ dead-man check after the switch close that gap.
 
 ### Backups, the map file and reruns
 
-Backups request versions, metadata and immutability policies together (`--include vmi`),
+Backups list versions with their metadata (`--include vm`) and read each version's immutability policy with the
+List Blobs REST call, because the Azure CLI cannot list it. A version without a policy refuses the copy. They
 require every version to carry `recipient_fp`, stream only ciphertext, preserve metadata,
 use unique destination names and compare both hashes and destination WORM expiry.
 Archives are copied to `backups/migrated/<sha256>.age`; receipts under
