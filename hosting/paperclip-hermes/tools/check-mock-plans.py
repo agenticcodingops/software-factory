@@ -2,13 +2,17 @@
 """Inspect verbose Terraform test JSON for secret resources and network/storage invariants."""
 
 import argparse
+import ast
 import importlib.util
 import json
 import posixpath
 import re
 from pathlib import Path
 import sys
+import traceback
+from types import SimpleNamespace
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # sfwf, for the tools' own readers
 spec = importlib.util.spec_from_file_location("budget_alerts", Path(__file__).with_name("check-budget-alerts.py"))
 budget_alerts = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(budget_alerts)
@@ -404,6 +408,126 @@ def state_resources(module):
         yield from state_resources(child)
 
 
+# What the deployment tools read from a plan or a state must exist there. Their unit tests use fixtures, which can
+# repeat a wrong address, so these checks use the mocked output of the pinned modules.
+STACK_ADDRESS = re.compile(r"(?:-target=)?(module\.(host|guardrails|tailnet|trust)\.\S*)")
+READER_RUNS = {
+    "host": {"first_host_plan", "initialize_host_for_park", "park_guard_accepts_vm_and_state_only_patch_delete", "parked_host",
+             "billing_month_and_override_budget"},
+    "tailnet": {"hardened_tailnet", "baseline_no_diff"},
+    "trust": {"trust_storage_and_authorization"},
+}
+
+
+def tool_sources():
+    tools = Path(__file__).resolve().parent
+    return [*sorted((tools / "sfwf").glob("*.py")), tools / "plan-guard.py", tools.parent / "bootstrap/bootstrap.py"]
+
+
+def tool_addresses(sources):
+    """(file name, stack module, address or prefix) of every Terraform address that is a literal in the tools."""
+    for path in sources:
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            match = STACK_ADDRESS.fullmatch(node.value) if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+            if match:
+                yield path.name, match[2], match[1]
+
+
+def address_findings(addresses, stacks, sources):
+    """A tool names an address, or the start of one, that no mocked plan or state of its stack has."""
+    def exists(name):
+        return any(address == name or address.startswith(name) and (name[-1] in ".[" or address[len(name)] in ".[")
+                   for address in addresses)
+    return [f"{file} names a Terraform address that the pinned modules do not have: {name}"
+            for file, stack, name in tool_addresses(sources) if stack in stacks and not exists(name)]
+
+
+def host_reader_checks(runs):
+    from sfwf import deploy, selftest, teardown, terraform
+    first, park = runs["first_host_plan"], runs["park_guard_accepts_vm_and_state_only_patch_delete"]
+    host, parked = ({"values": runs[name]} for name in ("initialize_host_for_park", "parked_host"))
+    invariants = terraform._invariants(SimpleNamespace(data=first))
+    accepted = host["values"]["outputs"]["invariants"]["value"]["custom_data"]
+    (vm,) = [r for r in terraform.state_resources(host) if r["address"] == terraform.VM_ADDRESS]
+    (disk,) = [r["values"]["id"] for r in terraform.state_resources(host) if r["address"] == deploy.DATA_DISK]
+    left = [r["address"] for r in terraform.state_resources(parked)]
+
+    def other_vm(state):
+        state = json.loads(json.dumps(state))
+        for resource in terraform.state_resources(state):
+            if resource["address"] == terraform.INVARIANTS_ADDRESS:
+                resource["values"]["input"] += "AAAA"
+        try:
+            return terraform.stored_custom_data(state) is None
+        except terraform.context.WorkflowError:
+            return True
+    yield "first plan: creates the VM", terraform._creates_vm(first)
+    yield "first plan: the name of the new data disk", terraform._created_data_disk(first) == "fixture-data"
+    yield "first plan: custom_data", bool(invariants["custom_data"]) and invariants["custom_data"] == terraform._planned_input(first)
+    yield "first plan: agent digest", terraform.azure.agent_digest(invariants["custom_data"]) == invariants["agent_sha256"]
+    yield "host state: the VM's ID, type and tags", terraform._vm_resource(vm) and vm["values"]["id"].startswith("/subscriptions/") and isinstance(vm["values"]["tags"], dict)
+    yield "host state: the data disk's ID", disk.startswith("/subscriptions/")
+    yield "host state: the VM holds no custom_data", accepted not in json.dumps(vm["values"])
+    yield "host state: the accepted custom_data", terraform.stored_custom_data(host) == accepted
+    yield "host state: the VM's fingerprint refuses other custom_data", other_vm(host)
+    yield "park plan: deletes only", bool(teardown.inspect_park(park))
+    # A read that waits for the apply makes its readers' inputs unknown. The real provider then plans an update, for example
+    # for a write-only body, that the mocked provider does not show.
+    yield "park plan: no read waits for the apply", all(r["change"]["actions"] != ["read"] for r in park["resource_changes"])
+    yield "parked state: only the data disk is left", deploy.DATA_DISK in left and not any(a.startswith(teardown.PARK_DELETES) for a in left)
+    yield "parked state: the accepted custom_data", terraform.stored_custom_data(parked, vm_required=False) == accepted
+    yield "self-test 7", selftest.test7(SimpleNamespace(host_plan=lambda: runs["billing_month_and_override_budget"]))[0] == "pass"
+
+
+def tailnet_reader_checks(runs):
+    from sfwf import deploy, plan, selftest, tailnet
+    hardened, baseline = runs["hardened_tailnet"], runs["baseline_no_diff"]
+    transport = SimpleNamespace(tailnet_plan=lambda **_: hardened)
+    live = {address: tailnet._before(baseline, address) for address in tailnet.IMPORTS}
+    acl, settings, dns = live.values()
+    yield "self-tests 4, 5 and 6", all(test(transport)[0] == "pass" for test in (selftest.test4, selftest.test5, selftest.test6))
+    yield "output join_key", "join_key" in hardened["output_changes"]
+    yield "baseline: no diff", plan.no_diff(baseline)
+    yield "baseline: the live policy, settings and MagicDNS", (isinstance(acl["acl"], str) and set(tailnet.SETTINGS) <= set(settings)
+                                                               and type(dns["magic_dns"]) is bool and deploy.ACL_ADDRESS in live)
+
+
+def trust_reader_checks(runs):
+    plan = runs["trust_storage_and_authorization"]
+    bootstrap = next(path for path in tool_sources() if path.name == "bootstrap.py").read_text(encoding="utf-8")
+    outputs = set(re.findall(r'self\.tf\("trust", "output", "-json", "(\w+)"', bootstrap))
+    roles = [r for r in plan["resource_changes"] if ".azurerm_role_assignment." in r["address"]]
+    yield "bootstrap: the outputs", bool(outputs) and outputs <= set(plan["output_changes"])
+    yield "bootstrap: the scope of every role assignment", bool(roles) and all(
+        r["address"].startswith("module.trust.") and r["type"] == "azurerm_role_assignment" and r["change"]["after"]["scope"] for r in roles)
+
+
+READER_CHECKS = {"host": host_reader_checks, "tailnet": tailnet_reader_checks, "trust": trust_reader_checks}
+
+
+def reader_findings(addresses, runs, files=(), sources=None):
+    """Run the tools' own readers on the mocked plans and states; a missing run fails too. No value is printed."""
+    # The names of the test files count too: a stack whose root module got another name must not skip its checks.
+    stacks = ({address.split(".")[1] for address in addresses if address.startswith("module.")}
+              | {re.split(r"[.-]", Path(file).name)[0] for file in files}) - {""}
+    if not stacks:  # a log without a resource and without a test file has nothing that a tool reads
+        return []
+    errors = address_findings(addresses, stacks, tool_sources() if sources is None else sources)
+    for stack, checks in READER_CHECKS.items():
+        if stack not in stacks:
+            continue
+        missing = READER_RUNS[stack] - set(runs)
+        if missing:
+            errors.append(f"tool readers of {stack}: no mocked run {', '.join(sorted(missing))}")
+            continue
+        try:
+            errors.extend(f"tool readers of {stack}: {name}: failed" for name, passed in checks(runs) if not passed)
+        except Exception as exc:  # any reader error is a finding; its text could hold values
+            line = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == __file__][-1]
+            errors.append(f"tool readers of {stack}: {type(exc).__name__} at line {line} of {Path(__file__).name}")
+    return errors
+
+
 def credential_findings(resource, values):
     errors = []
     typ = resource.get("type")
@@ -683,14 +807,37 @@ def trust_read_findings(plan):
     return errors
 
 
+def host_tag_findings(run, plan):
+    """An unchanged host plans no new value, also no new expires date, and a tag of the tools reaches only the VM."""
+    vm = "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]"
+    expected = [] if run == "unchanged_host_plans_no_change" else [vm + " tags"]
+    found = []
+    for resource in plan["resource_changes"]:
+        change = resource["change"]
+        if change["actions"] in (["no-op"], ["read"]):
+            continue
+        # The mock state keeps no sensitivity marks, so Terraform calls the VM an update without any new value.
+        before, after, unknown = change.get("before") or {}, change.get("after") or {}, change.get("after_unknown") or {}
+        found += [resource["address"] + " " + key for key in sorted({*before, *after, *unknown})
+                  if before.get(key) != after.get(key) or unknown.get(key)]
+    return [] if found == expected else [f"{run}: expected changes {expected}, planned {found}"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
     args = parser.parse_args()
     plans, errors = 0, []
+    addresses, runs, files = set(), {}, set()
     try:
         for line in args.log.read_text().splitlines():
             event = json.loads(line)
+            if event.get("type") in ("test_plan", "test_state"):
+                data = {key: value for key, value in event[event["type"]].items() if key != "provider_schemas"}
+                files.add(event.get("@testfile", ""))
+                addresses |= {r["address"] for r in [*data.get("resource_changes", []), *state_resources(data.get("root_module", {}))]}
+                if any(event.get("@testrun") in names for names in READER_RUNS.values()):
+                    runs[event["@testrun"]] = data
             if event.get("type") == "test_plan":
                 plans += 1
                 if event.get("@testrun") == "existing_credential_addresses_and_names":
@@ -712,11 +859,14 @@ def main():
                     changes = event["test_plan"]["resource_changes"]
                     if event.get("@testrun") == "park_guard_accepts_vm_and_state_only_patch_delete" and not any(r["type"] == "azapi_update_resource" and "this_os_disk_network_access" in r["address"] and r["change"]["actions"] == ["delete"] for r in changes):
                         errors.append("park regression did not exercise AVM OS disk patch deletion")
+                if event.get("@testrun") in {"unchanged_host_plans_no_change", "tool_tag_writes_change_only_the_vm"}:
+                    errors.extend(host_tag_findings(event["@testrun"], event["test_plan"]))
                 if event.get("@testrun") == "baseline_no_diff":
                     # Use the full generated plan, including local Terraform resources.
                     baseline = event["test_plan"]
                     acl = next(r["change"] for r in baseline["resource_changes"] if r["type"] == "tailscale_acl")
                     errors.extend(policy_lint.baseline_findings(baseline, acl["after"]["acl"], acl["before"]["acl"]))
+        errors.extend(reader_findings(addresses, runs, files))
         if not plans:
             errors.append("no verbose mock plans found")
         for error in sorted(set(errors)):

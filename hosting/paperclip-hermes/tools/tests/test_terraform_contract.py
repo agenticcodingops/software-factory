@@ -1,7 +1,9 @@
 """Pin, renderer and mock-plan checks that complement Terraform's runtime assertions."""
 
+import contextlib
 from datetime import datetime, timezone
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -13,8 +15,11 @@ import unittest
 from unittest.mock import patch
 import uuid
 
+import host_state_fixture as host_state
+from test_sfwf_azure import CUSTOM, DIGEST
 from test_terraform_guards import module
 from trust_fixture import targets as trust_targets
+from sfwf import tailnet, terraform
 
 BASE = Path(__file__).resolve().parents[2] / "terraform"
 renderer = module("render-host")
@@ -331,6 +336,151 @@ class RendererTests(unittest.TestCase):
                 renderer.authorize(changed, "alpha", "7")
 
 
+class ToolReaderTests(unittest.TestCase):
+    """check-mock-plans.py proves what the tools read. CI runs it on the real mocked output; these events only copy its shape."""
+
+    def setUp(self):
+        def entry(address, actions, after=None, typ="azapi_resource"):
+            return {"address": address, "type": typ, "change": {"actions": actions, "before": after, "after": None if actions == ["delete"] else after}}
+        disk = {"address": host_state.DATA_DISK, "type": "azurerm_managed_disk", "values": {"id": "/subscriptions/fixture"}}
+        vm = host_state.vm(CUSTOM, id="/subscriptions/fixture", tags={})
+        accepted = {"custom_data": CUSTOM, "agent_sha256": DIGEST}
+        budget = entry("module.guardrails.azurerm_consumption_budget_subscription.credit", ["create"], {"time_grain": "BillingMonth"},
+                       "azurerm_consumption_budget_subscription")
+
+        def state(*resources):
+            return {"outputs": {"invariants": {"value": dict(accepted)}}, **host_state.state(*resources)["values"]}
+        self.runs = {
+            "first_host_plan": {"output_changes": {"invariants": {"after": accepted}}, "resource_changes": [
+                entry(host_state.VM, ["create"], vm["values"]),
+                entry(host_state.INVARIANTS, ["create"], {"input": CUSTOM}, "terraform_data"),
+                entry(host_state.DATA_DISK, ["create"], {"create_option": "Empty", "name": "fixture-data"}, "azurerm_managed_disk")]},
+            "initialize_host_for_park": state(vm, host_state.invariants(CUSTOM), disk),
+            "park_guard_accepts_vm_and_state_only_patch_delete": {"resource_changes": [
+                *(entry(address, ["delete"], {}) for address in (
+                    host_state.VM, "module.host.module.nsg[0].azapi_resource.this", "module.host.module.network[0].azapi_resource.vnet",
+                    "module.host.module.public_ip[0].azapi_resource.this")),
+                entry(host_state.DATA_DISK, ["no-op"], {}, "azurerm_managed_disk")]},
+            "parked_host": state(host_state.invariants(CUSTOM), disk),
+            "billing_month_and_override_budget": {"resource_changes": [budget, entry("module.host.module.workload_rg[0].azapi_resource.this", ["create"], {})]},
+            "hardened_tailnet": {"output_changes": {"join_key": {}}, "resource_changes": [
+                entry("module.tailnet.tailscale_tailnet_key.join[0]", ["create"], {"tags": ["tag:pcpilot"]}, "tailscale_tailnet_key"),
+                entry("module.tailnet.tailscale_acl.this", ["create"], {}, "tailscale_acl"),
+                entry("module.tailnet.tailscale_tailnet_settings.this", ["create"], {}, "tailscale_tailnet_settings")]},
+            "baseline_no_diff": {"resource_changes": [
+                entry("module.tailnet.tailscale_acl.this", ["no-op"], {"acl": "{}"}, "tailscale_acl"),
+                entry("module.tailnet.tailscale_tailnet_settings.this", ["no-op"], dict.fromkeys(tailnet.SETTINGS), "tailscale_tailnet_settings"),
+                entry("module.tailnet.tailscale_dns_preferences.this", ["no-op"], {"magic_dns": True}, "tailscale_dns_preferences")]}}
+
+    def inspect(self, **metadata):
+        """main() on the events: the exit code and the findings about the tools. The small events lack what other checks want."""
+        with tempfile.TemporaryDirectory() as temporary:
+            log = Path(temporary) / "log.jsonl"
+            log.write_text("".join(json.dumps({"type": kind, "@testrun": name, kind: data, **metadata}) + "\n" for name, data in self.runs.items()
+                                   for kind in ["test_plan" if "resource_changes" in data else "test_state"]))
+            output = io.StringIO()
+            with patch.object(sys, "argv", ["check-mock-plans.py", str(log)]), contextlib.redirect_stdout(output):
+                code = inspector.main()
+        self.assertNotIn(CUSTOM, output.getvalue())
+        return code, [line for line in output.getvalue().splitlines() if line.startswith("tool readers of ") or " names a Terraform address " in line]
+
+    def refuse(self, *texts, **metadata):
+        code, findings = self.inspect(**metadata)
+        self.assertEqual(code, 1)
+        for text in texts:
+            self.assertIn(text, "\n".join(findings))
+
+    def resource(self, run, address):
+        data = self.runs[run]
+        return next(r for r in data.get("resource_changes") or data["root_module"]["child_modules"][0]["resources"] if r["address"] == address)
+
+    def test_the_addresses_and_readers_of_the_tools_pass(self):
+        self.assertEqual(self.inspect()[1], [])
+
+    def test_the_old_vm_address_fails(self):
+        with patch.object(terraform, "VM_ADDRESS", "module.host.module.vm[0].azapi_resource.this[0]"):
+            self.refuse("tool readers of host: ValueError at line")
+
+    def test_an_address_that_the_modules_do_not_have_fails(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            source = Path(temporary) / "tool.py"
+            for name, wrong in {
+                    "module.host.module.vm[0].azapi_resource.this[0]": True, host_state.VM: False, "module.host.module.vm[": False,
+                    "module.host.module.vm[0].": False, "module.host.module.vm": False, "module.host.module.v": True,
+                    "-target=module.host.azurerm_managed_disk.data": False, "-target=module.host.azurerm_managed_disk.disk": True,
+                    "module.trust.missing.this": False, "text with module.host.wrong inside": False}.items():
+                source.write_text("NAME = " + repr(name))
+                findings = inspector.address_findings({host_state.VM, host_state.DATA_DISK}, {"host"}, [source])
+                with self.subTest(name):
+                    self.assertEqual(len(findings), wrong)
+                    self.assertTrue(all(name.removeprefix("-target=") in finding for finding in findings))
+
+    def test_a_missing_run_fails(self):
+        for run, stack in (("parked_host", "host"), ("baseline_no_diff", "tailnet")):
+            with self.subTest(run=run):
+                self.setUp()
+                del self.runs[run]
+                self.refuse(f"tool readers of {stack}: no mocked run {run}")
+
+    def test_a_stack_without_its_module_fails(self):
+        testfile = {"@testfile": "tests/host-lifecycle.tftest.hcl"}
+        self.runs = json.loads(json.dumps(self.runs).replace("module.host.", "module.machine."))
+        self.refuse("terraform.py names a Terraform address that the pinned modules do not have: " + host_state.VM, "tool readers of host: ", **testfile)
+        self.runs = {"any_run": {"resource_changes": []}}
+        self.refuse("terraform.py names a Terraform address that the pinned modules do not have: " + host_state.VM,
+                    "tool readers of host: no mocked run", **testfile)
+
+    def test_a_read_that_waits_for_the_apply_fails(self):
+        self.runs["park_guard_accepts_vm_and_state_only_patch_delete"]["resource_changes"].append(
+            {"address": "module.guardrails.data.azapi_resource.endpoint", "type": "azapi_resource", "change": {"actions": ["read"], "after": {}}})
+        self.refuse("park plan: no read waits for the apply: failed")
+
+    def test_every_reader_notices_a_changed_shape(self):
+        def values(run, address, **edit):
+            resource = self.resource(run, address)
+            (resource.get("values") or resource["change"]["after"]).update(edit)
+        host, first, parked = "initialize_host_for_park", "first_host_plan", "parked_host"
+        for name, edit in {
+                "first plan: creates the VM": lambda: values(first, host_state.VM, type="Microsoft.Compute/other@1"),
+                "first plan: the name of the new data disk": lambda: values(first, host_state.DATA_DISK, create_option="Copy"),
+                "first plan: custom_data": lambda: values(first, host_state.INVARIANTS, input="other"),
+                "first plan: agent digest": lambda: self.runs[first]["output_changes"]["invariants"]["after"].update(agent_sha256="other"),
+                "host state: the VM's ID, type and tags": lambda: values(host, host_state.VM, tags=None),
+                "host state: the data disk's ID": lambda: values(host, host_state.DATA_DISK, id="other"),
+                "host state: the VM holds no custom_data": lambda: values(host, host_state.VM, custom_data=CUSTOM),
+                "host state: the accepted custom_data": lambda: self.runs[host]["outputs"]["invariants"]["value"].update(custom_data="other"),
+                "tool readers of host: WorkflowError at line": lambda: values(host, host_state.VM, replace_triggers_external_values=["other"]),
+                "parked state: only the data disk is left": lambda: self.runs[parked]["root_module"]["child_modules"][0]["resources"].append(
+                    {"address": "module.host.module.nsg[0].azapi_resource.this", "type": "azapi_resource", "values": {}}),
+                "parked state: the accepted custom_data": lambda: values(parked, host_state.INVARIANTS, input="other"),
+                "self-test 7": lambda: values("billing_month_and_override_budget", "module.guardrails.azurerm_consumption_budget_subscription.credit", time_grain="Monthly"),
+                "self-tests 4, 5 and 6": lambda: values("hardened_tailnet", "module.tailnet.tailscale_tailnet_key.join[0]", tags=[]),
+                "output join_key": lambda: self.runs["hardened_tailnet"]["output_changes"].clear(),
+                "baseline: no diff": lambda: self.resource("baseline_no_diff", "module.tailnet.tailscale_acl.this")["change"].update(actions=["update"]),
+                "baseline: the live policy, settings and MagicDNS": lambda: values("baseline_no_diff", "module.tailnet.tailscale_dns_preferences.this", magic_dns=None),
+        }.items():
+            with self.subTest(name):
+                self.setUp()
+                edit()
+                self.refuse(name)
+        with self.subTest("a reader that accepts the bytes of another VM"), \
+                patch.object(terraform, "stored_custom_data", side_effect=lambda state, **_: CUSTOM):
+            self.setUp()
+            self.refuse("host state: the VM's fingerprint refuses other custom_data: failed")
+
+    def test_trust_readers(self):
+        address = 'module.trust.module.identities["plan"].azurerm_role_assignment.this["state_read"]'
+        role = {"address": address, "type": "azurerm_role_assignment", "change": {"actions": ["create"], "after": {"scope": "/subscriptions/fixture"}}}
+        outputs = {"authorization": {}, "deallocator_role_id": {}}
+
+        def findings(resources, outputs):
+            return inspector.reader_findings({address}, {"trust_storage_and_authorization": {"resource_changes": resources, "output_changes": outputs}}, sources=[])
+        self.assertEqual(findings([role], outputs), [])
+        self.assertEqual(findings([role], {}), ["tool readers of trust: bootstrap: the outputs: failed"])
+        for resources in ([], [dict(role, change={"after": {"scope": None}})]):
+            self.assertEqual(findings(resources, outputs), ["tool readers of trust: bootstrap: the scope of every role assignment: failed"])
+
+
 class MockPlanTests(unittest.TestCase):
     def test_budget_payload_thresholds_respect_maintenance(self):
         text = (BASE / "modules/guardrails/main.tf").read_text()
@@ -346,6 +496,30 @@ class MockPlanTests(unittest.TestCase):
         for typ, after in (("tls_private_key", {}), ("random_password", {}), ("azurerm_storage_account", {}), ("terraform_data", {"private_key_pem": "planted"})):
             self.assertTrue(inspector.inspect_plan({"resource_changes": [{"type": typ, "change": {"after": after}}]}))
         self.assertFalse(inspector.inspect_plan({"resource_changes": []}))
+
+    def test_host_tag_findings(self):
+        vm = "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]"
+
+        def change(address, before, after, unknown=None, actions=("update",)):
+            return {"address": address, "type": "terraform_data", "change": {
+                "actions": list(actions), "before": before, "after": after, "after_unknown": unknown or {}}}
+        old, new = {"tags": {"expires": "a"}}, {"tags": {"expires": "b"}}
+        same = [change(vm, old, dict(old)), change("disk", old, new, actions=("no-op",)), change("data", None, new, actions=("read",))]
+        unchanged, written = "unchanged_host_plans_no_change", "tool_tag_writes_change_only_the_vm"
+        for run, changes, good in ((unchanged, same, True), (unchanged, [change(vm, old, new)], False),
+                                   (unchanged, [change(vm, old, old, {"tags": True})], False),
+                                   (written, [change(vm, old, new)], True), (written, same, False),
+                                   (written, [change(vm, old, new), change("nic", old, new)], False)):
+            with self.subTest(run=run, changes=changes):
+                plan = {"resource_changes": changes}
+                self.assertEqual(not inspector.host_tag_findings(run, plan), good)
+                with tempfile.TemporaryDirectory() as folder:
+                    log = Path(folder) / "log"
+                    log.write_text(json.dumps({"type": "test_plan", "@testrun": run, "@testfile": "host-lifecycle.tftest.hcl", "test_plan": plan}))
+                    # One plan is not the full log that the reader checks need; they have their own tests above.
+                    with patch.object(sys, "argv", ["check-mock-plans.py", str(log)]), patch.object(inspector, "reader_findings", return_value=[]), \
+                            contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.assertEqual(inspector.main(), 0 if good else 1, out.getvalue())
 
     def test_network_intermediaries_and_inbound_are_rejected(self):
         for typ in ("azurerm_lb", "azurerm_lb_nat_rule", "azurerm_bastion_host", "azurerm_nat_gateway"):

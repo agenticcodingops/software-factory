@@ -3,7 +3,7 @@
  "format_version": "1.2",
  "resource_changes": [
   {
-   "address": "module.host.module.vm[0].azapi_resource.this[0]",
+   "address": "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]",
    "change": {
     "actions": [
      "update"

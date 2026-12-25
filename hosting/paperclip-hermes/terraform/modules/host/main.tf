@@ -1,6 +1,10 @@
 locals {
-  rg_id   = "${var.subscription_resource_id}/resourceGroups/${var.resource_group_name}"
-  vm_tags = merge(var.tags, { expires = time_offset.expires.rfc3339 }, var.protocol_tags)
+  rg_id = "${var.subscription_resource_id}/resourceGroups/${var.resource_group_name}"
+  # ph-deploy renews the date in `expires`, and protocol_tags passes the live value through, so no plan changes it.
+  # Only a VM without the tag, such as a new one, gets a first date here: 30 days after its plan. Azure compares tag names
+  # without their case, so a live tag in another spelling counts too.
+  # https://developer.hashicorp.com/terraform/language/functions/plantimestamp
+  vm_tags = merge(var.tags, contains([for key in keys(var.protocol_tags) : lower(key)], "expires") ? {} : { expires = timeadd(plantimestamp(), "720h") }, var.protocol_tags)
   # Azure's shutdown schedule takes only Windows zone IDs. The table comes from Unicode CLDR, through .NET's TryConvertIanaIdToWindowsId.
   shutdown_timezone    = jsondecode(file("${path.module}/windows-zones.json"))[var.timezone]
   disk_destroy_enabled = false # render-host.py changes this and the literal lifecycle together.
@@ -17,11 +21,6 @@ module "workload_rg" {
   name             = var.resource_group_name
   location         = var.location
   enable_telemetry = false
-}
-resource "time_static" "created" {}
-resource "time_offset" "expires" {
-  base_rfc3339 = time_static.created.rfc3339
-  offset_days  = 30
 }
 # AVM disk 0.5.0 is Available but has no prevent_destroy interface. Use the ADR fallback.
 resource "azurerm_managed_disk" "data" {
@@ -131,8 +130,12 @@ module "vm" {
   }
   network_interfaces = {
     host = {
-      name                    = "${var.name}-nic"
-      is_primary              = true
+      name       = "${var.name}-nic"
+      is_primary = true
+      # Without tags of its own, AVM gives the NIC the tags of the VM. The tools write tags to the VM only, so every plan
+      # after such a write would change the NIC.
+      # https://github.com/Azure/terraform-azurerm-avm-res-compute-virtualmachine/blob/v0.22.1/main.networking.tf
+      tags                    = var.tags
       network_security_groups = { host = { network_security_group_resource_id = module.nsg[0].resource_id } }
       ip_configurations = {
         primary = {

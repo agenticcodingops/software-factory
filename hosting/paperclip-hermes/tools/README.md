@@ -330,6 +330,9 @@ and full ARM VM resource ID. Initialization is forbidden in recovery.
 
 [Managed Run Command](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/run-command-managed)
 resources are deleted in finally; protected parameters require Ciphertext.
+Azure can end the operation minutes after the script, so the create call waits 10 minutes longer than the
+script may run (`runcmd.GRACE`). If the call still fails, the result is read once more, and a script that
+still runs is waited for until the same limit. A result that began before the call is refused.
 The CLI takes the parameter as one `ciphertext=<base64>` item; it does not read JSON there. The named
 protected `ciphertext` is read from its environment variable and base64
 decoded into command stdin. A cleanup failure after an instanceView result keeps
@@ -448,7 +451,7 @@ An HTTP error (including 403), malformed event, bad nextLink or exhaustion of
 three Retry-After-bounded throttling retries is recipient-unproven with reason
 activity-log-unavailable, never retry-later. A complete query missing creation
 retries only when the VM is under 30 minutes old. Other failures use
-recipient-unproven with override_replace / rebuild-again / teardown-and-prepare
+recipient-unproven with remove-the-host / rebuild-again / teardown-and-prepare
 operation guidance. No tag is written on refusal.
 
 The write merge-updates only sf-delivery-recipient and reads it back. A changed
@@ -474,6 +477,17 @@ plans, uses -lock=false for plan environment and runs the merged plan-guard
 CLI before apply. Only explicit override_replace adds its override flag.
 The merged renderer must authorize an isolated destroy tree first.
 
+`expires` passes through in the same way. `deploy.renew_expiry` moves it to 30 days later, through
+`azure.set_expires`, which only the ph-deploy/deploy/production job may call. It is the last step of
+an upgrade, a deployment at the same release, a finalize, a completed rollback, a re-authorization and a
+first install, and it also runs at the planned stop for the secrets. A refused run does not renew, nor
+does a rollback that ends `rollback-handoff-pending`. ph-rotate-age, ph-move and ph-restore deploy no
+release, so they do not renew either; a VM that ph-move or ph-restore creates gets its first date from
+Terraform. When the write or its readback fails, the run ends `deploy-failed` before the handoff
+manifest, and the next dispatch repeats the write. plan-guard refuses a plan that changes or removes the
+date. ph-ops raises `expires` from three days before the date, and also when the tag is missing,
+unreadable or more than 31 days ahead; it stops the host once the date has passed.
+
 Fresh hosts plan null custom_data with render_for_new_vm true, writing an
 audit-only `receipts/<target>/render-<run_id>-<attempt>.json` before apply when
 holding mint. Rebuild holds no mint. Existing hosts with receipt bytes plan
@@ -485,6 +499,19 @@ receipt. A forged record cannot change an existing VM fingerprint through
 plan-guard. No accepted candidate gives Re-run failed jobs at the interrupted
 SHA or rebuild guidance. ARM VM absent from host state refuses orphan-vm;
 there is no import.
+
+The host state is the only other source of an existing VM's bytes. The VM resource does not hold them:
+AVM 0.22.1 sends them to Azure in `sensitive_body`, which is write-only. The host module also keeps the
+accepted bytes in `module.host.terraform_data.invariants`. Every tool that needs them from the state calls
+`terraform.stored_custom_data`: ph-plan, self-test 7, guard 5 of ph-deploy and ph-teardown.
+It compares them with the VM's first `replace_triggers_external_values` entry, which is AVM's SHA-256
+fingerprint of the VM's bytes. When the bytes are missing, malformed or from another VM, it refuses and never
+prints them. Only a parked target may have the bytes without a VM. ph-teardown renders new bytes only when
+the state has no VM.
+
+`ci/check-terraform.sh` runs these readers on the mocked plans and states of the pinned modules (see
+[`check-mock-plans.py`](check-mock-plans.py), `reader_findings`). It also checks that every Terraform address
+that the tools name exists there. When an AVM update renames a resource, this check fails.
 
 Speculative rendering is a deliberate deviation from bootstrap README step 1:
 in the same initialized host directory, one never-applied plan uses
@@ -531,8 +558,8 @@ The run deletes the one-use key and the staged archive after every failure, also
 lost contact with `restore.sh`. A cancelled run does not: it has only seconds, and uses them to
 end the maintenance and to open `host-run-cancelled`. A NOTICE line says when the two may remain;
 the next restore removes them first. No host command outlives the maintenance deadline: it is renewed before a
-command that could need more, and each command stops 10 minutes before it (so
-`restore.sh` has at most 110 minutes).
+command that could need more, and each command stops 25 minutes before it (so
+`restore.sh` has at most 95 minutes).
 
 A rebuild creates a VM only when none exists or resumes a VM its own
 interrupted run created: the merged plan-guard refuses a VM replacement even
@@ -809,7 +836,9 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   backup or deallocation if the live or parked VM is another instance.
   ph-teardown passes no `expected_vm`.
 
-Live acceptance (release-blocking, operator): teardown park and destroy with
+Live acceptance (operator, before real data goes on the server, except where
+[Live checks that can wait](../../../docs/operator/live-checks.md#live-checks-that-can-wait)
+gives a later date): teardown park and destroy with
 injected failures between the preparatory apply and the destroy and during
 partial destruction; key-rotation restore and restore with rebuild (blocked
 while `restore.STAGED_FETCH` is False; P-F needs live probe Q-D of the ACL
@@ -907,7 +936,7 @@ The run order is in the bootstrap README, under
 1. Out-of-model principals with VM or tag write can write a CURRENT tag directly; no check here stops it.
 2. During the at most 168 h unpinned window, deploy (and for rebuild and move-prepare also ops and restore) can run commands as root on the fresh host; any principal holding those identities' rights is trusted.
 3. P relies on agent and host integrity (6.4.P).
-4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (override_replace, a new rebuild, or teardown and prepare again).
+4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (remove the host and install again, a new rebuild, or teardown and prepare again).
 
 ## Notifications and merge-gate latch
 
@@ -1079,7 +1108,10 @@ Host runtime details: SF_IDENTITIES is whitespace-separated. Azure sessions use
 separate private directories for each identity/side login; GITHUB_ENV records
 only directory and public client ID so later CLI processes can select the same
 session. A reloaded directory must be absolute, owned by this user and mode
-0700. VM/tag operations always recheck host kind and target. Host state is read
+0700. The CLI stores the GitHub assertion of its login, which lives 300 seconds, and needs it again
+for each new token. So a session older than 3 minutes signs in again, with a new assertion and in a new
+directory, before its next use (`azure._renewed`). Every Azure job therefore needs `id-token: write`
+until its end. VM/tag operations always recheck host kind and target. Host state is read
 as typed Terraform JSON, so orphan detection does not guess an AVM resource
 address from the VM name.
 

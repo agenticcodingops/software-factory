@@ -19,9 +19,21 @@ fi
 
 reports=$(mktemp -d)
 trap 'rm -rf -- "$reports"' EXIT
+# The tools tests and the Bats suites run one job for each CPU. SF_CHECK_JOBS=1 runs one test after another.
+jobs=${SF_CHECK_JOBS:-$(nproc || getconf _NPROCESSORS_ONLN || echo 1)}
+[[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "SF_CHECK_JOBS must be a positive number, not '$jobs'" >&2; exit 2; }
+bats_jobs=()
+if (( jobs > 1 )); then
+  if command -v flock >/dev/null; then
+    # Bats needs GNU parallel only to run several files at once. Within a file, it needs flock.
+    bats_jobs=(--jobs "$jobs" --no-parallelize-across-files)
+  else
+    echo 'The Bats suites run one test after another, because flock (util-linux) is not installed.' >&2
+  fi
+fi
 # ci/count_tests.py fails a suite that ran too few tests. Its rules are in ci/test-counts.json.
 bats_suite() {
-  bats --tap "$2" | tee "$reports/$1.tap"
+  bats --tap "${bats_jobs[@]}" "$2" | tee "$reports/$1.tap"
   python3 -m ci.count_tests "$1" "$reports/$1.tap"
 }
 
@@ -50,7 +62,7 @@ coverage_data="$reports/coverage"
 mkdir "$coverage_data"
 coverage_file="$coverage_data/.coverage"
 python3 -m coverage run --branch --data-file="$coverage_file" \
-  -m ci.count_tests tools discover -s hosting/paperclip-hermes/tools/tests -v
+  -m ci.count_tests tools discover -s hosting/paperclip-hermes/tools/tests -v --jobs "$jobs"
 
 # The kit tests exercise root-only ownership and symlink protections.
 kit_python=$(command -v python3)

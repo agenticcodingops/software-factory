@@ -146,6 +146,7 @@ class Job:
         self.power, self.vm, self.proof, self.transport_failed = None, None, None, False
         self.sha = None
         self.unused_disk = None  # set by select_path (issue 137)
+        self.renewed = False  # set by renew_expiry
         self.keep_stopped = False  # set by the ph-move fence: restore_power must not start the source's services
         self.alert_key = "deploy"
         # Issue 83 P-F evidence: set by policy_lint(job) and verify_applied_policy(job).
@@ -508,15 +509,8 @@ def removed_uninitialized(target, names):
     return bool(removed) and installed <= removed and never_held_data(target, names, removed_after_join(target, names))
 
 
-DATA_DISK = "module.host.azurerm_managed_disk.data"
-
-
-def state_resources(state):
-    def walk(module):
-        yield from module.get("resources", [])
-        for child in module.get("child_modules", []):
-            yield from walk(child)
-    return list(walk(((state or {}).get("values") or {}).get("root_module") or {}))
+DATA_DISK = terraform.DATA_DISK_ADDRESS
+state_resources = terraform.state_resources
 
 
 def state_data_disk(directory, target):
@@ -861,28 +855,20 @@ def costs(target):
         start = current.replace(day=day, hour=0, minute=0, second=0, microsecond=0)
         if start > current:
             start = (start.replace(day=1) - timedelta(days=1)).replace(day=day)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=day)
         body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": start.isoformat(), "to": current.isoformat()},
                 "dataset": {"granularity": "None", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}}
-
-        def amount(value):
-            props = value["properties"]
-            index = next(i for i, c in enumerate(props["columns"]) if c["name"] in ("Cost", "PreTaxCost"))
-            amounts = [row[index] for row in props["rows"]]
-            if not amounts or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in amounts):
-                raise ValueError()
-            return sum(amounts)
         # https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
-        # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
-        spent = amount(cost.query(target, body))
-        forecast_body = dict(body, type="Usage", includeActualCost=True, includeFreshPartialCost=False)
-        forecast_body["timePeriod"] = {"from": start.isoformat(), "to": ((start.replace(day=28) + timedelta(days=4)).replace(day=day)).isoformat()}
-        projected = amount(cost.forecast(target, forecast_body))
+        projected = ops.forecast(target, start, end, credit)
+        spent = ops.amount(cost.query(target, body))  # 0 while the period has no cost yet: Azure then returns no row
         value = cost.headroom(credit, projected)
         rate = spent / max(1, (current - start).total_seconds() / 86400)
         date = (start + timedelta(days=credit / rate)).date().isoformat() if rate > 0 else "unavailable: daily run rate"
         return value, [f"{target}: headroom {value:.2f}", target + ": projected spending-limit date " + date]
     except cost.CostAuthz:
         return None, [target + ": headroom/projected spending-limit date unavailable: cost-authz"]
+    except ops.NoForecast as exc:
+        return None, [target + ": headroom/projected spending-limit date unavailable: " + str(exc)]
     except Exception:
         return None, [target + ": headroom/projected spending-limit date unavailable: cost read"]
 
@@ -922,7 +908,7 @@ def guards(job, opts):
         except (ValueError, TypeError):
             raise refused("cost-authz", "headroom setting required") from None
         if value is None:
-            raise refused("cost-authz", "cost read failed closed; override_cost skips only this guard")
+            raise refused("cost-authz", lines[-1] + "; see B4 of docs/operator/first-deploy.md; override_cost=true skips only this guard")
         if value < threshold:
             raise refused("headroom", "forecast headroom below the configured threshold")
     try:
@@ -944,8 +930,8 @@ def guard_plan(job, opts, vm, names, directory, variables, path):
         custom, render = (receipt or {}).get("custom_data"), False
         if custom is None:
             try:
-                custom = plan.custom_data(json.loads(terraform.tf(directory, "show", "-json", target=t, identity="deploy", side="target")))
-            except (context.WorkflowError, ValueError, KeyError, TypeError):
+                custom = terraform.stored_custom_data(json.loads(terraform.tf(directory, "show", "-json", target=t, identity="deploy", side="target")))
+            except (context.WorkflowError, ValueError):
                 custom = None
         if custom is None:
             if path == "resume":
@@ -1011,10 +997,20 @@ def _run(target, name, argv, **kwargs):
 
 
 def public_ip(target, vm):
+    """The one public address of the VM, read in its resource group.
+
+    `az vm list-ip-addresses` lists every network interface and address of the subscription, where the deploy identity has
+    no network rights: https://github.com/Azure/azure-cli/blob/azure-cli-2.93.0/src/azure-cli/azure/cli/command_modules/vm/custom.py
+    """
+    host = config.host(target)
+    group = ("--subscription", host["subscription_id"], "--resource-group", host["resource_group_name"])
     try:
-        value = azure.az("vm", "list-ip-addresses", "--ids", vm["id"], target=target)
-        addresses = [entry["ipAddress"] for item in value for entry in item["virtualMachine"]["network"]["publicIpAddresses"]]
-        if len(addresses) != 1:
+        used = [entry["publicIPAddress"]["id"].lower() for nic in azure.az("network", "nic", "list", *group, target=target)
+                if ((nic.get("virtualMachine") or {}).get("id") or "").lower() == vm["id"].lower()
+                for entry in nic["ipConfigurations"] if entry.get("publicIPAddress")]
+        addresses = [entry["ipAddress"] for entry in azure.az("network", "public-ip", "list", *group, target=target)
+                     if entry["id"].lower() in used]
+        if len(used) != 1 or len(addresses) != 1:
             raise ValueError()
         return str(ipaddress.ip_address(addresses[0]))
     except context.WorkflowError:
@@ -1068,6 +1064,30 @@ def tag_readback(target, expected):
     if any(tags.get(key) != value for key, value in expected.items()):
         raise refused("deploy-failed", "tag readback mismatch")
     return tags
+
+
+def renew_expiry(job):
+    """Move the expires tag to 30 days from now: the last step of an approved run that leaves the host in order.
+
+    Runs that emit a manifest or an install-complete record call it just before that, so that a failed write ends the run
+    where a new dispatch repeats it. main() covers every other end. A refused run, ph-rotate-age, ph-move and ph-restore
+    never renew; a VM that ph-move or ph-restore creates starts with its own 30 days.
+    """
+    if job.renewed:
+        return
+    t = job.target
+    try:
+        until = azure.set_expires(t, now=now())
+        if azure.expires(azure.vm_tags(t)) != until:
+            raise refused("deploy-failed", "tag readback mismatch")
+    except Exception:
+        raise refused("deploy-failed", "the VM's expires tag was not renewed; dispatch ph-deploy again at the same release") from None
+    job.renewed = True
+    job.line("expires: renewed to " + until[:10] + "; ph-ops stops the host after that day unless ph-deploy runs again")
+    try:
+        alerts.resolve("expires", t, "ops")
+    except Exception:
+        job.line("the expires issue may still be open; the next ph-ops run closes it")
 
 
 def emit_manifest(job, sha, tag, source, deadline, *, run_bound=True, rollback=False):
@@ -1226,6 +1246,7 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     if not isinstance(previous, str) or not re.fullmatch(SHA, previous):
         raise refused("deploy-failed", "journal previous SHA")
     until = publish_tags(job, previous, source)
+    renew_expiry(job)
     emit_manifest(job, sha, tag, source, until.isoformat())
 
 
@@ -1294,7 +1315,15 @@ def publish_tags(job, previous, source):
         raise refused("tags-changed", "the ops callers moved before the tag write")
     if tags.get("sf-approved-sha") == sha and tags.get("sf-recovery-sha") == previous:
         job.line("tags already published")
-        return live_recovery_until(tags, rs=previous)
+        # The host is healthy and approved, and this run writes no authority. Only the handoff is missing, and without
+        # its manifest nothing else could finish the upgrade after the deadline. A rollback still needs a live deadline.
+        try:
+            until = timeguard.instant(tags.get("sf-recovery-until"))
+        except (ValueError, TypeError):
+            raise refused("recovery-expired", "no valid recovery deadline") from None
+        if until <= now():
+            job.line("the recovery deadline " + until.isoformat() + " has passed: finish the handoff; a rollback is refused")
+        return until
     if tags.get("sf-approved-sha") != previous:
         raise refused("tags-changed", "sf-approved-sha changed before the tag write")
     if tags.get("sf-recovery-sha") is None and tags.get("sf-recovery-until") is None:
@@ -1719,6 +1748,7 @@ def require_operator_input(job, host):
                       "the Tailscale admin console, then re-run the approved deployment")
     if not host["missing"]:
         return
+    renew_expiry(job)  # a planned stop that leaves the VM on: an old date must not stop it before the person is done
     job.line("The host is ready for its secrets. Run these commands on a computer in the tailnet, then approve the new run:")
     for name in host["missing"]:
         job.line("tailscale ssh admin@" + host["hostname"] + " -t sudo " + runcmd.KIT + "/sfctl secret set " + name)
@@ -1825,6 +1855,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
                       + "/bootstrap.sh --non-interactive /data")
     if "initialized" not in done:
         write_phase(job, guid, "initialized")
+    refresh_maintenance(job)  # the bootstrap, and Azure's delay after each command, may have used most of it
     start_services(job, vm)
     check_health(job)
     job.line(port_scan(public_ip(t, vm)))
@@ -1845,6 +1876,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
 
 def complete_install(job, vm, source, tag):
     """The last steps of a first install. The record comes last: without it, the next run repeats them (finish_install)."""
+    renew_expiry(job)
     emit_manifest(job, job.sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
     record_complete(job, vm)
 
@@ -2020,6 +2052,7 @@ def main():
                 reauthorize(job, opts, vm, names, source, tag)
             else:
                 first_install(job, opts, vm, names, directory, variables, source, tag, path, settings)
+            renew_expiry(job)
     run_job(job, body)
 
 

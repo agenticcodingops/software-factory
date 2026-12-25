@@ -288,18 +288,20 @@ class ParkTests(TeardownTestCase):
                 self.assertNotIn("parked: demo", self.stdout)
 
     def test_park_custom_data_reuses_stored_invariants(self):
-        # A rebuilt VM has no step-3 receipt and its azapi state carries no custom_data; a job-SHA render after a
+        # A rebuilt VM has no step-3 receipt and its azapi state never carries custom_data; a job-SHA render after a
         # release would differ from the stored invariants input and make the park plan update that resource.
         stored = "c3RvcmVkLWJvb3RzdHJhcA=="
-        state = {"values": {"root_module": {"child_modules": [{"resources": [
-            {"address": w.VM_ADDRESS, "type": "azapi_resource", "values": {"id": w.vm_id()}},
-            {"address": rw.INVARIANTS, "type": "terraform_data", "values": {"input": stored, "output": stored}}]}]}}}
+        hs = w.host_state
         with mock.patch.object(deploy, "step3_receipt", return_value=None), \
                 mock.patch.object(terraform, "_speculative_render", return_value="cmVuZGVyZWQtYXQtam9iLXNoYQ==") as render:
-            self.assertEqual(teardown.custom_data_bytes(w.TARGET, w.NEW_GUID, "host", {}, state), (stored, "host invariants"))
-            render.assert_not_called()
-            state["values"]["root_module"]["child_modules"][0]["resources"].pop()
-            self.assertEqual(teardown.custom_data_bytes(w.TARGET, w.NEW_GUID, "host", {}, state),
+            for guid, state in ((w.NEW_GUID, hs.state(hs.vm(stored), hs.invariants(stored))), (None, hs.state(hs.invariants(stored)))):
+                self.assertEqual(teardown.custom_data_bytes(w.TARGET, guid, "host", {}, state), (stored, "host invariants"))
+            for state in (hs.state(hs.vm(stored)), hs.state(hs.vm("other"), hs.invariants(stored))):
+                with self.assertRaises(context.WorkflowError) as failure:
+                    teardown.custom_data_bytes(w.TARGET, w.NEW_GUID, "host", {}, state)
+                self.assertEqual(deploy.reason_of(failure.exception), "park-custom-data-unavailable")
+            render.assert_not_called()  # a render would be a guess about a VM that exists
+            self.assertEqual(teardown.custom_data_bytes(w.TARGET, None, "host", {}, hs.state()),
                              ("cmVuZGVyZWQtYXQtam9iLXNoYQ==", "job-SHA render"))
 
     def test_park_failure_after_backup_deallocates(self):

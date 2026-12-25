@@ -18,8 +18,6 @@ mock_provider "azapi" {
 }
 mock_provider "time" {
   override_during = plan
-  mock_resource "time_static" { defaults = { rfc3339 = "2026-11-01T00:00:00Z" } }
-  mock_resource "time_offset" { defaults = { rfc3339 = "2026-12-01T00:00:00Z" } }
 }
 mock_provider "random" {}
 
@@ -78,6 +76,21 @@ run "reject_maintenance_from_ordinary_tags" {
   command = plan
   module { source = "../../modules/host" }
   variables { tags = { sf-maintenance-until = "2026-11-26T14:00:00Z" } }
+  expect_failures = [terraform_data.invariants]
+}
+
+run "reject_expires_from_ordinary_tags" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { tags = { expires = "2099-01-01T00:00:00Z" } }
+  expect_failures = [terraform_data.invariants]
+}
+
+# Azure compares tag names without their case.
+run "reject_expires_in_another_case_from_ordinary_tags" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { tags = { Expires = "2099-01-01T00:00:00Z" } }
   expect_failures = [terraform_data.invariants]
 }
 
