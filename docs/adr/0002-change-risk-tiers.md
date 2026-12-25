@@ -238,14 +238,14 @@ What this does to the three reviewed items:
 
 ## Adoption in this repository
 
-State of `main` at commit `485f7c9`, 2026-12-24. This ADR fixes none of it.
+State of `main` at commit `dd0d631`, 2026-12-24. This ADR fixes none of it.
 
 | Item | Current state | Open work |
 | --- | --- | --- |
 | a `required-aggregate` | **Partial.** `checks` in [ci.yml](../../.github/workflows/ci.yml) always runs and needs `repository`, `bootstrap-tests`, `vulnerability-scope`, `vulnerabilities`, `journal-compat`, `kit-e2e-scope` and `kit-e2e`. A skipped scan or `kit-e2e` passes only when its scope job says it is not needed. An active ruleset blocks deletion and force pushes on `main` and requires a pull request, but requires no status check, so a red `checks` does not stop a merge. The workflow and its scripts run from the change itself, so rule 5 is not met. | Applying [public-repo.json](../../hosting/paperclip-hermes/rulesets/public-repo.json), which requires `checks`, is an [operator step](../../hosting/paperclip-hermes/rulesets/README.md). Issue #70 is the reusable version. |
 | b `zero-test-guard` | **Partial**, since #167. [ci/count_tests.py](../../ci/count_tests.py) fails a suite that ran no tests, ran fewer than its [floor](../../ci/test-counts.json), or skipped or lost a must-run test. It covers the CI, tools, kit, `journal-compat`, Renovate and Bats suites. It does not cover the Terraform tests, `kit-e2e`, the archive test at release or `ci/renovate/check.cjs`. It prints how many tests ran and were skipped, not passed and failed counts. | Issue #71 |
 | c `red-green` | **Missing.** Tests run on the head only. | Issue #73 |
-| d `diff-mutation` | **Missing.** [guard-mutation.yml](../../.github/workflows/guard-mutation.yml) runs weekly and by hand, and [covers only `plan-guard.py`](../../ci/mutation.toml). It fails on an unlisted survivor but has no score floor. It is a scheduled signal. | Issue #72. Open pull request #174 adds `policy-lint.py` and `deny-list.py` to the weekly run (issue #48). |
+| d `diff-mutation` | **Missing.** [guard-mutation.yml](../../.github/workflows/guard-mutation.yml) runs weekly and by hand, and [covers `plan-guard.py`, `policy-lint.py` and `deny-list.py`](../../ci/mutation.toml). It fails on an unlisted survivor but has no score floor. It is a scheduled signal. | Issue #72. Issue #48 adds `check-mock-plans.py` to the weekly run. |
 | e `property-tests` | **Partial**, since #162. Generated tests cover the [plan guard and the deny-list](../../hosting/paperclip-hermes/tools/tests/test_guard_properties.py) and the [restore input](../../hosting/paperclip-hermes/kit/tests/test_restore_fuzz.py). They run in `checks` with a fixed seed and a bounded number of examples, and a manual CI run can ask for more. The seed is not printed, and no rule says which other paths need such tests. | Issues #36 and #37 are still open. Issue #69 is for the rule. |
 | f `contract-tests` | **Partial.** The `journal-compat` job makes the previous release's kit read and recover from new upgrade journals. Offline tests check the instance template's callers, and since #166 they check the template's [JSON Schemas](../../templates/instance/schemas) against the code that reads the same files. There is no general rule. | Issue #69 for the rule |
 | g `iac-plan` | **Partial.** CI runs mock-provider tests, TFLint, Checkov and tests of [plan-guard.py](../../hosting/paperclip-hermes/tools/plan-guard.py), which rejects unsafe plans. No live plan has been run from this repository. | First install |
@@ -254,9 +254,9 @@ State of `main` at commit `485f7c9`, 2026-12-24. This ADR fixes none of it.
 | j `review-coverage` | **Missing as a check.** Bot reviews run, but no tool checks who reviewed the head commit. The active ruleset sets the number of required approvals to 0, and a count in a ruleset cannot tell two bots apart. | None yet |
 | k `gate-self-test` | **Partial.** Several gates have planted-failure tests, such as the [deny-list](../../deny-list/README.md), the [release-notes gate](../../ci/renovate/test_release_notes_gate.py) and the [test-count guard](../../ci/tests/count-tests.bats). Nothing checks that every gate has one. | Issue #70 |
 
-Other gaps: there is no risk map (issue #69), gate result (issue #74) or consumer template (issue #75). Coverage is measured but has no floor (issue #50); open pull request #174 adds floors for five guard scripts.
+Other gaps: there is no risk map (issue #69), gate result (issue #74) or consumer template (issue #75). Coverage has a floor for [five guard scripts](../../ci/coverage-floors.json) only.
 
-Update row d and the coverage gap when #174 lands. Merging the release pull request #145 starts the first run of row h's release steps, so update that row then. No other pull request that was open on 2026-12-24 changes a row.
+Merging the release pull request #145 starts the first run of row h's release steps, so update that row then.
 
 ## Consequences
 
