@@ -19,10 +19,14 @@ var-files are removed in every exit path, after role cleanup. Never put
 credentials in configuration, CLI arguments, Terraform variables or backend
 settings. No private key, SAS, bearer token, plan or pulled state is written by
 bootstrap. Terraform itself can write `errored.tfstate` when a backend save fails.
-Bootstrap detects that file, moves it to a private 0600 `recovery/ID/errored.tfstate`,
-reports `terraform state push` recovery instructions and blocks further work until
-the operator recovers and securely deletes it. `cleanup` remains available. This
-explicit recovery exception preserves the only copy of unsaved state. Subprocess failures intentionally hide diagnostics that could contain
+Bootstrap detects that file, moves it to a private 0600 `recovery/STACK-ID/errored.tfstate`,
+names the stack and blocks further work while the file is there. The operator stops and reports it.
+A person who knows Terraform recovers it with `terraform state push` against the backend of that stack in
+`bootstrap.json`, then deletes it securely. That needs a temporary data role on the state account.
+`cleanup` remains available. This explicit recovery exception preserves the only copy of unsaved state.
+An interrupt (Ctrl+C, a closed terminal) goes to Terraform as one SIGINT. Terraform then has 10 minutes to save
+its state and release the state lock. A killed run leaves the lock, a blob lease without an end: the next
+run names the state blob and the lock ID. Subprocess failures intentionally hide diagnostics that could contain
 request bodies. Decrypted archives pass directly between the two age processes.
 Ciphertext is held in memory during copying; provision memory for the largest blob.
 
@@ -135,6 +139,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    apply of `module.host.module.workload_rg[0]`, using private
    `config/host-NAME.tfvars.json` and `bootstrap.json`'s `backends.host-NAME`. Before creating that RG, bootstrap targets only `module.trust.azurerm_role_definition.target` and records its `deallocator_role_id` in the private host inputs. Host inputs must match the final root variables (there is no `budget_start`); original `bootstrap_custom_data` and all five live `protocol_tags`, including `sf-maintenance-until`, pass through unchanged. Only the RG is applied here; later VM plans must read live tags under the target lock and run plan-guard.
    This establishes the RG before trust's RG-scoped grants. No host is created.
+   Before it creates anything, and also in the dry run, it refuses if somebody else has the name of a storage
+   account or of the key vault that does not exist yet. After the trust apply it runs `terraform init` for the
+   `tailnet` and `host` backends: the first init writes the empty state, which the read-only plan identity cannot do.
+   It leaves out a backend in another storage account or in another tenant.
    Cost forecast input is in private `cost-query.json` (Azure Forecast API body).
    A missing or failed forecast fails the operation, as its last step: Azure has none before about a week of
    charges (first-install.md, step A8). The command prints

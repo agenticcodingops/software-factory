@@ -81,6 +81,7 @@ SELFTEST_OBJECT = re.compile(r"selftest/[a-z0-9][a-z0-9-]{0,30}-[1-9][0-9]{0,19}
 ZERO_GUID = "00000000-0000-0000-0000-000000000000"
 GUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 PROVIDERS = ("Microsoft.Compute", "Microsoft.Network", "Microsoft.Logic", "Microsoft.Insights", "Microsoft.Consumption", "Microsoft.DevTestLab", "Microsoft.ManagedIdentity", "Microsoft.Storage", "Microsoft.KeyVault")
+TERRAFORM_STOP = 600  # seconds that an interrupted Terraform gets to save its state and release the lock
 INTERRUPTS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "AZURE_CONFIG_DIR"}
 OUTPUT_FAILED = False
@@ -427,7 +428,20 @@ class Bootstrap:
     def load(self, name, default=None):
         path = self.home / name
         require(path.resolve().is_relative_to(self.home), "Private configuration path escapes instance directory")
-        return json.loads(path.read_text()) if path.exists() else default
+        if not path.exists():
+            return default
+        # The operator edits some of these files by hand. The name, the position and the keys are not secret.
+        def once(pairs):
+            value = {}
+            for key, item in pairs:
+                require(key not in value, f'{name} has the key "{key}" twice. Keep one of them and run the same command again')
+                value[key] = item
+            return value
+        try:
+            return json.loads(path.read_text(), object_pairs_hook=once)
+        except json.JSONDecodeError as error:
+            raise Refusal(f"{name} is not valid JSON: line {error.lineno}, column {error.colno}. Look there for a missing or an extra "
+                          "comma, quote or bracket") from None
 
     def save(self, name, value, plain=False):
         require(self.a.apply, "Internal error: write in dry-run")
@@ -461,15 +475,51 @@ class Bootstrap:
         environment = child_environment() if env is None else env.copy()
         if args[0] in ("az", "terraform"):
             environment.update(AZURE_LOGGING_ENABLE_LOG_FILE="false", AZURE_CORE_COLLECT_TELEMETRY="false")
-        proc = subprocess.run(list(map(str, args)), input=data, stdin=subprocess.DEVNULL if data is None else None, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, check=False, pass_fds=pass_fds, env=environment)
+        if args[0] == "terraform":
+            if "apply" in args:
+                progress("Terraform works now and prints nothing. This can take several minutes. Do not stop it and do not close this window", flush=True)
+            proc = self.run_terraform(list(map(str, args)), data, environment)
+        else:
+            proc = subprocess.run(list(map(str, args)), input=data, stdin=subprocess.DEVNULL if data is None else None, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, check=False, pass_fds=pass_fds, env=environment)
         if proc.returncode and empty_on and re.search(empty_on, proc.stderr):
             return b"" if raw else {}
+        # The azurerm backend writes this. Terraform puts a frame around its errors and breaks long lines.
+        if proc.returncode and args[0] == "terraform" and re.search(rb"state\W+blob\W+is\W+already\W+locked", proc.stderr):
+            blob = re.search(rb"Path:\s+(tfstate/[A-Za-z0-9_.-]+)", proc.stderr)
+            lock = re.search(rb"ID:\s+(" + GUID.pattern.encode() + rb")", proc.stderr)
+            raise Refusal(f"The Terraform state {blob[1].decode() if blob else 'of this stack'} is locked"
+                          f"{' (lock ID ' + lock[1].decode() + ')' if lock else ''}. Another run uses it now, or an earlier run was cut off. "
+                          "First make sure that no other bootstrap command and no workflow of the instance repository runs. If none runs, "
+                          "docs/operator/first-install.md step A8 says how to remove the lock")
         require(proc.returncode == 0 or (not_found and re.match(rb"HTTP/\S+ 404[ \r\n]", proc.stdout)),
                 f"{args[0]} operation failed (diagnostics withheld; may contain secrets)")
         if raw:
             return proc.stdout
         return json.loads(proc.stdout) if proc.stdout.strip() else {}
+
+    @staticmethod
+    def run_terraform(command, data, environment):
+        """Like subprocess.run, but an interrupt lets Terraform finish what it does now, save its state and release the lock.
+
+        subprocess.run would kill it. The state lock is a blob lease without an end, so it would stay and stop every later run.
+        """
+        # A second SIGINT makes Terraform exit at once. In its own session it does not get the Ctrl+C of the terminal.
+        process = subprocess.Popen(command, stdin=subprocess.DEVNULL if data is None else subprocess.PIPE, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, env=environment, start_new_session=True)
+        try:
+            output, errors = process.communicate(data)
+        except BaseException:
+            progress(f"INTERRUPTED: Terraform saves its state and releases the lock now. This can take {TERRAFORM_STOP // 60} minutes. "
+                     "Do not close this window", flush=True)
+            process.send_signal(signal.SIGINT)
+            try:
+                process.communicate(timeout=TERRAFORM_STOP)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, output, errors)
 
     def az(self, *args, **kwargs):
         return self.run("az", *args, "--only-show-errors", "--output", "json", **kwargs)
@@ -1754,13 +1804,15 @@ class Bootstrap:
     def recover_errored_state(self, directory):
         state = directory / "errored.tfstate"
         if state.exists():
-            recovery = self.home / "recovery" / uuid.uuid4().hex
+            recovery = self.home / "recovery" / f"{directory.name}-{uuid.uuid4().hex}"
             recovery.mkdir(parents=True, mode=0o700)
             os.chmod(recovery.parent, 0o700)
             destination = recovery / "errored.tfstate"
             state.rename(destination)
             os.chmod(destination, 0o600)
-            raise Refusal(f"Terraform could not persist state. Recovery required: terraform state push {destination} against the intended backend, then securely delete that file before continuing")
+            raise Refusal(f"Terraform could not save the state of the {directory.name} stack. The file {destination} is the only copy of what "
+                          "Terraform has just created. Do not delete, share or commit it: stop and report this text. Every bootstrap command "
+                          "except cleanup refuses until the state is recovered")
 
     def remove_tf_tree(self):
         if self.tf_run is not None:
@@ -1811,6 +1863,33 @@ class Bootstrap:
         hcl += '\ncontainer_name = "tfstate"\nuse_oidc = false\nuse_azuread_auth = true\n'
         return self.tf(stack, "init", "-migrate-state" if migrate else "-reconfigure", "-force-copy" if migrate else "-input=false",
                        "-lockfile=readonly", "-backend-config=/dev/stdin", data=hcl.encode(), change=True)
+
+    def check_names(self, subscription, rg, location, accounts, vault):
+        """Refuse, before anything is created, a storage account or vault name that is already taken. rg: None while it is missing."""
+        root = f"https://management.azure.com/subscriptions/{subscription}"
+        def available(provider, kind, version, name):
+            # `az keyvault check-name` checks managed HSM names only.
+            # https://learn.microsoft.com/en-us/rest/api/keyvault/keyvault/vaults/check-name-availability
+            # https://learn.microsoft.com/en-us/rest/api/storagerp/storage-accounts/check-name-availability
+            return self.az("rest", "--method", "post", "--url", f"{root}/providers/{provider}/checkNameAvailability?api-version={version}",
+                           "--body", json.dumps({"name": name, "type": f"{provider}/{kind}"})).get("nameAvailable") is True
+        def vaults(path):
+            return self.az("rest", "--method", "get", "--url", f"{root}/{path}?api-version=2024-11-01").get("value") or []
+        def region(name):
+            return str(name).replace(" ", "").lower()
+        existing = {a["name"] for a in self.az("storage", "account", "list", "--resource-group", rg, "--subscription", subscription)} if rg else set()
+        taken = [name for name in accounts if name not in existing and not available("Microsoft.Storage", "storageAccounts", "2023-05-01", name)]
+        if (not (rg and any(v.get("name") == vault for v in vaults(f"resourceGroups/{rg}/providers/Microsoft.KeyVault/vaults")))
+                and not available("Microsoft.KeyVault", "vaults", "2024-11-01", vault)
+                # The azurerm provider recovers a deleted vault of this subscription and region, so that name is not lost.
+                # https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/features-block
+                and not any(v.get("name") == vault and region(v.get("properties", {}).get("location")) == region(location)
+                            for v in vaults("providers/Microsoft.KeyVault/deletedVaults"))):
+            taken.append(vault)
+        require(not taken, f"Azure cannot give you the name {' and the name '.join(taken)}: it is already taken. These names must be unique in the "
+                "whole of Azure, not only in your subscription. Choose another name in config/instance.tfvars.json: state_account_name for the "
+                "state account, prefix for a name that contains the prefix. If an earlier run already created the state account, a new prefix "
+                "also needs a new state_account_name")
 
     def trust(self):
         private = self.load("config/instance.tfvars.json", {})
@@ -1888,11 +1967,13 @@ class Bootstrap:
         require(state and re.fullmatch(r"[a-z0-9]{3,24}", state), "Supply state_account_name")
         rg = f"rg-{prefix}-vault"
         scope = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{state}"
+        unregistered = set()
         for subscription in sorted({vault, *(t["subscription_resource_id"].split("/")[2] for t in targets.values())}):
             self.operator(subscription)
             for provider in PROVIDERS:
                 result = self.az("provider", "show", "--namespace", provider, "--subscription", subscription)
                 if result.get("registrationState") != "Registered":
+                    unregistered.add((subscription, provider))
                     self.az("provider", "register", "--namespace", provider, "--subscription", subscription, "--wait", change=True)
                     if self.a.apply:
                         self.retry(lambda: require(self.az("provider", "show", "--namespace", provider, "--subscription", subscription).get("registrationState") == "Registered", "Provider registration readback failed"))
@@ -1908,6 +1989,10 @@ class Bootstrap:
                 self.retry(lambda: require(self.az("provider", "show", "--namespace", "Microsoft.Compute", "--subscription", subscription).get("registrationState") == "Registered", "Compute registration has not completed"))
         groups = self.az("group", "list", "--subscription", vault)
         vault_group = any(g["name"] == rg for g in groups)
+        if not self.a.apply and unregistered & {(vault, "Microsoft.Storage"), (vault, "Microsoft.KeyVault")}:
+            progress("DRY-RUN: register the providers, then refuse if a storage account name or the key vault name is already taken in Azure")
+        else:
+            self.check_names(vault, rg if vault_group else None, variables["location"], (state, prefix + "backups", prefix + "staging"), "kv-" + prefix)
         if not vault_group:
             self.az("group", "create", "--name", rg, "--location", variables["location"], "--subscription", vault, change=True)
             if self.a.apply:
@@ -2052,6 +2137,12 @@ class Bootstrap:
             if not self.a.remove_target:
                 backends.setdefault("host-" + target, dict(backend, subscription_id=sub, tenant_id=target_tenant,
                                                            key="host-" + target + ".tfstate"))
+            # The first init of a stack writes its empty state. The plan identity can only read, so ph-tailnet-import and
+            # ph-plan fail while the blob is missing. An init with an existing state only reads it. A vault move can have
+            # sent a backend to another account, where this run has no role; a backend in another tenant needs its own login.
+            for name in ("tailnet", *(() if self.a.remove_target else ("host-" + target,))):
+                if (backends[name].get("storage_account_name"), backends[name].get("tenant_id")) == (state, vault_tenant):
+                    self.backend(name.partition("-")[0], backends[name])
             self.config.update(vault_subscription=vault, subscription=vault, backup_account=prefix + "backups", staging_account=prefix + "staging", key_vault_name="kv-" + prefix,
                                key_vault_id=f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.KeyVault/vaults/kv-{prefix}")
             self.save("bootstrap.json", self.config)
@@ -2069,21 +2160,26 @@ class Bootstrap:
         progress("vCPU headroom: " + json.dumps([{ "family": x["name"]["value"], "available": int(x["limit"]) - int(x["currentValue"])} for x in usage]))
         # Fail closed on absent cost data; never report zero for auth errors.
         require(variables.get("monthly_credit") is not None, "Verified cost forecast and monthly_credit required for cost headroom: set monthly_credit")
-        # Forecast answers with an error, not with empty rows, while the subscription has too little cost history.
+        query = pack(self.load("cost-query.json", {}))
+        # Forecast answers with an error, not with empty rows, while the subscription has too little cost history, and with
+        # SubscriptionNotFound in the first 48 hours of a subscription. The reads above show that the subscription exists.
         # https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes#faileddependency
         try:
             cost = self.az("rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01",
-                           "--body", "@/dev/stdin", data=pack(self.load("cost-query.json", {})), empty_on=rb"Failed ?Dependency")
+                           "--body", "@/dev/stdin", data=query, empty_on=rb"Failed ?Dependency|SubscriptionNotFound")
         except Refusal:
             if self.interrupted:
                 raise
             raise Refusal("Verified cost forecast and monthly_credit required for cost headroom: Azure refused the forecast request. This is not the normal "
                           "answer of the first week. docs/operator/first-install.md step A8 says what to check") from None
-        rows = cost.get("properties", {}).get("rows", [])
+        rows, columns = cost.get("properties", {}).get("rows", []), cost.get("properties", {}).get("columns", [])
+        # The rule of ops.has_forecast: rows that are all marked as cost so far forecast nothing.
+        status = next((i for i, c in enumerate(columns) if c.get("name", "").lower() == "coststatus"), None)
+        if status is not None and not any(str(row[status]).lower() == "forecast" for row in rows):
+            rows = []
         require(rows, "Verified cost forecast and monthly_credit required for cost headroom: Azure gave no forecast. This is normal until about a week after the "
                 "first charges in the target subscription. " + ("The vault, the identities and the configuration files are ready"
                 if self.a.apply else "The rest of this dry run is complete") + ". docs/operator/first-install.md step A8 says how to go on")
-        columns = cost["properties"].get("columns", [])
         amounts = [i for i, c in enumerate(columns) if c.get("name", "").lower() in ("cost", "totalcost", "pretaxcost")]
         require(len(amounts) == 1, "Forecast must identify exactly one cost amount column")
         progress(f"Cost headroom: {variables['monthly_credit'] - sum(float(row[amounts[0]]) for row in rows):.2f}")
@@ -3891,7 +3987,8 @@ def main():
                 raise Refusal("Another bootstrap process holds the local lock") from exc
         require(not app.lock_ledger or args.mode == "cleanup", "Unrestored storage locks: run cleanup --apply before resuming")
         require(not app.ledger or args.mode == "cleanup", "Unfinished assignment ledger: run cleanup --apply before resuming")
-        require(args.mode == "cleanup" or not list((app.home / "recovery").glob("*/errored.tfstate")), "Recover errored.tfstate with terraform state push against its intended backend, then securely delete it before continuing")
+        require(args.mode == "cleanup" or not list((app.home / "recovery").glob("*/errored.tfstate")), "The recovery folder of the private directory holds an errored.tfstate file: the only copy of what Terraform created in an earlier run. "
+                "Do not delete, share or commit it: stop and report. Every command except cleanup refuses until the state is recovered")
         interruption = {"raised": False}
         def interrupted(signum, _frame):
             if interruption["raised"]:

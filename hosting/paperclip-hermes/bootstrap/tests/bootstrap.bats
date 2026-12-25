@@ -277,7 +277,7 @@ PYCODE
 
 @test 'trust says how to go on when the target subscription has no cost forecast yet' {
   local answer
-  for answer in error empty; do
+  for answer in error empty new actual; do
     export NO_COST="$answer"
     run trust
     [ "$status" -eq 1 ]
@@ -375,6 +375,96 @@ from pathlib import Path
 b=json.loads((Path(os.environ['SF_INSTANCE_DIR'])/'bootstrap.json').read_text())['backends']
 assert (b['tailnet']['key'],b['host-primary']['key'])==('custom.tfstate','older.tfstate')
 PY
+}
+
+@test 'trust creates the missing tailnet and host states while it still has the data role' {
+  state_keys() {
+    python3 - <<'PY'
+import json,os,re
+from pathlib import Path
+lines=Path(os.environ['CALLS']).read_text().splitlines()
+start=next(i for i,l in enumerate(lines) if ' plan -input=false -detailed-exitcode' in l)
+end=next(i for i,l in enumerate(lines) if l.startswith('az role assignment delete'))
+print(*[re.search(r'\bkey = "([^"]+)"', json.loads(l[len('TF_BACKEND '):]))[1] for l in lines[start:end] if l.startswith('TF_BACKEND ')])
+PY
+  }
+  vault_edit "c = load('bootstrap.json'); c.pop('backends', None); save('bootstrap.json', c)"
+  run trust --apply
+  [ "$status" -eq 0 ]
+  [ "$(state_keys)" = 'tailnet.tfstate host-primary.tfstate' ]
+  assert_clean
+  # After a vault move a backend can be in another account, where this run has no role.
+  vault_edit "c = load('bootstrap.json'); c['backends']['tailnet']['storage_account_name'] = 'destinationstate'; save('bootstrap.json', c)"
+  : > "$CALLS"
+  run trust --apply
+  [ "$status" -eq 0 ]
+  [ "$(state_keys)" = 'host-primary.tfstate' ]
+}
+
+@test 'trust refuses a name that is taken in Azure before it creates anything' {
+  export VAULT_GROUP_MISSING=1 STATE_MISSING=1
+  NAMES_TAKEN='examplestate examplebackups examplestaging kv-example' run trust
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Azure cannot give you the name examplestate and the name examplebackups and the name examplestaging and the name kv-example: it is already taken'* ]]
+  NAMES_TAKEN=kv-example run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Azure cannot give you the name kv-example: it is already taken'* ]]
+  refute_match 'group create|storage account create|assignment create|^terraform ' "$CALLS"
+}
+
+@test 'trust accepts its own names and checks none before the providers are registered' {
+  NAMES_TAKEN='examplestate kv-example' OWN_VAULT=vaults run trust
+  [ "$status" -eq 0 ]
+  refute_match 'checkNameAvailability.*(examplestate|kv-example)' "$CALLS"
+  # The azurerm provider recovers the deleted vault of this subscription.
+  NAMES_TAKEN=kv-example OWN_VAULT=deletedVaults run trust
+  [ "$status" -eq 0 ]
+  : > "$CALLS"
+  NAMES_TAKEN=kv-example PROVIDER_STUCK=1 run trust
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'DRY-RUN: register the providers, then refuse if'* ]]
+  refute_match checkNameAvailability "$CALLS"
+}
+
+@test 'an interrupted Terraform ends in order and its unsaved state is kept' {
+  TF_SIGNAL=1 run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'INTERRUPTED: Terraform saves its state and releases the lock now'* ]]
+  [ "$(grep -c '^TF_STOPPED' "$CALLS")" -eq 1 ]
+  [[ "$output" == *'could not save the state of the trust stack'*'/recovery/trust-'*'Do not delete, share or commit it: stop and report'* ]]
+  assert_clean
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'holds an errored.tfstate file'*'Do not delete, share or commit it'* ]]
+}
+
+@test 'a locked Terraform state is named without other output of Terraform' {
+  local command
+  for command in init apply; do
+    TF_LOCKED="$command" run trust --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'REFUSED: The Terraform state tfstate/trust.tfstate is locked (lock ID 00000000-0000-0000-0000-000000000000)'*'step A8 says how to remove the lock'* ]]
+    [[ "$output" != *'person@device'* ]]
+    assert_no_secrets
+    assert_clean
+  done
+}
+
+@test 'a mistake in a file edited by hand is named with its file and place' {
+  local file
+  printf '{}\n' > "$SF_INSTANCE_DIR/cost-query.json"
+  for file in config/instance.tfvars.json cost-query.json; do
+    cp "$SF_INSTANCE_DIR/$file" "$BATS_TEST_TMPDIR/good.json"
+    printf '{\n  "a": 1,\n}\n' > "$SF_INSTANCE_DIR/$file"
+    run trust
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED: $file is not valid JSON: line "* ]]
+    printf '{"workflow_refs": {"plan": 1}, "workflow_refs": {}}\n' > "$SF_INSTANCE_DIR/$file"
+    run trust
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED: $file has the key \"workflow_refs\" twice"* ]]
+    cp "$BATS_TEST_TMPDIR/good.json" "$SF_INSTANCE_DIR/$file"
+  done
 }
 
 @test 'trust passes the hosts deallocator roles to the deploy condition and records them' {

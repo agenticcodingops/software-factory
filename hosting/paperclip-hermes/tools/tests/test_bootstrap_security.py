@@ -108,11 +108,26 @@ class BootstrapSecurityTests(unittest.TestCase):
 
     def test_children_receive_only_documented_environment(self):
         secrets = {'GH_TOKEN': 'secret', 'GITHUB_TOKEN': 'secret', 'GH_ENTERPRISE_TOKEN': 'secret', 'GITHUB_ENTERPRISE_TOKEN': 'secret', 'GH_HOST': 'wrong', 'OTHER_TOKEN': 'secret', 'ARM_CLIENT_SECRET': 'secret', 'TF_CLI_ARGS': '-bad', 'CURL_CA_BUNDLE': '/wrong'}
-        with patch.dict(os.environ, secrets), patch.object(b.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'{}', b'')) as run:
+        terraform = Mock(returncode=0)
+        terraform.communicate.return_value = (b'{}', b'')
+        with patch.dict(os.environ, secrets), patch.object(b.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, b'{}', b'')) as run, \
+             patch.object(b.subprocess, 'Popen', return_value=terraform) as popen:
             for command in ('gh', 'curl', 'terraform', 'escrow', 'key-reader'):
                 self.app.run(command)
-                self.assertFalse(set(secrets) & set(run.call_args.kwargs['env']))
-                self.assertIn('PATH', run.call_args.kwargs['env'])
+                started = popen if command == 'terraform' else run
+                self.assertEqual(started.call_args.args[0], [command])
+                self.assertFalse(set(secrets) & set(started.call_args.kwargs['env']))
+                self.assertIn('PATH', started.call_args.kwargs['env'])
+
+    def test_a_terraform_that_does_not_end_after_an_interrupt_is_killed(self):
+        process = Mock()
+        process.communicate.side_effect = [b.Refusal('Interrupted'), subprocess.TimeoutExpired('terraform', b.TERRAFORM_STOP), (b'', b'')]
+        with patch.object(b.subprocess, 'Popen', return_value=process):
+            with self.assertRaisesRegex(b.Refusal, 'Interrupted'):
+                self.app.run('terraform', 'apply')
+        process.send_signal.assert_called_once_with(signal.SIGINT)
+        self.assertEqual(process.communicate.call_args_list[1].kwargs, {'timeout': b.TERRAFORM_STOP})
+        process.kill.assert_called_once_with()
 
     def test_age_pipeline_does_not_inherit_adapter_or_cloud_tokens(self):
         decrypt, encrypt = Mock(), Mock()
@@ -163,7 +178,7 @@ class BootstrapSecurityTests(unittest.TestCase):
             (directory / 'errored.tfstate').write_text('private-state')
             raise b.Refusal('terraform operation failed')
         with patch.object(self.app, 'run', side_effect=run):
-            with self.assertRaisesRegex(b.Refusal, 'terraform state push'):
+            with self.assertRaisesRegex(b.Refusal, 'host stack.*only copy.*Do not delete'):
                 self.app.tf('host', 'apply', change=True)
         self.app.remove_tf_tree()
         self.assertFalse(list(self.home.glob('terraform-run-*')))
@@ -178,7 +193,7 @@ class BootstrapSecurityTests(unittest.TestCase):
             return b''
         with patch.object(self.app, 'run', side_effect=run):
             self.app.tf('host', 'apply', change=True)
-        with self.assertRaisesRegex(b.Refusal, 'terraform state push'):
+        with self.assertRaisesRegex(b.Refusal, 'host stack.*only copy.*Do not delete'):
             self.app.remove_tf_tree()
         self.assertFalse(list(self.home.glob('terraform-run-*')))
         self.assertEqual(len(list(self.home.glob('recovery/*/errored.tfstate'))), 1)

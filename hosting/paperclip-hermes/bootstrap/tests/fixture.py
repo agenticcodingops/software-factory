@@ -641,6 +641,11 @@ if exe == 'az':
     if args[:3] == ['storage', 'account', 'list']:
         if no_vault_group(): sys.exit(3)  # ResourceGroupNotFound, never an empty list.
         out([] if os.environ.get('STATE_MISSING') else [{'name': 'examplestate'}])
+    if args[:3] == ['rest', '--method', 'post'] and option('--url').split('?')[0].endswith('/checkNameAvailability'):
+        out({'nameAvailable': json.loads(option('--body'))['name'] not in os.environ.get('NAMES_TAKEN', '').split()})
+    if args[:3] == ['rest', '--method', 'get'] and re.search('/(vaults|deletedVaults)[?]', option('--url')):
+        own = os.environ.get('OWN_VAULT') == re.search('/(vaults|deletedVaults)[?]', option('--url'))[1]
+        out({'value': [{'name': 'kv-example', 'properties': {'location': 'Example-Region'}}] if own else []})
     if args[:3] == ['storage', 'account', 'create']: state['oauth_default'] = None; out({})
     if args[:3] == ['storage', 'account', 'show']:
         out({'allowSharedKeyAccess': bool(os.environ.get('BAD_STORAGE')), 'allowBlobPublicAccess': False, 'enableHttpsTrafficOnly': True, 'minimumTlsVersion': 'TLS1_2', 'sku': {'name': 'Standard_GRS'}, 'publicNetworkAccess': 'Enabled', 'networkRuleSet': {'defaultAction': 'Allow'}, 'defaultToOAuthAuthentication': state.get('oauth_default', True)})
@@ -722,6 +727,9 @@ if exe == 'az':
     if args[:2] == ['vm', 'list-usage']: out([{'name': {'value': 'Total Regional vCPUs'}, 'limit': '20', 'currentValue': '4'}, {'name': {'value': 'standardBASv2Family'}, 'limit': '12', 'currentValue': '0'}])
     if args[:3] == ['rest', '--method', 'post'] and arm.endswith('/forecast'):
         sys.stdin.read()
+        if os.environ.get('NO_COST') == 'new': sys.exit('ERROR: Not Found({"error":{"code":"SubscriptionNotFound"}})')
+        if os.environ.get('NO_COST') == 'actual':
+            out({'properties': {'rows': [[10, 'Actual'], [5, 'Actual']], 'columns': [{'name': 'Cost', 'type': 'Number'}, {'name': 'CostStatus', 'type': 'String'}]}})
         if os.environ.get('NO_COST') == 'refused': sys.exit('ERROR: Forbidden({"error":{"code":"RBACAccessDenied"}})')
         # Too little cost history. `az rest` prints the reason and then the body of the answer.
         if os.environ.get('NO_COST') == 'error': sys.exit('ERROR: Failed Dependency({"error":{"code":"FailedDependency"}})')
@@ -729,6 +737,21 @@ if exe == 'az':
         out({'properties': {'rows': [[10]], 'columns': [{'name': 'Cost', 'type': 'Number'}]}})
 if exe == 'terraform':
     command_args = args[1:]
+    if os.environ.get('TF_LOCKED') and command_args[0] == os.environ['TF_LOCKED']:
+        # The words of Terraform 1.17.2 (backend/remote-state/azure/client.go and states/statemgr/locker.go), with its frame.
+        print(SECRET + '\n│ Error: Error acquiring the state lock\n│ \n│ Error message: state blob is\n│ already locked\n│ Lock Info:\n'
+              '│   ID:        00000000-0000-0000-0000-000000000000\n│   Path:      tfstate/trust.tfstate\n│   Who:       person@device', file=sys.stderr)
+        sys.exit(1)
+    if os.environ.get('TF_SIGNAL') and command_args[0] == 'apply':
+        # The real one ends in order at the first SIGINT, and at once at a second one.
+        def stop(_signal, _frame):
+            with LOG.open('a') as log: log.write('TF_STOPPED\n')
+            (Path(args[0].split('=', 1)[1]) / 'errored.tfstate').write_text('{}')
+            sys.exit(1)
+        signal.signal(signal.SIGINT, stop)
+        os.kill(os.getppid(), signal.SIGINT)
+        os.kill(os.getppid(), signal.SIGINT)
+        signal.pause()
     directory = args[0].split('=', 1)[1]
     root = Path(directory)
     rendered = {'directory': directory, 'host_prevent_destroy': (root.parents[1] / 'modules/host/main.tf').read_text().count('prevent_destroy = true')}
@@ -738,7 +761,9 @@ if exe == 'terraform':
     if command_args[0] == 'init':
         config = sys.stdin.read()
         backend = dict(re.findall(r'(\w+) = "([^"]+)"', config))
-        if not any(r['roleDefinitionName'] == 'Storage Blob Data Contributor' and r['scope'].startswith('/subscriptions/' + backend['subscription_id'] + '/') for r in state['assignments']): sys.exit(92)
+        # A host backend names the subscription of its target, but its state is in the vault subscription.
+        owner = VAULT_SUB if backend['storage_account_name'] == 'examplestate' else backend['subscription_id']
+        if not any(r['roleDefinitionName'] == 'Storage Blob Data Contributor' and r['scope'].startswith('/subscriptions/' + owner + '/') for r in state['assignments']): sys.exit(92)
         backend_key = backend['storage_account_name'] + '/' + backend['key']
         previous = state.setdefault('initialized', {}).get(directory)
         states = state.setdefault('backend_states', {})
