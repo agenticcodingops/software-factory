@@ -3,6 +3,8 @@
 Use this when you want to stop paying for the host. Placeholders are the ones in
 [Values you will use](first-install.md#values-you-will-use).
 
+To use a backup after the host is gone, see [Restore](restore.md): Azure deletes each backup after 45 days.
+
 `ph-teardown` has two modes:
 
 | Mode | Deletes | Keeps |
@@ -25,7 +27,8 @@ The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
 ## Destroy the host
 
 This is final for a host that has a backup: afterwards `ph-deploy` refuses a new install of the same target
-with `restore-required`, and this release cannot restore the backup yet (#123, #124).
+with `restore-required`, and no workflow of this release can restore the backup (#123, #124). You can only restore
+it by hand, on a new server under another target name: [Restore](restore.md).
 
 1. Check the host is healthy and initialized (it must be running a completed install). A live VM
    takes its own final backup; do not pass `backup_receipt`.
