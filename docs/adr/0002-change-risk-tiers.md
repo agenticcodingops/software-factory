@@ -44,7 +44,7 @@ The answer combines ideas that others already use. [DeadInternetStudios/100x-eng
 
 | Tier | What it covers | Examples |
 | --- | --- | --- |
-| **T0** | Prose that nothing executes and no agent or gate obeys | `docs/research/**`, a README |
+| **T0** | Prose that nothing executes and no agent or gate obeys | `docs/research/**`, a README that no test or gate reads |
 | **T1** | Tooling, tests, CI helper scripts that are not gates, dependency patch updates | test files, a report formatter, a linter patch update |
 | **T2** | Application behaviour | runtime code, kit scripts, APIs, user interfaces, plugin logic, dependency minor and major updates |
 | **T3** | Anything that can change infrastructure, trust or the rules themselves, or cannot be undone | see the list below |
@@ -92,10 +92,10 @@ The operator [recorded this standing delegation](https://github.com/agenticcodin
 
 - **What it covers.** The orchestrator may merge T3 pull requests here: workflows, Terraform, bootstrap, gates and their settings, agent rules and ADRs.
 - **What each merge still needs.** The current merge rules apply to each one: green checks, a clean pass on the current head, two different review bots on it, and every comment answered.
-- **When it ends.** When the first release that an operator can install is published, or earlier when the operator says so.
+- **When it ends.** When the first release that an operator can install is published, or earlier when the operator says so. That release is planned as v0.10.0; v0.9.0 and older cannot complete a first install. The orchestrator then records the end on issue #23.
 - **What it does not cover.** Publishing a release, production deploys, or changes to Azure, Cloudflare or GitHub settings.
 
-**Changes to gates.** The operator's comment names gates but does not mention the reserved rule above. This is how this ADR reads the two together. The rule reserves a gate change for the operator when no required gate from a reviewed commit has checked it. No such gate exists here yet. Until the checks of this ADR exist and block (question 7), the current merge rules apply, so the delegation also covers changes to gates. After that the reserved rule applies, even under the delegation. Gate settings here means files in this repository, such as a floor. A live GitHub setting stays with the operator.
+**Changes to gates.** The question that the operator answered named gate changes among the merges that a delegation would cover, and so does the recorded comment. Neither mentions the reserved rule above. This is how this ADR reads them together. The rule reserves a gate change for the operator when no required gate from a reviewed commit has checked it. No such gate exists here yet. Until then the current merge rules apply, so the delegation also covers changes to gates. The reserved rule applies, even under the delegation, once an active ruleset requires a gate workflow of this ADR from a pinned, reviewed commit (Decision 1, rule 5). Gate settings here means files in this repository, such as a floor. A live GitHub setting stays with the operator.
 
 ## Decision 3: evidence items
 
@@ -178,7 +178,7 @@ A report quotes counts from CI artifacts, such as "412 passed, 0 failed, 3 skipp
 
 ## Decision 4: evidence by application type
 
-In both tables, **T0** to **T3** means required from that tier upwards. **Advisory** means it runs on a schedule and never blocks a pull request. **N/A** is followed by the number of its reason in the list below. A repository with several types owes the evidence of each type for that type's paths.
+In both tables, **T0** to **T3** means required from that tier upwards. **Advisory** means it runs on a schedule and never blocks a pull request. **N/A** is followed by the number of its reason in the list below. A repository with several types owes the evidence of each type for that type's paths. Where a tier here differs from "Starts at" in Decision 3, the tier here applies to that type.
 
 Items owed by every change of the tier, plus the gate self-test:
 
@@ -211,7 +211,7 @@ Items owed only where a risk-map rule names them:
 3. It is not deployed on its own. `artifact-verify` tests the published version, and the consumer tests its deployment.
 4. It holds settings, not calculations or parsers. Scripts in it count as developer tooling.
 5. The plan already checks its inputs against the module's interface.
-6. The saved plan is the artifact: the plan that was checked is the plan that is applied.
+6. The saved plan is the artifact here: the plan that was checked is the plan that is applied. Every applied plan is T3, so the item starts there.
 7. It contains no infrastructure code. If it does, those paths follow an IaC row.
 8. A store build cannot always be replaced by the previous one. Release in stages, and stop the rollout when the smoke test fails.
 9. It publishes and deploys nothing.
