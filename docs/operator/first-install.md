@@ -333,9 +333,25 @@ which.
    `renovate.json`, `config/instance.tfvars.json`, `.github/CODEOWNERS`, `AGENTS.md`, the editor
    schemas in `schemas/` with `.vscode/settings.json`, and `optional/claude.yml`) and merge it.
 
+   Expected before you merge: `ph-plan` runs on this pull request. Wait until it has finished. Its
+   `plan` job is green, and the summary says `nothing planned: main names no target yet`. Its `latch` job
+   is **red on this pull request only**: it looks for `.github/CODEOWNERS` on `main`, and this pull
+   request is the one that adds the file. Merge anyway. The run also opens one pinned issue titled
+   `Status`. Leave it open: the workflows write their latest results there.
+
    Expected: merging starts a push run of `ph-deploy`. It stops with `default-target-missing`
    (its `push-check` job prints `push-check: default-target-missing`) and opens one issue titled
    `push-target-ambiguous: all`. No deploy job starts. This is expected: close the issue.
+
+   From now on `ph-host-monitor` runs every 15 minutes. Its runs should be green during the
+   whole install, although there is no host yet. The `Status` issue says what is still missing, for example
+   `no target on main yet`.
+
+   **If you see** an issue titled `Workflow shape suspect`, `group-squat-suspect: all`,
+   `Merge gate missing` or `merge-gate-missing: all` at any time in this guide, stop and do not merge
+   anything. The pull requests of this guide do not cause them. Report the text of the issue. Only a fork
+   as `<source-repo>` is different: from step B6 on, `ph-plan` then opens `Workflow shape suspect` for the
+   ops callers ([Forks](../../templates/instance/README.md#forks)).
 
 4. Run the same `init ... --apply` command again.
 
@@ -1028,8 +1044,10 @@ pull request makes the new person a code owner, and you still need the bypass to
    Before committing, check that `git status` lists no ledger file from A4 and no `deleted:` line. If
    it lists a deleted file, stop: run `git restore --staged --worktree -- <file>` for it first.
 
-5. [Review and merge](#review-and-merge) it. `ph-plan` runs on the PR; it may fail
-   until the tailnet baseline exists (A13); read its job summary for the reason. The merge starts a push `ph-deploy` run that
+5. [Review and merge](#review-and-merge) it. `ph-plan` runs on the PR and still says
+   `nothing planned: main names no target yet`, because it reads the targets from `main`. From this merge
+   on it makes real plans, also every night. Such a run may fail until both pull requests of A13 are merged;
+   read its job summary for the reason. The merge starts a push `ph-deploy` run that
    refuses `default-target-missing` as in A3: close the new alert issue.
 
 6. Pull `main` into `<instance-dir>` before any later bootstrap command:
@@ -1042,7 +1060,8 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 
 - Any changed path other than `config/targets/<target>.json` and `config/host-<target>.tfvars.json`
   is instance-wide and means `default_target`. Unset, the run stops at `push-check` with
-  `push-check: default-target-missing` and opens `push-target-ambiguous: all`; close the issue.
+  `push-check: default-target-missing` and opens `push-target-ambiguous: all`; close the issue. In this
+  guide that also happens after both merges of A13 and after the merge of B6 step 4.
   With it set, the run is a production deploy of that target, waiting for approval.
 - A merge that changes **only** `config/targets/<target>.json` and/or
   `config/host-<target>.tfvars.json` names `<target>` itself, so it starts a production deploy of

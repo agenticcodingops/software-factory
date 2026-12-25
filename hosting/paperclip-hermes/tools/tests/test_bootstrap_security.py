@@ -480,6 +480,35 @@ class BootstrapSecurityTests(unittest.TestCase):
         self.assertIn('repos/sample/instance/contents/.github/workflows/sf-bootstrap-probe.yml?ref=' + merged, main_reads)
         self.assertFalse([r for r in main_reads if 'main' in r], main_reads)
 
+    def test_squat_check_accepts_every_generated_probe_caller(self):
+        """ph-plan compares the staged probe caller with a grammar of its own (sfwf.squat): both must agree."""
+        from sfwf import callers, squat
+        sha = 'a' * 40
+        root = Path(__file__).resolve().parents[4] / '.github/workflows'
+        self.app.config.update(source_repo=callers.SOURCE, release_sha=sha)
+        def gh(path, method='GET', body=None, **kwargs):
+            if path.endswith('/git/ref/heads/main'):
+                return {'object': {'sha': '1' * 40}}
+            name = path.split('/contents/.github/workflows/')[1].split('?')[0]
+            return {'type': 'file', 'encoding': 'base64', 'content': base64.b64encode((root / name).read_bytes()).decode()}
+        def refuse(path):
+            self.fail(path)
+        refs = {}
+        for identity, files in b.allowlist()['identities'].items():
+            refs[identity] = {'R' + str(n): f'{callers.SOURCE}/.github/workflows/{file}@{sha}' for n, file in enumerate(sorted(files))}
+        self.app.save('config/instance.tfvars.json', {'workflow_refs': refs})
+        self.app.a.apply = False
+        job = {'workflow_repository': callers.SOURCE, 'workflow_sha': sha}
+        for initial in (True, False):
+            with self.subTest(initial=initial), patch.object(self.app, 'gh', side_effect=gh), patch.object(self.app, 'publish_files'), \
+                    patch.object(self.app, 'put_file') as put:
+                self.app.dispatch_probe(initial=initial)
+                path, text = put.call_args.args
+                self.assertEqual(path, squat.PROBE)
+                self.assertGreater(text.count('probe_only: true'), 2 if initial else 8)
+                self.assertTrue(squat.staged(path, text.encode(), None, job, refuse))
+                self.assertFalse(squat.staged(path, text.replace('probe_only: true', 'probe_only: false', 1).encode(), None, job, refuse))
+
     def test_probe_refuses_to_dispatch_when_main_moves_after_the_check(self):
         """F94-1: a caller that lands on main after the comparison must not be recorded or dispatched."""
         self.app.save('config/instance.tfvars.json', {'workflow_refs': {'plan': {'one': REF}}})

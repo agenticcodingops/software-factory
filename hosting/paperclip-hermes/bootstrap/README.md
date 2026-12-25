@@ -106,7 +106,7 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    to read and can_approve_pull_request_reviews false and verifies the readback;
    an organization/enterprise policy blocking it must be fixed by the operator.
    In either mode it stages a valid private rulesets receipt with CODEOWNERS in
-   one bootstrap PR. Without a receipt logins still refuse (issue 57).
+   one bootstrap PR. Without a receipt logins still refuse.
    After merge it writes the first canonical clearance only if absent and never
    initialized before; an existing, deleted or mismatched clearance needs gate-clear.
    It records clearance_initialized before that write and only creates the variable.
@@ -968,7 +968,7 @@ runtime and assertions scan output, argv and all temporary files for leakage.
 | Requirement | Bats test name (in `tests/bootstrap.bats`) |
 | --- | --- |
 | Verified carve-out and receipt published in one PR | `init carve-out requires every readback and otherwise stages operator-only CODEOWNERS`, `init computes merge mode before staging and stages the receipt and carve-out in one run` |
-| Actions settings and issue 57 fallback | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and notices issue 57 without a rulesets receipt` |
+| Actions settings and no receipt | `init sets Actions workflow permissions read without PR approval and refuses a mismatch`, `init publishes no receipt and names step A11 without a rulesets receipt` |
 | Clearance once, Owner recovery, guarded re-pin | `init writes the first clearance only when absent`, `gate-clear refuses unsafe operators, windows, shadows and anchors`, `gate-clear works without a machine user in operator-only mode alone`, `gate-clear writes the exact clearance and reads it back`, `gate-clear lists every touching commit since the old anchor and refuses an incomplete list`, `rulesets apply rewrites the clearance after a re-pin only at a clean anchor` |
 | Interrupted and concurrent clearance writes | `init interrupted while it reads the merge mode stages no operator-only CODEOWNERS`, `init never repeats an interrupted first clearance or replaces one written meanwhile`, `rulesets apply keeps logins refused when a latch lands on the old anchor during the clearance refresh` |
 | All five payloads managed; absent team explicitly skips tags | `rulesets manage every committed payload and announce none as not applied`, `rulesets release tags are skipped without a team and require a resolvable nonzero team` |

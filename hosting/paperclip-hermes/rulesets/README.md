@@ -538,7 +538,7 @@ release, probe or trust commands. Bootstrap `rulesets` is dry-run by default.
    machine user to hold exactly the write role before this run.
    Until a valid config/receipts/rulesets.json reaches that repository tree,
    instance Azure logins refuse with merge-gate-missing even in operator-only
-   mode (issue 57 remains open for the no-receipt gate case).
+   mode.
 9. Give the separate machine user a fine-grained token with Variables read-only,
    no Variables, Environments or Administration write. Its role stays write.
    Rotate any classic token and run P23: repository-variable PATCH and environment
