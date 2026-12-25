@@ -3508,3 +3508,163 @@ def test_bootstrap_does_not_repeat_another_apt_failure(tmp_path):
     result, calls = run_apt_get(tmp_path, 'echo "E: Unable to fetch some archives" >&2\nexit 100\n')
     assert (result.returncode, result.stdout, result.stderr) == (100, '', 'E: Unable to fetch some archives\n')
     assert len(calls) == 1
+
+
+# A rebuilt host: a new OS disk, and a data disk that still holds the old host's Docker state.
+@pytest.fixture
+def rebuilt(tmp_path):
+    root = tmp_path / 'host'
+    data = root / 'data'
+    for path, text in (('docker/volumes/db/_data/row', 'old data'), ('containerd/meta', 'old image'), ('rollback/point/file', 'kept')):
+        (data / path).parent.mkdir(parents=True)
+        (data / path).write_text(text)
+    state = data / 'paperclip-hermes'
+    state.mkdir(mode=0o700)
+    for name in ('service-op', 'last-op', 'join-started', 'last-backup', 'last-restore'):
+        (state / (name + '.json')).write_text(name)
+    kit = root / 'kit'
+    kit.mkdir()
+    # The real script with its system paths moved below the test's root.
+    text = (KIT / 'host-config.py').read_text()
+    for path in ('/etc/docker/', '/etc/containerd/', '/var/lib/docker', '/var/lib/containerd'):
+        assert path in text
+        text = text.replace(path, str(root) + path)
+    (kit / 'host-config.py').write_text(text)
+
+    def prepare(prepare_only='yes', dockerd=False):
+        script = (KIT / 'bootstrap.sh').read_text()
+        block = re.search(r'(?ms)^config_state=.*?^    restart=yes\nfi\n', script).group()
+        # A tool directory without dockerd, whatever this machine has installed.
+        tools = root / 'tools'
+        shutil.rmtree(tools, ignore_errors=True)
+        tools.mkdir()
+        for name in ('python3', 'find', 'install', *(['dockerd'] if dockerd else [])):
+            (tools / name).symlink_to(shutil.which(name) or '/bin/true')
+        stubs = ('set -euo pipefail\ndie() { printf "%s\\n" "$*" >&2; exit 1; }\nsystemctl() { return 1; }\nrsync() { echo "rsync $*"; }\n'
+                 f'mount={data}\nprepare_only={prepare_only}\n')
+        return subprocess.run([shutil.which('bash'), '-c', stubs + block], cwd=kit, env={'PATH': str(tools)}, capture_output=True,
+                              text=True, timeout=60)
+
+    return SimpleNamespace(root=root, data=data, state=state, prepare=prepare,
+                           retained=lambda: sorted(data.glob('retained-*')),
+                           tree=lambda: {str(p.relative_to(data)): p.read_text() for p in data.rglob('*') if p.is_file()})
+
+
+def test_prepare_sets_the_old_docker_state_of_a_retained_disk_aside(rebuilt):
+    before = rebuilt.tree()
+    result = rebuilt.prepare()
+    assert result.returncode == 0, result.stderr
+    (retained,) = rebuilt.retained()
+    assert re.fullmatch(r'retained-\d{8}T\d{6}Z', retained.name) and retained.lstat().st_mode & 0o777 == 0o700
+    assert str(retained) in result.stdout and 'Remove it by hand' in result.stdout
+    # Every file still exists: only these four entries moved.
+    moved = {'docker': 'docker', 'containerd': 'containerd', 'paperclip-hermes/service-op.json': 'service-op.json',
+             'paperclip-hermes/last-op.json': 'last-op.json'}
+
+    def new_place(path):
+        for old, new in moved.items():
+            if path == old or path.startswith(old + '/'):
+                return retained.name + '/' + new + path[len(old):]
+        return path
+    assert rebuilt.tree() == {new_place(path): text for path, text in before.items()}
+    assert {'paperclip-hermes/' + name + '.json' for name in ('join-started', 'last-backup', 'last-restore')} <= set(rebuilt.tree())
+    # The restore starts with an empty Docker that is already configured, so the next preparation changes nothing.
+    assert not any((rebuilt.data / 'docker').iterdir()) and not any((rebuilt.data / 'containerd').iterdir())
+    after = rebuilt.tree()
+    (rebuilt.data / 'docker/new').write_text('restored data')
+    assert rebuilt.prepare().returncode == 0
+    assert rebuilt.tree() == {**after, 'docker/new': 'restored data'} and rebuilt.retained() == [retained]
+
+
+def make_file(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('x')
+
+
+def replace_with_link(path):
+    path.rename(path.with_name(path.name + '-real'))
+    path.symlink_to(path.with_name(path.name + '-real'))
+
+
+@pytest.mark.parametrize('change,options', [
+    (lambda h: None, {'prepare_only': 'no'}),
+    (lambda h: None, {'dockerd': True}),
+    # A migration of this host's own state that was cut off.
+    (lambda h: make_file(h.root / 'var/lib/docker/volumes/x'), {}),
+    (lambda h: make_file(h.root / 'var/lib/containerd/x'), {}),
+    # No proof that the disk is this kit's.
+    (lambda h: shutil.rmtree(h.state), {}),
+    (lambda h: h.state.chmod(0o755), {}),
+    (lambda h: os.chown(h.state, 1000, 1000), {}),
+    (lambda h: replace_with_link(h.state), {}),
+    (lambda h: replace_with_link(h.data / 'docker'), {}),
+    (lambda h: [replace_with_link(h.data / name) for name in ('docker', 'containerd')], {}),
+    (lambda h: os.chown(h.data / 'containerd', 1000, 1000), {}),
+], ids=['normal bootstrap', 'docker installed', 'docker state here', 'containerd state here', 'no state directory', 'open state directory',
+        'state directory of a user', 'linked state directory', 'linked docker', 'linked docker and containerd', 'containerd of a user'])
+def test_prepare_still_refuses_a_nonempty_destination(rebuilt, change, options):
+    change(rebuilt)
+    before = rebuilt.tree()
+    result = rebuilt.prepare(**options)
+    assert result.returncode == 1 and 'is nonempty; reconcile any interrupted migration first.' in result.stderr
+    assert rebuilt.tree() == before and not rebuilt.retained()
+
+
+def test_prepare_never_sets_aside_state_that_docker_uses(rebuilt):
+    # A later release changes a Docker setting: the configured root is the data disk, so its state is this host's own.
+    make_file(rebuilt.root / 'etc/docker/daemon.json')
+    (rebuilt.root / 'etc/docker/daemon.json').write_text(json.dumps({'data-root': str(rebuilt.data / 'docker')}))
+    make_file(rebuilt.root / 'etc/containerd/config.toml')
+    (rebuilt.root / 'etc/containerd/config.toml').write_text(f'root = "{rebuilt.data}/containerd"\n')
+    before = rebuilt.tree()
+    assert rebuilt.prepare().returncode == 0
+    assert rebuilt.tree() == before and not rebuilt.retained()
+
+
+def test_prepare_of_a_new_disk_sets_nothing_aside(rebuilt):
+    for name in ('docker', 'containerd'):
+        shutil.rmtree(rebuilt.data / name)
+    before = rebuilt.tree()
+    result = rebuilt.prepare()
+    assert (result.returncode, result.stdout) == (0, '')
+    assert rebuilt.tree() == before and not rebuilt.retained()
+
+
+def load_host_config(rebuilt):
+    spec = importlib.util.spec_from_file_location('rebuilt_host_config', rebuilt.root / 'kit/host-config.py')
+    host = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(host)
+    return host
+
+
+def test_the_renames_are_on_disk_before_docker_gets_its_new_settings(rebuilt, monkeypatch):
+    # The settings are on the OS disk: after a power loss they must not point Docker at the old state.
+    host, synced = load_host_config(rebuilt), []
+    monkeypatch.setattr(host.os, 'sync', lambda: synced.append(rebuilt.tree()))
+    host.set_aside(str(rebuilt.data))
+    monkeypatch.undo()
+    assert synced == [rebuilt.tree()]
+
+
+@pytest.mark.parametrize('renames', [1, 2, 3])
+def test_setting_aside_can_be_repeated_after_it_was_cut_off(rebuilt, monkeypatch, renames):
+    host = load_host_config(rebuilt)
+    real, done = os.rename, []
+
+    def rename(*args):
+        if len(done) == renames:
+            raise KeyboardInterrupt
+        done.append(args)
+        real(*args)
+    monkeypatch.setattr(host.os, 'rename', rename)
+    with pytest.raises(KeyboardInterrupt):
+        host.set_aside(str(rebuilt.data))
+    monkeypatch.undo()
+    (first,) = rebuilt.retained()
+    first.rename(first.with_name('retained-20260101T000000Z'))  # the second run is later than the first one
+    result = rebuilt.prepare()
+    assert result.returncode == 0, result.stderr
+    assert len(rebuilt.retained()) == 2
+    kept = {path.split('/', 1)[1] for path in rebuilt.tree() if path.startswith('retained-')}
+    assert kept == {'docker/volumes/db/_data/row', 'containerd/meta', 'service-op.json', 'last-op.json'}
+    assert not any((rebuilt.data / 'docker').iterdir()) and not any((rebuilt.data / 'containerd').iterdir())

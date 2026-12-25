@@ -853,13 +853,13 @@ class VerifyTests(VaultMoveTestCase):
         properties = self.at("blob-show", "backups", v.MIGRATED, "restore")
         inventory = self.at("inventory", "restore", v.DESTINATION)
         maintenance = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1])
-        meta = self.index(lambda e: e[:3] == ("blob-show", "backups", v.MIGRATED) and e[3] == "restore", maintenance)
-        check = self.index(lambda e: e[0] == "check_recipient", meta)
+        meta = self.index(lambda e: e[:3] == ("blob-show", "backups", v.MIGRATED) and e[3] == "restore", inventory)
+        check = self.index(lambda e: e[0] == "check_recipient", maintenance)
         poll = self.index(lambda e: e[0] == "staging-list" and e[1] == "restore" and e[2] == v.DESTINATION_STAGING)
         sas = self.index(lambda e: e[:5] == ("sas", "r", "restore", v.DESTINATION_STAGING, v.rw.STAGING))
         deliver = self.at("deliver")
         restored = self.index(lambda e: e[0] == "command" and e[1][0] == "restore.sh")
-        order = [properties, inventory, maintenance, meta, check, poll, sas, deliver, restored]
+        order = [properties, inventory, meta, maintenance, check, poll, sas, deliver, restored]
         self.assertNotIn(-1, order, self.log)
         self.assertEqual(order, sorted(order), self.log)
         shows = [e for e in self.log if e[0] == "account" and e[3] == "backups"]
@@ -880,6 +880,40 @@ class VerifyTests(VaultMoveTestCase):
         self.assertEqual(argv[0][-4:], ("--blob", v.MIGRATED, "--vm-id", self.vm["id"]))
         self.assertEqual(self.kit["last-restore"]["blob"], v.MIGRATED)
         self.assertIn("VERIFY MANIFEST config/receipts/vault-move-verify-" + TARGET + ".json", self.stdout)
+
+    def test_ph_restore_reads_an_older_archive_under_its_migrated_name(self):
+        # Issue 93: the operator dispatches the name that the receipts give; only the reads from the vault use the new one.
+        def ready():
+            self.setup_world()
+            self.workflow = "ph-restore.yml"
+            self.use_phase("restore")
+            self.values["vault_move"] = v.block("switched")
+            self.moved()
+            self.inputs["blob"] = v.ARCHIVE
+            self.rebuilt()
+            self.use_delivery()
+            self.stage_after, self.kit["last-restore"] = 1, None
+        for custody in ("operator", "vault"):
+            with self.subTest(custody):
+                ready()
+                self.values["custody"] = custody
+                self.inputs["accept_runner_exposure"] = custody == "vault"
+                self.assertIsNone(self.run_deploy(restore.restore), self.stdout)
+                reads = [e for e in self.log if e[0] in ("blob-show", "blob-download") and e[1] == "backups"]
+                self.assertEqual({e[2] for e in reads}, {v.MIGRATED})
+                self.assertEqual("blob-download" in {e[0] for e in reads}, custody == "vault")
+                self.assertEqual(" --blob " + v.MIGRATED + " --version " in self.stdout, custody == "operator")
+                argv = [c for c in self.commands() if c[0] == "restore.sh"]
+                self.assertEqual(argv[0][-4:], ("--blob", v.ARCHIVE, "--vm-id", self.vm["id"]))
+                self.assertEqual(self.kit["last-restore"]["blob"], v.ARCHIVE)
+                start = len(self.log)
+                self.assertIsNone(self.run_deploy(restore.restore), "a repeated dispatch continues after the import: " + self.stdout)
+                self.assertFalse([e for e in self.log[start:] if e[0] == "command" and e[1][0] == "restore.sh"])
+        with self.subTest("a switched instance without a valid map refuses before any change"):
+            ready()
+            self.commit("config/migration/map.json", {"entries": {}})
+            self.refused(self.run_deploy(restore.restore), "vault-move-map-invalid")
+            self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
 
     def test_verify_refusals(self):
         cases = {

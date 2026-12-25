@@ -475,8 +475,8 @@ the merged pin protocol, fetches the job's own verified workflow SHA through the
 host agent before any sfctl call (P-H: the backup's kit commit is checked out by
 the restore phase), and rejoins the tailnet with a production join key.
 `phase=restore` (job `restore`, environment `restore`, identities deploy and
-restore) sets maintenance, starts a deallocated VM, reads the backup blob's
-metadata, re-checks the pin, checks out the backup's `kit_commit`, generates an
+restore) reads the backup blob's metadata, sets maintenance, starts a deallocated
+VM, re-checks the pin, checks out the backup's `kit_commit`, generates an
 ephemeral key, stages the re-encrypted backup under the instance's custody,
 encrypts a 1 h read SAS to the pinned recipient only, runs
 `restore.sh --fenced` with the host's own tailnet name (`sfctl tailnet-node`;
@@ -500,8 +500,9 @@ what the host records:
 - A restore or backup is still running: `restore-unresolved`. Wait for it.
 
 The run deletes the one-use key and the staged archive after every failure, also when it
-lost contact with `restore.sh`. A NOTICE line says when it could not; the next restore
-does it first. No host command outlives the maintenance deadline: it is renewed before a
+lost contact with `restore.sh`. A cancelled run does not: it has only seconds, and uses them to
+end the maintenance and to open `host-run-cancelled`. A NOTICE line says when the two may remain;
+the next restore removes them first. No host command outlives the maintenance deadline: it is renewed before a
 command that could need more, and each command stops 10 minutes before it (so
 `restore.sh` has at most 110 minutes).
 
@@ -512,6 +513,13 @@ with `--override-replace` (P-B). To replace a damaged VM, park it first:
 `ph-restore phase=rebuild target=<t> blob=<blob>`, then
 `ph-restore phase=restore target=<t> blob=<blob>`. A rebuild that finds a
 CURRENT pin and a finished host refuses `phase-finished` with that guidance.
+The kept data disk still holds the old Docker state. The rebuild's `fetch --prepare-only`
+renames it to `/data/retained-<UTC time>` and deletes nothing (kit README, "A data disk kept from
+the old host"). A successful restore says so on its summary; the operator removes it by hand
+after the first successful data backup of the restored host.
+
+After a vault switch, dispatch an older backup under its original name. The run reads it under
+the name that `config/migration/map.json` gives; the restore evidence keeps the original name.
 
 Nothing time-bounds the gap between the two runs. op.lock exists only during an
 upgrade, backup or restore, maintenance expires after at most 2 h, and approval
@@ -695,15 +703,17 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   `restore-failed` alert in ph-restore and a `deploy-failed` alert in ph-deploy.
 - P-S (implemented, disabled until the operator accepts that a 1 h read SAS
   reaches the host encrypted, and live probes confirm the restore identity's
-  blob-scoped user-delegation SAS, `/data/restore-staged` under the agent's
-  data-mount checks, and `sfctl messaging off` after a restore):
+  blob-scoped user-delegation SAS and `/data/restore-staged` under the agent's
+  data-mount checks; `restore.sh --activate` settled `sfctl messaging off` after a
+  restore, issue 127):
   `restore.fetch_staged` has the host fetch the staged
   blob itself with `sfctl fetch-staged`, run from the agent-verified checkout of
   the workflow's SHA, with a 1 h read SAS for that one blob
   (`azure.blob_read_sas`) that reaches the host only encrypted to the pinned
   host delivery recipient (`sf-delivery-recipient`); the staged blob itself is
   encrypted to the ephemeral restore key. While `restore.STAGED_FETCH` is False the restore refuses
-  `restore-fetch-unavailable` before the ephemeral key; a reviewed PR flips it.
+  `restore-fetch-unavailable` before the ephemeral key, and before it starts a stopped VM;
+  a reviewed PR flips it.
 - P-T (implemented, disabled until the operator approves main's four ops caller
   entries as the approval source for a restored VM): with
   `deploy.REAUTHORIZE_RESTORED` True, ph-deploy re-authorizes a rebuilt and
@@ -714,8 +724,8 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   with readback, `install-complete-<vmGuid>`, and the `restore-pending` alert
   resolved. While the flag is False a restored VM carries no `sf-approved-sha`,
   the run raises `restore-pending`, ph-deploy refuses `restore-required`, and
-  the upgrade (ADR step 6) is deferred to ph-deploy after the first ph-ops
-  backup.
+  ph-ops only deallocates it. So no workflow takes its first data backup or
+  upgrades it (ADR step 6) until a reviewed PR turns the flag on.
 - P-U (implemented, disabled until a live probe under the production Tailscale
   credential confirms the token exchange, the device delete and the node fields
   of `tailscale status --json`): a first install records the joined node as

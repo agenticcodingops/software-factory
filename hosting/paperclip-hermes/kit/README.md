@@ -298,7 +298,8 @@ both Docker's data root and containerd's separate image store on the mount.
 Existing stopped state is copied with ownership/xattrs preserved; original
 directories are retained, not deleted. A nonempty migration destination or a
 changed mount marker requires manual reconciliation rather than an overwrite.
-An interrupted copy is intentionally not resumed automatically.
+An interrupted copy is intentionally not resumed automatically. The one exception is
+a rebuilt host that is [prepared for a restore](#a-data-disk-kept-from-the-old-host).
 
 The systemd Docker drop-in requires the mount and installs three DROP rules
 before every daemon start, including reboots: all traffic to IMDS
@@ -1155,6 +1156,37 @@ needs no application credentials, installs age, and starts no Compose service:
 sudo bash bootstrap.sh --prepare-only /data
 ~~~
 
+#### A data disk kept from the old host
+
+After `ph-teardown mode=park`, or when the VM was lost, the data disk still holds the
+old host's Docker state. `bootstrap.sh --prepare-only`, which `ph-restore phase=rebuild`
+also runs, then renames `docker` and `containerd` into
+`/data/retained-<UTC time>`, so that the restore starts with an empty Docker. It does
+this only when all of these are true:
+
+- the new OS disk has no Docker Engine and no Docker or containerd state of its own;
+- the disk has the kit's `/data/paperclip-hermes` directory, owned by root with mode 0700.
+
+In every other case it changes nothing and stops at the nonempty directory, as before. The two journals
+`service-op.json` and `last-op.json` move with the Docker state, because they describe
+its containers. All other records and `/data/rollback` stay where they are.
+
+Nothing is deleted. The old state stays on the disk, so the disk needs room for it and
+for the restored data at the same time. After the restored host has made its first
+successful data backup, and you need nothing more from the old state, list it and
+remove it by hand. No tool does this for you:
+
+~~~sh
+sudo ls -ld /data/retained-*
+sudo rm -rf -- /data/retained-<UTC time>
+~~~
+
+Preparing the host again after a run that was cut off is safe. It can leave a second
+`/data/retained-` directory: treat it the same way. When the workflow prepares the host, the
+message about this is not in its log, so look for the directory yourself.
+
+#### Transfer the backup and restore it
+
 Do not run a normal bootstrap on the restore destination first: restore requires
 an empty target directory and a Compose project with no existing containers,
 networks or volumes. Use a different project name only for a deliberately
@@ -1169,8 +1201,9 @@ restore identity, so it reaches no plaintext) to the host's delivery key, and
 `sfctl fetch-staged` downloads that blob to `/data/restore-staged`. The flag
 stays False until the operator accepts that the read SAS reaches the host as
 ciphertext and live probes confirm the restore identity's blob-scoped
-user-delegation SAS, the staged directory under the host agent's data-mount
-checks, and `sfctl messaging off` after a restore; a reviewed PR then flips it.
+user-delegation SAS and the staged directory under the host agent's data-mount
+checks; a reviewed PR then flips it. `sfctl messaging off` after a restore is no
+longer open: with `--activate` (below) it acts on the restored project (issue 127).
 Until then the statement above holds for the workflow too.
 
 Set RESTORE_HOSTNAME to the destination host's actual MagicDNS FQDN in your private shell.

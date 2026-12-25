@@ -30,6 +30,7 @@ sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(FIXTURES))
 
 from sfwf import alerts, config, context  # noqa: E402
+import child  # noqa: E402
 import workflow_policy as policy  # noqa: E402
 
 # The base has no deploy module. Guarded so each named test reports its own failure there and
@@ -653,8 +654,7 @@ class UpgradeTests(DeployTestCase):
             process = subprocess.Popen([sys.executable, str(FIXTURES / "sigterm_harness.py"), str(out)],
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
-                line = process.stdout.readline()
-                self.assertEqual(line, "upgrade-started\n", process.stderr.read() if not line else line)
+                self.assertEqual(child.first_line(process), "upgrade-started\n")
                 process.send_signal(signal.SIGTERM)
                 process.wait(timeout=60)
             finally:

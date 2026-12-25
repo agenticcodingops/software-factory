@@ -105,10 +105,13 @@ config_state=$(python3 host-config.py changed "$mount")
 if [[ $config_state == yes ]]; then
     roots=$(python3 host-config.py roots)
     read -r old_docker old_containerd <<<"$roots"
+    # A rebuilt host (new OS disk, no Docker yet) whose data disk still holds the old Docker state. Only a preparation for
+    # a restore sets it aside; the checks are in host-config.py, and the check below still refuses everything else.
+    if [[ $prepare_only == yes ]] && ! command -v dockerd >/dev/null; then python3 host-config.py set-aside "$mount"; fi
     for pair in "$old_docker:$mount/docker" "$old_containerd:$mount/containerd"; do
         src=${pair%%:*}; dst=${pair#*:}
         [[ $src == "$dst" || $dst != "$src/"* && $src != "$dst/"* ]] || die 'Overlapping data roots are unsafe to copy.'
-        if [[ $src != "$dst" && -d $dst ]] && [[ -n $(find "$dst" -mindepth 1 -print -quit) ]]; then
+        if [[ $src != "$dst" && -d $dst ]] && [[ -n $(find "$dst/" -mindepth 1 -print -quit) ]]; then
             die "Destination $dst is nonempty; reconcile any interrupted migration first."
         fi
     done
