@@ -11,7 +11,7 @@ import urllib.error
 
 from test_ph_ops import Fixture, RESOURCE
 from test_sfwf_config import FakeAPITestCase
-from sfwf import alerts, azure, config, context, cost, ops, restore
+from sfwf import alerts, azure, config, context, cost, deploy, ops, restore
 
 
 def response(value):
@@ -30,9 +30,10 @@ class CostTests(Fixture,unittest.TestCase):
         except context.WorkflowError as exc:
             self.assertEqual(exc.outcome,"ops-failed");return None
 
-    def staged_fetch(self):
-        """The guard asks for a park only when this release can bring a parked host back."""
+    def reversible(self):
+        """The guard asks for a park only when this release can bring a parked host back into service."""
         self.patch(mock.patch.object(restore,"STAGED_FETCH",True))
+        self.patch(mock.patch.object(deploy,"REAUTHORIZE_RESTORED",True))
 
     def output(self):
         return Path(os.environ["GITHUB_OUTPUT"]).read_text()
@@ -57,6 +58,44 @@ class CostTests(Fixture,unittest.TestCase):
                      "the next ph-ops run stops it again","Do not run ph-teardown mode=park"):self.assertIn(part,text)
         self.assertNotIn("park requested",self.status_text())
         self.assertFalse(any(v[0]=="resolve" and v[1][0]=="cost-forecast" for v in self.log[self.log.index(("deallocate",)):]))
+
+    def test_a_park_needs_both_flags(self):
+        # With one flag a parked host still cannot serve again: no restore, or a restored VM that every workflow refuses.
+        for fetch,reauthorize in ((False,False),(True,False),(False,True),(True,True)):
+            with self.subTest(fetch=fetch,reauthorize=reauthorize):
+                self.forecast=951;self.power_state="running";self.log.clear();self.writes.clear()
+                Path(os.environ["GITHUB_OUTPUT"]).write_text("")
+                with mock.patch.object(restore,"STAGED_FETCH",fetch),mock.patch.object(deploy,"REAUTHORIZE_RESTORED",reauthorize):
+                    self.assertIsNotNone(self.guard())
+                park=fetch and reauthorize
+                self.assertEqual(self.output(),"park=false\n"+"park=true\n"*park)
+                self.assertEqual(self.log.count(("deallocate",)),int(not park))
+                self.assertEqual("park requested" in self.forecast_text(),park)
+
+    def test_an_answer_with_only_the_cost_so_far_is_not_a_low_forecast(self):
+        def answer(*rows):
+            return {"properties":{"columns":[{"name":n} for n in ("PreTaxCost","UsageDate","CostStatus","Currency")],
+                                  "rows":[[value,20261101,status,"GBP"] for value,status in rows]}}
+        for rows,failed,stopped in ((((10,"Actual"),),True,False),(((10,"Actual"),(5,"Forecast")),False,False),
+                                    (((951,"Actual"),),False,True),(((900,"Actual"),(51,"Forecast")),False,True)):
+            with self.subTest(rows=rows):
+                self.power_state="running";self.log.clear();self.writes.clear()
+                with mock.patch.object(cost,"forecast",return_value=answer(*rows)):
+                    self.assertEqual(self.guard() is None,failed)
+                self.assertEqual("cost-forecast" in self.alert_kinds(),failed or stopped)
+                self.assertEqual(("deallocate",) in self.log,stopped)
+                resolved=any(v[0]=="resolve" and v[1]==("cost-forecast","primary","ops") for v in self.log)
+                self.assertEqual(resolved,not failed and not stopped)
+
+    def test_forecast_stop_waits_for_maintenance_and_survives_an_alert_outage(self):
+        self.forecast=951
+        with mock.patch.dict(self.vm["tags"],{"sf-maintenance-until":(self.now+timedelta(hours=1)).isoformat()}):
+            self.assertIsNone(self.guard())  # A deploy or restore left this lease: 20 minutes, then the stop is skipped.
+        self.assertNotIn(("deallocate",),self.log);self.assertIn("stop-outstanding",self.alert_kinds())
+        self.log.clear()
+        with mock.patch.object(alerts,"open_or_update",side_effect=RuntimeError),mock.patch.object(alerts,"resolve",side_effect=RuntimeError):
+            self.assertIsNone(self.guard())
+        self.assertIn(("deallocate",),self.log);self.assertEqual(self.output(),"park=false\n"*2)
 
     def test_forecast_alert_for_a_vm_that_is_already_off(self):
         self.forecast=951;self.power_state="deallocated"
@@ -154,7 +193,7 @@ class CostTests(Fixture,unittest.TestCase):
                 with self.assertRaises(ValueError):ops.amount({"properties":{"columns":[{"name":n} for n in columns],"rows":[]}})
 
     def test_forecast_park_output(self):
-        self.staged_fetch();self.forecast=951
+        self.reversible();self.forecast=951
         with mock.patch.object(ops,"gate_window_open",return_value=True):self.guard()
         self.assertIn("cost-forecast",self.alert_kinds())
         self.assertIn("park requested",self.status_text())
@@ -199,14 +238,14 @@ class CostTests(Fixture,unittest.TestCase):
 
 
     def test_r3_park_survives_unrelated_stop_failure(self):
-        self.staged_fetch();self.rg=100;self.forecast=951;self.fail_command="backup.sh"
+        self.reversible();self.rg=100;self.forecast=951;self.fail_command="backup.sh"
         self.assertIsNotNone(self.guard())
         self.assertIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())
         self.assertIn("backup-failed",self.alert_kinds())
         self.assertIn("dispatch pending",self.status_text())
 
     def test_r3_deallocated_threshold_has_no_receipt_or_dead_man(self):
-        self.staged_fetch();self.power_state="deallocated";self.rg=100;self.forecast=951
+        self.reversible();self.power_state="deallocated";self.rg=100;self.forecast=951
         self.assertIsNotNone(self.guard())
         self.assertNotIn(("deallocate",),self.log)
         self.assertFalse(self.writes)
@@ -237,7 +276,7 @@ class CostTests(Fixture,unittest.TestCase):
 
 
     def test_r3_park_survives_host_and_notification_outages(self):
-        self.staged_fetch();self.forecast=951
+        self.reversible();self.forecast=951
         with mock.patch.object(azure,"vm_show",side_effect=RuntimeError), mock.patch.object(alerts,"resolve",side_effect=RuntimeError), mock.patch.object(alerts,"open_or_update",side_effect=RuntimeError):
             self.assertIsNotNone(self.guard())
         self.assertIn("park=true",Path(os.environ["GITHUB_OUTPUT"]).read_text())

@@ -20,7 +20,7 @@ import uuid
 from test_sfwf_stdlib import TOOLS, ROOT
 sys.path.insert(0, str(TOOLS / "tests/fixtures/ops"))
 from support import Fixture, fixture_sas, NOW, RECIPIENT, RESOURCE, stanza
-from sfwf import alerts, azure, callers, config, context, cost, envelope, ops, opscheck, receipts, restore, runcmd, selfref, status, timeguard
+from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, opscheck, receipts, restore, runcmd, selfref, status, timeguard
 import workflow_policy as policy
 
 VAULT_SUB = str(uuid.UUID(int=10))
@@ -710,19 +710,19 @@ class OpsTests(Fixture, unittest.TestCase):
         for case in ("low","drill","reversible"):
             with self.subTest(case=case):
                 self.log.clear();self.writes.clear();self.forecast=950 if case=="low" else 951
-                with mock.patch.object(config,"is_drill",return_value=case=="drill"),mock.patch.object(restore,"STAGED_FETCH",case=="reversible"):
+                with mock.patch.object(config,"is_drill",return_value=case=="drill"),mock.patch.object(restore,"STAGED_FETCH",case=="reversible"),mock.patch.object(deploy,"REAUTHORIZE_RESTORED",case=="reversible"):
                     self.assertIsNotNone(self.run_ops())
                 self.assertNotIn(("deallocate",),self.log);self.assertFalse(self.forecast_alerts())
                 resolved=[v[1] for v in self.log if v[0]=="resolve" and v[1][0] in ("cost-forecast","cost-authz")]
                 self.assertEqual(resolved,[("cost-forecast","primary","ph-ops"),("cost-authz","primary","ph-ops")] if case=="low" else [])
 
     def test_unreadable_forecast_in_ops_fails_the_run_and_is_never_low(self):
-        for case,kind in (("error","cost-forecast"),("empty","cost-forecast"),("authz","cost-authz"),("settings","cost-forecast")):
+        for case,kind in (("error","cost-forecast"),("empty","cost-forecast"),("actual","cost-forecast"),("authz","cost-authz"),("settings","cost-forecast")):
             with self.subTest(case=case):
                 self.log.clear();self.writes.clear()
                 credit=self.values.pop("monthly_credit") if case=="settings" else self.values["monthly_credit"]
                 effect={"error":RuntimeError(),"authz":cost.CostAuthz()}.get(case)
-                with mock.patch.object(cost,"forecast",side_effect=effect,return_value={"properties":{"columns":[{"name":"Cost"}],"rows":[]}}):
+                with mock.patch.object(cost,"forecast",side_effect=effect,return_value={"properties":{"columns":[{"name":"Cost"},{"name":"CostStatus"}],"rows":[[1,"Actual"]] if case=="actual" else []}}):
                     self.assertIsNone(self.run_ops())
                 self.values["monthly_credit"]=credit
                 self.assertEqual([v[:3] for v in self.forecast_alerts()],[(kind,"primary","ph-ops")])

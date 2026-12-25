@@ -1540,12 +1540,26 @@ def thresholds(subscription, rg, credit, budget, days):
 
 
 def park_reversible():
-    """True when this release can bring a parked host back: ph-restore needs restore.STAGED_FETCH for that."""
-    from . import restore  # restore imports this module.
-    return restore.STAGED_FETCH is True
+    """True when this release can bring a parked host back into service.
+
+    That needs both flags: without restore.STAGED_FETCH ph-restore cannot restore the data, and without
+    deploy.REAUTHORIZE_RESTORED the restored VM gets no sf-approved-sha, so ph-power and ph-deploy refuse it.
+    """
+    from . import deploy, restore  # Both import this module.
+    return restore.STAGED_FETCH is True and deploy.REAUTHORIZE_RESTORED is True
 
 
-def projected_cost(run, start, end, key="ops"):
+def has_forecast(value):
+    """False when every row is marked as cost so far: with includeActualCost such an answer looks low, but forecasts nothing.
+
+    An answer without the documented CostStatus column gives no such evidence and is accepted.
+    https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
+    """
+    index = next((i for i, col in enumerate(value["properties"]["columns"]) if col["name"].lower() == "coststatus"), None)
+    return index is None or any(str(row[index]).lower() == "forecast" for row in value["properties"]["rows"])
+
+
+def projected_cost(run, start, end, credit, key="ops"):
     """The forecast to the end of the billing period, or None after an alert that fails the run: unreadable is never low.
 
     Any readable forecast closes the alerts of ph-ops, so that they do not outlive its last run with a VM that is on.
@@ -1556,7 +1570,10 @@ def projected_cost(run, start, end, key="ops"):
         "timePeriod":{"from":start.isoformat(), "to":end.isoformat()},
         "dataset":{"granularity":"Daily", "aggregation":{"totalCost":{"name":"Cost", "function":"Sum"}}}}
     try:
-        projected = amount(cost.forecast(run.target, body), forecast=True)
+        value = cost.forecast(run.target, body)
+        projected = amount(value, forecast=True)
+        if not over_forecast(projected, credit) and not has_forecast(value):
+            raise ValueError("no forecast rows")
     except cost.CostAuthz:
         run.failed = True
         run.finding("cost-authz", "Forecast authorization failed; evaluation failed closed.", key)
@@ -1589,7 +1606,7 @@ def forecast_excess(run):
         run.failed = True
         run.finding("cost-forecast", "Missing or invalid cost configuration; evaluation failed closed.", "ph-ops", reason="cost configuration")
         return ()
-    projected = projected_cost(run, start, end, "ph-ops")
+    projected = projected_cost(run, start, end, credit, "ph-ops")
     return (projected, credit) if projected is not None and over_forecast(projected, credit) else ()
 
 
@@ -1666,7 +1683,7 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
         run.lines.append("cost thresholds: " + json.dumps(hits, sort_keys=True))
         if any(hits.values()) and run.vm is not None:
             run.duty("stop", lambda: stop(run, "cost threshold"))
-        projected = projected_cost(run, start, end)
+        projected = projected_cost(run, start, end, credit)
         if projected is None:
             return
         if over_forecast(projected, credit) and not park_reversible():
