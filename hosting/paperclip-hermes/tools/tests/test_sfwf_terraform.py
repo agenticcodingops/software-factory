@@ -297,15 +297,15 @@ class TerraformTests(unittest.TestCase):
                  + '\n{\n  "error": {\n    "code": "AllocationFailed",\n    "message": "' + secret + '"\n  }\n}\n')
         azurerm = ("Error: creating Managed Disk\n\n" + source + "performing CreateOrUpdate: unexpected status 403 (403 Forbidden) with\nerror: "
                    "RequestDisallowedByPolicy: Resource " + secret + " was disallowed\nby policy.\n")
-        acl = ("Error: Invalid ACL\n\n" + source + "ACL validation failed: test(s) failed; [{alice@example.com [address\n\"tag:pcpilot:443\": want: Drop, got: Accept]}]\n")
+        acl = ("Error: Invalid ACL\n\n" + source + "ACL validation failed: test(s) failed; [{operator@example.com [address\n\"tag:pcpilot:443\": want: Drop, got: Accept]}]\n")
         syntax = "Error: Invalid ACL\n\n" + source + "invalid access controls: line 3, column 5 (400)\n"
         for name, text, expected in (
                 ("azapi", azapi, "Azure error code AllocationFailed"), ("azurerm", azurerm, "Azure error code RequestDisallowedByPolicy"),
                 ("two errors", azapi + "\n" + azurerm + "\n" + azapi, "Azure error code AllocationFailed, RequestDisallowedByPolicy"),
-                ("policy test", acl, 'Invalid ACL: ACL validation failed: test(s) failed; [{alice@example.com [address "tag:pcpilot:443": want: Drop, got: Accept]}]'),
+                ("policy test", acl, 'Invalid ACL: ACL validation failed: test(s) failed; [{operator@example.com [address "tag:pcpilot:443": want: Drop, got: Accept]}]'),
                 ("policy syntax", syntax, "Invalid ACL: invalid access controls: line 3, column 5 (400)"),
                 ("policy among others", azurerm + "\n" + acl + "\nError: Other\n\n" + secret + "\n", 'Invalid ACL: ACL validation failed: test(s) failed; '
-                 '[{alice@example.com [address "tag:pcpilot:443": want: Drop, got: Accept]}]'),
+                 '[{operator@example.com [address "tag:pcpilot:443": want: Drop, got: Accept]}]'),
                 ("policy without a right to read", "Error: Invalid ACL\n\n" + source + secret + " (403)\n", ""),
                 ("policy without an answer", "Error: Invalid ACL\n\n" + source + "Post " + secret + ": connection refused\n", ""),
                 ("a value in the place of a code", "Error: x\n\nstatus 400 with error: " + secret + ": text\nERROR CODE: " + secret + "\nwith error: The " + secret + "\n", ""),
