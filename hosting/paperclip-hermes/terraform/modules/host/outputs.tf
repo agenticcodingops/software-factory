@@ -21,9 +21,7 @@ output "invariants" {
     public_ip             = var.parked ? null : module.public_ip[0].resource_id
     custom_data           = local.bootstrap_custom_data
     agent_sha256          = local.agent_sha256
-    tags                  = local.vm_tags
-    expires_offset_days   = time_offset.expires.offset_days
-    expires_base          = time_static.created.rfc3339
+    tags                  = var.parked ? null : local.vm_tags
     shutdown              = var.shutdown_time
     shutdown_timezone     = local.shutdown_timezone
     backup                = var.backup_time

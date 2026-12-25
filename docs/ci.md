@@ -29,6 +29,7 @@ CI splits this run into two parallel jobs so neither nears its 45-minute timeout
 `Repository checks` runs `bash ci/check.sh --repository` (everything except the bootstrap Bats
 suite) and `Bootstrap tests` runs `bash ci/check.sh --bootstrap-tests`. The required `checks`
 aggregate fails unless both pass. With no argument, `ci/check.sh` runs both, as above.
+Both jobs [run their tests in parallel](#parallel-tests).
 Gitleaks excludes downloaded `.terraform`, `.venv` and `node_modules` dependencies through
 [.gitleaks.toml](../.gitleaks.toml); committed deployment source and fixtures are scanned.
 The mention workflow exception is documented in [zizmor.yml](../zizmor.yml). The release-notes gate
@@ -117,6 +118,26 @@ and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated
 A score counts killed mutants against all generated mutants, including equivalent survivors.
 See the [guard mutation notes](../ci/guard-mutation.md) for the equivalent mutants and for what is not covered.
 
+### Parallel tests
+
+The tools tests and the Bats suites run one job for each CPU. To run one test after another, for example to
+read a failure or to look for a test that fails only under load, use `SF_CHECK_JOBS=1 bash ci/check.sh`. Another
+number sets that number of jobs.
+
+- **Tools tests.** [ci/count_tests.py](../ci/count_tests.py) starts one process for each test file, the largest
+  files first. It prints the log of each file in one piece and the failed files last. The run fails when a file
+  fails, crashes, ends early, gives no tests, or runs for more than 20 minutes (2 hours outside CI). It also
+  compares the names of the tests that started with one discovery of the whole suite, in a process of its own:
+  each test must start exactly once. Every process writes its own coverage data, and `coverage combine` joins all
+  of it before the report and the floors.
+- **Bats suites.** Bats runs the tests of one file in parallel with its own `--jobs` option. It prints the results
+  in the order of the file, with the whole output of a failed test in one piece, and fails when a test has no result.
+  This needs `flock` from util-linux, but not GNU parallel, which Bats uses only to run several files at once.
+  Without `flock`, the suites run one test after another and `ci/check.sh` says so.
+
+A test must therefore not depend on the order of the tests, or share a file, a port or a directory with another
+test. Use a temporary directory, and port 0 for a server.
+
 ### Test counts
 
 A suite that runs no tests can still pass: before Python 3.12, `unittest` exits 0 when it finds none.
@@ -124,7 +145,8 @@ So CI runs each test suite through [ci/count_tests.py](../ci/count_tests.py), wh
 `kit: 619 ran, 0 skipped (floor 619)`. It fails the run when a suite:
 
 - ran no tests,
-- ran fewer tests than its `floor`, where a skipped test does not count, or
+- ran fewer tests than its `floor`, where a skipped test does not count,
+- wrote a TAP report without a passed or skipped result for each test of its plan, or
 - skipped or no longer has a test on its `must_run` list.
 
 The rules are in [ci/test-counts.json](../ci/test-counts.json). A new test needs no change there. If you

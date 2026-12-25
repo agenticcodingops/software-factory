@@ -346,7 +346,8 @@ class DeployWorld:
         self.pending_tags = dict(values)
         self.hook("tags")
         self.log.append(("tags", dict(values), self.now.isoformat()))
-        self.tags.update(values)
+        spelling = {key.lower(): key for key in self.tags}  # as in Azure, a name in another case is the same tag
+        self.tags.update({spelling.get(key.lower(), key): value for key, value in values.items()})
 
     def delete_tags(self, target, values):
         # azure.clear_recovery_tags runs for real above this; Delete removes only matching name=value pairs.
@@ -758,6 +759,9 @@ class DeployWorld:
 
     def protocol_writes(self):
         return [values for values in self.tag_writes() if any(key in values for key in azure.TAG_WRITERS)]
+
+    def expiry_writes(self):
+        return [values["expires"] for values in self.tag_writes() if "expires" in values]
 
     def maintenance_writes(self):
         return [values["sf-maintenance-until"] for values in self.tag_writes() if "sf-maintenance-until" in values]

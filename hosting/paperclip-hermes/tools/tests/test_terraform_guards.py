@@ -353,8 +353,27 @@ class PlanTests(unittest.TestCase):
                 change["after_unknown"] = unknown
                 address = p["resource_changes"][0]["address"]
                 affected = self.live_tags if unknown == {"tags": True} else (tag,)
+                affected += ("expires",) if unknown == {"tags": True} else ()
                 self.assertEqual(plan.guard(p, True), [f"{address}: protocol tag changed/unknown: {key}" for key in affected],
                                  (tag, new, unknown))
+
+    def test_a_plan_gives_an_expiry_date_only_to_a_vm_without_one(self):
+        rejected, date = ["fixture: protocol tag changed/unknown: expires"], "2026-12-30T12:00:00+00:00"
+        for before, after, unknown, findings in (
+            ({}, {"expires": date}, {}, []),
+            ({"expires": date}, {"expires": date}, {}, []),
+            ({"expires": date}, {"expires": "2099-01-01T00:00:00Z"}, {}, rejected),
+            ({"expires": date}, {}, {}, rejected),
+            ({"expires": date}, {"Expires": "2099-01-01T00:00:00Z"}, {}, rejected),
+            ({"expires": date}, {"expires": date, "Expires": "2099-01-01T00:00:00Z"}, {}, rejected),
+            ({}, {}, {"tags": {"expires": True}}, rejected),
+        ):
+            with self.subTest(before=before, after=after, unknown=unknown):
+                kind = "Microsoft.Compute/virtualMachines@2024-07-01"
+                self.assertEqual(self.findings_for("azapi_resource", override=True, actions=["update"], before={"type": kind, "tags": before},
+                                                   after={"type": kind, "tags": after}, after_unknown=unknown), findings)
+        self.assertEqual(self.findings_for("azapi_resource", actions=["create"], before=None,
+                                           after={"type": "Microsoft.Compute/virtualMachines@2024-07-01", "tags": {"expires": date}}), [])
 
     def test_protocol_tag_names_are_compared_without_case(self):
         rejected = ["fixture: protocol tag changed/unknown: sf-approved-sha"]

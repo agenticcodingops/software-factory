@@ -474,6 +474,17 @@ plans, uses -lock=false for plan environment and runs the merged plan-guard
 CLI before apply. Only explicit override_replace adds its override flag.
 The merged renderer must authorize an isolated destroy tree first.
 
+`expires` passes through in the same way. `deploy.renew_expiry` moves it to 30 days later, through
+`azure.set_expires`, which only the ph-deploy/deploy/production job may call. It is the last step of
+an upgrade, a deployment at the same release, a finalize, a completed rollback, a re-authorization and a
+first install, and it also runs at the planned stop for the secrets. A refused run does not renew, nor
+does a rollback that ends `rollback-handoff-pending`. ph-rotate-age, ph-move and ph-restore deploy no
+release, so they do not renew either; a VM that ph-move or ph-restore creates gets its first date from
+Terraform. When the write or its readback fails, the run ends `deploy-failed` before the handoff
+manifest, and the next dispatch repeats the write. plan-guard refuses a plan that changes or removes the
+date. ph-ops raises `expires` from three days before the date, and also when the tag is missing,
+unreadable or more than 31 days ahead; it stops the host once the date has passed.
+
 Fresh hosts plan null custom_data with render_for_new_vm true, writing an
 audit-only `receipts/<target>/render-<run_id>-<attempt>.json` before apply when
 holding mint. Rebuild holds no mint. Existing hosts with receipt bytes plan

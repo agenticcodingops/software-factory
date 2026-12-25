@@ -434,7 +434,8 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
             self.assertTrue(child_pid.exists(), 'fixture child never acquired its lock')
             import fcntl
             with child_lock.open('r') as lock:
-                deadline = time.monotonic() + 2
+                # The child sleeps for 60 s, so a kept lock still fails the test when a busy machine ends it late.
+                deadline = time.monotonic() + 30
                 while True:
                     try:
                         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -792,7 +793,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                     self.fail('acquired busy lock')
             self.assertEqual(failure.exception.code, 8)
         finally:
-            holder.communicate(timeout=5)
+            holder.communicate(timeout=60)  # only a guard against a hang
         for status, extended, expected in (('running', 'running', 'running'), ('not started', '', 'running'),
                                            ('done', 'disabled', 'error'), ('error', '', 'error')):
             with self.subTest(status=status, extended=extended):
@@ -866,7 +867,7 @@ os.execv('/usr/bin/git', ['/usr/bin/git'] + args)
                                 self.uid, '/usr/bin/bash', self.agent.cleared_env(self.root))
                     self.assertTrue(ready.exists())
                     with child_lock.open() as lock:
-                        deadline = time.monotonic() + 5
+                        deadline = time.monotonic() + 30  # half of the 60 s that the child sleeps
                         while True:
                             try:
                                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
