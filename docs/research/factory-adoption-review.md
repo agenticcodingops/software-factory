@@ -5,6 +5,9 @@ Review date: 2026-11-29. Reviewed files: [factory-adoption-plan.md](factory-adop
 The reviewer is from a different model family than the plan's author. The review is read-only: no external code was
 run, and no issue, PR, comment or setting was created or changed.
 
+Later decision, 2026-12-24: [ADR 0002](../adr/0002-change-risk-tiers.md#decision-6-evidence-is-a-ci-artifact) reopens A01, A03 and A04 item 2.
+The verdicts below are unchanged.
+
 ## Method
 
 - **Ground truth.** [ADR 0001](../adr/0001-azure-deployment.md) (decisions, repository layout, upgrades and

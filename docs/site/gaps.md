@@ -46,4 +46,4 @@ Questions an article would need answered that this repository cannot answer. The
 ## Documentation conflicts
 
 1. ADR 0001's header still says `hosting/paperclip-hermes/` and its implementation "are absent at this revision", while the code exists. The research plan calls that prose stale ([factory adoption plan](../research/factory-adoption-plan.md#current-state-and-target)). Will the ADR be revised, and when?
-2. The ADR names ADR 0002, the pilot security model, in its planned layout ([ADR 0001, Repository layout](../adr/0001-azure-deployment.md#repository-layout)). It is not in this repository. Does it exist, and may an article cite it?
+2. The ADR names ADR 0002, the pilot security model, in its planned layout ([ADR 0001, Repository layout](../adr/0001-azure-deployment.md#repository-layout)). It is not in this repository. Does it exist, and may an article cite it? The number 0002 now belongs to [another ADR, on change risk tiers](../adr/0002-change-risk-tiers.md).
