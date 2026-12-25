@@ -126,7 +126,9 @@ def run_kit_tests(kit):
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir=.", "tests"]
     command += [f"--deselect=tests/{name}" for name in DESELECTED]
     if os.geteuid():
-        command = ["sudo", "env", f"PATH={os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE=1", *command]
+        # As in ci/check.sh, root finds programs only next to this Python and in the system directories.
+        path = f"{Path(sys.executable).parent}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        command = ["sudo", "env", f"PATH={path}", "PYTHONDONTWRITEBYTECODE=1", *command]
     # Run outside the checkout, so a test cannot pass by finding the repository.
     result = subprocess.run(command, cwd=kit, stdout=subprocess.PIPE, text=True, check=False)
     print(result.stdout)
