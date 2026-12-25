@@ -20,7 +20,7 @@ fi
 reports=$(mktemp -d)
 trap 'rm -rf -- "$reports"' EXIT
 # The tools tests and the Bats suites run one job for each CPU. SF_CHECK_JOBS=1 runs one test after another.
-jobs=${SF_CHECK_JOBS:-$(nproc)}
+jobs=${SF_CHECK_JOBS:-$(nproc || getconf _NPROCESSORS_ONLN || echo 1)}
 [[ $jobs =~ ^[1-9][0-9]*$ ]] || { echo "SF_CHECK_JOBS must be a positive number, not '$jobs'" >&2; exit 2; }
 bats_jobs=()
 if (( jobs > 1 )); then

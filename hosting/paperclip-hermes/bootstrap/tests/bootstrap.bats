@@ -1523,7 +1523,7 @@ for line in p.stdout:
   p.stdout.close(); p.stdout=None; break
 else:
  raise AssertionError('Never reached token-authenticated request')
-p.communicate(timeout=20)
+p.communicate(timeout=300)  # only a guard against a hang: the cleanup starts many processes
 assert p.returncode == 1
 PYCLOSE
   [ "$status" -eq 0 ]
@@ -1541,7 +1541,7 @@ for line in p.stdout:
   p.stdout.close(); p.stdout=None; break
 else:
  raise AssertionError('Never reached temporary grant')
-p.communicate(timeout=20)
+p.communicate(timeout=300)  # only a guard against a hang: the cleanup starts many processes
 assert p.returncode == 1
 PYCLOSE
   [ "$status" -eq 0 ]

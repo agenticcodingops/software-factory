@@ -3,6 +3,7 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -61,6 +62,17 @@ class RuleTests(CountTestCase):
                 status, output = self.count(self.report(name, text), floor=0)
                 self.assertEqual(status, 1)
                 self.assertIn("example: no tests ran\n", output)
+
+    def test_a_tap_report_must_hold_every_test_of_its_plan(self):
+        for text, problem in (("1..3\nok 1 a\nok 3 c\n", "2 tests passed, but the plan is 3"),
+                              ("1..2\nok 1 a\nnot ok 2 b\n", "1 tests passed, but the plan is 2"),
+                              ("1..2\nok 1 a\nok 1 a\n", "2 tests passed, but the plan is 2"),
+                              ("1..1\nok 1 a\n1..1\nok 1 a\n", "2 tests passed, but the plan is 1 and 1"),
+                              ("ok 1 a\n", "1 tests passed, but the plan is missing")):
+            with self.subTest(text=text):
+                status, output = self.count(self.report("run.tap", text))
+                self.assertEqual(status, 1, output)
+                self.assertIn(f"example: {problem}\n", output)
 
     def test_must_run_tests_may_not_be_skipped_or_missing(self):
         report = self.report("run.tap", self.TAP)
@@ -153,9 +165,11 @@ class ParallelTests(CountTestCase):
 
     def discover(self, files, **rules):
         for name, body in files.items():
-            (self.root / name).write_text("import os, sys, time, unittest\n" + textwrap.dedent(body), encoding="utf-8")
-            self.addCleanup(sys.modules.pop, name.removesuffix(".py"), None)
-        with mock.patch.object(sys, "path", list(sys.path)):
+            path = self.root / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text("import os, sys, time, unittest\n" + textwrap.dedent(body), encoding="utf-8")
+        # A subtest can write a file again within a second. Then Python would take a cached module for the new file.
+        with mock.patch.dict(os.environ, {"PYTHONDONTWRITEBYTECODE": "1"}):
             return self.count("discover", "-s", str(self.root), "-v", "--jobs", "2", **rules)
 
     GOOD = """\
@@ -191,17 +205,21 @@ class ParallelTests(CountTestCase):
 
     def test_a_file_that_crashes_exits_or_hangs_fails(self):
         for body, problem in (("os._exit(0)", "ended early with exit status 0"), ("os.kill(os.getpid(), 9)", "exit status -9"),
-                              ("raise SystemExit(0)", "exit status 1"), ("time.sleep(60)", "stopped after 5 s")):
-            limit = 5 if "sleep" in body else 60
+                              ("raise SystemExit(0)", "exit status 1"), ("time.sleep(60)", "stopped after 10 s")):
+            limit = 10 if "sleep" in body else 60
             with self.subTest(body=body), mock.patch.object(count_tests, "FILE_LIMIT_SECONDS", limit):
                 status, output = self.discover({"test_a.py": self.GOOD, "test_stop.py": f"""\
                     class Stop(unittest.TestCase):
                         @classmethod
-                        def setUpClass(cls): {body}
+                        def setUpClass(cls):
+                            print("the last words")
+                            {body}
                         def test_never_runs(self): pass
                     """})
                 self.assertEqual(status, 1, output)
                 self.assertRegex(output, rf"=== example: test_stop\.py, \d+ s: {problem}\n")
+                if limit == 60:
+                    self.assertIn("the last words\n", output)
                 # On a slow machine, the short limit can stop test_a.py too.
                 self.assertRegex(output, r"example: \d+ discovered tests did not start: .*test_stop\.Stop\.test_never_runs\n")
 
@@ -210,14 +228,36 @@ class ParallelTests(CountTestCase):
         self.assertEqual(status, 1)
         self.assertIn("No module named 'no_such_module'", output)
 
+    def test_a_file_that_ends_the_discovery_fails(self):
+        for body, problem in (("os._exit(0)", "exit status 0"), ("os.kill(os.getpid(), 9)", "exit status -9")):
+            with self.subTest(body=body):
+                status, output = self.discover({"test_a.py": self.GOOD, "test_stop.py": body + "\n"})
+                self.assertEqual(status, 1, output)
+                self.assertIn(f"example: the discovery of the tests ended early ({problem})\n", output)
+
+    def test_a_file_that_gives_no_tests_fails(self):
+        # unittest passes over all three without a word: no module name, no package and no test.
+        for name, body in (("test_with space.py", self.GOOD), ("folder/test_b.py", self.GOOD), ("test_none.py", "")):
+            with self.subTest(name=name):
+                status, output = self.discover({"test_a.py": self.GOOD, name: body})
+                self.assertEqual(status, 1, output)
+                self.assertRegex(output, rf"=== example: {Path(name).name}, \d+ s: no tests ran\n")
+                (self.root / name).unlink()
+
     def test_a_test_that_starts_twice_or_was_not_discovered_fails(self):
-        self.discover({"test_a.py": self.GOOD})
-        for listed, problem in ((["test_a.Good.test_one"], "1 tests started twice or were not discovered: test_a.Good.test_two"),
-                                (["test_a.Good.test_one", "test_a.Good.test_two", "test_z.Lost.test_it"],
-                                 "1 discovered tests did not start: test_z.Lost.test_it")):
-            with self.subTest(listed=listed), mock.patch.object(count_tests, "test_ids", return_value=listed):
-                status, output = self.discover({})
-                self.assertEqual(status, 1)
+        # Each file gives other tests to the run than to the discovery.
+        twice = """\
+            def load_tests(loader, tests, pattern):
+                times = 1 if pattern == "test*.py" else 2
+                return unittest.TestSuite(loader.loadTestsFromTestCase(Good) for _ in range(times))
+            """
+        for change, problem in ((twice, "2 tests started twice or were not discovered: test_a.Good.test_one, test_a.Good.test_two"),
+                                ("if 'list' in sys.argv: del Good.test_two\n",
+                                 "1 tests started twice or were not discovered: test_a.Good.test_two"),
+                                ("if 'file' in sys.argv: del Good.test_two\n", "1 discovered tests did not start: test_a.Good.test_two")):
+            with self.subTest(change=change):
+                status, output = self.discover({"test_a.py": textwrap.dedent(self.GOOD) + textwrap.dedent(change)})
+                self.assertEqual(status, 1, output)
                 self.assertIn(f"example: {problem}\n", output)
 
 

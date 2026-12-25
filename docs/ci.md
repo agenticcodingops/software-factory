@@ -126,9 +126,10 @@ number sets that number of jobs.
 
 - **Tools tests.** [ci/count_tests.py](../ci/count_tests.py) starts one process for each test file, the largest
   files first. It prints the log of each file in one piece and the failed files last. The run fails when a file
-  fails, crashes, ends early, or runs for more than 30 minutes (2 hours outside CI). It also compares the names
-  of the tests that started with one discovery of the whole suite: each test must start exactly once. Every
-  process writes its own coverage data, and `coverage combine` joins all of it before the report and the floors.
+  fails, crashes, ends early, gives no tests, or runs for more than 20 minutes (2 hours outside CI). It also
+  compares the names of the tests that started with one discovery of the whole suite, in a process of its own:
+  each test must start exactly once. Every process writes its own coverage data, and `coverage combine` joins all
+  of it before the report and the floors.
 - **Bats suites.** Bats runs the tests of one file in parallel with its own `--jobs` option. It prints the results
   in the order of the file, with the whole output of a failed test in one piece, and fails when a test has no result.
   This needs `flock` from util-linux, but not GNU parallel, which Bats uses only to run several files at once.
@@ -144,7 +145,8 @@ So CI runs each test suite through [ci/count_tests.py](../ci/count_tests.py), wh
 `kit: 619 ran, 0 skipped (floor 619)`. It fails the run when a suite:
 
 - ran no tests,
-- ran fewer tests than its `floor`, where a skipped test does not count, or
+- ran fewer tests than its `floor`, where a skipped test does not count,
+- wrote a TAP report without a passed or skipped result for each test of its plan, or
 - skipped or no longer has a test on its `must_run` list.
 
 The rules are in [ci/test-counts.json](../ci/test-counts.json). A new test needs no change there. If you

@@ -575,7 +575,7 @@ elif name == 'udevadm':
         subprocess.Popen([sys.executable, '-I', '-c', holder, str(root / 'disk'), str(held)],
                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                          stderr=subprocess.DEVNULL, start_new_session=True)
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 60  # a new Python process can start late on a busy machine
         while not held.exists():
             assert time.monotonic() < deadline, 'fixture holder never locked'
             time.sleep(0.02)
