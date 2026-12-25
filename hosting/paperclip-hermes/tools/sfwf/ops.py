@@ -34,6 +34,7 @@ from pathlib import Path
 import re
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 from zoneinfo import ZoneInfo
 
@@ -461,7 +462,8 @@ class Run:
             self.failed = True
             if isinstance(exc, context.WorkflowError) and exc.outcome == "agent-unavailable":
                 try:
-                    self.finding("agent-unavailable", "Host agent recipient unavailable; no credential delivered.")
+                    self.finding("agent-unavailable", exc.reason + ". " + exc.guidance if exc.reason == runcmd.STATUS_CUT
+                                 else "Host agent recipient unavailable; no credential delivered.")
                 except Exception:
                     self.lines.append("agent alert: notification unavailable")
             # No host stderr, credentials, arbitrary exception or remote text in Status.
@@ -523,7 +525,8 @@ class Run:
                     self.failed = True
                     self.lines.append(name + ": deferred: job and run start metadata unavailable")
                     return None
-        if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=125):
+        # The 2 hours that a script may run, and the 20 minutes that RunCommand waits for Azure after it.
+        if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=140):
             self.lines.append(name + ": deferred: per-run budget")
             return None
         if self.mode == "recovery":
@@ -1092,7 +1095,7 @@ def stop_due(run):
     if run.power != "running":
         return False
     try:
-        if timeguard.instant(run.vm["tags"].get("expires")) <= run.now():
+        if timeguard.instant(azure.expires(run.vm["tags"])) <= run.now():
             return True
     except (ValueError, TypeError):
         pass
@@ -1264,13 +1267,25 @@ def token_expiry(run):
 
 
 def expires(run):
-    value = run.vm["tags"].get("expires")
-    if value is None:
-        return
-    if timeguard.instant(value) - run.now() <= timedelta(days=3):
-        run.finding("expires", "VM expires within three days; renew through an approved deployment.")
+    """Alert from three days before the date in the expires tag, and for a date that no deployment wrote."""
+    try:
+        until = timeguard.instant(azure.expires(run.vm["tags"]))
+        left = until - run.now()
+    except (ValueError, TypeError):
+        state = "The server has no readable expiry date (the VM tag expires), so no date limits how long it stays in use."
     else:
-        run.clear("expires")
+        if timedelta(days=3) < left <= timeguard.EXPIRY:
+            run.clear("expires")
+            return
+        day = until.strftime("%Y-%m-%d %H:%M UTC")
+        state = (f"The server's expiry date, {day}, is later than any deployment sets." if left > timedelta(days=3) else
+                 f"The server expires on {day}. After that, every ph-ops run stops it." if left > timedelta(0) else
+                 f"The server expired on {day}. Every ph-ops run now stops it.")
+    run.finding("expires", state + " Nothing is deleted. NEXT: run this command, then approve the run in GitHub:\n\n"
+                "gh workflow run ph-deploy.yml --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + run.target
+                + "\n\nIf nothing changed on main, the run deploys the same release again. It starts the server if it is off, sets the date "
+                "to 30 days later and closes this issue. Renew the worker's GitHub token at the same time: it also lasts 30 days "
+                "(docs/operator/first-deploy.md, \"Renew the server's expiry date\").")
 
 
 def worm(run):
@@ -1559,24 +1574,49 @@ def has_forecast(value):
     return index is None or any(str(row[index]).lower() == "forecast" for row in value["properties"]["rows"])
 
 
-def projected_cost(run, start, end, credit, key="ops"):
-    """The forecast to the end of the billing period, or None after an alert that fails the run: unreadable is never low.
+class NoForecast(ValueError):
+    """Azure answered that it cannot forecast the subscription. The text says what to do."""
 
-    Any readable forecast closes the alerts of ph-ops, so that they do not outlive its last run with a VM that is on.
-    """
+    def __init__(self):
+        super().__init__("Azure has no cost forecast for this subscription. The usual cause is too little cost history: a "
+                         "forecast needs one week after the first charges")
+
+
+def forecast(target, start, end, credit):
+    """The cost of the subscription at the end of the billing period. Raises for every answer that is not a forecast."""
     # Forecast GranularityType is Daily or Monthly, unlike Query's None.
     # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
     body = {"type":"Usage", "timeframe":"Custom", "includeActualCost":True,
         "timePeriod":{"from":start.isoformat(), "to":end.isoformat()},
         "dataset":{"granularity":"Daily", "aggregation":{"totalCost":{"name":"Cost", "function":"Sum"}}}}
     try:
-        value = cost.forecast(run.target, body)
-        projected = amount(value, forecast=True)
-        if not over_forecast(projected, credit) and not has_forecast(value):
-            raise ValueError("no forecast rows")
+        value = cost.forecast(target, body)
+    except urllib.error.HTTPError as exc:
+        # FailedDependency: https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes
+        if exc.code == 424 or b"FailedDependency" in exc.read(65536):
+            raise NoForecast() from None
+        raise
+    if value is None or value["properties"]["rows"] == []:  # None: HTTP 204
+        raise NoForecast()
+    projected = amount(value, forecast=True)
+    if not over_forecast(projected, credit) and not has_forecast(value):
+        raise NoForecast()
+    return projected
+
+
+def projected_cost(run, start, end, credit, key="ops"):
+    """The forecast to the end of the billing period, or None after an alert that fails the run: unreadable is never low.
+
+    Any readable forecast closes the alerts of ph-ops, so that they do not outlive its last run with a VM that is on.
+    """
+    try:
+        projected = forecast(run.target, start, end, credit)
     except cost.CostAuthz:
         run.failed = True
         run.finding("cost-authz", "Forecast authorization failed; evaluation failed closed.", key)
+    except NoForecast as exc:
+        run.failed = True
+        run.finding("cost-forecast", str(exc) + ". Evaluation failed closed.", key)
     except Exception:
         run.failed = True
         run.finding("cost-forecast", "Forecast malformed or unavailable; evaluation failed closed.", key)

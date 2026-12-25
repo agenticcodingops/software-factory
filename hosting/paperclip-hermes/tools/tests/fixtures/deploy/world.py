@@ -19,14 +19,19 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 from unittest import mock
 import urllib.parse
 import uuid
 
-import azure_cli
 from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope, ops, plan, runcmd, selfref, status, terraform
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+import azure_cli  # noqa: E402
+import cost_fixture  # noqa: E402
+import host_state_fixture as host_state  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 TARGET = "demo"
@@ -39,7 +44,7 @@ RECIPIENT = "age1" + "q" * 58
 OTHER_RECIPIENT = "age1" + "p" * 58
 ACCOUNT = "examplebackups"
 IP = "203.0.113.10"
-VM_ADDRESS = terraform.VM_ADDRESS
+VM_ADDRESS = host_state.VM
 FIXTURES = Path(__file__).resolve().parents[1]
 RUN, ATTEMPT = "200", "1"
 SAS_SECRET = "sv=2023-11-03&sig=fixture-secret-signature"
@@ -152,10 +157,10 @@ class DeployWorld:
         self.policy_text, self.acl_live, self.acl_actions, self.tailnet_extra = "{}\n", "{}\n", ["no-op"], []
         self.receipt_mode = None
         # Issue 83 P-U: the stdout of sfctl join-tailnet (the best-effort tailnet node line).
-        self.join_stdout = ""
+        self.join_stdout, self.join_exit = "", 0
         self.node_stdout = ""
         # The VM, its tags and its host state: an initialized host at OLD by default.
-        self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example"}
+        self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example", "location": "uksouth"}
         self.vm_present, self.in_state = True, True
         self.tags = {"sf-approved-sha": OLD, "sf-delivery-recipient": RECIPIENT + ";vm=" + GUID}
         self.vm_custom_data = CUSTOM_OLD
@@ -181,6 +186,7 @@ class DeployWorld:
         self.ips = [IP]
         self.open_ports, self.scan_mode = [], None
         self.pin_modes, self.cloud_init_modes = [], []
+        self.fetch_exits = []  # the exit codes of the next sf-host-agent fetch calls; then it succeeds
         # The secrets a person set on the host; tests of the planned stop take them away before the first run.
         self.host_secrets = {"github-token", "openai-api-key"}
         self.tailnet_name = "example.example.ts.net"  # what the joined node reports; None: no usable status
@@ -224,8 +230,8 @@ class DeployWorld:
             (deploy, "host_stack", self.host_stack), (deploy, "tailnet_stack", self.tailnet_stack),
             (deploy, "tailnet_environment", contextlib.nullcontext), (deploy, "tailnet_variables", self.tailnet_variables),
             (deploy, "download", self.download), (deploy, "_nmap", self.nmap),
-            (cost, "query", lambda t, body: self.cost("query", self.spent)),
-            (cost, "forecast", lambda t, body: self.cost("forecast", self.forecast)),
+            (cost, "query", lambda t, body: self.cost("query", body, self.spent)),
+            (cost, "forecast", lambda t, body: self.cost("forecast", body, self.forecast)),
             (azure, "vm_show", self.vm_show), (azure, "power_state", self.power_state), (azure, "start", self.start),
             (azure, "deallocate", self.deallocate), (azure, "_write_tags", self.write_tags), (azure, "pin_recipient", self.pin),
             (azure, "_delete_tags", self.delete_tags),
@@ -274,13 +280,18 @@ class DeployWorld:
             raise config.ConfigError("missing target")
         return {"status": self.target_status, "tenant": SUBSCRIPTION}
 
-    def cost(self, name, value):
+    def cost(self, name, body, value):
         self.log.append(("cost", name))
         if self.cost_error == "authz":
             raise cost.CostAuthz("fixture")
         if self.cost_error == "read":
             raise RuntimeError("fixture")
-        return {"properties": {"columns": [{"name": "Cost"}], "rows": [[value]]}}
+        if name == "query":
+            # No row, not a zero, while Azure has no cost for the period yet.
+            return {"properties": {"nextLink": None, "columns": [{"name": "Cost"}], "rows": [[value]] if value else []}}
+        if self.cost_error == "no history":
+            raise cost_fixture.refusal(424, "FailedDependency")
+        return cost_fixture.forecast(body, value)
 
     def policy_lint(self, mode, **kwargs):
         self.log.append(("policy-lint", mode))
@@ -343,7 +354,8 @@ class DeployWorld:
         self.pending_tags = dict(values)
         self.hook("tags")
         self.log.append(("tags", dict(values), self.now.isoformat()))
-        self.tags.update(values)
+        spelling = {key.lower(): key for key in self.tags}  # as in Azure, a name in another case is the same tag
+        self.tags.update({spelling.get(key.lower(), key): value for key, value in values.items()})
 
     def delete_tags(self, target, values):
         # azure.clear_recovery_tags runs for real above this; Delete removes only matching name=value pairs.
@@ -400,9 +412,21 @@ class DeployWorld:
 
     def az(self, *args, target=None, identity=None, side="target", timeout=None):
         azure_cli.check(args)
-        if args[:2] == ("vm", "list-ip-addresses"):
-            self.log.append(("ips",))
-            return [{"virtualMachine": {"network": {"publicIpAddresses": [{"ipAddress": ip} for ip in self.ips]}}}]
+        if args[:1] == ("network",):
+            # The deploy identity has network rights only on its resource group, so no list of the whole subscription.
+            self.log.append(("ips", args[1]))
+            vm = self.current_vm()["id"]
+            if args[3:] != ("--subscription", vm.split("/")[2], "--resource-group", vm.split("/")[4]):
+                raise context.WorkflowError("azure-error", "CLI request failed")
+            group = vm.split("/Microsoft.Compute/")[0] + "/Microsoft.Network/"
+            names = ["ip-" + str(index) for index in range(len(self.ips))]
+            if args[1:3] == ("nic", "list"):
+                other = {"virtualMachine": {"id": vm + "-other"}, "ipConfigurations": [{"publicIPAddress": {"id": group + "publicIPAddresses/other"}}]}
+                return [other, {"virtualMachine": None, "ipConfigurations": []}, {"virtualMachine": {"id": vm.upper()}, "ipConfigurations": [
+                    {"publicIPAddress": {"id": group + "publicIPAddresses/" + name}} for name in names] + [{"publicIPAddress": None}]}]
+            if args[1:3] == ("public-ip", "list"):
+                return [{"id": group.lower() + "publicipaddresses/" + name, "ipAddress": ip}
+                        for name, ip in [("other", "203.0.113.99"), *zip(names, self.ips)]]
         if args[:2] == ("disk", "list"):
             self.log.append(("disk-list",))
             # Without --subscription the CLI asks the login's default subscription, which here has no such disk.
@@ -469,11 +493,10 @@ class DeployWorld:
         if not (self.vm_present and self.in_state):
             return {"values": {"root_module": {"resources": [{"address": address, "type": "azurerm_managed_disk", "values": {"id": self.state_disk_id}}
                                                              for address in self.state_addresses]}}}
-        resource = {"address": VM_ADDRESS, "type": "azapi_resource",
-                    "values": {"id": self.vm["id"], "type": "Microsoft.Compute/virtualMachines@2024-07-01", "tags": dict(self.tags)}}
+        resources = [host_state.vm(self.vm_custom_data, id=self.vm["id"], tags=dict(self.tags))]
         if self.state_custom_data:
-            resource["values"]["custom_data"] = self.vm_custom_data
-        return {"values": {"root_module": {"child_modules": [{"resources": [resource]}]}}}
+            resources.append(host_state.invariants(self.vm_custom_data))
+        return host_state.state(*resources)
 
     def tf(self, working_dir, *args, target, identity, side="target"):
         kind = Path(working_dir).name
@@ -503,7 +526,7 @@ class DeployWorld:
             if kind == "host" and terraform._creates_vm(data):
                 self.created += 1
                 self.vm = {"id": vm_id(), "vmId": NEW_GUID if self.created == 1 else str(uuid.UUID(int=10 + self.created)),
-                           "timeCreated": self.now.isoformat(), "name": "example"}
+                           "timeCreated": self.now.isoformat(), "name": "example", "location": "uksouth"}
                 self.vm_present, self.in_state, self.tags = True, True, {}
                 self.vm_custom_data = data["planned_values"]["outputs"]["invariants"]["value"]["custom_data"]
                 self.power = "running"
@@ -573,6 +596,8 @@ class DeployWorld:
                 if self.cloud_init_modes:
                     value["cloud_init"] = self.cloud_init_modes.pop(0)
                 return self.result(0, json.dumps(value))
+            if self.fetch_exits:
+                return self.result(self.fetch_exits.pop(0))
             self.agent_current = argv[2]
             return self.result(0, json.dumps({"fetched": True, "path": "/opt/software-factory/kit-" + argv[2], "prepared": self.prepared}))
         if argv[:2] == ["sfctl", "set-backup-credential"]:
@@ -665,7 +690,8 @@ class DeployWorld:
             self.hook("join")
             self.joined = True
             self.hook("joined")
-            return self.result(0, self.join_stdout)
+            # Exit 1 after 'tailscale up': the kit could not store the HTTPS routes (kit-control.py serve_routes).
+            return self.result(self.join_exit, "" if self.join_exit else self.join_stdout)
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):
             self.hook("bootstrap")
             # host-config.py validate_env refuses a host without its settings, its tailnet name or a secret.
@@ -757,6 +783,9 @@ class DeployWorld:
 
     def protocol_writes(self):
         return [values for values in self.tag_writes() if any(key in values for key in azure.TAG_WRITERS)]
+
+    def expiry_writes(self):
+        return [values["expires"] for values in self.tag_writes() if "expires" in values]
 
     def maintenance_writes(self):
         return [values["sf-maintenance-until"] for values in self.tag_writes() if "sf-maintenance-until" in values]

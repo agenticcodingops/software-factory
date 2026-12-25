@@ -22,12 +22,15 @@ import urllib.request
 
 import yaml
 
+import cost_fixture
+import host_state_fixture as host_state
 from test_sfwf_config import FakeAPITestCase, guid, target_config
 from test_sfwf_stdlib import ROOT, TOOLS
 from sfwf import alerts, azure, callers, claims, config, context, gate, install, plan, selfref, squat, status, terraform
 import workflow_policy
 
 BASE, HEAD, PIN, NEW = (c * 40 for c in "bcad")
+CUSTOM = "private-existing-custom-data"
 CLOCK = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 LIVE = json.loads((TOOLS / "tests/fixtures/tailnet-import/live.json").read_text())
 
@@ -64,8 +67,14 @@ if args[0] == 'plan':
             changes.append({'address':'module.tailnet.'+typ+'.this','type':typ,'change':{'actions':action,
                 'before':{field:before} if field else before, 'after':{field:after} if field else after}})
     elif stack == 'host':
-        body={'type':'Microsoft.Compute/virtualMachines@2024-07-01', 'custom_data':values['bootstrap_custom_data'], 'tags':values['protocol_tags']}
-        changes=[{'address':os.environ['VM_ADDRESS'],'type':'azapi_resource','change':{'actions':action,'before':body,'after':body}}]
+        raw=values['bootstrap_custom_data']
+        after={'type':'Microsoft.Compute/virtualMachines@2024-11-01', 'tags':values['protocol_tags'],
+            'replace_triggers_external_values':[hashlib.sha256(('|'+(raw or '')).encode()).hexdigest()]}
+        before=dict(after)
+        if raw is not None:
+            before['replace_triggers_external_values']=next(r for m in json.loads(os.environ['STATE'])['values']['root_module']['child_modules']
+                for r in m['resources'] if r['address']==os.environ['VM_ADDRESS'])['values']['replace_triggers_external_values']
+        changes=[{'address':os.environ['VM_ADDRESS'],'type':'azapi_resource','change':{'actions':action,'before':before,'after':after}}]
     else:
         typ='azurerm_storage_container_immutability_policy' if os.environ.get('BAD_TRUST') else 'terraform_data'
         changes=[{'address':'module.trust.fixture','type':typ,'change':{'actions':action, 'before':{}, 'after':{'fixture':True} if typ!='terraform_data' else {}}}]
@@ -206,7 +215,7 @@ class ReadonlyTestCase(FakeAPITestCase):
         clearance = gate.format_clearance(mode="operator-only", anchor=BASE, ruleset_id=None, gate_sha=None, cleared_at="2026-12-01T00:00:00Z")
         values = dict(PATH=str(self.decoy) + os.pathsep + os.environ["PATH"], RUNNER_TEMP=str(self.root), STUB_LOG=str(self.log),
                       TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), LIVE=json.dumps(self.live), VM_ADDRESS=terraform.VM_ADDRESS,
-                      GUID=guid(8), STATE=json.dumps({"values": {"root_module": {"resources": [{"address": terraform.VM_ADDRESS, "values": {"custom_data": "private-existing-custom-data"}}]}}}),
+                      GUID=guid(8), STATE=json.dumps(host_state.state(host_state.vm(CUSTOM), host_state.invariants(CUSTOM))),
                       GITHUB_EVENT_PATH=str(self.event_path), GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_SHA=BASE, GITHUB_REF="refs/heads/main",
                       GITHUB_RUN_ID="999", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="plan", GITHUB_ENV=str(self.root / "env"), GITHUB_OUTPUT=str(self.root / "output"),
                       GITHUB_STEP_SUMMARY=str(self.summary_path), GITHUB_SERVER_URL="https://github.com", SF_GATE_CLEARANCE=clearance,
@@ -232,8 +241,9 @@ class ReadonlyTestCase(FakeAPITestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.cost_patches = []
-        for name, value in (("query", 10), ("forecast", 20)):
-            patch = mock.patch.object(plan.cost, name, return_value={"properties": {"columns": [{"name": "PreTaxCost"}], "rows": [[value]]}})
+        spent = {"properties": {"columns": [{"name": "PreTaxCost"}], "rows": [[10]]}}
+        for name, answer in (("query", lambda t, body: spent), ("forecast", lambda t, body: cost_fixture.forecast(body, 20))):
+            patch = mock.patch.object(plan.cost, name, side_effect=answer)
             patch.start()
             self.addCleanup(patch.stop)
 
@@ -384,6 +394,16 @@ class PlanTests(ReadonlyTestCase):
                     self.assertIn("credential configuration changed", self.output)
         self.files[BASE]["config/host-a.tfvars.json"] = original
 
+    def test_a_refused_host_setting_is_named(self):
+        # Azure allows the parentheses. The operator must read why this product refuses them.
+        target = self.value("config/targets/a.json")
+        target["resource_group_name"] = "rg-(a)"
+        self.put(BASE, "config/targets/a.json", target)
+        self.assertEqual(self.run_cli(), 1)
+        self.assertIn("host a: resource_group_name required", self.output)
+        self.assertIn("no parentheses", self.output)
+        self.assertFalse([r for r in self.records("az") if r["argv"][:2] == ["vm", "list"]])
+
     def test_regular_run_plans_all(self):
         self.assertEqual(self.run_cli(), 0, self.error)
         records = [r for r in self.records("terraform") if r["argv"][0] == "plan"]
@@ -469,12 +489,21 @@ class PlanTests(ReadonlyTestCase):
         self.put(HEAD, path, plain().replace(PIN, NEW).replace("v0.1.0", "v0.2.0"))
         with mock.patch.dict(os.environ, SENSITIVE_PLAN="1"):
             self.assertEqual(self.run_cli(), 0, self.error)
-        for value in (guid(8), "/subscriptions/", "sensitive-attribute-value", "private-existing-custom-data"):
+        for value in (guid(8), "/subscriptions/", "sensitive-attribute-value", CUSTOM):
             self.assertNotIn(value, self.output)
         self.assertIn("/releases/tag/v0.2.0", self.output)
         self.assertIn("Retail Prices estimate USD 6.00", self.output)
         self.assertIn("headroom 80.00", self.output)
         self.assertIn("projected spending-limit date 2026-12-11", self.output)
+        with mock.patch.object(plan.cost, "query", return_value={"properties": {"nextLink": None, "columns": [{"name": "PreTaxCost"}], "rows": []}}):
+            self.reset()
+            self.assertEqual(self.run_cli(), 0, self.error)  # no cost yet in this billing period
+        self.assertIn("headroom 80.00", self.output)
+        self.assertIn("projected spending-limit date unavailable: daily run rate", self.output)
+        with mock.patch.object(plan.cost, "forecast", side_effect=cost_fixture.refusal(424, "FailedDependency")):
+            self.reset()
+            self.assertEqual(self.run_cli(), 0, self.error)
+        self.assertIn("headroom/projected spending-limit date unavailable: Azure has no cost forecast", self.output)
         self.reset()
         instance = self.value("config/instance.tfvars.json")
         instance.pop("billing_period_start_day")
@@ -728,6 +757,18 @@ class PlanTests(ReadonlyTestCase):
                     if missing == "receipt":self.assertEqual(self.records("az"), [])
                 self.files = saved_files
 
+    def test_unproven_custom_data_refuses_without_printing_it(self):
+        vm = dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a",
+                  vmId=guid(9), timeCreated="2026-12-01T00:00:00Z", tags={})
+        for name, resources in (("no invariants", [host_state.vm(CUSTOM)]),
+                                ("an older VM's invariants", [host_state.vm("other"), host_state.invariants(CUSTOM)])):
+            with self.subTest(name), mock.patch.dict(os.environ, VMS=json.dumps([vm]), STATE=json.dumps(host_state.state(*resources))):
+                self.reset()
+                self.assertEqual(self.run_cli(), 1)
+                self.assertIn("host state custom_data unavailable", self.output)
+                self.assertNotIn(CUSTOM, self.output)
+                self.assertNotIn("host", [Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"])
+
     def test_protected_nested_containers(self):
         self.event_name("pull_request")
         self.pr_files = [dict(filename="config/host-a.tfvars.json", status="modified")]
@@ -900,7 +941,7 @@ class PlanTests(ReadonlyTestCase):
         with mock.patch.dict(os.environ, VMS=json.dumps([vm])):
             self.assertEqual(self.run_cli(), 0, self.error)
         host = next(r for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "host")
-        self.assertEqual(host["variables"]["bootstrap_custom_data"], "private-existing-custom-data")
+        self.assertEqual(host["variables"]["bootstrap_custom_data"], CUSTOM)
         self.assertFalse(host["variables"]["bootstrap_render_for_new_vm"])
         self.assertEqual(host["variables"]["protocol_tags"], tags)
         self.assertEqual(host["variables"]["source_repository"], callers.SOURCE)

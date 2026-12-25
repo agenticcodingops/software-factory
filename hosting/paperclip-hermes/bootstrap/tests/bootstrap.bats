@@ -193,6 +193,17 @@ PY
   refute_match 'assignment create' "$CALLS"
 }
 
+@test 'trust refuses a resource group name that the host workflows refuse, before any change' {
+  local name
+  for name in 'rg-(example)' 'rg-example.' "$(printf 'r%.0s' {1..91})"; do
+    : > "$CALLS"
+    run boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group "$name" --location example-region --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'Invalid --resource-group'*'no parentheses'* ]]
+    refute_match 'assignment create|^terraform ' "$CALLS"
+  done
+}
+
 @test 'spending-limited same-subscription vault requires explicit risk acceptance' {
   export SPENDING=On
   python3 - <<'PYCODE'
@@ -1621,7 +1632,7 @@ for line in p.stdout:
   p.stdout.close(); p.stdout=None; break
 else:
  raise AssertionError('Never reached token-authenticated request')
-p.communicate(timeout=20)
+p.communicate(timeout=300)  # only a guard against a hang: the cleanup starts many processes
 assert p.returncode == 1
 PYCLOSE
   [ "$status" -eq 0 ]
@@ -1639,7 +1650,7 @@ for line in p.stdout:
   p.stdout.close(); p.stdout=None; break
 else:
  raise AssertionError('Never reached temporary grant')
-p.communicate(timeout=20)
+p.communicate(timeout=300)  # only a guard against a hang: the cleanup starts many processes
 assert p.returncode == 1
 PYCLOSE
   [ "$status" -eq 0 ]

@@ -1,0 +1,38 @@
+# Operator pages: which page to read when
+
+**Nobody has installed this product on a real server yet.** These pages come from the code and its tests. When a step
+behaves differently, stop and report it.
+
+## The first install, in this order
+
+| Step | Page |
+| --- | --- |
+| 1. Prepare your accounts and run the bootstrap | [First install](first-install.md) |
+| 2. Create the host, sign in, hand off the scheduled workflows | [First deploy](first-deploy.md) |
+| 3. Check your budget | [Cost](cost.md) |
+| 4. Prove that it works, before you put real data on it | [Live checks](live-checks.md): Q-D, C1, P1 and the restore drill |
+| 5. Prove that the alerts work | [Alert drills](alert-drills.md) |
+| 6. Prepare for a lost login | [Break glass](break-glass.md#prepare-now-before-you-need-this-page) |
+
+## Later
+
+| When | Page |
+| --- | --- |
+| The server is off, or you want to start it | [Start the host again](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), at the end of B6 |
+| A mail or an issue about cost arrives | [Cost](cost.md#what-each-alert-means-and-what-to-do) |
+| The issue `expires: <target>` opens, about 27 days after the last deploy | [Renew the server's expiry date](first-deploy.md#renew-the-servers-expiry-date) |
+| The GitHub token expires soon | [Renew the GitHub token](first-deploy.md#renew-the-github-token) |
+| You want another time zone, stop time or model | [Change a host setting later](first-deploy.md#change-a-host-setting-later) |
+| You install a newer release, or go back to the old one | [Live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback), C2 to C5 |
+| A deploy run stops | [When the run stops](first-deploy.md#b4-when-the-run-stops) |
+| The server is gone, or its data is bad | [Restore](restore.md) |
+| You cannot reach the server, or you lost a login | [Break glass](break-glass.md) |
+| You want to stop paying | [Teardown](teardown.md) |
+| A release turns on a feature that is off now | [Before a flag is turned on](before-flags.md) |
+
+## Words that all pages use
+
+- **Host** and **server** are the same: the Azure VM with the applications.
+- **Target** is the short name of a host in the configuration.
+- **Instance repository** is your own private repository with the configuration.
+- `<...>` is a value that you fill in: see [Values you will use](first-install.md#values-you-will-use).

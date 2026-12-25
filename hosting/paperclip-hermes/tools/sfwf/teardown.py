@@ -48,7 +48,7 @@ import shutil
 import tempfile
 import time
 
-from . import alerts, config, context, deploy, ops, plan, receipts, restore, runcmd, selfref, tailscale, terraform, timeguard
+from . import alerts, config, context, deploy, ops, receipts, restore, runcmd, selfref, tailscale, terraform, timeguard
 from . import vaultmove
 
 WORKFLOW = "ph-teardown.yml"
@@ -70,7 +70,7 @@ VM_PREFIX, PUBLIC_IP_PREFIX = PARK_DELETES[0], PARK_DELETES[3]
 # The rendered tree changes only a lifecycle meta-argument, a precondition and an output. The one resource whose
 # planned value can still differ is the bootstrap record when a parked target has no step-3 receipt and its
 # custom_data comes from the job-SHA render (modules/host/variables.tf terraform_data.invariants).
-PREPARATORY_UPDATES = ("module.host.terraform_data.invariants",)
+PREPARATORY_UPDATES = (terraform.INVARIANTS_ADDRESS,)
 ALERTS = {"agent-unavailable": "agent-unavailable"}
 TRUST_LINE = ("sf-bootstrap.sh trust --vault-subscription VAULT --target {t} --subscription TARGET --resource-group RG "
               "--location REGION --remove-target --role-home-target HOME --apply")
@@ -324,35 +324,24 @@ def after_failure(job):
 
 # ---------------------------------------------------------------- custom_data (6.6 step 4)
 
-def stored_custom_data(state):
-    """terraform_data.invariants values.input from host state (modules/host/variables.tf)."""
-    matches = [r for r in state_resources(state) if r.get("address") == PREPARATORY_UPDATES[0]]
-    value = matches[0]["values"]["input"] if len(matches) == 1 else None
-    if not isinstance(value, str) or not value:
-        raise ValueError()
-    return value
-
-
 def custom_data_bytes(target, vm_guid, directory, variables, state):
     if vm_guid is not None:
         receipt = deploy.step3_receipt(target, vm_guid)
         if receipt is not None:
             return receipt["custom_data"], "step-3 receipt"
     try:
-        return plan.custom_data(state), "host state"
-    except (context.WorkflowError, KeyError, TypeError, AttributeError):
-        pass
-    try:
         # The bytes the last host apply stored (a rebuilt VM has no step-3 receipt); reusing them keeps the
         # unconditional invariants resource unchanged, which inspect_park requires.
-        return stored_custom_data(state), "host invariants"
-    except (KeyError, TypeError, ValueError, AttributeError):
-        pass
+        return terraform.stored_custom_data(state, vm_required=False), "host invariants"
+    except context.WorkflowError:
+        if any(terraform._vm_resource(resource) for resource in state_resources(state)):
+            # A render would be a guess about a VM that exists.
+            raise deploy.refused("park-custom-data-unavailable", "no step-3 receipt, and host state does not hold this VM's custom_data") from None
     try:
         # Private helper: the job-SHA render (recorded deviation).
         return terraform._speculative_render(directory, dict(variables), target=target, identity="deploy", side="target"), "job-SHA render"
     except context.WorkflowError:
-        raise deploy.refused("park-custom-data-unavailable", "no step-3 receipt, host state value or render") from None
+        raise deploy.refused("park-custom-data-unavailable", "no step-3 receipt, host invariants or render") from None
 
 
 # ---------------------------------------------------------------- plan inspection

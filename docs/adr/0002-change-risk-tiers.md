@@ -254,7 +254,7 @@ State of `main` at commit `dd0d631`, 2026-12-24. This ADR fixes none of it.
 | j `review-coverage` | **Missing as a check.** Bot reviews run, but no tool checks who reviewed the head commit. The active ruleset sets the number of required approvals to 0, and a count in a ruleset cannot tell two bots apart. | None yet |
 | k `gate-self-test` | **Partial.** Several gates have planted-failure tests, such as the [deny-list](../../deny-list/README.md), the [release-notes gate](../../ci/renovate/test_release_notes_gate.py) and the [test-count guard](../../ci/tests/count-tests.bats). Nothing checks that every gate has one. | Issue #70 |
 
-Other gaps: there is no risk map (issue #69), gate result (issue #74) or consumer template (issue #75). Coverage has a floor for [five guard scripts](../../ci/coverage-floors.json) only.
+The [risk map](../../risk-map/README.md) reports the tier of a change and blocks nothing yet. Other gaps: there is no gate result (issue #74) or consumer template (issue #75). Coverage has a floor for [five guard scripts](../../ci/coverage-floors.json) only.
 
 Merging the release pull request #145 starts the first run of row h's release steps, so update that row then.
 

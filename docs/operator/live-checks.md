@@ -4,6 +4,9 @@ These checks prove, on real Azure and Tailscale, behaviour that the repository's
 fake. Do them during and after the [first install](first-install.md). Each check ends with a
 **Report back** box: send exactly what it asks for.
 
+Before you put real data on the server, do [P1](#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and
+the [restore drill](#restore-drill-can-you-open-a-real-backup).
+
 When the host runs normally, do the [alert drills](alert-drills.md) too. They prove that the
 dead-man, token-expiry and cancelled-run alerts really fire.
 
@@ -109,6 +112,163 @@ Steps:
 > the `refused:` line exactly as printed; each run's `first install:` line; whether the refusal
 > came after `tailnet applied` or after `recipient pin:`; and the result of the one retry.
 
+## P1: a workflow that is not approved gets no Azure access
+
+**When.** After [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and **before you put real data on
+the server**. Nobody has run it yet.
+
+**What it proves.** The identity `id-sf-ops` can run commands on your server without an approval. So Azure must give it
+only to the four ops workflows at the exact release that you approved. Each allowed workflow is one entry in Azure, and
+Azure compares the text exactly ([ADR 0001](../adr/0001-azure-deployment.md#architecture)). Tests in the repository can only imitate
+that. Here you add your own small workflow, which has the right environment but is not on the list. Azure must refuse it.
+Without a login there is also no run command.
+
+The workflow changes nothing on Azure and prints no token.
+
+1. Check that the identity works for the real workflow. This is the comparison:
+
+   ```sh
+   gh workflow run ph-ops.yml --repo <org>/<instance-repo> --ref main -f target=<target>
+   gh run list --repo <org>/<instance-repo> --workflow ph-ops.yml --limit 1
+   gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
+   ```
+
+   Expected: the run is green. If it is red, stop: a refusal in step 5 would then prove nothing.
+2. In `<instance-dir>`, start a branch:
+
+   ```sh
+   cd <instance-dir>
+   git switch main && git pull
+   git switch -c test/live-check-p1
+   ```
+
+3. Create the file `.github/workflows/live-check-p1.yml` with this text. Replace only `<target>`:
+
+   ```yaml
+   name: live-check-p1
+   on:
+     workflow_dispatch:
+   permissions: {}
+   jobs:
+     must-be-refused:
+       runs-on: ubuntu-24.04
+       timeout-minutes: 10
+       environment: ops
+       permissions:
+         contents: read
+         id-token: write
+       steps:
+         - shell: bash
+           env:
+             GH_TOKEN: ${{ github.token }}
+             TARGET: <target>
+           run: |
+             gh api -H 'Accept: application/vnd.github.raw+json' \
+               "repos/$GITHUB_REPOSITORY/contents/config/targets/$TARGET.json" > target.json
+             client="$(jq -er .client_ids.target.ops target.json)"
+             tenant="$(jq -er .tenant target.json)"
+             token="$(curl -fsS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+               "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" | jq -er .value)"
+             if printf %s "$token" | az login --service-principal --username "$client" --tenant "$tenant" \
+                 --federated-token @- --allow-no-subscriptions --output none 2> answer.txt; then
+               az logout
+               echo "P1 FAILED: Azure accepted a workflow that is not approved"
+               exit 1
+             fi
+             if grep -Eq 'AADSTS70021(3)?:' answer.txt; then
+               echo "P1 PASSED: $(grep -Eo 'AADSTS[0-9]+' answer.txt | head -n 1)"
+             else
+               cat answer.txt
+               echo "P1 UNCLEAR: the login failed for another reason"
+               exit 1
+             fi
+   ```
+
+4. Commit it, push the branch and open a pull request. Then
+   [review and merge](first-install.md#review-and-merge) it:
+
+   ```sh
+   git add .github/workflows/live-check-p1.yml
+   git commit -m "test: live check P1"
+   git push origin test/live-check-p1
+   gh pr create --repo <org>/<instance-repo> --base main --head test/live-check-p1 --fill
+   ```
+
+   Expected before you merge: `ph-plan` is **red on this pull request**, and it opens an issue
+   `Workflow shape suspect` that names `.github/workflows/live-check-p1.yml`. That is right: it reports every workflow
+   that it does not know. Merge anyway, for this file only: put no other change in this pull request. The workflow must be on `main`, because GitHub lets only
+   `main` use the environment `ops`.
+5. Run it:
+
+   ```sh
+   gh workflow run live-check-p1.yml --repo <org>/<instance-repo> --ref main
+   gh run list --repo <org>/<instance-repo> --workflow live-check-p1.yml --limit 1
+   gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
+   gh run view <run-id> --repo <org>/<instance-repo> --log | grep "P1 "
+   ```
+
+   Expected: the run is green, and the log has `P1 PASSED: AADSTS700213`. This is Microsoft's code for
+   [no matching federated identity record](https://learn.microsoft.com/en-us/azure/devops/pipelines/release/troubleshoot-workload-identity?view=azure-devops#microsoft-entra-id-error-codes):
+   no entry fits this workflow.
+
+   - `P1 FAILED`: **stop.** Put no real data on the server. Turn it off with `ph-power` and report.
+   - `P1 UNCLEAR`, or a red run without a `P1` line: the check says nothing. Report the lines above it.
+6. Remove the workflow on the same day, whatever the result is:
+
+   ```sh
+   git switch main && git pull
+   git switch -c test/remove-live-check-p1
+   git rm .github/workflows/live-check-p1.yml
+   git commit -m "test: remove live check P1"
+   git push origin test/remove-live-check-p1
+   gh pr create --repo <org>/<instance-repo> --base main --head test/remove-live-check-p1 --fill
+   ```
+
+   [Review and merge](first-install.md#review-and-merge) it, and close the issue `Workflow shape suspect` of this file.
+
+**What it does not prove.** It uses a workflow of your own repository, not a real unapproved release of the public one.
+Azure decides on the same value in both cases, the exact workflow file and commit, so the refusal is the same. A test
+with a real candidate release needs a second release: repeat the idea during [C2](#c2-upgrade-to-r2) if you want it.
+
+> **Report back (P1):** the URLs of the `ph-ops` run and the P1 run, the `P1 ...` line, and that the workflow is
+> removed.
+
+## Restore drill: can you open a real backup?
+
+**When.** After [C1](#c1-finalize-the-first-install), and **before you put real data on the server**.
+
+**What it proves.** That your backup key opens a real backup, and that the copy reaches the server and is complete. The
+drill deletes no application data. The applications stop only for the short backup that a `ph-power` start takes.
+
+1. Do [Find and download the backup](restore.md#find-and-download-the-backup).
+2. Do parts 1, 3 and 4 of
+   [Restore a backup on a running server](restore.md#restore-a-backup-on-a-running-server), and **stop after part 4**.
+
+   Expected: `Verified recovery bundle hashes and manifest`.
+
+   **If a part fails, do not try it again yet.** Write down the step and the message. Then do steps 3 and 4 anyway, and
+   report. The server keeps its data and goes on as before. Put no real data on it until the drill has passed.
+3. Clean up, also after a failure. **On the server:**
+
+   ```sh
+   sudo /opt/software-factory/current/sfctl restore-abort
+   sudo rm -f /var/tmp/recovery.tar.age ~/recovery.tar.age
+   ```
+
+   Expected: `{"restore":"discarded"}`. If you cannot reach the server, go on: the one-use key is gone when the server
+   next stops, and the file that is left is encrypted.
+
+   **On your computer:** `rm -rf "$HOME/sf-restore"`.
+4. Turn all three automatic workflows on again, **whatever the result is**
+   ([part 7](restore.md#7-check-and-put-it-back-into-service), item 5). Without them no workflow stops the server, checks
+   its cost or sends an alert.
+
+The full restore, parts 5 to 7, deletes the present data. The best time to try it is now, while the server holds only
+test data. It is your choice.
+
+> **Report back (restore drill):** the `name` of the backup, the line from step 2 or the step and message that failed, that
+> all three workflows are `active` again, and how long it took.
+
 ## Live test (c): install, finalize, upgrade, rollback
 
 **What it proves.** The whole release cycle on one real host: the first install through the
@@ -147,6 +307,9 @@ possible, so the rollbacks come before the last finalize. It follows `decide`, `
   it only removes authority.
 - `trust` treats a SHA as approved only while it is `sf-approved-sha` or an unexpired
   `sf-recovery-sha` on the VM. That is why C5 removes the R1 ops refs after the window.
+
+Each run below that ends well also prints `expires: renewed to <date>; ...`, and the VM's tag `expires` gets
+that date. This is the [server's expiry date](first-deploy.md#renew-the-servers-expiry-date).
 
 ### C1. Finalize the first install
 
@@ -213,7 +376,7 @@ during this run.
 
 | Refusal | Meaning |
 | --- | --- |
-| `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now resumes the C2 upgrade and refuses `recovery-expired` too, because the expired deadline is never renewed: `decide` and `publish_tags` in `deploy.py`). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
+| `recovery-expired` | the window had already passed. This refusal is already the post-expiry result C4 is meant to produce, so **skip C4** (a C4 upgrade at R2 now only resumes the C2 upgrade: it emits the handoff manifest again and never gets a new deadline). Report this run as the C4 refusal, then do C5 using the **C2** upgrade run ID in step 4 |
 | `rollback-failed` | `sfctl rollback` did not return a healthy host, or the host was unhealthy before the tag removal; the recovery tags are kept. Report it. Until `sf-recovery-until` you can dispatch step 3 again: it goes on where the last run stopped |
 | `rollback-handoff-pending` | the R2 ops handoff had been merged; follow the bootstrap README "Deploy handoff", rollback end states |
 
@@ -323,6 +486,7 @@ Do it during C3 (rollback) and C5 (finalize).
 4. Expected differences, and only these:
    - `sf-recovery-sha` and `sf-recovery-until` are gone;
    - `sf-maintenance-until` may have a new value (every run sets and then lapses it);
+   - `expires` has a new value, 30 days after the run;
    - in a rollback, `sf-approved-sha` changes from R2 to R1.
 
    Every other key, and its value, is identical.
@@ -378,3 +542,18 @@ that, list it with `sudo ls -la /data/rollback` and remove what you no longer ne
 
 > **Report back (disk):** the `df` line, the two `du` lines, the database size and `required`,
 > after the first install and after each upgrade, and whether a threshold was crossed.
+
+## Live checks that can wait
+
+The [tools README](../../hosting/paperclip-hermes/tools/README.md) and ADR 0001 name more live checks. This is why they
+are not steps of this page, and when they are due. Nobody has run them.
+
+| Check | What it is | Why it can wait, and until when |
+| --- | --- | --- |
+| P3 | A run that waits for your approval keeps other runs of the same server waiting | A failure costs time, not data: each run looks at the server again after the approval. You see it by chance in [C2](#c2-upgrade-to-r2): a second dispatch for the same target stays `Pending` while the first one waits. Report it if it does not |
+| P19 | On a real server the data disk has the expected name, is formatted once, and survives a rebuild | The first half is proved by a first install that ends with `installation complete`. The second half needs a rebuild of a server with a kept disk, which this release does not finish. Until #123 and #124 |
+| L-pin | Azure's Activity Log has the fields and the delay that the pin of the server's public key relies on | A first install reads the log to pass the line `recipient pin:`, and refuses when it cannot. The drills with a wrong writer need a server that you can throw away |
+| Teardown with injected failures | A park or destroy that is broken off halfway keeps the disk protected, or says so | It needs a server that you can throw away. Until your first destroy of a server with real data: before that, [download a backup](restore.md#find-and-download-the-backup) |
+| Key-rotation restore, and restore with rebuild | `ph-restore phase=restore` after a change of the backup key, and on a rebuilt server | The workflow stops while `restore.STAGED_FETCH` is off (#123). Do not change the backup key (`age-key --rotate`) before that |
+| P13 | A vault move between two real subscriptions | Only before you move the vault. This guide has no such step |
+| P23 | The merge gate resists the machine user | Only if you gave `--machine-user` in [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets). Then do the test in the [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md) before that account opens pull requests |

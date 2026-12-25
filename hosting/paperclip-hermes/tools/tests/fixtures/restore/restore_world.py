@@ -68,12 +68,12 @@ DELIVERED = "/run/paperclip-hermes/restore.tar.age"
 JOIN_RECEIPT = "/run/paperclip-hermes/join-policy.json"
 # Issue 83 P-S: the agent's verified checkout of a SHA (sf-host-agent fetch without --prepare-only).
 VERSIONED = "/opt/software-factory/kit-{}/hosting/paperclip-hermes/kit"
-VM_TYPE = "Microsoft.Compute/virtualMachines@2024-07-01"
-NIC = 'module.host.module.vm[0].azapi_resource.network_interface["nic"]'
+VM_TYPE = w.host_state.VM_TYPE
+NIC = 'module.host.module.vm[0].azapi_resource.virtualmachine_network_interfaces["host"]'
 NSG = "module.host.module.nsg[0].azapi_resource.this"
 VNET = "module.host.module.network[0].azapi_resource.vnet"
 PIP = "module.host.module.public_ip[0].azapi_resource.this"
-INVARIANTS = "module.host.terraform_data.invariants"
+INVARIANTS = w.host_state.INVARIANTS
 TIME = "module.host.time_static.created"
 DISK_ID = "/subscriptions/" + w.SUBSCRIPTION + "/resourceGroups/" + RG + "/providers/Microsoft.Compute/disks/example-data"
 OS_DISK_ID = "/subscriptions/" + w.SUBSCRIPTION + "/resourceGroups/" + RG + "/providers/Microsoft.Compute/disks/example-osdisk"
@@ -186,7 +186,8 @@ class RestoreWorld(w.DeployWorld):
 
     def interrupted(self, tag):
         """A VM the interrupted rebuild created: same resource ID, new vmId, recent timeCreated."""
-        self.vm = {"id": w.vm_id(), "vmId": w.NEW_GUID, "timeCreated": (NOW - timedelta(hours=1)).isoformat(), "name": "example"}
+        self.vm = {"id": w.vm_id(), "vmId": w.NEW_GUID, "timeCreated": (NOW - timedelta(hours=1)).isoformat(), "name": "example",
+                   "location": "uksouth"}
         self.vm_custom_data = CONTRACT_CUSTOM
         self.kit = {"last-op": None, "last-backup": None, "service-op": None, "restore-activate": True}
         self.agent_current, self.data_disk = None, "mounted-existing"
@@ -387,6 +388,9 @@ class RestoreWorld(w.DeployWorld):
         name = option(args, "--name")
         self.log.append(("run-command", verb, name))
         if verb == "create":
+            # Without --location the CLI reads the resource group, and the host operator roles have no right to that.
+            if "--location" not in args:
+                raise RuntimeError("AuthorizationFailed")
             line = option(args, "--script").strip().splitlines()[-1]
             argv = shlex.split(line[len("exec "):] if line.startswith("exec ") else line.split(" | ")[-1])
             contract = runcmd.contract()["path"]
@@ -507,13 +511,12 @@ class TeardownWorld(RestoreWorld):
     def state(self):
         resources = []
         if self.vm_present and self.in_state:
-            vm = {"address": w.VM_ADDRESS, "type": "azapi_resource", "values": {"id": self.vm["id"], "type": VM_TYPE, "tags": dict(self.tags)}}
-            if self.state_custom_data:
-                vm["values"]["custom_data"] = self.vm_custom_data
-            resources.append(vm)
+            resources.append(w.host_state.vm(self.vm_custom_data, id=self.vm["id"], tags=dict(self.tags)))
+        if self.host_state_present and self.state_custom_data:
+            resources.append(w.host_state.invariants(self.vm_custom_data))
         if self.data_disk_present:
             resources.append({"address": teardown.DATA_DISK, "type": "azurerm_managed_disk", "values": {"id": DISK_ID}})
-        return {"values": {"root_module": {"child_modules": [{"resources": resources}]}}}
+        return w.host_state.state(*resources)
 
     def change(self, address, actions, typ=None, before=None):
         typ = typ or ("azapi_resource" if address in NETWORK_TYPES or address == w.VM_ADDRESS else

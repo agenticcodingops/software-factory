@@ -77,9 +77,9 @@ STAGING_CONTAINER = "restore-staging"
 READINESS_POLLS, READINESS_INTERVAL = 20, 30
 STAGING_POLLS, STAGING_INTERVAL = 60, 60
 REFRESH_BELOW = timedelta(minutes=30)
-# Issue 58: a host command ends this long before the maintenance lease does (its az calls add up to 8 minutes), and a
+# Issue 58: a host command ends this long before the maintenance lease does (its az calls add up to 24 minutes), and a
 # command that could need more than RENEW_BELOW gets a renewed lease when less is left.
-LEASE_MARGIN = timedelta(minutes=10)
+LEASE_MARGIN = timedelta(minutes=25)
 RENEW_BELOW = timedelta(minutes=90)
 SAS_LIFETIME = timedelta(hours=1)
 # Issue 83 P-S: reviewed module constant, False in this release. True reverses "the read SAS never reaches the host": the

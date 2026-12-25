@@ -74,6 +74,7 @@ this order:
 | `tailnet policy verified (bytes)` | Q-D again, just before the join (same mode as the first line) |
 | `join-tailnet policy receipt written` | the host wrote its join receipt |
 | `tailnet node: recorded` or `tailnet node: unrecorded` | the host's tailnet node was or was not recorded (both are allowed) |
+| `expires: renewed to <date>; ...` | the [server's expiry date](#renew-the-servers-expiry-date) is now 30 days after this run |
 | `The host is ready for its secrets. ...`, then one `tailscale ssh ...` line per secret and one `gh workflow run ...` line | the commands for [B3a](#b3a-set-the-two-secrets-and-start-run-2) |
 | `refused: refused: operator-secrets-required: ...` | the planned stop |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -133,6 +134,7 @@ Run 2 prints the first lines of the table above again, with `first install: resu
 | --- | --- |
 | `health: healthy` | the kit started and passed its health check |
 | `port scan: no open port` | no public port answers |
+| `expires: renewed to <date>; ...` | the server's expiry date is now 30 days after this run |
 | `SF_HANDOFF_MANIFEST={...}` then `handoff manifest emitted; owner-trust-step raised` | `sf-approved-sha` is on the VM, and these are the four ops caller refs to hand off |
 | `installation complete` | the install is recorded as complete |
 | `maintenance cleared (60-second lapse)` | the run released its maintenance hold |
@@ -201,12 +203,18 @@ dispatch another one. After any other configuration merge, the run that it start
 | `install-settings-refused` | the host did not accept its settings. Check five causes. A `Secret:` prompt is still open on the host: finish it or press Ctrl+C. A backup on the host was cut off: `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl status` shows `service-op` with `"phase": "running"` while no backup runs; run the same command with `recover` in place of `status`. Ubuntu does not know an old `timezone` name ([A12](first-install.md#a12-commit-the-instance-configuration)): change it in a pull request; if that changes only the host file, it starts the next run itself (see above). After the join, HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. After the join, Tailscale on the host does not run as a connected node with `tag:pcpilot`: look for the host on the Machines page, and approve it there if it waits for approval. The run then stops, so that it never makes a second join key. Then dispatch again once. If it fails again, report it |
 | `tailnet-hostname-unknown` | the host joined earlier, but Tailscale on it is logged out now. Look for it on the Machines page of the Tailscale admin console and dispatch again once. If it fails again, report what you see |
 | `read-watermark-missing` | an earlier run stopped while it pinned the host, and Azure's Activity Log did not show this run's reads within 20 minutes. Nothing was delivered to the host. Leave the host as it is and report it |
+| `recipient-unproven` | the workflow could not prove that the new host is still untouched, mostly after an earlier run that stopped early. This run delivered nothing to it. With `activity-log-unavailable` or `recipient re-entry limit`, dispatch again once. With any other reason, a new dispatch stops here again: [remove the host](teardown.md#remove-a-first-install-that-stopped), then dispatch `ph-deploy`. `background-writer` means that Azure itself acted on the VM, for example through Azure Policy or Defender for Cloud, and `foreign-event` that somebody else did. The removal can then refuse with `backup-receipt-required`: report it |
 | `tailnet-policy-unverified` | follow [Q-D](live-checks.md#q-d-tailnet-policy-read-back) step 4: check the admin console for policy edits, retry the same release **once**, and stop and report if it fails again |
 | `tailnet-not-hardened` | [A13](first-install.md#a13-tailnet-baseline-and-hardening) is not merged: `mode` must be `hardening` and `hardening_applied` `true` |
 | `policy-lint-failed` | fix `config/tailnet/policy.hujson` on `main` |
-| `headroom` or `cost-authz` | forecast headroom too low or unreadable; check `headroom`, `monthly_credit`, `billing_period_start_day` |
+| `headroom` | the forecast leaves less credit than your `headroom`: check `headroom`, `monthly_credit` and `billing_period_start_day` |
+| `cost-authz` | the workflow could not read the cost forecast, so it does not know if the credit is enough. If the message says that Azure has no cost forecast, the subscription has too little cost history: Azure needs one week after the first charges. A new subscription answers no cost question at all in its first 48 hours, and the message then says `cost read`. Wait and dispatch again, or look at the costs yourself in the Azure portal, under Cost Management, and dispatch with `-f override_cost=true` at the end of the command. This option skips only the check of the credit. The next dispatches need it too, until Azure has a forecast: also run 2, whose printed command does not contain it. If the subscription is older than that, check `monthly_credit` and `billing_period_start_day`; if both are right, report it |
+| `run-command-transport` | Azure did not return the result of a command on the host, although the run waited 10 minutes longer than the command may take. Dispatch again once. If it stops here again, report it |
 | `source-mismatch` | the host was created to fetch its kit from another repository than the one in the callers: use the `<source-repo>` it was created with. To change it, the host must be created again |
 | `recovery-required` | the data disk is not mounted. If two disks carry the label `sf-data`, follow [Two disks labelled sf-data](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#two-disks-labelled-sf-data); otherwise report it |
+| `agent-unavailable` | the setup of the new VM failed, or the host did not answer. Dispatch again once. If it stops here again, report the run URL first. If a run has already printed `recipient pin:` for this host, stop there. If not, [remove the host](teardown.md#remove-a-first-install-that-stopped) and dispatch `ph-deploy` for a new one. Do not run a command on the VM and do not open its serial console before that: the removal would then refuse with `backup-receipt-required`. If a second new host stops here too, leave it as it is and report again: the cause is in `/var/log/cloud-init-output.log` on the VM |
+| `prepare-failed` or `verification-failed` | the host could not install Docker, or could not download or check the kit. Often a download failed. Dispatch again once: the run repeats this step. If it fails again, report it, and run no command on the VM, for the same reason as for `agent-unavailable`. The people who fix it can find the cause as in [the notes on exit 7](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#machine-contract) |
+| `unsafe-host` | a system file on the host has the wrong owner or permissions. Do not dispatch again: report it |
 | `shutdown-window` | wait until more than 150 minutes before shutdown |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
@@ -216,8 +224,10 @@ dispatch another one. After any other configuration merge, the run that it start
 | `tailnet-join-receipt-unavailable` | the host's receipt writer failed; dispatch again |
 | `retry-later` | the new VM was still starting after about 45 checks, one a minute; dispatch again |
 | `port-scan-open` | a public port answers: stop and report the ports |
+| `deploy-failed` with `join-tailnet failed` | the usual cause is that HTTPS certificates are off on the DNS page of the Tailscale admin console: turn them on. Then dispatch again once. If the host already joined, the run goes on without a second join key. If it fails again, report it |
 | `deploy-failed` with `kit bootstrap failed` | dispatch again once. If it fails again, the log does not hold the error. The host has joined, so run the bootstrap on it and read the error: `tailscale ssh admin@<host-dns-name> -t sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data`. Report the error. This starts the applications, so afterwards the host can no longer be removed without a backup. Never run it on a host that has not joined |
 | `deploy-failed` | read the reason after it (for example `host apply: ...`); report it |
+| any other reason | follow the text at the end of the `refused:` line, if there is one. If it does not help, report the run URL and the whole line |
 
 > **Report back after run 2:** the URL, the result and the duration of both runs, every `refused:`
 > line, every `tailnet policy verified` line, the `tailnet node:` line, the `recipient pin:` lines, and
@@ -370,7 +380,8 @@ When Azure turns the host off at `shutdown_time`, no backup is taken before the 
 stop the host yourself before that time: use the `ph-power` command below with `action=stop`.
 
 The workflows also stop the host when the cost forecast is too high. The issue `cost-forecast: <target>`
-then says what you can do.
+then says what you can do. While Azure has no forecast yet, in the first week after the first charges, the
+same issue says so and `ph-ops` and `ph-cost-guard` end red, but they do not stop the host for it.
 
 **Start the host again** with `ph-power`, and wait until the run is green:
 
@@ -386,8 +397,15 @@ the same command: it also works on a running VM.
 
 ## B7. Finalize
 
+Read [Cost](cost.md) now: it says what the host costs while it is off, and what each cost alert means.
+
 Continue with [live test (c)](live-checks.md#live-test-c-install-finalize-upgrade-rollback): its
 first step is the finalize of this install.
+
+Before you put real data on the server, do
+[P1](live-checks.md#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and the
+[restore drill](live-checks.md#restore-drill-can-you-open-a-real-backup). If you ever need them:
+[Restore](restore.md) and [Break glass](break-glass.md).
 
 ## Change a host setting later
 
@@ -412,6 +430,8 @@ After that, no workflow changes these settings on the host: `timezone`, `shutdow
 
 ## Renew the GitHub token
 
+The [server's expiry date](#renew-the-servers-expiry-date) is also due every 30 days. Do both on the same day.
+
 The token of `<machine-user>` expires after 30 days. From 7 days before that, `ph-ops` keeps an issue
 `token-expiry: <target>` open. Renew the token then, after B6 is done. The token is in two places, on
 the host and in Paperclip, and you must replace both before you delete the old one:
@@ -434,3 +454,32 @@ the host and in Paperclip, and you must replace both before you delete the old o
    branch to `<fixture-repository>`: this tests the copy in Paperclip. With Hermes, ask Hermes to push a
    branch there: this tests the copy on the host. Do not go on until each push works.
 6. Only then delete the old token on GitHub. The next `ph-ops` run closes the issue.
+
+## Renew the server's expiry date
+
+The server has an expiry date, so that a server you forget does not cost money for ever. It is 30 days after
+the last `ph-deploy` run that ended well. From 3 days before it, `ph-ops` keeps an issue `expires: <target>`
+open. After the date, every `ph-ops` run stops the server. Nothing is deleted, and you can still renew.
+
+To renew, deploy the same release again, even if nothing else has to change:
+
+1. Check that it is more than 150 minutes before `shutdown_time`.
+2. Dispatch and approve, as in [B2](#b2-dispatch-and-approve). The server can be off: the run
+   starts it, and stops it again at the end.
+
+   ```sh
+   gh workflow run ph-deploy.yml --repo <org>/<instance-repo> --ref main -f target=<target>
+   ```
+
+   Expected: the run is green, its log has the line `expires: renewed to <date>`, and the issue closes.
+3. [Renew the GitHub token](#renew-the-github-token) on the same day.
+
+An upgrade, a finalize and a completed rollback also set a new date. `ph-power`, `ph-ops` and
+`ph-rotate-age` do not.
+
+**If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), finish
+[C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date and closes the upgrade.
+The command above only sets the date and prints the handoff manifest again.
+
+**If the run fails** with `the VM's expires tag was not renewed`, everything before that step is
+done. Dispatch it again: the next run finishes it.

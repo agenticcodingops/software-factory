@@ -1,6 +1,7 @@
 """Saved-plan host operations. Plan-guard is always the merged standalone CLI."""
 
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -12,7 +13,10 @@ from . import azure, context, selfref
 
 TOOLS = Path(__file__).resolve().parents[1]
 ROOT = TOOLS.parents[2]
-VM_ADDRESS = 'module.host.module.vm[0].azapi_resource.this[0]'
+# ci/check-terraform.sh runs the readers of these addresses on the mocked plans and states of the pinned modules.
+VM_ADDRESS = "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]"
+INVARIANTS_ADDRESS = "module.host.terraform_data.invariants"
+DATA_DISK_ADDRESS = "module.host.azurerm_managed_disk.data"
 
 
 @dataclass(frozen=True)
@@ -174,7 +178,7 @@ def host_plan(target, *, env, apply, override_replace, destroy_path=False, resto
         if env not in ("production", "restore"):
             raise context.WorkflowError("invalid-request", "restore environment")
     values.update(bootstrap_custom_data=custom_data, bootstrap_render_for_new_vm=render_for_new_vm,
-                  protocol_tags={key: value for key, value in tags.items() if key in azure.PROTOCOL},
+                  protocol_tags=azure.live_tags(tags),
                   allow_disk_destroy=bool(destroy_path), source_repository=selfref.verify()["workflow_repository"])
     plan = _saved_plan(directory, values, env=env, **auth)
     try:
@@ -194,22 +198,24 @@ def _invariants(plan):
     return value
 
 
+def _planned_input(data):
+    """The custom_data that a plan gives to terraform_data.invariants."""
+    (entry,) = [entry for entry in data.get("resource_changes", []) if entry.get("address") == INVARIANTS_ADDRESS]
+    unknown = entry["change"].get("after_unknown", {})
+    if unknown is True or not isinstance(unknown, dict) or unknown.get("input"):
+        raise ValueError()
+    value = entry["change"]["after"]["input"]
+    if not isinstance(value, str):
+        raise ValueError()
+    return value
+
+
 def _speculative_render(working_dir, variables, **auth):
     values = dict(variables or {}, bootstrap_custom_data=None, bootstrap_render_for_new_vm=True, protocol_tags={}, allow_disk_destroy=False,
                   source_repository=selfref.verify()["workflow_repository"])
     plan = _saved_plan(working_dir, values, speculative=True, **auth)
     try:
-        matches = [entry for entry in plan.data.get("resource_changes", []) if entry.get("address") == "module.host.terraform_data.invariants"]
-        if len(matches) != 1:
-            raise ValueError()
-        change = matches[0]["change"]
-        unknown = change.get("after_unknown", {})
-        if unknown is True or not isinstance(unknown, dict) or unknown.get("input"):
-            raise ValueError()
-        value = change["after"]["input"]
-        if not isinstance(value, str):
-            raise ValueError()
-        return value
+        return _planned_input(plan.data)
     except (KeyError, TypeError, ValueError):
         raise context.WorkflowError("invalid-state", "unknown speculative render invariants") from None
     finally:
@@ -232,10 +238,40 @@ def _created_data_disk(data):
     for resource in data.get("resource_changes", []):
         change = resource.get("change", {})
         after = change.get("after") or {}
-        if (resource.get("address") == "module.host.azurerm_managed_disk.data" and change.get("actions") == ["create"]
+        if (resource.get("address") == DATA_DISK_ADDRESS and change.get("actions") == ["create"]
                 and after.get("create_option") == "Empty" and isinstance(after.get("name"), str)):
             return after["name"]
     return None
+
+
+def state_resources(state):
+    def walk(module):
+        yield from module.get("resources", [])
+        for child in module.get("child_modules", []):
+            yield from walk(child)
+    return list(walk(((state or {}).get("values") or {}).get("root_module") or {}))
+
+
+def stored_custom_data(state, *, vm_required=True):
+    """The accepted custom_data bytes in host state (`terraform show -json`), or a refusal; the bytes are never printed.
+
+    The VM itself never holds them: AVM 0.22.1 sends them in its write-only sensitive_body. The host module keeps them in
+    terraform_data.invariants (modules/host/variables.tf). The VM keeps AVM's fingerprint of its custom_data (and of a
+    password, which this host never has), so the bytes of another VM do not match it and are refused.
+    https://github.com/Azure/terraform-azurerm-avm-res-compute-virtualmachine/blob/v0.22.1/locals.linux_vm.tf
+    vm_required=False also accepts a state without a VM: a parked target keeps the bytes of its last VM.
+    """
+    try:
+        resources = state_resources(state)
+        (value,) = [r["values"]["input"] for r in resources if r.get("address") == INVARIANTS_ADDRESS]
+        vms = [r for r in resources if _vm_resource(r)]
+        if not isinstance(value, str) or not value or len(vms) > 1 or vm_required and not vms:
+            raise ValueError()
+        if vms and vms[0]["values"]["replace_triggers_external_values"][0] != hashlib.sha256(("|" + value).encode()).hexdigest():
+            raise ValueError()
+        return value
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        raise context.WorkflowError("invalid-state", "host state custom_data unavailable: terraform_data.invariants") from None
 
 
 def _state_has_vm(directory, vm, **auth):
@@ -244,13 +280,9 @@ def _state_has_vm(directory, vm, **auth):
     if not addresses:
         return False
     state = json.loads(tf(directory, "show", "-json", **auth))
-    def resources(module):
-        yield from module.get("resources", [])
-        for child in module.get("child_modules", []):
-            yield from resources(child)
     return any(_vm_resource(resource) and resource.get("address") in addresses
                and str(resource.get("values", {}).get("id", "")).lower() == vm["id"].lower()
-               for resource in resources(state.get("values", {}).get("root_module", {})))
+               for resource in state_resources(state))
 
 
 def host_apply(target, *, receipt_custom_data, render_records, holds_mint, override_replace,

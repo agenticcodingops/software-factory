@@ -14,7 +14,8 @@ flowchart LR
   kit --> e2e["Test: kit-e2e, separate from the mock plans"]
   ci --> rel["Release: kit archive, checksum, attestation"]
   e2e --> rel
-  rel --> azure["Platform: trust, host and tailnet stacks, tested offline only"]
+  rel --> setup["Setup: operator bootstrap, several steps run by a person"]
+  setup --> azure["Platform: trust, host and tailnet stacks, tested offline only"]
   azure --> approve["Deploy: ph-deploy, approved by a person in the production environment, never run live"]
 ```
 
@@ -42,7 +43,8 @@ Source: [ADR 0001, decision 2](../adr/0001-azure-deployment.md#decisions). By de
 | CI entry point | [ci/check.sh](../../ci/check.sh) | One script for local and CI checks: tree hygiene, workflow policy, deny-list, unit tests, actionlint, zizmor, gitleaks, Markdown, ShellCheck, Bats, Terraform and Renovate checks |
 | Compose kit | [hosting/paperclip-hermes/kit/](../../hosting/paperclip-hermes/kit/README.md) | Runs Paperclip, PostgreSQL 17, Hermes, Caddy and an SSH sandbox on one Ubuntu 24.04 host. Provides `sfctl`, `backup.sh`, `restore.sh`, `upgrade.sh` and `health.sh` |
 | Terraform | [hosting/paperclip-hermes/terraform/](../../hosting/paperclip-hermes/terraform/README.md) | Stacks `trust`, `host` and `tailnet`, plus modules `guardrails`, `workload-rg` and others. Checked with mock providers only |
-| Deployment guards | [plan-guard.py](../../hosting/paperclip-hermes/tools/plan-guard.py), [policy-lint.py](../../hosting/paperclip-hermes/tools/policy-lint.py), [check-mock-plans.py](../../hosting/paperclip-hermes/tools/check-mock-plans.py) | Reject destructive or unknown plans, unsafe tailnet policy, and secrets in mock plans |
+| Deployment guards | [plan-guard.py](../../hosting/paperclip-hermes/tools/plan-guard.py), [policy-lint.py](../../hosting/paperclip-hermes/tools/policy-lint.py) | Reject destructive or unknown plans and unsafe tailnet policy |
+| Mock-plan check in CI | [check-mock-plans.py](../../hosting/paperclip-hermes/tools/check-mock-plans.py) | Inspects the mocked Terraform plans in CI, for secrets among other things. It is not a step of a deployment |
 | Operator bootstrap | [hosting/paperclip-hermes/bootstrap/](../../hosting/paperclip-hermes/bootstrap/README.md) | `sf-bootstrap.sh` and `sf`. Dry-run by default; `--apply` mutates |
 | Host bootstrap agent | [modules/host/bootstrap/](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md) | `sf-host-agent`, installed by cloud-init. Prepares storage and the delivery key, and fetches the kit only when a workflow asks for it |
 | Deployment workflows | [ph-deploy](../../.github/workflows/ph-deploy.yml), [ph-selftest](../../.github/workflows/ph-selftest.yml), [ph-rotate-age](../../.github/workflows/ph-rotate-age.yml) | Install, upgrade and roll back a host, run the live self-tests, and change the backup key |

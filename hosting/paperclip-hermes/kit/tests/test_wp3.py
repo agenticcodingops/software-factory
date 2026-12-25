@@ -450,8 +450,13 @@ def test_bootstrap_key_pin_and_package_pins():
     bootstrap=(KIT/'bootstrap.sh').read_text()
     assert bootstrap.count('9DC858229FC7DD38854AE2D88D81803C0EBFCD88')==2
     dockerfile=(KIT/'Dockerfile.hermes').read_text()
-    assert 'gh=2.46.0-3' in dockerfile
-    assert 'openssh-server=1:10.0p1-7+deb13u4' in dockerfile
+    # Each pin twice: from the mirror, and from the snapshot archive after a newer version replaced it on the mirror.
+    for pin in ('gh=2.46.0-3', 'openssh-server=1:10.0p1-7+deb13u4'):
+        assert dockerfile.count('install -y --no-install-recommends ' + pin) == 2
+        assert ('(apt-get install -y --no-install-recommends ' + pin + ' \\\n        || (apt-get $SNAPSHOT update '
+                '&& apt-get $SNAPSHOT install -y --no-install-recommends ' + pin + '))') in dockerfile
+    assert re.search(r"RUN echo 'deb \[signed-by=\S+\] https://snapshot\.debian\.org/archive/debian/\d{8}T\d{6}Z trixie main' "
+                     r"> /etc/apt/snapshot\.list ", dockerfile)
     assert '--non-interactive' in bootstrap and '--prepare-only' in bootstrap
     assert 'Persistent=true' not in (KIT/'systemd/paperclip-hermes-backup.timer').read_text()
 
@@ -595,13 +600,13 @@ def test_join_valid_evidence_uses_file_key_and_serve(tmp_path):
     receipt.chmod(0o600)
     stack=MagicMock(profiles=['--profile','hermes'])
     key=secrets.token_hex(32)
-    with patch.object(c,'decrypt_input',return_value=key),patch.object(c.r,'run') as run,patch.object(c.r,'Compose',return_value=stack):
+    with patch.object(c,'decrypt_input',return_value=key),patch.object(c.r,'run',side_effect=ServeCli()) as run,patch.object(c.r,'Compose',return_value=stack):
         c.join_tailnet(receipt)
     command=run.call_args_list[0].args[0]
     assert '--ssh' in command and '--advertise-tags=tag:pcpilot' in command
     assert any(arg.startswith('--auth-key=file:/run/') for arg in command)
     assert key not in repr(run.call_args_list)
-    assert '--https=9443' in run.call_args_list[-2].args[0]
+    assert '--https=9443' in run.call_args_list[-3].args[0]
     assert run.call_args.args[0] == ['tailscale', 'status', '--json']
 
 
@@ -2455,6 +2460,40 @@ def test_completed_upgrade_unblocks_upgrade_backup_and_startup(tmp_path):
         c.read_operation()
 
 
+class ServeCli:
+    """r.run for 'tailscale serve' of version 1.104.7; every other command prints nothing.
+
+    https is 'on', or what happens while HTTPS certificates are off in the tailnet: 'wait' for them without a limit, print
+    a 'link' and end with exit 0, or 'refuse'. Tailscale's control server chooses.
+    https://github.com/tailscale/tailscale/blob/v1.104.7/cmd/tailscale/cli/serve_legacy.go (enableFeatureInteractive)
+    """
+
+    def __init__(self, https='on'):
+        self.https, self.config, self.served = https, {}, []
+
+    def __call__(self, args, **kwargs):
+        limited = args[0] == 'timeout'
+        if limited:
+            args = args[args.index('tailscale'):]
+        if args[:2] != ['tailscale', 'serve']:
+            return ''
+        if args[2:] == ['status', '--json']:
+            return json.dumps(self.config)
+        assert args[2] == '--bg'
+        if self.https == 'wait':
+            assert limited, 'tailscale serve waits without a limit'
+            raise r.RecoveryError('Command failed: timeout (exit 124)')
+        if self.https == 'refuse':
+            raise r.RecoveryError('Command failed: tailscale (exit 1)')
+        if self.https == 'link':
+            return '\nServe is not enabled on your tailnet.\nTo enable, visit:\n'
+        self.served.append(args[3:])
+        port = args[3].removeprefix('--https=')
+        self.config.setdefault('TCP', {})[port] = {'HTTPS': True}
+        self.config.setdefault('Web', {})['demo.example.ts.net:' + port] = {'Handlers': {'/': {'Proxy': args[4]}}}
+        return ''
+
+
 # Issue 83 P-F: sfctl join-receipt issues the single-use join-tailnet receipt.
 def receipt_command(policy='a' * 64, applied='a' * 64, run_id='run-1'):
     argv = ['sfctl', 'join-receipt', '--policy-sha256', policy, '--applied-policy-sha256', applied]
@@ -2481,6 +2520,7 @@ def test_join_receipt_round_trip_through_join_tailnet(capsys):
     stack = MagicMock(profiles=['--profile', 'paperclip'])
     with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), patch.object(r, 'run') as run, \
          patch.object(r, 'Compose', return_value=stack):
+        run.side_effect = ServeCli()
         c.join_tailnet(path)
     assert run.call_args_list[0].args[0][:2] == ['tailscale', 'up']
     assert not path.exists()
@@ -2539,10 +2579,10 @@ def test_join_tailnet_consumes_receipt_only_after_successful_join():
         c.join_tailnet(path)
     assert path.exists() and marker.exists()
     with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
-         patch.object(r, 'run', return_value='') as run, patch.object(r, 'Compose', return_value=stack):
+         patch.object(r, 'run', side_effect=ServeCli()) as run, patch.object(r, 'Compose', return_value=stack):
         c.join_tailnet(path)
-    assert [call.args[0][:2] for call in run.call_args_list] == [['tailscale', 'up'], ['tailscale', 'serve'],
-                                                                  ['tailscale', 'status']]
+    assert [call.args[0][:2] for call in run.call_args_list] == [
+        ['tailscale', 'up'], ['timeout', '--kill-after=5'], ['tailscale', 'serve'], ['tailscale', 'status']]
     assert not path.exists()
     with patch.object(c, 'decrypt_input') as decrypt, pytest.raises(r.RecoveryError):
         c.join_tailnet(path)
@@ -2557,16 +2597,49 @@ def test_join_works_on_a_prepared_host_without_compose_settings(tmp_path):
     (kit / '.secrets').mkdir(mode=0o700)
     (kit / '.secrets/bootstrap-mount').write_text('/data')
 
+    cli = ServeCli()
+
     def execute(args, **kwargs):
         if args[0] == 'docker':
             raise r.RecoveryError('Command failed: docker (exit 1)')
-        return ''
+        return cli(args)
 
     with patch.object(c, 'KIT', kit), patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
-         patch.object(r, 'run', side_effect=execute) as run:
+         patch.object(r, 'run', side_effect=execute):
         c.join_tailnet(r.LOCK_DIR / 'join-policy.json')
-    served = [call.args[0][3:] for call in run.call_args_list if call.args[0][:2] == ['tailscale', 'serve']]
-    assert served == [['--https=443', 'http://127.0.0.1:3100'], ['--https=9443', 'http://127.0.0.1:9119']]
+    assert cli.served == [['--https=443', 'http://127.0.0.1:3100'], ['--https=9443', 'http://127.0.0.1:9119']]
+
+
+@pytest.mark.parametrize('https', ['wait', 'link', 'refuse'])
+def test_join_names_the_cause_when_https_certificates_are_off(https):
+    receipt_command()
+    path = r.LOCK_DIR / 'join-policy.json'
+    stack = MagicMock(profiles=['--profile', 'paperclip', '--profile', 'hermes'])
+    cli = ServeCli(https)
+    with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
+         patch.object(r, 'run', side_effect=cli), patch.object(r, 'Compose', return_value=stack), \
+         pytest.raises(r.RecoveryError, match='HTTPS certificates are on'):
+        c.join_tailnet(path)
+    # The host has joined, so the next run stores the routes with configure-install. The receipt stays until then.
+    assert path.exists() and cli.config == {}
+
+
+@pytest.mark.parametrize('answer', ['', 'not json', '[]', '{"TCP":[]}', '{"Web":{"demo.example.ts.net:443":[]}}'])
+def test_unusable_serve_status_never_counts_as_a_saved_route(answer):
+    with patch.object(r, 'run', side_effect=lambda args, **kwargs: answer if args[0] == 'tailscale' else ''), \
+         pytest.raises(r.RecoveryError, match='did not save the HTTPS routes'):
+        c.serve_routes(['--profile', 'paperclip'])
+
+
+def test_a_route_for_another_app_or_target_does_not_count():
+    cli = ServeCli()
+    cli(['tailscale', 'serve', '--bg', '--https=443', 'http://127.0.0.1:3100'])
+    with patch.object(r, 'run', side_effect=cli):
+        assert c.routes_saved(['paperclip']) and c.routes_saved(['paperclip'], 'demo.example.ts.net')
+        assert not c.routes_saved(['paperclip'], 'other.example.ts.net')
+        assert not c.routes_saved(['paperclip', 'hermes'])
+        cli(['tailscale', 'serve', '--bg', '--https=443', 'http://127.0.0.1:9999'])
+        assert not c.routes_saved(['paperclip'])
 
 
 def test_join_refuses_a_bad_app_selection_before_it_joins(tmp_path):
@@ -2587,6 +2660,7 @@ def join_with_status(status, capsys):
     path = r.LOCK_DIR / 'join-policy.json'
     capsys.readouterr()
     stack = MagicMock(profiles=['--profile', 'paperclip'])
+    cli = ServeCli()
 
     def fake(args, **kwargs):
         if args[:2] == ['tailscale', 'status']:
@@ -2594,7 +2668,7 @@ def join_with_status(status, capsys):
             if isinstance(status, Exception):
                 raise status
             return status
-        return ''
+        return cli(args)
 
     with patch.object(c, 'decrypt_input', return_value=secrets.token_hex(32)), \
          patch.object(r, 'run', side_effect=fake) as run, patch.object(r, 'Compose', return_value=stack):
@@ -3304,8 +3378,9 @@ def fresh_host(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(c, 'KIT', kit)
     monkeypatch.setattr(c, 'UNITS', tmp_path / 'units')
 
-    def configure(*statuses, **changes):
+    def configure(*statuses, https='on', **changes):
         # Each entry is one answer of tailscale status --json, None for a failed command; the last one repeats.
+        cli = ServeCli(https)
         statuses = list(statuses or [LOGGED_OUT])
         options = {**INSTALL, **{'--' + name.replace('_', '-'): value for name, value in changes.items()}}
         def run(args, **kwargs):
@@ -3314,7 +3389,7 @@ def fresh_host(tmp_path, monkeypatch, capsys):
                 if status is None:
                     raise r.RecoveryError('Command failed: tailscale (exit 1)')
                 return json.dumps(status)
-            return ''
+            return cli([str(arg) for arg in args])
         capsys.readouterr()
         with patch.object(sys, 'argv', ['sfctl', 'configure-install', *(item for pair in options.items() for item in pair)]), \
              patch.object(r.signal, 'signal'), patch.object(r.time, 'sleep'), patch.object(r, 'run', side_effect=run) as commands:
@@ -3338,7 +3413,7 @@ def test_configure_install_writes_the_settings_and_is_repeatable(fresh_host):
     assert c.settings() == {'KIT_MESSAGING_OFF': '1', 'COMPOSE_PROFILES': 'paperclip,hermes',
                             'FIXTURE_REPOSITORY': 'example/fixture', 'HERMES_MODEL': 'example-model'}
     assert ['timedatectl', 'set-timezone', 'Europe/London'] in commands
-    assert not any(command[:2] == ['tailscale', 'serve'] for command in commands)
+    assert not any('serve' in command for command in commands)
     assert '22:15:00 Europe/London' in (c.UNITS / 'paperclip-hermes-backup.timer').read_text()
     files = install_files()
     assert {mode for _, mode in files.values()} == {0o600}
@@ -3388,8 +3463,16 @@ def test_configure_install_on_a_joined_host(fresh_host, apps, ports):
     result, commands = fresh_host(JOINED, apps=apps)
     assert result['hostname'] == 'demo.example.ts.net'
     assert c.settings()['TAILSCALE_HOSTNAME'] == 'demo.example.ts.net'
-    assert [command[3] for command in commands if command[:2] == ['tailscale', 'serve']] == ['--https=' + port for port in ports]
+    assert [command[-2] for command in commands if '--bg' in command] == ['--https=' + port for port in ports]
     assert not (r.LOCK_DIR / 'join-policy.json').exists()
+
+
+@pytest.mark.parametrize('https', ['wait', 'link', 'refuse'])
+def test_configure_install_names_the_cause_when_https_certificates_are_off(fresh_host, https):
+    receipt_command()
+    with pytest.raises(r.RecoveryError, match='HTTPS certificates are on'):
+        fresh_host(JOINED, https=https)
+    assert (r.LOCK_DIR / 'join-policy.json').exists() and 'TAILSCALE_HOSTNAME' not in c.settings()
 
 
 def test_configure_install_reports_a_logged_out_host(fresh_host):
@@ -3397,7 +3480,7 @@ def test_configure_install_reports_a_logged_out_host(fresh_host):
     result, commands = fresh_host()
     assert result['hostname'] is None
     assert 'TAILSCALE_HOSTNAME' not in c.settings()
-    assert not any(command[:2] == ['tailscale', 'serve'] for command in commands)
+    assert not any('serve' in command for command in commands)
     assert (r.LOCK_DIR / 'join-policy.json').exists()
 
 
@@ -3467,6 +3550,7 @@ def test_backup_without_arguments_reads_the_configured_identity(fresh_host, monk
 
 @pytest.mark.parametrize('option,value', [
     ('target', 'Demo'), ('target', ''), ('vm_id', 'demo'), ('vm_id', INSTALL['--vm-id'] + '/x'), ('vm_id', INSTALL['--vm-id'] + 'x' * 512),
+    ('vm_id', INSTALL['--vm-id'].replace('rg-demo', 'rg-(demo)')),
     ('timezone', '../etc/passwd'), ('timezone', 'Europe/London '), ('shutdown_time', '24:00'), ('shutdown_time', '2300'),
     ('apps', 'hermes,paperclip'), ('apps', ''), ('fixture_repository', 'owner/fixture-repository'),
     ('fixture_repository', 'example/..'), ('fixture_repository', 'example'), ('hermes_model', 'a model'),
