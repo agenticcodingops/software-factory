@@ -1955,6 +1955,30 @@ class InstallStateTests(DeployTestCase):
         self.assertEqual(self.records["tailnet-node-" + w.NEW_GUID + ".json"]["node_id"], "nExample1CNTRL")
         self.assertIn("install-joining-" + w.NEW_GUID + ".json", self.records)
 
+    def test_a_join_that_fails_after_tailscale_up_resumes_without_a_second_key(self):
+        self.join_exit = 1
+        error = self.run_deploy()
+        self.refused(error, "deploy-failed")
+        self.assertIn("join-tailnet failed", str(error))
+        self.assertNotIn(self.phase("joined"), self.records)
+        self.next_run()
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals()[1:3], (1, 1))
+
+    def test_a_failed_fetch_names_its_outcome_and_the_next_run_repeats_it(self):
+        for code, outcome in ((4, "verification-failed"), (6, "recovery-required"), (7, "prepare-failed")):
+            with self.subTest(exit=code):
+                self.fresh()
+                self.first_install_world()
+                self.fetch_exits = [code]
+                self.refused(self.run_deploy(), outcome)
+                self.assertNotIn(self.phase("fetched"), self.records)
+                self.absent("command", "sfctl")
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assert_installed()
+
     def test_missing_read_watermark_leaves_the_host(self):
         self.dies_at_hook("applied-host")
         self.next_run()

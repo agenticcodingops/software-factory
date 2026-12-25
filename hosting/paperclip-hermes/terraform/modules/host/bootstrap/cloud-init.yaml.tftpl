@@ -13,7 +13,8 @@ users:
     sudo: 'ALL=(ALL) NOPASSWD:ALL'
 package_update: true
 packages:
-  - [age, 1.1.1-1ubuntu0.24.04.3]
+  # No exact version: Ubuntu's index keeps only the newest update. runcmd refuses a version older than the reviewed one.
+  - age
   - [tailscale, 1.104.7]
   - parted
   - e2fsprogs
@@ -419,6 +420,8 @@ runcmd:
     if [ -e /etc/paperclip-hermes/delivery.key ] || [ -L /etc/paperclip-hermes/delivery.key ]; then
       :
     else
+      version=$(dpkg-query -W age | cut -f2)
+      dpkg --compare-versions "$version" ge 1.1.1-1ubuntu0.24.04.3 || { echo "sf: no delivery key, age is missing or too old: $version" >&2; exit 1; }
       umask 077
       tmp=$(mktemp /etc/paperclip-hermes/.delivery.XXXXXX)
       trap 'rm -f "$tmp"' EXIT

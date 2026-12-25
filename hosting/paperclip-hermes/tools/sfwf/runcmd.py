@@ -13,7 +13,9 @@ from . import callers, context, envelope, selfref, timeguard
 
 # `current` links to the kit directory inside the active kit-<sha> checkout, not to the checkout root.
 KIT = "/opt/software-factory/current"
-ARM_VM = r"(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]+/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]+)"
+# The same pattern as the kit's vm_id (kit-control.py INSTALL_SETTINGS), so without the parentheses that Azure allows.
+ARM_VM = (r"(?ai:(?=.{1,512}$)/subscriptions/[0-9a-f-]{36}/resourceGroups/[a-z0-9_.-]+"
+          r"/providers/Microsoft\.Compute/virtualMachines/[a-z0-9_.-]+)")
 SAFE_PATH = r"/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_.-]+"
 NAME = r"[a-z0-9][a-z0-9-]{0,30}"
 OP_ID = r"[A-Za-z0-9_-]{1,255}"

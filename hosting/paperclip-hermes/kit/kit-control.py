@@ -38,6 +38,8 @@ UNCAPTURED_VOLUMES = frozenset({'claude_auth'})
 RESOLVED_PHASES = ('complete', 'rolled-back', 'prepare-failed')
 NO_REPLAY_PHASES = (*RESOLVED_PHASES, 'restored-services-started', 'preparation-restarting')
 JOIN_RECEIPT = 'join-policy.json'
+# The Tailscale Serve route of each app: the HTTPS port and what it forwards to.
+SERVE_ROUTES = {'paperclip': ('443', 'http://127.0.0.1:3100'), 'hermes': ('9443', 'http://127.0.0.1:9119')}
 # sfctl configure-install repeats the checks that the workflow's command allowlist makes.
 INSTALL_SETTINGS = {
     'target': r'[a-z0-9][a-z0-9-]{0,30}',
@@ -622,19 +624,8 @@ def health(expected=None):
         checks['docker_ipv6_off'] = json.loads(daemon.read_text()).get('ipv6') is False
     except (OSError, ValueError, AttributeError):
         checks['docker_ipv6_off'] = False
-    serve = probe(['tailscale', 'serve', 'status', '--json'])
-    try:
-        serve_config = json.loads(serve or '{}')
-        web = serve_config.get('Web', {})
-        hostname = settings().get('TAILSCALE_HOSTNAME')
-        routes = {'paperclip': ('443', 'http://127.0.0.1:3100'),
-                  'hermes': ('9443', 'http://127.0.0.1:9119')}
-        checks['tailscale_serve'] = bool(hostname) and bool(installed) and all(
-            serve_config.get('TCP', {}).get(port, {}).get('HTTPS') is True
-            and web.get(hostname + ':' + port, {}).get('Handlers', {}).get('/', {}).get('Proxy') == target
-            for service, (port, target) in routes.items() if service in installed)
-    except (ValueError, TypeError, AttributeError):
-        checks['tailscale_serve'] = False
+    hostname = settings().get('TAILSCALE_HOSTNAME')
+    checks['tailscale_serve'] = bool(hostname) and bool(installed) and routes_saved(installed, hostname)
     ok = all(value for key, value in checks.items() if key != 'metadata_drop_counters')
     result = {'healthy': ok, 'checks': checks}
     encoded = json.dumps(result, separators=(',', ':'))
@@ -753,10 +744,26 @@ def join_tailnet(receipt):
 
 
 def serve_routes(profiles):
-    if 'paperclip' in profiles:
-        r.run(['tailscale', 'serve', '--bg', '--https=443', 'http://127.0.0.1:3100'])
-    if 'hermes' in profiles:
-        r.run(['tailscale', 'serve', '--bg', '--https=9443', 'http://127.0.0.1:9119'])
+    # While HTTPS certificates are off in the tailnet, 'tailscale serve' waits for them without a limit, or it prints a
+    # link, saves no route and ends with exit 0. So limit the time and read the routes back.
+    # https://github.com/tailscale/tailscale/blob/v1.104.7/cmd/tailscale/cli/serve_legacy.go (enableFeatureInteractive)
+    if not (all(probe(['timeout', '--kill-after=5', '60', 'tailscale', 'serve', '--bg', '--https=' + port, target]) is not None
+                for service, (port, target) in SERVE_ROUTES.items() if service in profiles) and routes_saved(profiles)):
+        r.fail('Tailscale did not save the HTTPS routes; check that HTTPS certificates are on, on the DNS page of the '
+               'Tailscale admin console, then repeat this step')
+
+
+def routes_saved(services, hostname=None):
+    # True when Tailscale serves every app of `services`. Without a hostname, any name of this host counts.
+    try:
+        config = json.loads(probe(['tailscale', 'serve', 'status', '--json']) or '{}')
+        return all(config.get('TCP', {}).get(port, {}).get('HTTPS') is True
+                   and any(site.get('Handlers', {}).get('/', {}).get('Proxy') == target
+                           for name, site in config.get('Web', {}).items()
+                           if (name == hostname + ':' + port if hostname else name.endswith(':' + port)))
+                   for service, (port, target) in SERVE_ROUTES.items() if service in services)
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def tailnet_status():

@@ -155,7 +155,7 @@ class DeployWorld:
         self.policy_text, self.acl_live, self.acl_actions, self.tailnet_extra = "{}\n", "{}\n", ["no-op"], []
         self.receipt_mode = None
         # Issue 83 P-U: the stdout of sfctl join-tailnet (the best-effort tailnet node line).
-        self.join_stdout = ""
+        self.join_stdout, self.join_exit = "", 0
         self.node_stdout = ""
         # The VM, its tags and its host state: an initialized host at OLD by default.
         self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example"}
@@ -184,6 +184,7 @@ class DeployWorld:
         self.ips = [IP]
         self.open_ports, self.scan_mode = [], None
         self.pin_modes, self.cloud_init_modes = [], []
+        self.fetch_exits = []  # the exit codes of the next sf-host-agent fetch calls; then it succeeds
         # The secrets a person set on the host; tests of the planned stop take them away before the first run.
         self.host_secrets = {"github-token", "openai-api-key"}
         self.tailnet_name = "example.example.ts.net"  # what the joined node reports; None: no usable status
@@ -575,6 +576,8 @@ class DeployWorld:
                 if self.cloud_init_modes:
                     value["cloud_init"] = self.cloud_init_modes.pop(0)
                 return self.result(0, json.dumps(value))
+            if self.fetch_exits:
+                return self.result(self.fetch_exits.pop(0))
             self.agent_current = argv[2]
             return self.result(0, json.dumps({"fetched": True, "path": "/opt/software-factory/kit-" + argv[2], "prepared": self.prepared}))
         if argv[:2] == ["sfctl", "set-backup-credential"]:
@@ -667,7 +670,8 @@ class DeployWorld:
             self.hook("join")
             self.joined = True
             self.hook("joined")
-            return self.result(0, self.join_stdout)
+            # Exit 1 after 'tailscale up': the kit could not store the HTTPS routes (kit-control.py serve_routes).
+            return self.result(self.join_exit, "" if self.join_exit else self.join_stdout)
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):
             self.hook("bootstrap")
             # host-config.py validate_env refuses a host without its settings, its tailnet name or a secret.

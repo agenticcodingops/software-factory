@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -22,6 +23,8 @@ BASE = Path(__file__).resolve().parents[2]
 HOST = BASE / 'terraform/modules/host'
 BOOT = HOST / 'bootstrap'
 FIXTURE = Path(__file__).parent / 'fixtures/host-cloud-init.yaml'
+AGE_FLOOR = '1.1.1-1ubuntu0.24.04.3'
+AGE_INSTALLED = 'dpkg-query() { printf "age\\t' + AGE_FLOOR + '\\n"; }\n'
 # Only a guard against a child process that hangs: the scripts under test have their own limits, and no test depends on
 # this one. They end within a second, but took more than 60 s when other jobs kept every CPU busy.
 HANG_SECONDS = 300
@@ -98,7 +101,7 @@ class CloudInitTemplateTests(unittest.TestCase):
                 calls = root / 'calls'
                 rewritten = script.replace('/etc/paperclip-hermes', shlex.quote(str(identity)))
                 rewritten = rewritten.replace('/usr/bin/age-keygen', 'printf fixture-identity')
-                prefix = ('install() { :; }\nchown() { :; }\n'
+                prefix = (AGE_INSTALLED + 'install() { :; }\nchown() { :; }\n'
                           'sync() { printf "%s\n" "$1" >> ' + shlex.quote(str(calls)) + '; '
                           'if [ "' + failure + '" = file ] && [ -f "$1" ]; then return 1; fi; '
                           'if [ "' + failure + '" = directory ] && [ -d "$1" ]; then return 1; fi; }\n')
@@ -119,7 +122,7 @@ class CloudInitTemplateTests(unittest.TestCase):
             identity.mkdir(mode=0o700)
             rewritten = script.replace('/etc/paperclip-hermes', shlex.quote(str(identity)))
             rewritten = rewritten.replace('/usr/bin/age-keygen', 'printf fixture-identity')
-            prefix = ('install() { :; }\nchown() { :; }\nsync() { :; }\n'
+            prefix = (AGE_INSTALLED + 'install() { :; }\nchown() { :; }\nsync() { :; }\n'
                       'ln() { mkdir -- ' + shlex.quote(str(identity / 'delivery.key')) + '; command ln "$@"; }\n')
             result = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten],
                                     capture_output=True, timeout=HANG_SECONDS)
@@ -127,6 +130,25 @@ class CloudInitTemplateTests(unittest.TestCase):
             self.assertTrue((identity / 'delivery.key').is_dir())
             self.assertEqual(list((identity / 'delivery.key').iterdir()), [])
             self.assertEqual(list(identity.glob('.delivery.*')), [])
+
+    @unittest.skipUnless(shutil.which('dpkg'), 'dpkg version comparison')
+    def test_delivery_key_needs_the_reviewed_age_or_a_later_one(self):
+        # The Ubuntu index keeps only the newest update, so an exact version stops every new VM after the next update.
+        script, = self.config['runcmd']
+        for version, accepted in ((AGE_FLOOR, True), ('1.1.1-1ubuntu0.24.04.4', True), ('1.1.1-1ubuntu0.24.04.10', True),
+                                  ('1.1.1-1ubuntu0.24.04.3+esm1', True), ('1.2.1-1~ubuntu24.04.1', True),
+                                  ('1.1.1-1build1', False), ('1.1.1-1ubuntu0.24.04.2', False), ('', False)):
+            with self.subTest(version=version), tempfile.TemporaryDirectory(prefix='age fixture ') as temporary:
+                identity = Path(temporary) / 'identity'
+                identity.mkdir(mode=0o700)
+                rewritten = script.replace('/etc/paperclip-hermes', shlex.quote(str(identity)))
+                rewritten = rewritten.replace('/usr/bin/age-keygen', 'printf fixture-identity')
+                query = 'printf "age\\t' + version + '\\n"' if version else 'return 1'
+                prefix = 'dpkg-query() { ' + query + '; }\ninstall() { :; }\nchown() { :; }\nsync() { :; }\n'
+                run = subprocess.run(['/usr/bin/bash', '-c', prefix + rewritten], capture_output=True, text=True, timeout=HANG_SECONDS)
+                self.assertEqual(run.returncode, 0 if accepted else 1, run.stderr)
+                self.assertEqual((identity / 'delivery.key').exists(), accepted)
+                self.assertEqual('age is missing or too old' in run.stderr, not accepted)
 
     def test_disk_scan_contract_and_label_scope(self):
         script = self.config['write_files'][1]['content']
@@ -192,12 +214,11 @@ class CloudInitTemplateTests(unittest.TestCase):
             with self.subTest(requirement=phrase):
                 self.assertIn(phrase, storage)
 
-    def test_packages_pinned_exactly(self):
-        packages = self.config['packages']
-        self.assertEqual(packages, [['age', '1.1.1-1ubuntu0.24.04.3'], ['tailscale', '1.104.7'], 'parted', 'e2fsprogs'])
-        for name, version in packages[:2]:
-            with self.subTest(package=name):
-                self.assertRegex(version, r'^\d[^ *<>=]+$')
+    def test_package_versions(self):
+        # Exact only for Tailscale, whose repository keeps old versions. The Ubuntu index does not.
+        self.assertEqual(self.config['packages'], ['age', ['tailscale', '1.104.7'], 'parted', 'e2fsprogs'])
+        self.assertIn('dpkg --compare-versions "$version" ge ' + AGE_FLOOR + ' ||', self.config['runcmd'][0])
+        self.assertIn('The age pin is a minimum: `' + AGE_FLOOR + '`', (BOOT / 'README.md').read_text())
         source = self.config['apt']['sources']['tailscale.list']
         self.assertEqual(source['source'], 'deb [signed-by=$KEY_FILE] https://pkgs.tailscale.com/stable/ubuntu noble main')
         readme = (BOOT / 'README.md').read_text()

@@ -465,10 +465,8 @@ else:
                    if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "INSTALL_SETTINGS")
         ours = {flag[2:].replace("-", "_"): pattern for flag, pattern in runcmd.INSTALL_SETTINGS.items()}
         self.assertEqual(list(kit), list(ours))
-        # The kit's VM ID is narrower: its backup refuses parentheses in the resource group name.
-        self.assertRegex(RESOURCE, "^" + kit.pop("vm_id") + "$")
-        del ours["vm_id"]
         self.assertEqual(kit, ours)
+        self.assertRegex(RESOURCE, "^" + kit["vm_id"] + "$")
 
     def test_issue83_fetch_staged_allowlist(self):
         sha, digest = "b" * 40, "d" * 64
