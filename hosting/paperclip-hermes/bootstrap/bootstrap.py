@@ -2918,7 +2918,7 @@ class Bootstrap:
             try:
                 receipt = self.load("config/receipts/rulesets.json")
                 recorded = None if receipt is None else gate.load_receipt(receipt).get("rulesets", {})
-            except ValueError:
+            except (Refusal, ValueError):  # load() refuses a file that is not JSON
                 recorded = {}
             if recorded is None:
                 progress("NOTICE no rulesets receipt: live ruleset IDs are not compared; rulesets --apply writes it")
