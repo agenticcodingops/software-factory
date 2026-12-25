@@ -1242,7 +1242,12 @@ def check_health(job, *, failed=False):
     last = (runcmd.kit_status(job.target) or {}).get("last-op") or {}
     if last.get("phase") == "rollback-failed":
         raise refused("rollback-failed", "the kit's rollback failed; operator recovery required")
-    raise refused("deploy-failed", "upgrade failed; the kit rolled back" if failed else "health failed; the kit rolled back")
+    look = "; to see why, run on the host: sudo " + runcmd.KIT + "/sfctl health"
+    if not failed:  # only sfctl upgrade rolls back, and it did not fail here
+        raise refused("deploy-failed", "the host is not healthy, and nothing was rolled back" + look)
+    if last.get("phase") == "rolled-back" and last.get("candidate_sha") == job.sha:
+        raise refused("deploy-failed", "upgrade failed; the kit rolled back")
+    raise refused("deploy-failed", "upgrade failed, and the kit recorded no rollback of it" + look)
 
 
 def pre_upgrade_backup(job, opts, vm, proof):
@@ -1474,7 +1479,7 @@ def rollback(job, opts, vm, entries, source, tag, last):
     start_services(job, vm)
     clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
     close_rollback_alerts(job, sha, (runcmd.kit_status(t) or {}).get("last-op") or {})
-    if approved != sha:
+    if approved and approved != sha:
         alerts.resolve("owner-trust-step", t, approved)  # the same alert when a backup replaced the journal
     job.line("rollback: complete")
 

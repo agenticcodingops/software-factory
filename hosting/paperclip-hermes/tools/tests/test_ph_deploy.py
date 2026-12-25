@@ -813,6 +813,36 @@ class UpgradeTests(DeployTestCase):
         self.at("command", "sfctl", "upgrade", w.NEW)
         self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
 
+    def test_a_health_refusal_claims_a_rollback_only_when_the_kit_recorded_one(self):
+        def sick():
+            self.health = {"healthy": False, "checks": {"compose": False}}
+        with self.subTest("upgrade returned, then the host is unhealthy"):
+            self.hooks["upgrade"] = sick
+            error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("nothing was rolled back", str(error))
+        with self.subTest("first install"):
+            self.fresh()
+            self.first_install_world()
+            sick()
+            error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("nothing was rolled back", str(error))
+        with self.subTest("the kit rolled back"):
+            self.fresh()
+            self.upgrade_exit = 1
+            error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("the kit rolled back", str(error))
+        with self.subTest("the kit refused before it wrote its journal"):
+            self.fresh()
+            self.upgrade_exit = 1
+            before, status = copy.deepcopy(self.kit["last-op"]), deploy.runcmd.kit_status
+            with mock.patch.object(deploy.runcmd, "kit_status", lambda t: {**(status(t) or {}), "last-op": before}):
+                error = self.run_deploy()
+            self.refused(error, "deploy-failed")
+            self.assertIn("recorded no rollback", str(error))
+
     def restored(self):
         self.kit = {"last-op": {"operation": "restore", "phase": "complete", "completed_at": self.until(-1)},
                     "last-backup": None, "service-op": None}
