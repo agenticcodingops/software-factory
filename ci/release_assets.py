@@ -126,7 +126,9 @@ def run_kit_tests(kit):
     command = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir=.", "tests"]
     command += [f"--deselect=tests/{name}" for name in DESELECTED]
     if os.geteuid():
-        command = ["sudo", "env", f"PATH={os.environ['PATH']}", "PYTHONDONTWRITEBYTECODE=1", *command]
+        # As in ci/check.sh, root finds programs only next to this Python and in the system directories.
+        path = f"{Path(sys.executable).parent}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        command = ["sudo", "env", f"PATH={path}", "PYTHONDONTWRITEBYTECODE=1", *command]
     # Run outside the checkout, so a test cannot pass by finding the repository.
     result = subprocess.run(command, cwd=kit, stdout=subprocess.PIPE, text=True, check=False)
     print(result.stdout)
@@ -183,7 +185,7 @@ def test_archive(tag, sha, digest, kit_tests=run_kit_tests):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("gate", "build", "verify", "test", "check-tag"))
+    parser.add_argument("command", choices=("gate", "build", "verify", "test", "rehearse", "check-tag"))
     parser.add_argument("--tag", required=True)
     parser.add_argument("--sha", default="")
     parser.add_argument("--digest", default="")
@@ -200,6 +202,10 @@ def main(argv=None):
                 output.write(f"sha={sha}\n")
         elif args.command == "build":
             Path(f"paperclip-hermes-kit-{args.tag}.tar.gz").write_bytes(build(args.sha))
+        elif args.command == "rehearse":
+            # CI has no uploaded archive to compare with. The release itself always passes the digest of the upload.
+            digest = "sha256:" + hashlib.sha256(build(args.sha)).hexdigest()
+            test_archive("rehearsal", args.sha, digest, run_kit_tests)
         elif args.command == "check-tag":
             check_tag(os.environ["GH_REPO"], args.tag, args.sha)
         elif args.command == "test":

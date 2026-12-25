@@ -202,6 +202,25 @@ class ArchiveTests(unittest.TestCase):
         self.run_archive(kit_tests)
         self.assertEqual(seen, ["one\n"])
 
+    def test_a_rehearsal_runs_the_kit_tests_from_the_archive_of_the_commit(self):
+        for error in (None, release.ReleaseError("the kit tests fail")):
+            seen = []
+
+            def kit_tests(kit):
+                seen.append((kit / "file.txt").read_text())
+                if error:
+                    raise error
+                return "1 passed"
+
+            with (self.subTest(error=error), patch.object(release, "run_kit_tests", kit_tests),
+                  contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO())):
+                status = 0
+                try:
+                    status = release.main(["rehearse", "--tag", "v0.0.0", "--sha", self.sha]) or 0
+                except SystemExit as stop:
+                    status = stop.code
+                self.assertEqual((bool(status), seen), (bool(error), ["one\n"]))
+
     def test_bad_assets_are_refused(self):
         good = release.build_tar(self.sha)
         for label, options in (("another commit", {"tar": release.build_tar(self.other)}),
@@ -229,6 +248,19 @@ class ArchiveTests(unittest.TestCase):
                   contextlib.redirect_stdout(io.StringIO()),
                   self.assertRaisesRegex(release.ReleaseError, "kit tests fail")):
                 release.run_kit_tests(self.root)
+
+    def test_root_does_not_search_the_path_of_the_caller(self):
+        with (patch.object(release.os, "geteuid", return_value=1000),
+              patch.dict(release.os.environ, {"PATH": "/caller/bin:/usr/bin"}),
+              patch.object(release.subprocess, "run",
+                           return_value=subprocess.CompletedProcess([], 0, "1 passed\n")) as run,
+              contextlib.redirect_stdout(io.StringIO())):
+            release.run_kit_tests(self.root)
+        command = run.call_args.args[0]
+        self.assertEqual(command[:2], ["sudo", "env"])
+        path = command[2].removeprefix("PATH=").split(":")
+        self.assertEqual(path[0], str(Path(release.sys.executable).parent))
+        self.assertNotIn("/caller/bin", path)
 
     def test_failing_kit_tests_are_refused(self):
         def fails(kit):
