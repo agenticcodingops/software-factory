@@ -1,6 +1,6 @@
 # Overview
 
-> **Snapshot, not current status.** This page records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Some statements are now out of date. For example, release [v0.1.0](https://github.com/agenticcodingops/software-factory/releases/tag/v0.1.0) was published on 2026-12-06, and quotes attributed to the README come from its earlier text. For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`ca09eb3`](https://github.com/agenticcodingops/software-factory/commit/ca09eb3). For current status, see the [README status table](../../README.md#status).
 
 ## The problem
 
@@ -8,14 +8,31 @@ Paperclip is an agent control plane. Hermes is an agent gateway ([ADR 0001, Cont
 
 ## Who has it
 
-The ADR targets adopters whose private GitHub repositories can enforce required environment reviewers. That needs GitHub Enterprise. Free, Pro and Team are unsupported ([ADR 0001, decision 1](../adr/0001-azure-deployment.md#decisions)). The design assumes one operator and, at first, one host ([factory adoption plan](../research/factory-adoption-plan.md#current-state-and-target)).
+The design is for adopters whose private GitHub repositories can enforce required environment reviewers. That needs GitHub Enterprise ([GitHub: required reviewers](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)). The bootstrap refuses Free, Pro and Team ([ADR 0001, decision 1](../adr/0001-azure-deployment.md#decisions); [first install, Accounts and permissions](../operator/first-install.md#accounts-and-permissions)).
+
+One person can run it alone. That person then gives up the second pair of eyes on their own pull requests ([Who approves a review](../operator/first-install.md#who-approves-a-review)). The research plan assumes one operator and, at first, one host ([factory adoption plan](../research/factory-adoption-plan.md#current-state-and-target)).
 
 ## What this repository does
 
-The [README](../../README.md) describes it as tooling and instructions for AI agents to plan, develop, test and release under quality controls. Its first component is a reusable deployment of Paperclip and Hermes to Azure. It uses Terraform with Azure Verified Modules, GitHub Actions over OIDC, automated upgrades, backups and subscription moves ([README](../../README.md)).
+It holds tooling and instructions to run Paperclip and Hermes with strict quality and security controls ([README](../../README.md)). This deployment is its only component today. It contains:
 
-Today it holds a Compose host kit, Terraform modules and three stacks, an operator bootstrap, Renovate presets, deployment guards and one CI entry point ([README](../../README.md); [tracking issue 12](https://github.com/agenticcodingops/software-factory/issues/12)). The README states that the scaffold is not deployable. The deployment workflows and the instance merge gate are future work ([README](../../README.md); [issue 7](https://github.com/agenticcodingops/software-factory/issues/7)).
+- a Docker Compose kit for one Ubuntu host;
+- Terraform modules and three stacks, which use Azure Verified Modules;
+- an operator bootstrap that connects GitHub, Azure and Tailscale;
+- reusable GitHub Actions workflows to deploy, upgrade, back up, stop and remove a host. They sign in with OIDC, so no cloud secret is stored;
+- a template for the private repository that each adopter owns;
+- Renovate presets, ruleset payloads, a [risk map](../../risk-map/README.md) and one CI entry point.
+
+[How it works](how-it-works.md) shows how these parts fit together.
+
+**What is proven and what is not.** CI tests the kit in real containers. The Azure part is tested only offline, with mock providers and stubbed command-line tools. Nobody has installed it on a real Azure subscription yet ([README](../../README.md#status)). Restoring a backup by workflow and moving a host to another subscription have code, but they are switched off and refuse to run ([Limits](limits.md#what-it-does-not-do-yet)).
+
+To install it, follow the [first-install guide](../operator/first-install.md). It needs a release later than v0.9.0.
 
 ## Where it sits in the lifecycle
 
-Build, Test, Harden and Release. CI runs the same checks on every PR and push to `main` ([ci.yml](../../.github/workflows/ci.yml)). `kit-e2e` exercises upgrade rollback and cross-version restore in a job of the same workflow. Release Please is configured to cut tagged releases with a kit archive and checksum ([release.yml](../../.github/workflows/release.yml)). As of 2026-11-30 21:00 UTC, every Release run on `main` has failed because `RELEASE_PLEASE_TOKEN` is empty, and no release exists ([evidence](evidence.md#release-workflow-fails-on-every-push-to-main)).
+Build, Test, Harden, Release and Deploy.
+
+- **Test.** CI runs the same checks on every pull request and every push to `main` ([ci.yml](../../.github/workflows/ci.yml)). The `kit-e2e` job tests an upgrade rollback and a restore from an older version in containers.
+- **Release.** Release Please cuts tagged releases with a kit archive, a checksum and, after v0.9.0, a signed provenance attestation ([Releases and protection](../ci.md#releases-and-protection)). The first release, v0.1.0, is from 2026-12-06 ([evidence](evidence.md#releases)).
+- **Deploy.** The `ph-deploy` workflow waits for a person's approval in the `production` environment ([ph-deploy.yml](../../.github/workflows/ph-deploy.yml)). It has never run against a real subscription.

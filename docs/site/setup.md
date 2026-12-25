@@ -1,8 +1,8 @@
 # Setup
 
-> **Snapshot, not current status.** This page records the repository at [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577) on 2026-11-30. Some statements are now out of date. For example, release [v0.1.0](https://github.com/agenticcodingops/software-factory/releases/tag/v0.1.0) was published on 2026-12-06, and quotes attributed to the README come from its earlier text. For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`ca09eb3`](https://github.com/agenticcodingops/software-factory/commit/ca09eb3). For current status, see the [README status table](../../README.md#status).
 
-There are three setups: the repository checks, the kit's container suite, and the operator bootstrap. Deployment itself is not available: "this scaffold is not deployable" ([README](../../README.md)).
+There are four setups. Sections 1 and 2 are for people who change this repository. Sections 3 and 4 are for people who want to run Paperclip and Hermes on Azure. If you only want to install, go to the [first-install guide](../operator/first-install.md).
 
 Marks used below:
 
@@ -13,9 +13,9 @@ These commands were not rerun on a clean machine when this page was written. Eac
 
 ## 1. Repository checks
 
-Platform: Linux amd64 ([README, Local checks](../../README.md#local-checks)). CI uses `ubuntu-24.04` ([ci.yml](../../.github/workflows/ci.yml)).
+Platform: Linux amd64 ([Local checks](../ci.md#local-checks)). CI uses `ubuntu-24.04` ([ci.yml](../../.github/workflows/ci.yml)).
 
-Versions, as CI pins them:
+Versions, as CI pins them. The source file is right if this table differs:
 
 | Tool | Version | Source |
 | --- | --- | --- |
@@ -31,9 +31,9 @@ Versions, as CI pins them:
 
 `install-tools.sh` checks each download against a pinned SHA-256 ([ci/install-tools.sh](../../ci/install-tools.sh)).
 
-Also install ShellCheck, Bats, jq, curl, unzip and Git ([README, Local checks](../../README.md#local-checks)). CI installs ShellCheck and Bats with `apt-get` ([ci.yml](../../.github/workflows/ci.yml)).
+Also install ShellCheck, Bats, jq, curl, unzip and Git. CI installs ShellCheck and Bats with `apt-get` ([ci.yml](../../.github/workflows/ci.yml)).
 
-Commands, from the [README](../../README.md#local-checks):
+Commands, from [Local checks](../ci.md#local-checks):
 
 ```sh
 python3 -m venv .venv
@@ -45,18 +45,20 @@ export PATH="/tmp/software-factory-bin:$PATH"
 bash ci/check.sh
 ```
 
-**CI-proven.** CI runs `ci/install-tools.sh` and `bash ci/check.sh` with the versions above. Run [46358009102](https://github.com/agenticcodingops/software-factory/actions/runs/46358009102) on `main` at [`dcb7555`](https://github.com/agenticcodingops/software-factory/commit/dcb75555169cb6bdd31428b27678b09c596dc9e6), 2026-11-30, ended with "All repository checks passed."
+When it worked, the last line is "All repository checks passed."
+
+**CI-proven.** CI runs `ci/install-tools.sh` and `bash ci/check.sh` with the versions above. Run [51684328340](https://github.com/agenticcodingops/software-factory/actions/runs/51684328340) on `main` at [`d4e2802`](https://github.com/agenticcodingops/software-factory/commit/d4e2802), 2026-12-24, ended with that line. CI runs the bootstrap's Bats tests in a second job, `Bootstrap tests`.
 
 Notes:
 
-- The kit unit tests use `sudo` when not run as root ([ci/check.sh](../../ci/check.sh); [README](../../README.md#local-checks)).
-- **Not verified:** the README states a minimum of Docker Compose v2.33.1 for the unit-test profile matrix. CI runs Compose 5.8.1, which meets that minimum ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)). No run here tests the stated minimum of 2.33.1.
-- **Not verified:** the README venv step. CI installs the Python requirements without a venv ([ci.yml](../../.github/workflows/ci.yml)).
-- After regenerating the npm lock file, run `python3 ci/normalize-npm-lock.py` ([README](../../README.md#local-checks)).
+- The kit unit tests use `sudo` when not run as root ([ci/check.sh](../../ci/check.sh)).
+- **Not verified:** the README states a minimum of Docker Compose v2.33.1 for the unit-test profile matrix. CI runs Compose 5.8.1, which meets that minimum ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)). No run here tests version 2.33.1 itself.
+- **Not verified:** the venv step. CI installs the Python requirements without a venv ([ci.yml](../../.github/workflows/ci.yml)).
+- After regenerating the npm lock file, run `python3 ci/normalize-npm-lock.py` ([Local checks](../ci.md#local-checks)).
 
 ## 2. Kit container suite (`kit-e2e`)
 
-Needs root, Docker with Compose, `age`, and Python with the requirements file ([ci/kit-e2e.sh](../../ci/kit-e2e.sh); [ci.yml](../../.github/workflows/ci.yml)). CI uses Python 3.12 for this job ([ci.yml](../../.github/workflows/ci.yml)). On Ubuntu and Debian, `python3 -m venv` needs the `python3-venv` package, so the first command below installs it; the venv in section 1 needs it too.
+Needs root, Docker with Compose, `age`, and Python with the requirements file ([ci/kit-e2e.sh](../../ci/kit-e2e.sh); [ci.yml](../../.github/workflows/ci.yml)). CI uses Python 3.12 for this job. On Ubuntu and Debian, `python3 -m venv` needs the `python3-venv` package, so the first command below installs it; the venv in section 1 needs it too.
 
 ```sh
 sudo apt-get install -y age python3-venv
@@ -68,7 +70,9 @@ sudo env "PATH=$PATH" bash ci/kit-e2e.sh
 
 Use a disposable host with no live `paperclip-hermes` project. The suite creates and deletes that project and its volumes ([kit README, Local verification](../../hosting/paperclip-hermes/kit/README.md#local-verification-without-external-credentials)).
 
-**CI-proven.** Run [46358009199](https://github.com/agenticcodingops/software-factory/actions/runs/46358009199) on `main` at `dcb7555`, 2026-11-30, reported "8 passed in 603.09s".
+**CI-proven.** The `kit-e2e` job of run [51684328340](https://github.com/agenticcodingops/software-factory/actions/runs/51684328340) on `main` at `d4e2802`, 2026-12-24, reported "10 passed in 698.28s".
+
+A separate workflow runs the nightly backup 30 times in a row every week ([Weekly soak run](../ci.md#weekly-soak-run)). Its first run on `main`, [51684331548](https://github.com/agenticcodingops/software-factory/actions/runs/51684331548), passed on 2026-12-24.
 
 **Not verified:** the venv creation and activation steps above. CI uses `actions/setup-python` without a venv ([ci.yml](../../.github/workflows/ci.yml)).
 
@@ -76,17 +80,22 @@ Use a disposable host with no live `paperclip-hermes` project. The suite creates
 
 ## 3. Operator bootstrap
 
-Run on the operator's Linux device with their own `az login` and `gh auth login`. Install Bash, Python 3.11+ with PyYAML, Azure CLI, GitHub CLI, Terraform at `.terraform-version`, curl and age ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md)). The README gives no versions for Azure CLI, GitHub CLI, curl or age.
+The bootstrap connects your GitHub organization, your Azure subscriptions and your tailnet. Follow [First install, Part A](../operator/first-install.md#part-a-bootstrap), which has every command in order. This section is only a summary.
 
+- Run it in a Linux shell, with your own `az login` and `gh auth login`. The tools and versions are in [Local tools](../operator/first-install.md#local-tools).
 - Every mode is a dry run unless `--apply` is given ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md)).
 - Pass `--instance-dir` (or `SF_INSTANCE_DIR`), an absolute path outside the public checkout ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md)).
-- `init` needs a verifiable GitHub Enterprise organization and refuses Free, Pro and Team ([bootstrap README, step 1](../../hosting/paperclip-hermes/bootstrap/README.md#configuration-and-modes)).
-- Order: `init`, approve the probe and run `oidc-probe`, `trust`, `age-key`, then `tailscale` and `rulesets` ([bootstrap README](../../hosting/paperclip-hermes/bootstrap/README.md#configuration-and-modes)).
+- `init` needs a verifiable GitHub Enterprise organization and refuses Free, Pro and Team ([Accounts and permissions](../operator/first-install.md#accounts-and-permissions)).
+- Order: `init`, approve the probe and run `oidc-probe`, `trust`, `age-key`, `tailscale`, then `rulesets` ([Part A](../operator/first-install.md#part-a-bootstrap)).
 
-**CI-proven, offline only.** The Bats suite runs every external CLI as a fail-closed local fake. Run 46358009102 reported `1..104` for it. The README states: "These are offline implementation checks, not live approval, token exchange, restore or cloud authorization evidence" ([bootstrap README, Acceptance evidence](../../hosting/paperclip-hermes/bootstrap/README.md#acceptance-evidence)).
+**CI-proven, offline only.** The Bats suite runs every external CLI as a fail-closed local fake. Run 51684328340 reported `1..194` for it. The bootstrap README names the test for each requirement ([Acceptance evidence](../../hosting/paperclip-hermes/bootstrap/README.md#acceptance-evidence)).
 
 **Not verified:** any live bootstrap run against Azure, GitHub or Tailscale. This repository records none.
 
 ## 4. Deploying Paperclip and Hermes
 
-**Not available.** The `ph-*` workflows are not on `main` ([issue 7](https://github.com/agenticcodingops/software-factory/issues/7)). The ADR lists the planned workflows and their gates ([ADR 0001, Workflows](../adr/0001-azure-deployment.md#workflows)).
+Follow [First deploy](../operator/first-deploy.md) after the bootstrap. A first install is two runs of `ph-deploy`, each with its own approval. The first run stops on purpose and ends red. You then enter two secrets on the host, and the second run finishes the install.
+
+You need a release later than v0.9.0. v0.9.0 and earlier cannot complete a first install ([Values you will use](../operator/first-install.md#values-you-will-use)).
+
+**Not verified:** the whole deployment. The workflows are tested offline only, and nobody has installed a real host yet. Read [Limits](limits.md) first, and see [Teardown](../operator/teardown.md) for how to remove the host.
