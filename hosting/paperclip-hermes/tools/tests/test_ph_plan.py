@@ -22,12 +22,14 @@ import urllib.request
 
 import yaml
 
+import host_state_fixture as host_state
 from test_sfwf_config import FakeAPITestCase, guid, target_config
 from test_sfwf_stdlib import ROOT, TOOLS
 from sfwf import alerts, azure, callers, claims, config, context, gate, install, plan, selfref, squat, status, terraform
 import workflow_policy
 
 BASE, HEAD, PIN, NEW = (c * 40 for c in "bcad")
+CUSTOM = "private-existing-custom-data"
 CLOCK = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 LIVE = json.loads((TOOLS / "tests/fixtures/tailnet-import/live.json").read_text())
 
@@ -206,7 +208,7 @@ class ReadonlyTestCase(FakeAPITestCase):
         clearance = gate.format_clearance(mode="operator-only", anchor=BASE, ruleset_id=None, gate_sha=None, cleared_at="2026-12-01T00:00:00Z")
         values = dict(PATH=str(self.decoy) + os.pathsep + os.environ["PATH"], RUNNER_TEMP=str(self.root), STUB_LOG=str(self.log),
                       TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), LIVE=json.dumps(self.live), VM_ADDRESS=terraform.VM_ADDRESS,
-                      GUID=guid(8), STATE=json.dumps({"values": {"root_module": {"resources": [{"address": terraform.VM_ADDRESS, "values": {"custom_data": "private-existing-custom-data"}}]}}}),
+                      GUID=guid(8), STATE=json.dumps(host_state.state(host_state.vm(CUSTOM), host_state.invariants(CUSTOM))),
                       GITHUB_EVENT_PATH=str(self.event_path), GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_SHA=BASE, GITHUB_REF="refs/heads/main",
                       GITHUB_RUN_ID="999", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="plan", GITHUB_ENV=str(self.root / "env"), GITHUB_OUTPUT=str(self.root / "output"),
                       GITHUB_STEP_SUMMARY=str(self.summary_path), GITHUB_SERVER_URL="https://github.com", SF_GATE_CLEARANCE=clearance,
@@ -469,7 +471,7 @@ class PlanTests(ReadonlyTestCase):
         self.put(HEAD, path, plain().replace(PIN, NEW).replace("v0.1.0", "v0.2.0"))
         with mock.patch.dict(os.environ, SENSITIVE_PLAN="1"):
             self.assertEqual(self.run_cli(), 0, self.error)
-        for value in (guid(8), "/subscriptions/", "sensitive-attribute-value", "private-existing-custom-data"):
+        for value in (guid(8), "/subscriptions/", "sensitive-attribute-value", CUSTOM):
             self.assertNotIn(value, self.output)
         self.assertIn("/releases/tag/v0.2.0", self.output)
         self.assertIn("Retail Prices estimate USD 6.00", self.output)
@@ -728,6 +730,18 @@ class PlanTests(ReadonlyTestCase):
                     if missing == "receipt":self.assertEqual(self.records("az"), [])
                 self.files = saved_files
 
+    def test_unproven_custom_data_refuses_without_printing_it(self):
+        vm = dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a",
+                  vmId=guid(9), timeCreated="2026-12-01T00:00:00Z", tags={})
+        for name, resources in (("no invariants", [host_state.vm(CUSTOM)]),
+                                ("an older VM's invariants", [host_state.vm("other"), host_state.invariants(CUSTOM)])):
+            with self.subTest(name), mock.patch.dict(os.environ, VMS=json.dumps([vm]), STATE=json.dumps(host_state.state(*resources))):
+                self.reset()
+                self.assertEqual(self.run_cli(), 1)
+                self.assertIn("host state custom_data unavailable", self.output)
+                self.assertNotIn(CUSTOM, self.output)
+                self.assertNotIn("host", [Path(r["directory"]).name for r in self.records("terraform") if r["argv"][0] == "plan"])
+
     def test_protected_nested_containers(self):
         self.event_name("pull_request")
         self.pr_files = [dict(filename="config/host-a.tfvars.json", status="modified")]
@@ -900,7 +914,7 @@ class PlanTests(ReadonlyTestCase):
         with mock.patch.dict(os.environ, VMS=json.dumps([vm])):
             self.assertEqual(self.run_cli(), 0, self.error)
         host = next(r for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "host")
-        self.assertEqual(host["variables"]["bootstrap_custom_data"], "private-existing-custom-data")
+        self.assertEqual(host["variables"]["bootstrap_custom_data"], CUSTOM)
         self.assertFalse(host["variables"]["bootstrap_render_for_new_vm"])
         self.assertEqual(host["variables"]["protocol_tags"], tags)
         self.assertEqual(host["variables"]["source_repository"], callers.SOURCE)

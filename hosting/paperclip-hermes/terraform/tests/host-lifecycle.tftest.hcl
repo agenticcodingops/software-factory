@@ -42,6 +42,14 @@ variables {
   monthly_credit           = 100
 }
 
+# check-mock-plans.py runs the tools' readers on this plan, which has unknown IDs like the first real one.
+run "first_host_plan" {
+  command = plan
+  variables {
+    bootstrap_custom_data       = null
+    bootstrap_render_for_new_vm = true
+  }
+}
 # Persist the AVM resources, then feed the actual park destruction plan to plan-guard.
 run "initialize_host_for_park" {
   command = apply
@@ -65,6 +73,11 @@ run "fractional_headroom_rounds_down" {
     condition     = output.guardrails.rg_budget.amount == 5
     error_message = "Round RG budget down to whole pounds."
   }
+}
+# The state that a park leaves behind; check-mock-plans.py reads it like ph-teardown does.
+run "parked_host" {
+  command = apply
+  variables { parked = true }
 }
 
 override_resource {

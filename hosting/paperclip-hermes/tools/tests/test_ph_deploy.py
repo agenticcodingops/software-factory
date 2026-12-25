@@ -1032,7 +1032,7 @@ class FirstInstallTests(DeployTestCase):
         self.at("alert", "host-run-cancelled", "200-1")
         start = len(self.log)
         self.resume_world()
-        self.state_custom_data = False  # AVM state omits the write-only value
+        self.state_custom_data = False  # the interrupted apply left no accepted bytes in the state
         self.ok(self.run_deploy())
         second = self.log[start:]
         self.assertIn("guard 5: no recorded custom_data", self.stdout)

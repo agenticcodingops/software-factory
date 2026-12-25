@@ -2,6 +2,11 @@ output "resource_id" {
   description = "Host ID, null when parked."
   value       = var.parked ? null : module.vm[0].resource_id
 }
+output "resource_group_id" {
+  description = "Resource group ID, known at plan time. Whoever uses it waits for the group, not for the host."
+  value       = local.rg_id
+  depends_on  = [module.workload_rg, data.azurerm_resource_group.workload]
+}
 output "disk" {
   description = "Retained data disk. Its address never changes when rendering protection."
   value       = { resource_id = azurerm_managed_disk.data.id, protection_enabled = !local.disk_destroy_enabled }
