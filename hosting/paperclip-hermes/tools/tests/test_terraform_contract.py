@@ -348,7 +348,7 @@ class ToolReaderTests(unittest.TestCase):
                        "azurerm_consumption_budget_subscription")
 
         def state(*resources):
-            return {"outputs": {"invariants": {"value": accepted}}, **host_state.state(*resources)["values"]}
+            return {"outputs": {"invariants": {"value": dict(accepted)}}, **host_state.state(*resources)["values"]}
         self.runs = {
             "first_host_plan": {"output_changes": {"invariants": {"after": accepted}}, "resource_changes": [
                 entry(host_state.VM, ["create"], vm["values"]),
@@ -372,7 +372,7 @@ class ToolReaderTests(unittest.TestCase):
                 entry("module.tailnet.tailscale_dns_preferences.this", ["no-op"], {"magic_dns": True}, "tailscale_dns_preferences")]}}
 
     def inspect(self):
-        """main() on the events, with the exit code and the output."""
+        """main() on the events: the exit code and the findings about the tools. The small events lack what other checks want."""
         with tempfile.TemporaryDirectory() as temporary:
             log = Path(temporary) / "log.jsonl"
             log.write_text("".join(json.dumps({"type": kind, "@testrun": name, kind: data}) + "\n" for name, data in self.runs.items()
@@ -381,20 +381,20 @@ class ToolReaderTests(unittest.TestCase):
             with patch.object(sys, "argv", ["check-mock-plans.py", str(log)]), contextlib.redirect_stdout(output):
                 code = inspector.main()
         self.assertNotIn(CUSTOM, output.getvalue())
-        return code, output.getvalue()
+        return code, [line for line in output.getvalue().splitlines() if line.startswith("tool readers of ") or " names a Terraform address " in line]
 
     def refuse(self, *texts):
-        code, output = self.inspect()
+        code, findings = self.inspect()
         self.assertEqual(code, 1)
         for text in texts:
-            self.assertIn(text, output)
+            self.assertIn(text, "\n".join(findings))
 
     def resource(self, run, address):
         data = self.runs[run]
         return next(r for r in data.get("resource_changes") or data["root_module"]["child_modules"][0]["resources"] if r["address"] == address)
 
     def test_the_addresses_and_readers_of_the_tools_pass(self):
-        self.assertEqual(self.inspect(), (0, "mock plan inspection: 5 plan(s), 0 finding(s)\n"))
+        self.assertEqual(self.inspect()[1], [])
 
     def test_the_old_vm_address_fails(self):
         with patch.object(terraform, "VM_ADDRESS", "module.host.module.vm[0].azapi_resource.this[0]"):
