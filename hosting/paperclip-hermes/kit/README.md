@@ -106,10 +106,15 @@ Renovate's PR note requires reviewing Claude Code changes and updating
 
 | Agent | Runs where | Billed to | Why |
 |---|---|---|---|
-| Codex coding worker | Paperclip Runner | ChatGPT subscription through Paperclip's OpenAI connector (operator step 2) | Coding work using the operator's connected subscription |
-| Hermes | Hermes container; tools in SSH sandbox | OpenAI API key with a hard spend limit | Unattended gateway work with a bounded API budget |
+| Codex coding worker | Local Paperclip container, classic CLI runner (`codex exec`) | ChatGPT subscription through Paperclip's OpenAI connector (operator step 2) | Heavy coding work on the operator's own plan, one run at a time, private repositories only |
+| Hermes | Hermes container; tools in SSH sandbox | OpenAI API key with a hard spend limit | Unattended gateway work with a bounded API budget. The monthly API credit of a ChatGPT Pro or Business plan can pay for it (operator step 4) |
 | Claude subscription agent (opt-in) | Local Paperclip container, classic CLI runner | Operator's own Claude Pro, Max or Ultra plan, signed in through the unmodified CLI | Interactive, occasional work started and watched by the operator; no timer heartbeat, automatic wakes, routines or Paperclip AI connection |
 | Scheduled or unattended Claude work | Claude Code cloud sessions/scheduled tasks, or a separate local API-key agent | Subscription usage on Anthropic infrastructure, or a dedicated Claude Console workspace with a monthly spend limit | Cloud for self-contained repository work; API for work needing the kit |
+
+The Claude Pro, Max and Ultra plans are not for business use in the UK, the EEA and
+Switzerland ([Consumer Terms](https://www.anthropic.com/legal/consumer-terms), read
+2026-12-25). For business use there, take Claude Team, Claude Enterprise or an API key.
+[ADR 0003](../../../docs/adr/0003-hosting-options.md#ai-sign-in) compares all sign-ins.
 
 Enable the subscription agent **only if the instance has exactly one human user,
 the operator** (O-3). No confirmation from Anthropic was obtained (O-4); this
@@ -136,7 +141,8 @@ The wrapper is an opt-in gate for this one agent; `/usr/local/bin/claude` stays
 the unmodified binary with every authentication method available to any other use.
 Its banner proves the preflight checks, not which authentication source Claude used.
 
-For unattended work, never use this subscription agent. [Cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web)
+Do not start this subscription agent through Paperclip without a person: Anthropic has not
+said whether that is allowed. For work without a person, Anthropic documents its own cloud. [Cloud sessions](https://code.claude.com/docs/en/claude-code-on-the-web)
 and [scheduled tasks](https://code.claude.com/docs/en/routines) use subscription
 usage and shared plan limits on Anthropic infrastructure, need nothing from the
 host and support GitHub repositories only. Scheduled tasks are a research
@@ -474,9 +480,26 @@ The operator completes these steps:
    authenticated/private mode.
 2. Sign the unmodified Codex CLI in through **Paperclip's OpenAI connector** with
    its subscription/device-code flow after enabling that flow in the account's
-   security settings. Paperclip Runner uses session-specific provider homes;
-   signing in from `docker exec` does not sign in the actual Runner session.
-   Check login status from a real Runner session. No model login ships here.
+   security settings. Signing in from `docker exec` does not sign in the agent. No model
+   login ships here. Then create one coding agent for this login:
+
+   - adapter `codex_local`, with `runner: "legacy"` when you create the agent and adapter
+     config `engine: "cli"`. This starts `codex exec`, which OpenAI
+     [lists for its plans](https://learn.chatgpt.com/docs/pricing). Without the two settings,
+     Paperclip selects its own Runner or the ACP engine;
+   - `maxConcurrentRuns` 1 and no second agent on the same login: OpenAI allows
+     [one stream of jobs for each login](https://learn.chatgpt.com/docs/auth/ci-cd-auth), and
+     Paperclip does not enforce it;
+   - private repositories only. The same page forbids this way for public repositories.
+
+   Give the agent one small task. Expected: the run succeeds, the usage page of your ChatGPT
+   plan moves, and the usage page of the OpenAI API does not. Nobody has recorded this on a
+   real host yet. If the run stops with an error about a sandbox, a namespace or `bwrap`,
+   stop and report it. Do not turn the sandbox off.
+
+   This login is in the Paperclip database and in every backup. Paperclip Runner is a second
+   way. It uses the Codex app-server, and OpenAI says that this sign-in
+   ["has never been permitted for commercial or hosted services"](https://learn.chatgpt.com/docs/app-server).
 3. Optionally configure the Claude subscription agent, only on the
    single-operator instance described in [Billing path per agent](#billing-path-per-agent).
    Create adapter `claude_local` with adapter config `engine: "cli"`,
@@ -492,11 +515,13 @@ The operator completes these steps:
    into remote config. These modes are outside this agent's supported path;
    the wrapper refuses a changed `CLAUDE_CONFIG_DIR`, failing closed.
 
-   Set `runtimeConfig.heartbeat.enabled: false` and turn off every automatic
-   wake switch available (assignment, mention and on-demand wakes by other
-   agents). Current [routine docs](https://docs.paperclip.ing/guides/projects-workflow/routines/)
-   describe `enabled: false`, `wakeOnDemand: true` as defaults. Nobody has checked this
-   on a real host yet: look at the values yourself.
+   Set `runtimeConfig.heartbeat.enabled: false`, so that no timer starts the agent. Leave
+   `wakeOnDemand` on `true`. The pinned
+   [server](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/services/heartbeat/queue.ts)
+   skips every start that is not a timer when it is `false`, so the agent could never start.
+   To start a run, assign the task to the agent and then write a comment on it. The wrapper
+   refuses the run that the assignment starts, and this is expected. It accepts the run that
+   your comment starts. Nobody has checked this on a real host yet.
    Attach no routine, give it no issues that other agents work on, and give no
    other agent permission to invoke it. The wrapper permits only unset
    `PAPERCLIP_WAKE_REASON`, `issue_commented`, `task_retry` and `retry_failed_run`;
@@ -577,6 +602,11 @@ The operator completes these steps:
    Hermes is explicitly configured for the OpenAI **API key** provider. Do not
    use subscription OAuth or device-code sign-in in Hermes. Keep the key's hard
    spend limit enforced.
+   A ChatGPT Pro or Business plan includes
+   [monthly API credit](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
+   that can pay for this key. Claim it in ChatGPT under Settings, Billing, and use a key of
+   the API organization that you link there. Leave automatic top-up off, and check that the
+   organization has no purchased credit: it would be spent after the plan credit.
 5. Configure a Paperclip `hermes_gateway` agent with base URL `https://caddy`
    and the separate `HERMES_GATEWAY_KEY` as its bearer secret, stored through
    Paperclip's encrypted secret store. The install made this key. Read it on your

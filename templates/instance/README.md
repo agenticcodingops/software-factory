@@ -180,6 +180,8 @@ Before upgrading from v0.8.0 or earlier, merge `tailnet_operator_login` first
 the nine production callers per release (major and non-major updates stay separate). It never moves
 `ph-host-monitor.yml` or the ops-plane entries: those advance only through the deploy handoff manifest and its follow-up PR, and the merge
 gate verifies a monitor ref only at an ops SHA that has already been handed off.
+Do not merge this PR before step 2 of [Install a later release](https://github.com/agenticcodingops/software-factory/blob/main/docs/operator/upgrade.md)
+is done: until then Azure refuses the sign-in of the new release.
 
 Renovate does not update `schemas/`, `.vscode/settings.json` or `AGENTS.md`. After an upgrade, copy
 them from `templates/instance/` at the new release tag.
