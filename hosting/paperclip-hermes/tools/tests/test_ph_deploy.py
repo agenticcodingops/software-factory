@@ -239,6 +239,12 @@ class GuardTests(DeployTestCase):
                     self.assertIn(text, str(refusal))
                 self.assert_untouched()
 
+    def test_a_billing_period_without_cost_yet_is_not_unreadable(self):
+        self.spent = 0
+        self.ok(self.run_deploy())
+        self.assertIn("headroom 800.00", self.stdout)
+        self.assertIn("projected spending-limit date unavailable: daily run rate", self.stdout)
+
     def test_override_cost_skips_only_headroom(self):
         for change in ("headroom", "cost-authz", "cost-read", "no history"):
             with self.subTest(skipped=change):

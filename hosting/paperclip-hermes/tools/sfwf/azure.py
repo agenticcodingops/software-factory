@@ -430,12 +430,12 @@ def activity_log(subscription, rg, start, end):
     filter_text = (f"eventTimestamp ge '{timeguard.instant(start).isoformat()}' and "
                    f"eventTimestamp le '{timeguard.instant(end).isoformat()}' and resourceGroupName eq '{rg}'")
     url = base + path + "?" + urllib.parse.urlencode({"api-version": "2015-04-01", "$filter": filter_text})
-    origin = urllib.parse.urlsplit(base)
     seen, events = set(), []
     try:
         while url:
             parsed = urllib.parse.urlsplit(url)
-            if (parsed.scheme, parsed.netloc) != (origin.scheme, origin.netloc) or parsed.path.lower() != path.lower() or url in seen or len(seen) >= 10000:
+            # The same address with or without its default port.
+            if parsed.scheme != "https" or parsed.netloc not in ("management.azure.com", "management.azure.com:443") or parsed.path.lower() != path.lower() or url in seen or len(seen) >= 10000:
                 raise ValueError("unsafe, looping or unfollowed nextLink")
             seen.add(url)
             page = _activity_page(url, token)
@@ -459,7 +459,7 @@ def _event_fields(event):
     try:
         values = tuple(event[key]["value"] for key in ("operationName", "status", "category"))
         resource, timestamp = event["resourceId"], timeguard.instant(event["eventTimestamp"])
-        caller = event.get("claims", {}).get("appid", "")
+        caller = (event.get("claims") or {}).get("appid") or ""  # health events have no claims
         if any(not isinstance(v, str) or not v for v in (*values, resource)) or not isinstance(caller, str):
             raise ValueError()
         return (*[v.lower() for v in values], resource.lower(), timestamp, caller.lower())
@@ -530,7 +530,9 @@ def agent_digest(custom_data):
 
 
 def _guidance(op):
-    return {"first-install": "override_replace", "rebuild": "dispatch ph-restore phase=rebuild again",
+    # override_replace is no way out of a first install: it replaces no VM, and the next run meets the same one again.
+    return {"first-install": "remove this host as in docs/operator/teardown.md, Remove a first install that stopped, then dispatch ph-deploy again",
+            "rebuild": "dispatch ph-restore phase=rebuild again",
             "move-prepare": "run ph-teardown of the destination, then ph-move phase=prepare again"}[op]
 
 

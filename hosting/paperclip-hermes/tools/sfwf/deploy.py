@@ -864,17 +864,9 @@ def costs(target):
         end = (start.replace(day=28) + timedelta(days=4)).replace(day=day)
         body = {"type": "ActualCost", "timeframe": "Custom", "timePeriod": {"from": start.isoformat(), "to": current.isoformat()},
                 "dataset": {"granularity": "None", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}}
-
-        def amount(value):
-            props = value["properties"]
-            index = next(i for i, c in enumerate(props["columns"]) if c["name"] in ("Cost", "PreTaxCost"))
-            amounts = [row[index] for row in props["rows"]]
-            if not amounts or any(type(v) not in (int, float) or not math.isfinite(v) or v < 0 for v in amounts):
-                raise ValueError()
-            return sum(amounts)
         # https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
         projected = ops.forecast(target, start, end, credit)
-        spent = amount(cost.query(target, body))
+        spent = ops.amount(cost.query(target, body))  # 0 while the period has no cost yet: Azure then returns no row
         value = cost.headroom(credit, projected)
         rate = spent / max(1, (current - start).total_seconds() / 86400)
         date = (start + timedelta(days=credit / rate)).date().isoformat() if rate > 0 else "unavailable: daily run rate"

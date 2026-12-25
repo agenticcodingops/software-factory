@@ -348,7 +348,7 @@ class PinRecipientTests(unittest.TestCase):
     def test_b2_refused_too_old(self):
         self.resume()
         self.vm["timeCreated"] = (self.now - timedelta(hours=169)).isoformat()
-        for op, guidance in (("first-install", "override_replace"), ("rebuild", "phase=rebuild"), ("move-prepare", "ph-teardown")):
+        for op, guidance in (("first-install", "docs/operator/teardown.md"), ("rebuild", "phase=rebuild"), ("move-prepare", "ph-teardown")):
             with self.subTest(op=op):
                 self.op(op)
                 self.refuses("recipient-unproven", guidance=guidance)
@@ -412,7 +412,7 @@ class PinRecipientTests(unittest.TestCase):
     def test_bad_resume_bytes_keep_operation_guidance(self):
         self.resume()
         self.result = replace(self.result, custom_data="malformed")
-        for op, guidance in (("first-install", "override_replace"), ("rebuild", "phase=rebuild"), ("move-prepare", "ph-teardown")):
+        for op, guidance in (("first-install", "docs/operator/teardown.md"), ("rebuild", "phase=rebuild"), ("move-prepare", "ph-teardown")):
             with self.subTest(op=op):
                 self.op(op)
                 self.refuses("recipient-unproven", guidance=guidance)
@@ -1134,7 +1134,7 @@ class ActivityLogTests(FakeAPITestCase):
         self.urls = []
         def local_page(url, token):
             self.urls.append(url)
-            self.assertTrue(url.startswith(self.endpoint + "/"), url)
+            self.assertRegex(url, "^" + re.escape(self.endpoint) + "(:443)?/")
             parsed = urllib.parse.urlsplit(url)
             return original_page(self.base + parsed.path + "?" + parsed.query, token)
         patch = mock.patch.object(azure, "_activity_page", side_effect=local_page)
@@ -1147,17 +1147,38 @@ class ActivityLogTests(FakeAPITestCase):
         return azure.activity_log(guid(1), "rg-demo", self.start, self.end)
 
     def test_activity_log_query_shape(self):
-        path = "/subscriptions/" + guid(1) + "/providers/Microsoft.Insights/eventtypes/management/values"
-        self.respond = lambda method, request, body: (200, {"value": [], **({"nextLink": self.endpoint + path + "?page=2"} if "page=2" not in request else {})})
-        self.assertEqual(self.query(), [])
-        self.assertEqual(len(self.calls), 2)
+        path = "/subscriptions/" + guid(1) + "/providers/microsoft.insights/eventtypes/management/values"
+        # Azure Resource Manager may name the default port in a nextLink.
+        for port in ("", ":443"):
+            with self.subTest(port=port):
+                self.calls.clear()
+                self.respond = lambda method, request, body: (200, {"value": [], **({"nextLink": self.endpoint + port + path + "?page=2"} if "page=2" not in request else {})})
+                self.assertEqual(self.query(), [])
+                self.assertEqual(len(self.calls), 2)
         query = urllib.parse.parse_qs(urllib.parse.urlsplit(self.calls[0][1]).query)
         self.assertIn("resourceGroupName eq 'rg-demo'", query["$filter"][0])
         self.assertIn(self.start.isoformat(), query["$filter"][0])
         self.assertIn(self.end.isoformat(), query["$filter"][0])
 
+    def test_events_that_no_identity_caused(self):
+        """The documented samples of health events have no claims; a serializer may also write the empty member.
+
+        https://learn.microsoft.com/en-us/azure/azure-monitor/fundamentals/activity-log-schema#sample-resource-health-event
+        """
+        event = {"category": {"value": "ResourceHealth"}, "operationName": {"value": "Microsoft.Resourcehealth/healthevent/Activated/action"},
+                 "status": {"value": "Active"}, "resourceId": RESOURCE, "eventTimestamp": "2026-11-30T10:30:00Z"}
+        events = [event, dict(event, claims=None), dict(event, claims={}), dict(event, claims={"appid": None})]
+        self.respond = lambda method, request, body: (200, {"value": events})
+        self.assertEqual(self.query(), events)
+        self.assertEqual({azure._event_fields(item)[-1] for item in events}, {""})  # no identity: never a workflow's own event
+        write = dict(events[1], category={"value": "Administrative"}, operationName={"value": "Microsoft.Compute/virtualMachines/write"})
+        self.assertEqual(azure.provenance([write], {"id": RESOURCE, "timeCreated": "2026-11-30T10:00:00Z"},
+                                          dict(deploy=guid(5), ops=guid(4), restore=guid(6)), "first-install"), (False, "foreign-event"))
+
     def test_activity_log_failure_fails_closed(self):
-        for variant in ("403", "429", "second", "malformed", "foreign-nextlink"):
+        foreign = ("https://example.invalid", self.endpoint + ":444", self.endpoint + ":x", "http://management.azure.com:443",
+                   "https://user" + "@management.azure.com", self.endpoint + "@example.invalid")
+        for variant in ("403", "429", "second", "malformed", *foreign):
             with self.subTest(variant=variant):
                 self.calls.clear()
                 def respond(method, path, body):
@@ -1165,11 +1186,11 @@ class ActivityLogTests(FakeAPITestCase):
                         return int(variant), {}
                     if variant == "malformed":
                         return 200, {"value": [{"bad": "event"}]}
-                    if variant == "foreign-nextlink":
-                        return 200, {"value": [], "nextLink": "https://example.invalid/leak"}
+                    if variant in foreign:
+                        return 200, {"value": [], "nextLink": variant + urllib.parse.urlsplit(path).path + "?page=2"}
                     return (500, {}) if "page=2" in path else (200, {"value": [], "nextLink": self.endpoint + urllib.parse.urlsplit(path).path + "?page=2"})
                 self.respond = respond
                 with mock.patch.object(azure.time, "sleep"), self.assertRaisesRegex(context.WorkflowError, "activity-log-unavailable"):
                     self.query()
-                if variant == "429":
-                    self.assertEqual(len(self.calls), 4)
+                if variant in ("429", *foreign):
+                    self.assertEqual(len(self.calls), 4 if variant == "429" else 1)  # the token never goes to another address

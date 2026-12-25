@@ -451,7 +451,7 @@ An HTTP error (including 403), malformed event, bad nextLink or exhaustion of
 three Retry-After-bounded throttling retries is recipient-unproven with reason
 activity-log-unavailable, never retry-later. A complete query missing creation
 retries only when the VM is under 30 minutes old. Other failures use
-recipient-unproven with override_replace / rebuild-again / teardown-and-prepare
+recipient-unproven with remove-the-host / rebuild-again / teardown-and-prepare
 operation guidance. No tag is written on refusal.
 
 The write merge-updates only sf-delivery-recipient and reads it back. A changed
@@ -910,7 +910,7 @@ The run order is in the bootstrap README, under
 1. Out-of-model principals with VM or tag write can write a CURRENT tag directly; no check here stops it.
 2. During the at most 168 h unpinned window, deploy (and for rebuild and move-prepare also ops and restore) can run commands as root on the fresh host; any principal holding those identities' rights is trusted.
 3. P relies on agent and host integrity (6.4.P).
-4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (override_replace, a new rebuild, or teardown and prepare again).
+4. Tenants with Azure Policy DeployIfNotExists, Defender for Cloud auto-provisioning, Azure Monitor Agent or Update Manager writing to VMs cannot resume an interrupted pin; they recover through the B1 paths (remove the host and install again, a new rebuild, or teardown and prepare again).
 
 ## Notifications and merge-gate latch
 

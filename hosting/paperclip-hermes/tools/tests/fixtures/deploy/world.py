@@ -284,7 +284,8 @@ class DeployWorld:
         if self.cost_error == "read":
             raise RuntimeError("fixture")
         if name == "query":
-            return {"properties": {"columns": [{"name": "Cost"}], "rows": [[value]]}}
+            # No row, not a zero, while Azure has no cost for the period yet.
+            return {"properties": {"nextLink": None, "columns": [{"name": "Cost"}], "rows": [[value]] if value else []}}
         if self.cost_error == "no history":
             raise cost_fixture.refusal(424, "FailedDependency")
         return cost_fixture.forecast(body, value)

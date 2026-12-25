@@ -477,6 +477,11 @@ class PlanTests(ReadonlyTestCase):
         self.assertIn("Retail Prices estimate USD 6.00", self.output)
         self.assertIn("headroom 80.00", self.output)
         self.assertIn("projected spending-limit date 2026-12-11", self.output)
+        with mock.patch.object(plan.cost, "query", return_value={"properties": {"nextLink": None, "columns": [{"name": "PreTaxCost"}], "rows": []}}):
+            self.reset()
+            self.assertEqual(self.run_cli(), 0, self.error)  # no cost yet in this billing period
+        self.assertIn("headroom 80.00", self.output)
+        self.assertIn("projected spending-limit date unavailable: daily run rate", self.output)
         with mock.patch.object(plan.cost, "forecast", side_effect=cost_fixture.refusal(424, "FailedDependency")):
             self.reset()
             self.assertEqual(self.run_cli(), 0, self.error)
