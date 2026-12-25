@@ -166,6 +166,7 @@ class ReadonlyTestCase(FakeAPITestCase):
         self.files = {BASE: {}, HEAD: {}}
         self.overrides, self.issues, self.runs, self.run_jobs = {}, [], [], {}
         self.compare_status, self.pr_files = "ahead", []
+        self.unseen = set()  # paths that no commit on main ever touched
         self.live = copy.deepcopy(LIVE)
         target = target_config()
         target["status"] = "active"
@@ -288,7 +289,7 @@ class ReadonlyTestCase(FakeAPITestCase):
         if route == root + "/compare/" + BASE + "..." + HEAD:return 200, dict(files=self.pr_files, status="ahead")
         if route.startswith(root + "/compare/"):return 200, dict(status="identical", merge_base_commit=dict(sha=BASE))
         if route.endswith("/statuses"):return 200, []
-        if route == root + "/commits":return 200, [dict(sha=BASE)]
+        if route == root + "/commits":return 200, [] if query.get("path", [""])[0] in self.unseen else [dict(sha=BASE)]
         if route == root + "/actions/runs":
             runs = self.runs
             if "status" in query:runs = [r for r in runs if r["status"] == query["status"][0]]
@@ -532,6 +533,7 @@ class PlanTests(ReadonlyTestCase):
         spec.loader.exec_module(module)
         template = ROOT / "templates/instance"
         self.files = {BASE: {"README.md": b"# instance\n"}, HEAD: {"README.md": b"# instance\n"}}
+        self.unseen = {"config/targets"}
         for path in template.rglob("*"):
             if path.is_file():
                 relative = path.relative_to(template).as_posix()
@@ -615,6 +617,7 @@ class PlanTests(ReadonlyTestCase):
                 self.assertEqual(squat.staged(squat.PROBE, text.encode(), b"name: old\n", job_context, gate.rest_get), accepted)
         self.assertFalse(squat.staged(".github/workflows/other.yml", good.encode(), None, job_context, gate.rest_get))
         # The same through ph-plan, on a base without a target, so that nothing is planned.
+        self.unseen = {"config/targets"}
         self.files[BASE].pop("config/targets/a.json")
         self.put(BASE, "config/instance.tfvars.json", {})
         self.event_name("pull_request")
@@ -627,7 +630,8 @@ class PlanTests(ReadonlyTestCase):
                 self.assertEqual(bool(self.alerts_of("group-squat-suspect")), not accepted)
 
     def test_no_target_is_green_only_before_the_first_one(self):
-        """Steps A3 to A12: nothing to plan is no failure. A lost targets mapping still is one."""
+        """Steps A3 to A12: nothing to plan is no failure. Lost targets still are one, also when every trace of them left main."""
+        self.unseen = {"config/targets"}
         instance = self.instance
         without = {key: value for key, value in instance.items() if key != "targets"}
         self.files[BASE].pop("config/targets/a.json")
@@ -641,12 +645,15 @@ class PlanTests(ReadonlyTestCase):
                 self.assertIn("nothing planned: main names no target yet", self.output)
                 self.assertEqual(self.records(), [])
         self.event_name("schedule")
-        for label in ("target file", "malformed", "unreadable"):
+        for label in ("target file", "malformed", "unreadable", "removed later", "history unreadable"):
             with self.subTest(refused=label):
                 self.reset()
+                self.overrides.clear()
+                self.unseen = set() if label == "removed later" else {"config/targets"}
                 self.put(BASE, "config/instance.tfvars.json", dict(without, targets=[]) if label == "malformed" else without)
                 self.files[BASE].pop("config/targets/a.json", None)
                 if label == "target file":self.put(BASE, "config/targets/a.json", {"status": "active"})
+                if label == "history unreadable":self.overrides["/repos/example-org/example-instance/commits"] = (500, {})
                 if label == "unreadable":self.overrides["/repos/example-org/example-instance/contents/config/instance.tfvars.json"] = (500, {})
                 self.assertEqual(self.run_cli(), 1)
                 self.assertNotIn("nothing planned", self.output)

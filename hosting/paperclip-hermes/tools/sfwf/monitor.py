@@ -178,15 +178,17 @@ class Monitor:
         self.tree = {e["path"] for e in tree["tree"] if e.get("type") == "blob"}
 
     def before_handoff(self):
-        """True until step B6 of the first install: main has no ops caller, and its configuration trusts no ops ref.
+        """True until step B6 of the first install: main never had an ops caller, and its configuration trusts no ops ref.
 
-        Both arrive in one pull request. With a trusted ops ref, a missing caller is a failure.
+        Both arrive in one pull request, and one could remove both again: then the
+        host is no longer stopped, and the missing callers are a failure.
         """
         if self.tree is None or any(".github/workflows/" + basename in self.tree for basename in callers.CALLERS):
             return False
         try:
             refs = config.instance()["workflow_refs"]
-            return isinstance(refs, dict) and not refs.get("ops")
+            return (isinstance(refs, dict) and not refs.get("ops")
+                    and all(plan.never_on_main(self.head, ".github/workflows/" + basename) for basename in callers.CALLERS))
         except Exception:
             return False
 
@@ -715,10 +717,11 @@ class Monitor:
         except ValueError:
             refused = True
         if refused:
-            self.lines.append("logins still refuse merge-gate-missing: rulesets receipt absent, clearance unfit or latch set; an open alert stays open")
+            self.lines.append("logins still refuse merge-gate-missing (normal only before step A11 of first-install.md): rulesets receipt absent, clearance unfit or latch set; an open alert stays open")
             return
         alerts.resolve("merge-gate-missing", "all", "gate", "Resolved: the merge gate is as configured and no latch is set. "
-                       "If a login still refuses with merge-gate-missing, run `sf-bootstrap.sh gate-clear`.")
+                       "If a login still refuses with merge-gate-missing, run `sf-bootstrap.sh gate-clear`.\n\n"
+                       "If this alert listed commits, review them: open the edit history of this issue to see them.")
 
     def run(self):
         self.duty("default branch", self.defaults)

@@ -347,10 +347,11 @@ which.
    whole install, although there is no host yet. The `Status` issue says what is still missing, for example
    `no target on main yet`.
 
-   **If you see** an issue titled `Workflow shape suspect` or `Merge gate missing` at any time in this
-   guide, stop and do not merge anything. The pull requests of this guide do not cause them. Report the
-   text of the issue. Only a fork as `<source-repo>` is different: from step B6 on, `ph-plan` then opens
-   `Workflow shape suspect` for the ops callers ([Forks](../../templates/instance/README.md#forks)).
+   **If you see** an issue titled `Workflow shape suspect`, `group-squat-suspect: all`,
+   `Merge gate missing` or `merge-gate-missing: all` at any time in this guide, stop and do not merge
+   anything. The pull requests of this guide do not cause them. Report the text of the issue. Only a fork
+   as `<source-repo>` is different: from step B6 on, `ph-plan` then opens `Workflow shape suspect` for the
+   ops callers ([Forks](../../templates/instance/README.md#forks)).
 
 4. Run the same `init ... --apply` command again.
 
@@ -1045,7 +1046,7 @@ pull request makes the new person a code owner, and you still need the bypass to
 
 5. [Review and merge](#review-and-merge) it. `ph-plan` runs on the PR and still says
    `nothing planned: main names no target yet`, because it reads the targets from `main`. From this merge
-   on it makes real plans, also every night. Such a run may fail until the tailnet baseline exists (A13);
+   on it makes real plans, also every night. Such a run may fail until both pull requests of A13 are merged;
    read its job summary for the reason. The merge starts a push `ph-deploy` run that
    refuses `default-target-missing` as in A3: close the new alert issue.
 
@@ -1059,7 +1060,8 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
 
 - Any changed path other than `config/targets/<target>.json` and `config/host-<target>.tfvars.json`
   is instance-wide and means `default_target`. Unset, the run stops at `push-check` with
-  `push-check: default-target-missing` and opens `push-target-ambiguous: all`; close the issue.
+  `push-check: default-target-missing` and opens `push-target-ambiguous: all`; close the issue. In this
+  guide that also happens after both merges of A13 and after the merge of B6 step 4.
   With it set, the run is a production deploy of that target, waiting for approval.
 - A merge that changes **only** `config/targets/<target>.json` and/or
   `config/host-<target>.tfvars.json` names `<target>` itself, so it starts a production deploy of

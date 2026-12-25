@@ -323,6 +323,17 @@ The open `owner-trust-step: <target>` issue lists the four ops refs at `<release
    Before committing, check that `git status` lists no ledger file from
    [A4](first-install.md#a4-make-the-instance-directory-a-working-copy) and no `deleted:` line. Then
    [review and merge](first-install.md#review-and-merge) the PR.
+
+   Expected before you merge: `ph-plan` runs on this pull request, and its `plan` job is **red**. The
+   summary says `head configuration refused: untrusted-context: credential configuration changed:
+   config/instance.tfvars.json`. `ph-plan` never plans a pull request that changes `workflow_refs`, because
+   they decide which workflows Azure trusts. This is also true for later pull requests that change them,
+   for example in an upgrade. Check that the four new refs are exactly the ones from step 1, and merge. If
+   the summary gives another reason, stop and report it.
+
+   Expected after the merge: the push run of `ph-deploy` stops with `default-target-missing`, as in
+   [A12](first-install.md#a12-commit-the-instance-configuration): close its alert issue.
+
 5. Confirm the handoff tool agrees, from the public checkout:
 
    ```sh

@@ -273,6 +273,13 @@ def tree_files(sha):
     return {entry["path"] for entry in tree["tree"]}
 
 
+def never_on_main(sha, path):
+    """True only when no commit up to sha touched path, a file or a folder: removing it later leaves its commits."""
+    # https://docs.github.com/en/rest/commits/commits#list-commits
+    query = urllib.parse.urlencode({"sha": sha, "path": path, "per_page": 1})
+    return context.github(f"{context.repo_path()}/commits?{query}") == []
+
+
 def before_bootstrap(base):
     """True only for the base of the very first bootstrap pull request, which has no gate that could be missing.
 
@@ -292,14 +299,15 @@ def before_bootstrap(base):
 def active_targets(sha):
     """The active targets at sha, the trusted commit, or None while main has never named one (first-install.md, before A12 is merged).
 
-    Target files without a targets mapping are a broken configuration, not a new instance, and still refuse.
+    Target files without a targets mapping, or an earlier commit that had some, are no new instance and still refuse.
     """
     try:
         return config.active_targets()
     except config.ConfigError:
         files = tree_files(sha)
         if (any(path.startswith("config/targets/") for path in files)
-                or "config/instance.tfvars.json" in files and "targets" in config.instance()):
+                or "config/instance.tfvars.json" in files and "targets" in config.instance()
+                or not never_on_main(sha, "config/targets")):
             raise
         return None
 

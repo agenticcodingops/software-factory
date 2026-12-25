@@ -194,9 +194,10 @@ CODEOWNERS file is not enough for that: `main` must also have no file in `.githu
 `bootstrap.json`, and the clearance variable must not exist. The credential-free latch job does not know
 this case, so it fails on that one pull request.
 
-While `main` names no target and holds no file in `config/targets/`, ph-plan and ph-host-monitor end
-green with a line that says so. The monitor also accepts missing ops callers, as long as all four are
-missing and `workflow_refs` on `main` names no ops ref. It then only reports.
+While `main` names no target and no commit on it ever held a file in `config/targets/`, ph-plan and
+ph-host-monitor end green with a line that says so. The monitor also accepts missing ops callers, as long
+as no commit on `main` ever held one of the four and `workflow_refs` names no ops ref. It then only
+reports. If the targets or the callers are removed later, both workflows fail.
 
 The monitor closes `merge-gate-missing` when the gate is as configured, the rulesets receipt is on
 `main`, the clearance fits and there is no latch status. It cannot read pull requests, so it does not

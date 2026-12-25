@@ -959,9 +959,12 @@ class HostMonitorTests(ReadonlyTestCase):
         alert, = self.alerts_of("merge-gate-missing")
         self.assertEqual(alert["state"], "closed")
         self.assertIn("gate-clear", alert["body"])
+        # Closing replaces the text that named the commits of the open window.
+        self.assertIn("edit history", alert["body"])
 
     def test_green_and_silent_until_the_ops_handoff(self):
         """Steps A3 to B6: no target first, then a target without ops callers."""
+        self.unseen = {"config/targets", *(".github/workflows/" + caller for caller in callers.CALLERS)}
         for caller in callers.CALLERS:self.files[BASE].pop(".github/workflows/" + caller)
         value = self.value("config/instance.tfvars.json")
         target = self.files[BASE].pop("config/targets/a.json")
@@ -980,6 +983,28 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertEqual(self.run_monitor(), 0, self.error)
         self.assertTrue(self.alerts_of("host-run-cancelled"))
         self.assertEqual(self.writes("/dispatches") + self.writes("/cancel"), [])
+
+    def test_removed_ops_callers_or_targets_never_look_like_a_first_install(self):
+        """One pull request can remove the callers, their refs and the targets, but not their commits on main."""
+        paths = {".github/workflows/" + caller for caller in callers.CALLERS}
+        for path in paths:self.files[BASE].pop(path)
+        self.assertEqual(self.value("config/instance.tfvars.json")["workflow_refs"], {})
+        commits = "/repos/example-org/example-instance/commits"
+        for label, unseen in [("all existed", set()), ("history unreadable", paths)] + [(path, paths - {path}) for path in sorted(paths)]:
+            with self.subTest(case=label):
+                self.reset()
+                self.unseen = unseen
+                self.overrides = {commits: (500, {})} if label == "history unreadable" else {}
+                self.assertEqual(self.run_monitor(), 1)
+                self.assertIn("caller ph-power.yml: evidence unavailable", self.status_text)
+                self.assertNotIn("no ops callers yet", self.status_text)
+        self.overrides = {}
+        self.files[BASE].pop("config/targets/a.json")
+        self.put(BASE, "config/instance.tfvars.json", {"workflow_refs": {}})
+        self.unseen = paths
+        self.reset()
+        self.assertEqual(self.run_cli("monitor"), 1)
+        self.assertEqual(self.issues, [])
 
     def test_missing_ops_callers_fail_after_the_handoff(self):
         saved = {caller: self.files[BASE].pop(".github/workflows/" + caller) for caller in callers.CALLERS}
