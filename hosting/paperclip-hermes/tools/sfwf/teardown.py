@@ -84,6 +84,7 @@ LOG_UNPROVEN = ("Azure's Activity Log did not show within 20 minutes that only t
                 "stopped and nothing was deleted; dispatch the destroy again")
 # The Activity Log keeps 90 days and can lag behind an operation by some minutes (the bounds of move.py).
 LOG_RETENTION, LOG_LAG = timedelta(days=89), timedelta(minutes=30)
+DETACH_LAG = timedelta(minutes=2)  # between the logged deletion of a VM and the ownership time that Azure gives its data disk
 STOPS = ("microsoft.compute/virtualmachines/deallocate/action", "microsoft.compute/virtualmachines/poweroff/action")
 PARKED = ("a parked target needs the backup_receipt of its park's final backup, under 24 h; if its park stopped before the "
           "receipt was written, dispatch mode=park again first; otherwise restore it to a fenced host to make a fresh one")
@@ -438,8 +439,8 @@ def unproven_park(target, pending, disk):
     The record was written after the VM was stopped, so any later write needs a start or a new VM (a ph-restore rebuild
     writes no receipt). The Activity Log shows both, some minutes late, and Azure's ownership time shows at once when the
     disk was last attached, detached, started or stopped: once that is older than the lag, the log covers it.
-    The log is this resource group's only. A VM of another group that attached the disk shows in the ownership time, which
-    is then later than the deletion of the parked VM.
+    The log is this resource group's only. A VM of another group that attached the disk shows only in the ownership time.
+    So that time must belong to the logged deletion of the parked VM itself, not just be old.
     """
     try:
         since, end = timeguard.instant(pending["recorded_at"]), now()
@@ -465,7 +466,11 @@ def unproven_park(target, pending, disk):
         return "a VM was created, started or changed in the resource group after the park stopped the old one"
     if end - changed < LOG_LAG:
         return "the disk was in use less than 30 minutes ago, and Azure's Activity Log can be late; dispatch mode=park again after 30 minutes"
-    if changed - max([since, *(event[4] for event in fields if event[0] == "microsoft.compute/virtualmachines/delete")]) > LOG_LAG:
+    deleted = [timestamp for operation, status, _, resource, timestamp, _ in fields
+               if operation == "microsoft.compute/virtualmachines/delete" and status == "succeeded" and resource == pending["vm_id"].lower()]
+    if not deleted:
+        return "Azure's Activity Log does not show the deletion of the parked VM; dispatch mode=park again after 30 minutes"
+    if changed - max(deleted) > DETACH_LAG:
         return "the disk was attached or detached after the park deleted the VM"
     return None
 

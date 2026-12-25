@@ -546,8 +546,8 @@ VM, OS disk, NIC, NSG, network and public IP, verify that the protected data
 disk is the only disk left, and write a park receipt. When the run stops after the apply
 (`park-receipt-failed`, or a cancelled run), the next `mode=park` finds no VM, repeats the same
 checks and writes the receipt from the pending record. It does so only when Azure's Activity
-Log is readable and shows no VM created, started or changed since the record, and the disk was last in
-use more than 30 minutes ago and not after the VM was deleted; otherwise it refuses `park-receipt-incomplete` and writes nothing
+Log is readable, shows the deletion of the parked VM and shows no VM created, started or changed since the record. The
+disk must have been last in use more than 30 minutes ago, and at most 2 minutes after that deletion; otherwise it refuses `park-receipt-incomplete` and writes nothing
 (`teardown.unproven_park`). Until that receipt exists, a destroy refuses the backup of an older park. `mode=destroy`: typed
 `confirm_destroy=DESTROY <t>`, a fresh (under 24 h) final backup or the park's
 `backup_receipt` whose blob hash is re-verified, an authorization record, an

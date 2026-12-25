@@ -78,6 +78,11 @@ class TeardownTestCase(World, unittest.TestCase):
     def run_teardown(self):
         return self.run_deploy(teardown.main)
 
+    def azure_deletes_the_vm(self):
+        """Azure logs the deletion and sets the ownership time of the data disk."""
+        self.disk_owned_at = self.now.isoformat()
+        self.extra_events.append(self.event("delete", resource=w.vm_id(), timestamp=self.now))
+
     def reason(self, error):
         self.assertIsNotNone(error, self.stdout)
         return deploy.reason_of(error)
@@ -339,7 +344,7 @@ class ParkTests(TeardownTestCase):
 
     def lose_the_park_receipt(self):
         """The park apply deletes the VM, Azure frees the disk, and the vault then refuses the receipt."""
-        self.hooks["apply-park"] = lambda: setattr(self, "disk_owned_at", self.now.isoformat())
+        self.hooks["apply-park"] = self.azure_deletes_the_vm
         with self.losing("park-2"):
             self.assertEqual(self.reason(self.run_teardown()), "park-receipt-failed")
         self.hooks.clear()
@@ -392,6 +397,11 @@ class ParkTests(TeardownTestCase):
             "a disk that a VM of another resource group used": (lambda: (
                 setattr(self, "now", self.now + timedelta(hours=2)),
                 setattr(self, "disk_owned_at", (self.now - timedelta(hours=1)).isoformat())), incomplete),
+            "a disk that such a VM used minutes after the deletion": (lambda: setattr(
+                self, "disk_owned_at", (self.now - timedelta(minutes=40)).isoformat()), incomplete),
+            "no deletion in the log": (lambda: self.extra_events.clear(), incomplete),
+            "a deletion that failed": (lambda: self.extra_events[0].update(status={"value": "Failed"}), incomplete),
+            "only the deletion of another VM": (lambda: self.extra_events[0].update(resourceId=w.vm_id("other")), incomplete),
             "no ownership time": (lambda: setattr(self, "disk_owned_at", None), incomplete),
             "a record older than the log": (lambda: setattr(self, "now", self.now + timedelta(days=89)), incomplete),
             "a record of another target": (lambda: self.records[pending].update(target="other"), incomplete),
@@ -417,7 +427,7 @@ class ParkTests(TeardownTestCase):
         self.lose_the_park_receipt()
         self.now += timedelta(hours=2)
         deleted = self.now - timedelta(hours=1)
-        self.extra_events.append(self.event("delete", timestamp=deleted))
+        self.extra_events.append(self.event("delete", resource=w.vm_id(), timestamp=deleted))
         self.disk_owned_at = (deleted + timedelta(minutes=2)).isoformat()
         self.assertIsNone(self.run_teardown(), self.stdout)
         self.assertIn("park-201-1.json", self.records)
@@ -1663,7 +1673,7 @@ class UninitializedDestroyTests(TeardownTestCase):
             self.fresh()
             self.stopped_install("pinned", "fetched")
             self.use_phase("park")
-            self.hooks["apply-park"] = lambda: setattr(self, "disk_owned_at", self.now.isoformat())
+            self.hooks["apply-park"] = self.azure_deletes_the_vm
             with self.losing("park-2"):
                 self.assertEqual(self.reason(self.run_teardown()), "park-receipt-failed")
             self.next_run()
