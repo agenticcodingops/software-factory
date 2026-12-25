@@ -477,6 +477,17 @@ plans, uses -lock=false for plan environment and runs the merged plan-guard
 CLI before apply. Only explicit override_replace adds its override flag.
 The merged renderer must authorize an isolated destroy tree first.
 
+`expires` passes through in the same way. `deploy.renew_expiry` moves it to 30 days later, through
+`azure.set_expires`, which only the ph-deploy/deploy/production job may call. It is the last step of
+an upgrade, a deployment at the same release, a finalize, a completed rollback, a re-authorization and a
+first install, and it also runs at the planned stop for the secrets. A refused run does not renew, nor
+does a rollback that ends `rollback-handoff-pending`. ph-rotate-age, ph-move and ph-restore deploy no
+release, so they do not renew either; a VM that ph-move or ph-restore creates gets its first date from
+Terraform. When the write or its readback fails, the run ends `deploy-failed` before the handoff
+manifest, and the next dispatch repeats the write. plan-guard refuses a plan that changes or removes the
+date. ph-ops raises `expires` from three days before the date, and also when the tag is missing,
+unreadable or more than 31 days ahead; it stops the host once the date has passed.
+
 Fresh hosts plan null custom_data with render_for_new_vm true, writing an
 audit-only `receipts/<target>/render-<run_id>-<attempt>.json` before apply when
 holding mint. Rebuild holds no mint. Existing hosts with receipt bytes plan
@@ -488,6 +499,19 @@ receipt. A forged record cannot change an existing VM fingerprint through
 plan-guard. No accepted candidate gives Re-run failed jobs at the interrupted
 SHA or rebuild guidance. ARM VM absent from host state refuses orphan-vm;
 there is no import.
+
+The host state is the only other source of an existing VM's bytes. The VM resource does not hold them:
+AVM 0.22.1 sends them to Azure in `sensitive_body`, which is write-only. The host module also keeps the
+accepted bytes in `module.host.terraform_data.invariants`. Every tool that needs them from the state calls
+`terraform.stored_custom_data`: ph-plan, self-test 7, guard 5 of ph-deploy and ph-teardown.
+It compares them with the VM's first `replace_triggers_external_values` entry, which is AVM's SHA-256
+fingerprint of the VM's bytes. When the bytes are missing, malformed or from another VM, it refuses and never
+prints them. Only a parked target may have the bytes without a VM. ph-teardown renders new bytes only when
+the state has no VM.
+
+`ci/check-terraform.sh` runs these readers on the mocked plans and states of the pinned modules (see
+[`check-mock-plans.py`](check-mock-plans.py), `reader_findings`). It also checks that every Terraform address
+that the tools name exists there. When an AVM update renames a resource, this check fails.
 
 Speculative rendering is a deliberate deviation from bootstrap README step 1:
 in the same initialized host directory, one never-applied plan uses

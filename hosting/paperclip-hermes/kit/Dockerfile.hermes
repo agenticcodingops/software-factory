@@ -1,17 +1,24 @@
 # Both local targets inherit this verified multi-platform upstream index.
 FROM nousresearch/hermes-agent:v0.23.4@sha256:ef0650d523ee1b5ab32c779acabc446d9936869a9932591553688a62bcf0c42f AS runtime
 USER root
+# Debian drops a pinned version from its mirror when a newer one replaces it. The build then takes exactly the pinned
+# version from Debian's snapshot archive, which keeps every version with the same signatures. Set its date with a new pin.
+# Only the snapshot is read then: apt cannot combine the pinned openssh-server with newer packages of the mirror.
+ARG SNAPSHOT="-o Dir::Etc::SourceList=/etc/apt/snapshot.list -o Dir::Etc::SourceParts=-"
 # The upstream image has git and SSH client; shell gh needs the CLI as well.
 # Runtime commands do not compile kernel interfaces. Remove inherited kernel
 # headers (and dependent development packages) instead of shipping vulnerable headers.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends gh=2.46.0-3 \
+RUN echo 'deb [signed-by=/usr/share/keyrings/debian-archive-keyring.pgp] https://snapshot.debian.org/archive/debian/20261224T000000Z trixie main' > /etc/apt/snapshot.list \
+    && apt-get update \
+    && (apt-get install -y --no-install-recommends gh=2.46.0-3 \
+        || (apt-get $SNAPSHOT update && apt-get $SNAPSHOT install -y --no-install-recommends gh=2.46.0-3)) \
     && apt-get purge -y linux-libc-dev \
     && rm -rf /var/lib/apt/lists/*
 
 FROM runtime AS sandbox
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-server=1:10.0p1-7+deb13u4 \
+    && (apt-get install -y --no-install-recommends openssh-server=1:10.0p1-7+deb13u4 \
+        || (apt-get $SNAPSHOT update && apt-get $SNAPSHOT install -y --no-install-recommends openssh-server=1:10.0p1-7+deb13u4)) \
     && rm -rf /var/lib/apt/lists/* \
     && usermod -s /bin/bash hermes \
     && passwd -d hermes

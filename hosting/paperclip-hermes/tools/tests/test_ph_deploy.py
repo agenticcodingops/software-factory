@@ -591,6 +591,7 @@ class UpgradeTests(DeployTestCase):
                 self.refused(self.run_deploy(), reason)
                 self.assertEqual(self.approved_writes(), [])
                 self.assertEqual(self.tags["sf-approved-sha"], w.OLD)
+                self.assertEqual(self.expiry_writes(), [])
                 self.maintenance_cleared()
                 self.assertEqual(self.power, "deallocated")
                 self.at("deallocate")
@@ -668,6 +669,21 @@ class UpgradeTests(DeployTestCase):
             self.assertEqual(self.protocol_writes(), [])
             self.assertEqual(self.manifests()[0].encode() + b"\n", handoff.manifest(w.TARGET, w.NEW, "v0.2.0", w.SOURCE))
             self.absent("command", "sfctl", "upgrade")
+        with self.subTest("(iii) with an expired deadline: only the handoff is missing"):
+            self.fresh()
+            deadline = self.until(-1)
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": deadline})
+            self.ok(self.run_deploy())
+            self.assertEqual(self.protocol_writes(), [])
+            self.assertEqual(self.tags["sf-recovery-until"], deadline)
+            self.assertEqual(len(self.manifests()), 1)
+            self.assertIn("a rollback is refused", self.stdout)
+            self.absent("command", "sfctl", "rollback")
+        with self.subTest("(iii) with an unreadable deadline"):
+            self.fresh()
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": "soon"})
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual((self.protocol_writes(), self.manifests()), ([], []))
         with self.subTest("(ii) with an expired deadline"):
             self.fresh()
             self.pending(**{"sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(-1)})
@@ -1041,6 +1057,17 @@ class FirstInstallTests(DeployTestCase):
         self.absent("pin")
         self.absent("command", "sfctl")
 
+    def test_guard_5_plans_a_resume_with_the_bytes_in_the_state(self):
+        self.interrupt_on("applied-host")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        start = len(self.log)
+        self.resume_world()
+        self.ok(self.run_deploy())
+        self.assertNotIn("guard 5: no recorded custom_data", self.stdout)
+        first = next(e for e in self.log[start:] if e[0] == "plan" and e[1] == "host")
+        self.assertEqual(first, ("plan", "host", self.label(w.CUSTOM_FRESH), False, False, "deploy", "target"))
+
     def test_first_install_interrupted_after_create_resumes(self):
         self.interrupt_on("applied-host")
         with self.assertRaises(KeyboardInterrupt):
@@ -1049,7 +1076,7 @@ class FirstInstallTests(DeployTestCase):
         self.at("alert", "host-run-cancelled", "200-1")
         start = len(self.log)
         self.resume_world()
-        self.state_custom_data = False  # AVM state omits the write-only value
+        self.state_custom_data = False  # the interrupted apply left no accepted bytes in the state
         self.ok(self.run_deploy())
         second = self.log[start:]
         self.assertIn("guard 5: no recorded custom_data", self.stdout)
@@ -1103,7 +1130,7 @@ class FirstInstallTests(DeployTestCase):
         self.ok(self.run_deploy())
         second = self.log[start:]
         # Only maintenance writes and the final approved-SHA write (the install now completes): the pin is kept.
-        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) not in ({"sf-maintenance-until"}, {"sf-approved-sha"})])
+        self.assertFalse([e for e in second if e[0] == "tags" and set(e[1]) not in ({"sf-maintenance-until"}, {"sf-approved-sha"}, {"expires"})])
         self.assertIn("recipient pin: kept", self.stdout)
         self.assertEqual(self.writes().count("pin-" + w.NEW_GUID + ".json"), 1)
         self.at("command", "sf-host-agent", "fetch", w.NEW, "--prepare-only", start=start)
@@ -1945,6 +1972,30 @@ class InstallStateTests(DeployTestCase):
         self.assertFalse([e for e in second if e[0] == "command" and e[1][:2] in (("sfctl", "join-receipt"), ("sfctl", "join-tailnet"))])
         self.assertEqual(self.records["tailnet-node-" + w.NEW_GUID + ".json"]["node_id"], "nExample1CNTRL")
         self.assertIn("install-joining-" + w.NEW_GUID + ".json", self.records)
+
+    def test_a_join_that_fails_after_tailscale_up_resumes_without_a_second_key(self):
+        self.join_exit = 1
+        error = self.run_deploy()
+        self.refused(error, "deploy-failed")
+        self.assertIn("join-tailnet failed", str(error))
+        self.assertNotIn(self.phase("joined"), self.records)
+        self.next_run()
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual(self.totals()[1:3], (1, 1))
+
+    def test_a_failed_fetch_names_its_outcome_and_the_next_run_repeats_it(self):
+        for code, outcome in ((4, "verification-failed"), (6, "recovery-required"), (7, "prepare-failed")):
+            with self.subTest(exit=code):
+                self.fresh()
+                self.first_install_world()
+                self.fetch_exits = [code]
+                self.refused(self.run_deploy(), outcome)
+                self.assertNotIn(self.phase("fetched"), self.records)
+                self.absent("command", "sfctl")
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assert_installed()
 
     def test_missing_read_watermark_leaves_the_host(self):
         self.dies_at_hook("applied-host")
@@ -3475,7 +3526,7 @@ class HandoffStateTests(DeployTestCase):
         self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")  # journal: the upgrade to OLD is complete
         self.ok(self.run_deploy())
         self.assertIn("mode: reapply", self.stdout)
-        self.absent("resolve")
+        self.assertEqual(self.resolved(), [("expires", "ops")])
 
     def test_rollback_guards_before_and_after_the_write(self):
         with self.subTest("unhealthy after sfctl rollback"):
@@ -3637,6 +3688,172 @@ class HandoffStateTests(DeployTestCase):
                         function = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", "")
                         first = node.args[0] if node.args else None
                         self.assertFalse(function == "az" and isinstance(first, ast.Constant) and first.value == "tag")
+
+
+class ExpiryTests(DeployTestCase):
+    """The expires tag: each approved run that ends well for the host moves it to 30 days later."""
+
+    finalizable, rollback_world = HandoffStateTests.finalizable, HandoffStateTests.rollback_world
+    restored_world = ReauthorizeTests.restored_world
+
+    def reapply(self):
+        self.tags["sf-approved-sha"] = w.NEW
+        self.entries = {caller: w.NEW for caller in self.entries}
+
+    def worlds(self):
+        return {"upgrade": lambda: None, "the same release again": self.reapply, "finalize": self.finalizable,
+                "resumed upgrade": lambda: self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(10)}),
+                "rollback": self.rollback_world, "restored host": self.restored_world}
+
+    def in_world(self, name):
+        self.fresh()
+        self.worlds()[name]()
+        self.tags["expires"] = self.until(-24)
+
+    def assert_renewed(self):
+        written = [e for e in self.log if e[0] == "tags" and "expires" in e[1]]
+        self.assertEqual(len(written), 1, self.log)
+        self.assertEqual(datetime.fromisoformat(written[0][1]["expires"]), datetime.fromisoformat(written[0][2]) + timedelta(days=30))
+        self.assertEqual(self.tags["expires"], written[0][1]["expires"])
+        self.assertIn("expires: renewed to " + self.tags["expires"][:10], self.stdout)
+        self.at("resolve", "expires", "ops")
+
+    def tag_write_fails(self):
+        def stop():
+            if "expires" in self.pending_tags:
+                raise context.WorkflowError("azure-failed", "tag update")
+        self.hooks["tags"] = stop
+
+    def test_every_good_run_renews_a_passed_date(self):
+        for name in self.worlds():
+            with self.subTest(name):
+                self.in_world(name)
+                self.power = "deallocated"
+                self.ok(self.run_deploy())
+                self.assert_renewed()
+                # ph-ops waits for a live maintenance tag, and shares the concurrency group (test_workflow_shape).
+                write = self.index(lambda e: e[0] == "tags" and "expires" in e[1])
+                maintenance = [e for e in self.log[:write] if e[0] == "tags" and "sf-maintenance-until" in e[1]]
+                self.assertLess(self.at("start"), write)
+                self.assertGreater(datetime.fromisoformat(maintenance[-1][1]["sf-maintenance-until"]), datetime.fromisoformat(self.log[write][2]))
+                self.assertLess(self.index(lambda e: e[0] == "command" and e[1][:2] == ("sfctl", "health")), write)
+                self.assertLess(write, self.at("deallocate"))
+                self.maintenance_cleared()
+
+    def test_first_install_renews_at_its_end(self):
+        self.first_install_world()
+        self.ok(self.run_deploy())
+        self.assert_renewed()
+        write = self.index(lambda e: e[0] == "tags" and "expires" in e[1])
+        self.assertLess(self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1]), write)
+        self.assertLess(write, self.at("write", "install-complete-" + self.vm["vmId"] + ".json"))
+
+    def test_the_planned_stop_for_the_secrets_renews(self):
+        # A person continues weeks after the VM was made: the date must not stop the VM that this stop leaves on.
+        self.first_install_world()
+        self.host_secrets = set()
+        self.refused(self.run_deploy(), "operator-secrets-required")
+        self.assert_renewed()
+        self.assertEqual(self.power, "running")
+        self.host_secrets = {"github-token", "openai-api-key"}
+        self.new_run()
+        self.now += timedelta(days=31)
+        self.resume_render, self.data_disk = self.fresh_render, "mounted-existing"
+        self.ok(self.run_deploy())
+        self.assertEqual(datetime.fromisoformat(self.tags["expires"]).date(), (self.now + timedelta(days=30)).date())
+
+    def test_a_refused_or_unfinished_run_does_not_renew(self):
+        with self.subTest("guard"):
+            self.in_world("the same release again")
+            self.spent = 10 ** 6
+            self.forecast = 10 ** 6
+            self.assertIsNotNone(self.run_deploy())
+            self.assertEqual(self.expiry_writes(), [])
+        with self.subTest("unhealthy at the same release"):
+            self.in_world("the same release again")
+            self.health = {"healthy": False, "checks": {"compose": False}}
+            self.assertIsNotNone(self.run_deploy())
+            self.assertEqual(self.expiry_writes(), [])
+        with self.subTest("rollback that waits for the handoff"):
+            self.fresh()
+            self.rollback_world(entries=w.NEW)
+            self.refused(self.run_deploy(), "rollback-handoff-pending")
+            self.assertEqual(self.expiry_writes(), [])
+
+    def test_a_failed_write_fails_the_run_and_the_next_run_repairs_it(self):
+        for name in self.worlds():
+            for readback in (False, True):
+                with self.subTest(name, readback=readback):
+                    self.in_world(name)
+                    old = self.tags["expires"]
+                    if readback:
+                        self.tag_filter = lambda tags, old=old: dict(tags, expires=old)
+                    else:
+                        self.tag_write_fails()
+                    error = self.run_deploy()
+                    self.refused(error, "deploy-failed")
+                    self.assertIn("expires tag was not renewed; dispatch ph-deploy again", str(error))
+                    self.assertIn("deploy-failed", self.alert_kinds())
+                    self.assertEqual(self.manifests(), [])
+                    self.absent("resolve", "expires")
+                    self.maintenance_cleared()
+                    self.log.clear()
+                    self.tag_filter = None
+                    self.new_run()
+                    self.inputs["finalize_handoff"] = name == "finalize"
+                    if name == "restored host":
+                        self.inputs["stacks"] = "tailnet"  # this world knows no custom_data for the rebuilt VM
+                    if name == "rollback":  # it is complete: the next dispatch is the release that main names
+                        self.assertNotIn("sf-recovery-sha", self.tags)
+                    self.ok(self.run_deploy())
+                    self.assert_renewed()
+
+    def test_a_failed_write_is_repaired_after_the_recovery_deadline(self):
+        self.in_world("upgrade")
+        self.tag_write_fails()
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+        deadline = self.tags["sf-recovery-until"]
+        self.now += timedelta(hours=25)
+        self.log.clear()
+        self.new_run()
+        self.ok(self.run_deploy())
+        self.assert_renewed()
+        self.assertEqual((len(self.manifests()), self.tags["sf-recovery-until"]), (1, deadline))
+
+    def test_a_date_in_another_spelling_is_renewed(self):
+        self.in_world("the same release again")
+        self.tags["Expires"] = self.tags.pop("expires")
+        self.ok(self.run_deploy())
+        self.assertEqual([len(self.expiry_writes()), "expires" in self.tags], [1, False])
+        self.assertEqual(datetime.fromisoformat(self.tags["Expires"]).date(), (self.now + timedelta(days=30)).date())
+
+    def test_a_failed_write_in_a_first_install_is_repaired(self):
+        self.first_install_world()
+        self.tag_write_fails()
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.assertEqual((self.manifests(), self.power), ([], "running"))
+        self.assertNotIn("install-complete-" + self.vm["vmId"] + ".json", self.records)
+        self.new_run()
+        self.resume_render, self.data_disk = self.fresh_render, "mounted-existing"
+        self.log.clear()
+        self.ok(self.run_deploy())
+        self.assert_renewed()
+        self.assertIn("install-complete-" + self.vm["vmId"] + ".json", self.records)
+
+    def test_an_open_issue_does_not_fail_the_run(self):
+        self.resolve_failures.add(("expires", "ops"))
+        self.ok(self.run_deploy())
+        self.assertEqual(len(self.expiry_writes()), 1)
+        self.assertIn("the next ph-ops run closes it", self.stdout)
+
+    def test_only_ph_deploy_calls_the_writer(self):
+        callers_of = {path.name for path in (TOOLS / "sfwf").glob("*.py") if "set_expires(" in path.read_text()}
+        self.assertEqual(callers_of, {"azure.py", "deploy.py"})
+        tree = ast.parse((TOOLS / "sfwf/deploy.py").read_text())
+        used = {f.name for f in tree.body if isinstance(f, ast.FunctionDef) for n in ast.walk(f)
+                if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "renew_expiry"}
+        self.assertEqual(used, {"existing", "complete_install", "require_operator_input", "main"})
 
 
 if __name__ == "__main__":

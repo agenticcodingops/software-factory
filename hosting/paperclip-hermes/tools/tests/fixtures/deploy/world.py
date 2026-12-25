@@ -30,6 +30,7 @@ from sfwf import alerts, azure, callers, config, context, cost, deploy, envelope
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import cost_fixture  # noqa: E402
+import host_state_fixture as host_state  # noqa: E402
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 TARGET = "demo"
@@ -42,7 +43,7 @@ RECIPIENT = "age1" + "q" * 58
 OTHER_RECIPIENT = "age1" + "p" * 58
 ACCOUNT = "examplebackups"
 IP = "203.0.113.10"
-VM_ADDRESS = terraform.VM_ADDRESS
+VM_ADDRESS = host_state.VM
 FIXTURES = Path(__file__).resolve().parents[1]
 RUN, ATTEMPT = "200", "1"
 SAS_SECRET = "sv=2023-11-03&sig=fixture-secret-signature"
@@ -155,7 +156,7 @@ class DeployWorld:
         self.policy_text, self.acl_live, self.acl_actions, self.tailnet_extra = "{}\n", "{}\n", ["no-op"], []
         self.receipt_mode = None
         # Issue 83 P-U: the stdout of sfctl join-tailnet (the best-effort tailnet node line).
-        self.join_stdout = ""
+        self.join_stdout, self.join_exit = "", 0
         self.node_stdout = ""
         # The VM, its tags and its host state: an initialized host at OLD by default.
         self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example", "location": "uksouth"}
@@ -184,6 +185,7 @@ class DeployWorld:
         self.ips = [IP]
         self.open_ports, self.scan_mode = [], None
         self.pin_modes, self.cloud_init_modes = [], []
+        self.fetch_exits = []  # the exit codes of the next sf-host-agent fetch calls; then it succeeds
         # The secrets a person set on the host; tests of the planned stop take them away before the first run.
         self.host_secrets = {"github-token", "openai-api-key"}
         self.tailnet_name = "example.example.ts.net"  # what the joined node reports; None: no usable status
@@ -351,7 +353,8 @@ class DeployWorld:
         self.pending_tags = dict(values)
         self.hook("tags")
         self.log.append(("tags", dict(values), self.now.isoformat()))
-        self.tags.update(values)
+        spelling = {key.lower(): key for key in self.tags}  # as in Azure, a name in another case is the same tag
+        self.tags.update({spelling.get(key.lower(), key): value for key, value in values.items()})
 
     def delete_tags(self, target, values):
         # azure.clear_recovery_tags runs for real above this; Delete removes only matching name=value pairs.
@@ -488,11 +491,10 @@ class DeployWorld:
         if not (self.vm_present and self.in_state):
             return {"values": {"root_module": {"resources": [{"address": address, "type": "azurerm_managed_disk", "values": {"id": self.state_disk_id}}
                                                              for address in self.state_addresses]}}}
-        resource = {"address": VM_ADDRESS, "type": "azapi_resource",
-                    "values": {"id": self.vm["id"], "type": "Microsoft.Compute/virtualMachines@2024-07-01", "tags": dict(self.tags)}}
+        resources = [host_state.vm(self.vm_custom_data, id=self.vm["id"], tags=dict(self.tags))]
         if self.state_custom_data:
-            resource["values"]["custom_data"] = self.vm_custom_data
-        return {"values": {"root_module": {"child_modules": [{"resources": [resource]}]}}}
+            resources.append(host_state.invariants(self.vm_custom_data))
+        return host_state.state(*resources)
 
     def tf(self, working_dir, *args, target, identity, side="target"):
         kind = Path(working_dir).name
@@ -592,6 +594,8 @@ class DeployWorld:
                 if self.cloud_init_modes:
                     value["cloud_init"] = self.cloud_init_modes.pop(0)
                 return self.result(0, json.dumps(value))
+            if self.fetch_exits:
+                return self.result(self.fetch_exits.pop(0))
             self.agent_current = argv[2]
             return self.result(0, json.dumps({"fetched": True, "path": "/opt/software-factory/kit-" + argv[2], "prepared": self.prepared}))
         if argv[:2] == ["sfctl", "set-backup-credential"]:
@@ -684,7 +688,8 @@ class DeployWorld:
             self.hook("join")
             self.joined = True
             self.hook("joined")
-            return self.result(0, self.join_stdout)
+            # Exit 1 after 'tailscale up': the kit could not store the HTTPS routes (kit-control.py serve_routes).
+            return self.result(self.join_exit, "" if self.join_exit else self.join_stdout)
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):
             self.hook("bootstrap")
             # host-config.py validate_env refuses a host without its settings, its tailnet name or a secret.
@@ -776,6 +781,9 @@ class DeployWorld:
 
     def protocol_writes(self):
         return [values for values in self.tag_writes() if any(key in values for key in azure.TAG_WRITERS)]
+
+    def expiry_writes(self):
+        return [values["expires"] for values in self.tag_writes() if "expires" in values]
 
     def maintenance_writes(self):
         return [values["sf-maintenance-until"] for values in self.tag_writes() if "sf-maintenance-until" in values]

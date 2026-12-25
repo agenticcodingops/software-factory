@@ -741,6 +741,33 @@ class AzureBaseTests(unittest.TestCase):
             azure.vm_show("other")
         run.assert_not_called()
 
+    def test_expires_is_written_only_by_the_approved_deployment(self):
+        now = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+        for job in (("ph-ops.yml", "ops", "ops"), ("ph-power.yml", "power", "ops"), ("ph-power.yml", "power", "production"),
+                    ("ph-plan.yml", "plan", "plan"), ("ph-deploy.yml", "resolve", "plan"), ("ph-deploy.yml", "deploy", "ops"),
+                    ("ph-rotate-age.yml", "rotate", "production"), ("ph-move.yml", "authorize", "production"),
+                    ("ph-restore.yml", "rebuild", "production"), ("ph-teardown.yml", "host", "production"),
+                    ("ph-selftest.yml", "host", "production")):
+            with self.subTest(job=job), mock.patch.object(context, "job", return_value=job), \
+                    mock.patch.object(azure, "_write_tags") as write, self.assertRaises(context.WorkflowError):
+                azure.set_expires("demo", now=now)
+            write.assert_not_called()
+        with mock.patch.object(context, "job", return_value=("ph-deploy.yml", "deploy", "production")):
+            with mock.patch.object(azure, "_write_tags") as write:
+                self.assertEqual(azure.set_expires("demo", now=now), "2026-12-30T12:00:00+00:00")
+                write.assert_called_once_with("demo", {"expires": "2026-12-30T12:00:00+00:00"})
+            with mock.patch.object(azure, "az") as run, self.assertRaises(context.WorkflowError):
+                azure.set_protocol_tags("demo", {"expires": "2099-01-01T00:00:00+00:00"})  # no caller picks a date
+            run.assert_not_called()
+        self.assertIn("expires", azure.PROTOCOL)
+
+    def test_the_tags_of_the_tools_are_found_in_any_spelling(self):
+        tags = {"Expires": "date", "SF-Approved-Sha": "sha", "owner": "me"}
+        self.assertEqual(azure.live_tags(tags), {"Expires": "date", "SF-Approved-Sha": "sha"})
+        self.assertEqual(azure.expires(tags), "date")
+        self.assertIsNone(azure.expires({"owner": "me"}))
+        self.assertIsNone(azure.expires({"Expires": "date", "expires": "date"}))
+
     def test_vm_show_zero_one_two_and_required_fields(self):
         vm = dict(id=RESOURCE, location="uksouth", properties={"vmId": guid(10).upper(), "timeCreated": "2026-11-30T10:00:00Z"}, tags={})
         with mock.patch.object(azure, "az", return_value=[]) as run:

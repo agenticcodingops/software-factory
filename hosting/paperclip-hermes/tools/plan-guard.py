@@ -121,6 +121,10 @@ def guard(plan, override_replace=False):
                 old, new = live_tag(before.get("tags"), tag), live_tag(after.get("tags"), tag)
                 if old != new or len(new) > 1 or unknown_tag(unknown, tag):
                     issues.append(f"{addr}: protocol tag changed/unknown: {tag}")
+            # The tools renew this date. A plan may only give a first one to a VM that has none.
+            old, new = live_tag(before.get("tags"), "expires"), live_tag(after.get("tags"), "expires")
+            if old and old != new or len(new) > 1 or unknown_tag(unknown, "expires"):
+                issues.append(f"{addr}: protocol tag changed/unknown: expires")
             for path in (("custom_data",), ("body", "properties", "osProfile", "customData")):
                 old, new = before, after
                 for key in path:

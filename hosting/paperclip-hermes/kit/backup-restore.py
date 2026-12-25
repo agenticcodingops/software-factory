@@ -203,7 +203,7 @@ def parser():
 EVIDENCE_BACKUP_ID = r'[0-9a-f]{32}'
 EVIDENCE_BLOB = (r'backups/(?:paperclip-hermes-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{32}\.tar\.age'
                  r'|migrated/[0-9a-f]{64}\.age)')
-EVIDENCE_VM_ID = (r'(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_().-]+'
+EVIDENCE_VM_ID = (r'(?i:/subscriptions/[0-9a-fA-F-]{36}/resourceGroups/[A-Za-z0-9_.-]+'
                   r'/providers/Microsoft\.Compute/virtualMachines/[A-Za-z0-9_.-]+)')
 EVIDENCE_FLAGS = (('backup_id', '--backup-id'), ('blob', '--blob'), ('vm_id', '--vm-id'))
 

@@ -22,7 +22,7 @@
     "resource_group_name": {
       "description": "Resource group of the host.",
       "type": "string",
-      "pattern": "^[A-Za-z0-9_().-]{0,89}[A-Za-z0-9_()-]$"
+      "pattern": "^[A-Za-z0-9_.-]{0,89}[A-Za-z0-9_-]$"
     },
     "location": {
       "description": "Azure region of the host.",

@@ -108,16 +108,17 @@ class SelftestTestCase(World, unittest.TestCase):
     def test_host_plan_uses_the_verified_source_repository(self):
         directory = mock.MagicMock()
         for vm in (False, True):
-            resources = [{"address": selftest.terraform.VM_ADDRESS, "values": {}}] if vm else []
-            state = json.dumps({"values": {"root_module": {"resources": resources}}})
+            tags = {"sf-release": "v0.2.0", "unrelated": "omit"}
+            state = json.dumps(w.host_state.state(*([w.host_state.vm("recorded", tags=tags), w.host_state.invariants("recorded")] if vm else [])))
             with self.subTest(vm=vm), mock.patch.object(deploy, "host_stack", return_value=directory), \
                     mock.patch.object(selftest.terraform, "tf", return_value=state), \
-                    mock.patch.object(selftest.planmod, "custom_data", return_value="recorded"), \
                     mock.patch.object(config, "load", return_value={"source_repository": "example-other/software-factory"}), \
                     mock.patch.object(selftest, "_speculative") as plan:
                 selftest.Transport(w.TARGET).host_plan()
                 self.assertEqual(plan.call_args.args[1]["source_repository"], w.SOURCE)
                 self.assertIs(plan.call_args.args[1]["bootstrap_render_for_new_vm"], not vm)
+                self.assertEqual(plan.call_args.args[1]["bootstrap_custom_data"], "recorded" if vm else None)
+                self.assertEqual(plan.call_args.args[1]["protocol_tags"], {k: v for k, v in tags.items() if vm and k in selftest.azure.PROTOCOL})
 
     def test_job_placement(self):
         self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 4, 7), (3, 5, 6)))

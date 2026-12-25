@@ -41,7 +41,8 @@ class Fixture:
         self.patch(mock.patch.object(ops, "_utcnow", side_effect=lambda: self.now))
         self.log, self.writes, self.records, self.plain = [], [], [], []
         self.vm = dict(id=RESOURCE, vmId=str(uuid.UUID(int=2)), timeCreated=(NOW - timedelta(days=2)).isoformat(),
-                       tags={"sf-approved-sha": "a" * 40, "sf-delivery-recipient": RECIPIENT + ";vm=" + str(uuid.UUID(int=2))})
+                       tags={"sf-approved-sha": "a" * 40, "sf-delivery-recipient": RECIPIENT + ";vm=" + str(uuid.UUID(int=2)),
+                             "expires": (self.now + timedelta(days=20)).isoformat()})
         self.values = dict(prefix="example", age_recipient=RECIPIENT, timezone="UTC", daily_run_hours=12,
                            billing_period_start_day=1, monthly_credit=1000, pilot_monthly_cap=100, headroom=100,
                            pre_stop_backup_window_minutes=15, backup_runtime_threshold_hours=24)
@@ -91,6 +92,7 @@ class Fixture:
         self.patch(mock.patch.object(context, "trusted_config_sha", return_value="c" * 40))
         self.patch(mock.patch.object(context, "github", side_effect=self.contents))
         self.patch(mock.patch.object(azure, "set_protocol_tags", side_effect=AssertionError("tag write")))
+        self.patch(mock.patch.object(azure, "set_expires", side_effect=AssertionError("tag write")))
         self.patch(mock.patch.object(azure, "set_maintenance", side_effect=AssertionError("tag write")))
         # ph-ops never removes recovery tags (issue 83 P-L): only ph-deploy calls the remover.
         self.patch(mock.patch.object(azure, "clear_recovery_tags", side_effect=AssertionError("tag removal")))

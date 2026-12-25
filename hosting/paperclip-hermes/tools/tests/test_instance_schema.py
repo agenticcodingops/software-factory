@@ -332,7 +332,8 @@ BAD = [("instance.tfvars", *case) for case in (
                                                          "hardening_applied")))]
 BAD += [("target", *case) for case in (
     ("subscription_resource_id", guid(1), "config.host"), ("resource_group_name", "rg-example.", "config.host"),
-    ("resource_group_name", "r" * 91, "config.host"), ("location", "UK South", "config.host"), ("tenant", "example", "host backend"),
+    ("resource_group_name", "r" * 91, "config.host"), ("resource_group_name", "rg-(example)", "config.host"),
+    ("location", "UK South", "config.host"), ("tenant", "example", "host backend"),
     ("status", "Active", "resolve"), ("status", ABSENT, "resolve"), ("client_ids/vault/mint", ABSENT, "config.client_id"),
     ("client_ids/target/plan", "example", "config.client_id"), ("client_ids", ABSENT, "config.client_id"),
     ("tenant", ABSENT, "host backend"), ("location", ABSENT, "config.host"))]
