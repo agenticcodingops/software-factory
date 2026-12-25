@@ -561,7 +561,8 @@ What each value means:
   credit (pay-as-you-go), write the most that the whole subscription may cost in one billing period,
   everything else in it included. This number is a real limit: `ph-deploy` refuses, and the workflows stop
   the server, when the costs come near it. It must be greater than 0.
-- `headroom`: ph-deploy refuses `headroom` when the forecast credit headroom is below this number.
+- `headroom`: ph-deploy refuses `headroom` when the forecast credit headroom is below this number. So
+  `monthly_credit` must be at least this number plus the cost of the whole subscription in a month.
 - `billing_period_start_day`: day of the month your billing period starts, 1-28.
 - `mode`, `hardening_applied`: stay `"baseline"` and `false` until the hardening PR (A13).
 - `tailnet_operator_login`: your **Tailscale** login as `name@domain`, the only user who may reach
@@ -700,6 +701,8 @@ Check the file: `jq . "$SF_INSTANCE_DIR/cost-query.json"` prints it again. With 
    `-auto-approve`: the dry run is your review), a no-diff plan, a `terraform` line with `init` for the
    `tailnet` state and one for the `host` state (they create these two states, which are still empty), then
    `vCPU headroom: [...]` and `Cost headroom: <number>`, and the success line.
+   `trust` does not refuse a low vCPU number. Compare it now as in item 2 of
+   [B1](first-deploy.md#b1-before-you-dispatch), and ask Azure for more if it is too low.
 
    Before the apply you see `Terraform works now and prints nothing. This can take several minutes. Do not stop it
    and do not close this window`. Do not press Ctrl+C, close the window or let the computer sleep.
@@ -735,8 +738,9 @@ Find the text of the last line here. Running the same command again is safe: it 
   what Terraform has just created. Report the text of the message, but not the file. Every bootstrap command except
   `cleanup` now refuses with `The recovery folder of the private directory holds an errored.tfstate file: ...`. That
   is intended, until a person who knows Terraform has recovered the state.
-- `az operation failed (diagnostics withheld; may contain secrets)`, or the same with `terraform`: the last line
-  that starts with `READ` or `APPLY` shows the command that failed. Run the same bootstrap command once more. If it
+- `az operation failed (diagnostics withheld; may contain secrets)`, or the same with `terraform`: before this
+  text, bootstrap removes its temporary roles. So ignore the lines with `az role assignment delete` and `az role assignment list`
+  at the end. The last line before them that starts with `READ` or `APPLY` shows the command that failed. Run the same bootstrap command once more. If it
   stops at the same line, report that line. If it starts with `READ az`, you can run that `az` command
   yourself to see Azure's error. Never run an `APPLY` line by hand.
 - `Verified cost forecast and monthly_credit required for cost headroom: ...`: see

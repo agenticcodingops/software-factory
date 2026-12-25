@@ -2,7 +2,7 @@
 
 These checks prove, on real Azure and Tailscale, behaviour that the repository's tests can only
 fake. Do them during and after the [first install](first-install.md). Each check ends with a
-**Report back** box: send exactly what it asks for.
+**Report back** box: send what it asks for, [without your names and IDs](README.md#how-to-report).
 
 Before you put real data on the server, do [P1](#p1-a-workflow-that-is-not-approved-gets-no-azure-access) and
 the [restore drill](#restore-drill-can-you-open-a-real-backup).
@@ -136,7 +136,8 @@ The workflow changes nothing on Azure and prints no token.
    Expected: the run is green. While Azure has no cost forecast, the run is red, and that is fine for this check **if** the
    part `writer=ph-ops.yml` of the `Status` issue starts with `mode: normal`, and its only problem is
    `Azure has no cost forecast for this subscription.` ([Cost](cost.md#the-issue-cost-forecast-target)). With any other
-   red run, stop: a refusal in step 5 would then prove nothing.
+   red run, stop: a refusal in step 5 would then prove nothing. GitHub hides the name `writer=ph-ops.yml` on the web page:
+   print the issue with item 1 of [Before you start](alert-drills.md#before-you-start) in the alert drills.
 2. In `<instance-dir>`, start a branch:
 
    ```sh

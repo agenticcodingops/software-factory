@@ -35,7 +35,8 @@ Placeholders are the ones in [Values you will use](first-install.md#values-you-w
 **What is lost in every case:**
 
 - everything that changed after the backup you choose;
-- the sign-ins of the agents (Codex, Claude) and browser sessions: you sign in again;
+- the sign-ins of the agents (Codex, Claude) and browser sessions: you sign in again. The Claude login is not in the backup.
+  The Codex login is, but it may be too old to work;
 - work in the agents' sandbox that was not pushed to GitHub.
 
 The complete list is in the kit README,
@@ -323,6 +324,8 @@ server, take a backup by hand and restore that file on a new target:
    scp admin@<host-dns-name>:backup.tar.age "$HOME/sf-restore/backup.tar.age"
    ```
 
+   On Windows with WSL, see the note about `scp` in [part 3](#3-encrypt-the-backup-again-for-this-server).
+
    Then do items 6 and 7 of [Find and download the backup](#find-and-download-the-backup) with this file. Skip items 1 to
    5 there. If a check fails, stop and report: the server still has its data.
 4. **On the server**, run `rm ~/backup.tar.age`.
@@ -467,6 +470,10 @@ key.
    tailnet. Tailscale may ask you to sign in: open the link that it prints. `scp` works
    [over Tailscale SSH](https://tailscale.com/docs/features/tailscale-ssh); `tailscale file cp` does not
    work here, because the server is a tagged machine.
+
+   On Windows, Tailscale runs on Windows and not in WSL, and nobody has tested yet whether `scp` in WSL then reaches the server.
+   If it does not find the server or gets no answer, run the same `scp` in PowerShell, with a folder of Windows in place of
+   `$HOME/sf-restore`. In WSL, that folder is under `/mnt/c/`. Delete that copy too at the end.
 4. **On the server**, make it private to root:
 
    ```sh

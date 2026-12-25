@@ -23,7 +23,8 @@ If somebody shuts the VM down from inside, with `sudo poweroff` for example, Azu
 | Budgets, action groups, the small stop app | almost nothing | about 0 |
 
 While the VM is on, it costs about £0.14 an hour more with both apps. So 8 hours every day is about £50 a month in
-total, and 12 hours every day about £67.
+total, and 12 hours every day about £67. [ADR 0003](../adr/0003-hosting-options.md) uses newer prices and comes to about £40
+for 8 hours. Plan with the higher number until your first real bill.
 
 These costs are **not** in the Azure budgets: OpenAI, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
 limit at OpenAI yourself.
@@ -54,7 +55,8 @@ budget of 35, not 20. The input `override_cost` of a `ph-deploy` run does not ch
 but only at its daily run at 07:00 UTC. That is safe, but it can surprise you. If you want
 to use the server every day, decide what you accept and set both values to at least that amount, before the first
 deploy. `headroom` is also in `config/instance.tfvars.json`: change it in both files. `ph-deploy` then also asks for
-that much free credit: it refuses with `headroom` when the forecast leaves less than `headroom` free.
+that much free credit: it refuses with `headroom` when the forecast leaves less than `headroom` free. For example, a server
+that costs 50 and a headroom of 55 need a `monthly_credit` of at least 105, plus everything else in the subscription.
 
 ## What stops the VM
 

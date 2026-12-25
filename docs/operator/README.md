@@ -7,9 +7,9 @@ behaves differently, stop and report it.
 
 | Step | Page |
 | --- | --- |
-| 1. Prepare your accounts and run the bootstrap | [First install](first-install.md) |
-| 2. Create the host, sign in, hand off the scheduled workflows | [First deploy](first-deploy.md) |
-| 3. Check your budget | [Cost](cost.md) |
+| 1. Choose your budget. You need the numbers in A5 and A12 | [Cost](cost.md#check-your-budget-before-the-first-month) |
+| 2. Prepare your accounts and run the bootstrap | [First install](first-install.md) |
+| 3. Create the host, sign in, hand off the scheduled workflows | [First deploy](first-deploy.md) |
 | 4. Prove that it works, before you put real data on it | [Live checks](live-checks.md): Q-D, C1, P1 and the restore drill |
 | 5. Prove that the alerts work | [Alert drills](alert-drills.md) |
 | 6. Prepare for a lost login | [Break glass](break-glass.md#prepare-now-before-you-need-this-page) |
@@ -31,6 +31,15 @@ behaves differently, stop and report it.
 | You cannot reach the server, or you lost a login | [Break glass](break-glass.md) |
 | You want to stop paying | [Teardown](teardown.md) |
 | A release turns on a feature that is off now | [Before a flag is turned on](before-flags.md) |
+
+## How to report
+
+Open an issue at `<source-repo>`. **That repository is public.** This also holds for every **Report back** box:
+
+- Where a box asks for the URL of a run, an issue or a pull request, write the name of the workflow or the title, and the
+  date and time. The URL contains the names of your organization and your private repository.
+- Replace names, addresses, logins and IDs of Azure, GitHub and Tailscale with `<...>`.
+- Never send a secret, a key, a token or the content of your data.
 
 ## Words that all pages use
 
