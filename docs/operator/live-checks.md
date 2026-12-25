@@ -238,7 +238,7 @@ with a real candidate release needs a second release: repeat the idea during [C2
 **When.** After [C1](#c1-finalize-the-first-install), and **before you put real data on the server**.
 
 **What it proves.** That your backup key opens a real backup, and that the copy reaches the server and is complete. The
-drill deletes nothing and does not stop the applications.
+drill deletes no application data. The applications stop only for the short backup that a `ph-power` start takes.
 
 1. Do [Find and download the backup](restore.md#find-and-download-the-backup).
 2. Do parts 1, 3 and 4 of
@@ -252,7 +252,7 @@ drill deletes nothing and does not stop the applications.
 
    ```sh
    sudo /opt/software-factory/current/sfctl restore-abort
-   sudo rm -f /var/tmp/recovery.tar.age
+   sudo rm -f /var/tmp/recovery.tar.age ~/recovery.tar.age
    ```
 
    Expected: `{"restore":"discarded"}`. If you cannot reach the server, go on: the one-use key is gone when the server

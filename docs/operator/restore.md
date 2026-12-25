@@ -113,7 +113,7 @@ step gave it that right.
    ```
 
    Expected: `"kit_commit"` with the `kit_commit` of item 4, and `"kit_modified": false`. With `true` or `"unknown"`,
-   somebody may have changed the kit files on that server, and the restore refuses such a backup, but only **after** you
+   somebody may have changed the kit files on that server. The restore can refuse such a backup, but only **after** you
    deleted the present data. Choose another backup. If there is none, stop and report, and delete nothing.
 
 `age` takes the encrypted key file directly and asks for the passphrase itself
@@ -126,7 +126,9 @@ The way that gives you a **complete** server is a normal first install under a *
 then a restore on it. The same name does not work: `ph-deploy` refuses it with `restore-required`, because
 it has a history (`select_path` in `hosting/paperclip-hermes/tools/sfwf/deploy.py`).
 
-You install the release that **made the backup**. A kit only restores a backup of the same kit commit.
+You install the release that **made the backup**. A kit only restores a backup of the same kit commit. So
+[find and download the backup](#find-and-download-the-backup) first, if you do not have it yet: step 1 needs its
+`<kit_commit>`.
 
 1. Find that release. In the public checkout:
 
@@ -136,9 +138,11 @@ You install the release that **made the backup**. A kit only restores a backup o
    ```
 
    Expected: one `vX.Y.Z`. That tag and `<kit_commit>` are `<release-tag>` and `<release-sha>` in all
-   steps below. If your instance is at another release now, move it first:
-   [how](first-deploy.md#b4-when-the-run-stops). If nothing is printed, stop and
-   report.
+   steps below. If nothing is printed, stop and report.
+
+   If your instance is at another release now, do step 2 first. Then move the instance to this release
+   ([how](first-deploy.md#b4-when-the-run-stops)), and go on with step 3. Delete the `"ops"` entry (step 4) in the same
+   pull request, before you run `trust`. Otherwise `trust` can refuse with `Stale ops SHAs`.
 2. Make sure that the old server is off and stays off. **Two servers must never work on the same restored data:** the
    agents on both would do the same work, also when messaging is off. **On your computer:**
 
@@ -160,7 +164,7 @@ You install the release that **made the backup**. A kit only restores a backup o
       gh run watch <run-id> --repo <org>/<instance-repo> --exit-status
       ```
 
-      Go on also if the run is red: the next item shows if the VM is off.
+      Go on also if the first command fails or the run is red: the next item shows if the VM is off.
    3. Check it:
 
       ```sh
@@ -168,8 +172,8 @@ You install the release that **made the backup**. A kit only restores a backup o
         --query "instanceView.statuses[?starts_with(code, 'PowerState/')].code" -o tsv
       ```
 
-      Expected: `PowerState/deallocated`. If not, run `az vm deallocate --ids <old-vm-id>` and check again. If it still
-      shows something else, stop and report.
+      Expected: `PowerState/deallocated`. If not, run `az vm deallocate --ids <old-vm-id>` and check again. This takes
+      no backup, but the data stays on the disk. If it still shows something else, stop and report.
    4. Lock it, so that nobody starts it by mistake:
 
       ```sh
@@ -182,10 +186,11 @@ You install the release that **made the backup**. A kit only restores a backup o
       If the command fails, stop and report.
 
    No schedule starts a VM. But `ph-power` with `action=start` does, for **every** server if you leave out `target`.
-   `ph-deploy`, `ph-teardown` and other workflows can start it too. From now on, dispatch nothing for the old server.
-   Do not run the command in an issue `expires: <target>` either: it is a `ph-deploy` run.
+   `ph-deploy`, `ph-teardown` and other workflows can start it too. From now on, dispatch nothing for the old server, and
+   reject every run for it that waits for approval. Do not run the command in an issue `expires: <target>` either: it is a
+   `ph-deploy` run.
 
-   If the old server was healthy, the stop took one more backup. If you want that newest data,
+   If the old server was healthy, the `ph-power` run took one more backup. If you want that newest data,
    [find and download it](#find-and-download-the-backup) now, and do step 1 again for its `kit`.
 3. Use the checkout of that release, with `B` and `SF_INSTANCE_DIR` set as in
    [A1](first-install.md#a1-check-out-the-release) and [A2](first-install.md#a2-create-the-instance-directory).
@@ -200,8 +205,8 @@ You install the release that **made the backup**. A kit only restores a backup o
    If git says that this branch already exists, take another name, and use it in step 7 too.
 
 4. Delete the whole `"ops": {...}` entry from `workflow_refs` in `config/instance.tfvars.json`. Step 6
-   refuses with `Stale ops SHAs` otherwise. Until you hand the ops callers off again in step 9, the
-   scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and Azure
+   can refuse with `Stale ops SHAs` otherwise. Until you hand the ops callers off again in step 9, `ph-power` does not
+   work, and the scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and Azure
    deletes each old one 45 days after it was made.
 5. Write new dates in `cost-query.json` ([A7](first-install.md#a7-create-the-cost-query)).
 6. Create the identities for the new target. This is step
@@ -243,11 +248,12 @@ You install the release that **made the backup**. A kit only restores a backup o
    issue. If you have set `default_target`, reject that run.
 
    The other steps of Part A belong to the whole instance. Do not repeat them.
-8. Do the [first deploy](first-deploy.md) from B1 to B3a with `-f target=<new-target>`. Skip "First
-   sign-in": the restore replaces this empty installation.
+8. Do the [first deploy](first-deploy.md) from B1 to B3a. From here on, `<target>` and `<target-rg>` on that page mean
+   `<new-target>` and `<new-target-rg>`. Skip "First sign-in": the restore replaces this empty installation.
 9. Do [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) and
    [C1](live-checks.md#c1-finalize-the-first-install) for the new target. The branch `chore/ops-callers` can still exist
-   from the first install: write `chore/ops-callers-<new-target>` in its place in every command of B6.
+   from the first install: write `chore/ops-callers-<new-target>` in its place in every command of B6. The `trust` command
+   in B6 is the one of step 6 on this page, with `--apply`.
 10. Go on with [Restore a backup on a running server](#restore-a-backup-on-a-running-server). Everywhere on
     that part of the page, `<target>`, `<target-rg>`, `<vm-id>` and `<host-dns-name>` are now those of the **new** server.
 
@@ -256,12 +262,17 @@ scheduled operations and upgrades.
 
 **The old server.** If its VM still exists, leave it off and locked. Do not run `ph-teardown` for it: that starts the VM
 and its applications to take a last backup. From B6 on, `ph-ops` looks at both servers, so issues about the old one can
-go on. If you give up the replacement and want the old server back, first stop the **new** one with `ph-power`. Then
-remove the lock:
+go on, and runs can be red because of it.
+
+If you give up the replacement and want the old server back, first do items 2 to 4 of step 2 for the **new** VM, if it
+exists. The same rule holds: only one of them may run. Then remove the lock of the old one:
 
 ```sh
 az lock delete --name sf-old-server-stays-off --resource <old-vm-id> --subscription <target-subscription-id>
 ```
+
+After step 4, `ph-power` cannot start the old server until its ops callers are handed off again
+([B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)). Report before you do that.
 
 **The old data disk.** Keep it until you have worked with the new server for some days. No workflow of this
 release removes a disk without its VM unless the server was parked
@@ -339,7 +350,11 @@ has measured how long; allow half a day, and begin early.
    server and no alert arrives. The budgets in Azure still work, and they can still stop the server.
 
    The last command lists the runs that have not ended. Expected: nothing. If it lists a run of one of these
-   three, of `ph-power` or of `ph-deploy`, wait until it has ended and run the last command again.
+   three, of `ph-power` or of `ph-deploy`, wait until it has ended and run the last command again. Reject a run that
+   waits for approval.
+
+   **If you stop anywhere before part 5**, turn the three workflows on again
+   ([part 7](#7-check-and-put-it-back-into-service), item 5).
 
    Azure still turns the VM off at `shutdown_time`, and the nightly backup starts 45 minutes before that.
    Be ready before then. Dispatch no other workflow for this target until the end, except where this page
@@ -367,8 +382,9 @@ has measured how long; allow half a day, and begin early.
    ```
 
    `service-op` must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
-   `sudo /opt/software-factory/current/sfctl recover` and look again. An upgrade under `last-op` must be
-   complete too. If it is not, stop and report.
+   `sudo /opt/software-factory/current/sfctl recover` and look again. If `last-op` shows `"operation": "upgrade"`, its
+   phase must be `complete`, `rolled-back` or `prepare-failed`. With `healthy-awaiting-handoff`,
+   [finalize the upgrade](live-checks.md#c5-finalize-the-upgrade) first. With anything else, stop and report.
 5. **On the server**, compare the kit. The restore needs exactly the same kit files as the server that made the backup:
 
    ```sh
@@ -480,7 +496,7 @@ Clean up **on the server:**
 
 ```sh
 sudo /opt/software-factory/current/sfctl restore-abort
-sudo rm -f /var/tmp/recovery.tar.age
+sudo rm -f /var/tmp/recovery.tar.age ~/recovery.tar.age
 ```
 
 Expected: `{"restore":"discarded"}`. Then turn the automatic runs on again
@@ -494,7 +510,11 @@ first run. Try it once while the server holds only test data.
 **From here on the applications are down, and the present data is deleted.** Go on only if every check of part 4 is
 good and you have the copy of part 2.
 
-1. **On the server**, delete the containers, volumes and networks of the project. Run the lines one at a time:
+1. **On the server**, look at the state once more with `sudo /opt/software-factory/current/sfctl status`. `service-op`
+   must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
+   `sudo /opt/software-factory/current/sfctl recover` **now**: an interrupted backup cannot be recovered after its
+   containers are deleted, and the kit then refuses every restore. If `recover` fails, delete nothing, stop and report.
+2. **On the server**, delete the containers, volumes and networks of the project. Run the lines one at a time:
 
    ```sh
    sudo docker ps --all -q --filter label=com.docker.compose.project=paperclip-hermes | xargs -r sudo docker rm --force --volumes
@@ -502,16 +522,15 @@ good and you have the copy of part 2.
    sudo docker network ls -q --filter label=com.docker.compose.project=paperclip-hermes | xargs -r sudo docker network rm
    ```
 
-2. **On the server**, let the kit check that nothing is left:
+3. **On the server**, let the kit check that nothing is left:
 
    ```sh
    sudo /opt/software-factory/current/sfctl restore-clear
    ```
 
    Expected: `{"restore":"cleared"}`. If it refuses:
-   - `... still has containers, volumes or networks`: repeat item 1, then this item;
-   - `Recover the interrupted backup/restore before another operation`: run
-     `sudo /opt/software-factory/current/sfctl recover`, then repeat items 1 and 2.
+   - `... still has containers, volumes or networks`: repeat item 2, then this item;
+   - `Recover the interrupted backup/restore before another operation`: do items 1 to 3 again.
 
 These are the commands of the kit README,
 [Clear a restore](../../hosting/paperclip-hermes/kit/README.md#clear-a-restore).
@@ -533,7 +552,10 @@ Do not close the terminal. Expected, among other lines:
 - `Reauthenticate OAuth logins and reconcile in-flight run IDs before submitting work.`
 
 **If it fails, or the terminal closed**, do not run it again at once. The kit starts no partial data, but it can
-leave half-restored volumes. Your backup is still on your computer. Keep the message, and do this in this order:
+leave half-restored volumes. Your backup is still on your computer. Keep the message.
+
+If the server went off meanwhile, start it with `az vm start --ids <vm-id>`. Only here this is right: `ph-power` would try
+to back up applications that may not exist. Then do this in this order:
 
 1. **On the server**, look at the state with `sudo /opt/software-factory/current/sfctl status`:
    - `service-op` shows `"phase": "running"`: run `sudo /opt/software-factory/current/sfctl recover`. This is normal after
@@ -541,7 +563,7 @@ leave half-restored volumes. Your backup is still on your computer. Keep the mes
      under `service-op`. If it says `Another host operation is running`, wait some minutes and look again.
    - `service-op` shows `"phase": "complete"` or is `null`: there is nothing to recover. Do not run `recover`. If `last-op` shows
      `"operation": "restore"` with `"phase": "complete"` too, the restore succeeded: skip the rest and do part 7.
-2. Do part 5 again, both items. This deletes the half-restored volumes.
+2. Do part 5 again, all items. This deletes the half-restored volumes.
 3. Do parts 3 and 4 again, because the one-use key is deleted. Then do part 6 again.
 
 If `recover` or a check of part 4 fails now, or if the restore fails a second time, stop and report. Until you have
@@ -595,7 +617,7 @@ help, leave the automatic runs off and do not start the server with `ph-power`. 
    `sfctl status` is newer than the restore.
 7. Sign the agents in again (Codex and Claude), as on the first day:
    [Next steps](first-deploy.md#next-steps).
-8. Delete the copies. **On the server:** `sudo rm -f /var/tmp/recovery.tar.age`. **On your computer:**
+8. Delete the copies. **On the server:** `sudo rm -f /var/tmp/recovery.tar.age ~/recovery.tar.age`. **On your computer:**
    `rm -r "$HOME/sf-restore"`. Both files are encrypted, but nobody needs them now.
 
 > **Report back (restore):** the case, the `name` and `kit` of the backup, the start and end time, the two

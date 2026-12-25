@@ -49,15 +49,20 @@ that much free credit: it refuses with `headroom` when the forecast leaves less 
 
 ## What stops the VM
 
-| Who | When | Backup first? | What you see |
+| Who | When | Tries a backup first? | What you see |
 | --- | --- | --- | --- |
 | `ph-host-monitor` through `ph-power`, or `ph-ops` every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours` | yes | nothing: this is the normal stop |
 | `ph-ops`, at the same times | **30 days after the last `ph-deploy` run that ended well**: the date in the VM's `expires` tag has passed | yes | the issue `expires: <target>`, from three days before. See [below](#the-issue-expires-target) |
-| `ph-ops`, at the same times | the cost forecast is above 95 % of `monthly_credit` | yes, while the server is healthy | the issue `cost-forecast: <target>` |
-| `ph-cost-guard`, every day at 07:00 UTC | the forecast is above 95 %, or a limit below is near | yes, while the server is healthy | for the forecast, the issue. For a limit, only the line `cost thresholds: ...` in the run |
+| `ph-ops`, at the same times | the cost forecast is above 95 % of `monthly_credit` | yes | the issue `cost-forecast: <target>` |
+| `ph-cost-guard`, every day at 07:00 UTC | the forecast is above 95 %, or a limit below is near | yes | for the forecast, the issue. For a limit, only the line `cost thresholds: ...` in the run |
 | The Azure budget of the resource group | 80 % and 100 % of the budget are spent. At 80 %, not during maintenance (see below) | **no** | **no mail and no issue** ([#186](https://github.com/agenticcodingops/software-factory/issues/186)). The VM is off |
 | The Azure budget of the subscription | 85 % and 100 % of `monthly_credit` are spent | **no** | a mail only, and no stop, until `billing_month_verified` is `true`. The default is `false` |
 | Azure's schedule | `shutdown_time` | **no** | the issue `dead-man: <target>` until a workflow stops the VM the next time |
+
+**"Yes" is not a guarantee.** If the backup fails, or the server does not answer, the workflow stops the VM all the same.
+Nothing is deleted: the data stays on the disk, but the newest changes are in no backup. The run is then red. After a failed
+backup you also see the issue `backup-failed: <target>`. Start the server with `ph-power`: this takes a new backup. If the
+run is green, close the issue. If not, report it.
 
 `ph-cost-guard` compares the real cost with 80 % and 100 % of the first budget and 85 % and 100 % of the second. It
 acts some days early, because Azure reports cost late (`thresholds` in
