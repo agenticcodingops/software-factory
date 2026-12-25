@@ -131,8 +131,11 @@ def az(*args, target=None, identity=None, side="target", timeout=120, input=None
     env = dict(os.environ)
     if target is not None:
         env["AZURE_CONFIG_DIR"] = _login_entry(target, identity, side)["directory"]
-    result = subprocess.run(["az", *args, "--output", "json", "--only-show-errors"], env=env,
-                            input=input, capture_output=True, text=True, timeout=timeout)
+    try:
+        result = subprocess.run(["az", *args, "--output", "json", "--only-show-errors"], env=env,
+                                input=input, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise context.WorkflowError("azure-error", "CLI request timed out") from None
     if result.returncode:
         raise context.WorkflowError("azure-error", "CLI request failed")
     try:
@@ -216,7 +219,9 @@ def start_time(target):
 
 def start(target):
     context.require_host(target)
-    return az("vm", "start", "--ids", vm_show(target)["id"], target=target)
+    # Azure can need many minutes when it must provision an extension again (Microsoft Learn, "Slow Azure VM Start
+    # operations when extensions are Failed").
+    return az("vm", "start", "--ids", vm_show(target)["id"], target=target, timeout=900)
 
 
 def deallocate(target):

@@ -406,7 +406,7 @@ def _rebuild(job):
                 raise
             if name == "no accepted custom_data candidate":
                 raise context.WorkflowError(exc.outcome, exc.reason, CANDIDATE.format(t=t, rg=rg)) from None
-            raise deploy.refused("deploy-failed", "host apply: " + name) from None
+            raise deploy.refused("deploy-failed", "host apply: " + deploy.cause_of(exc)) from None
     job.line("host applied (restore mode, " + result.custom_data_source + ")")
     # Step 6.
     vm = deploy.azure.vm_show(t)

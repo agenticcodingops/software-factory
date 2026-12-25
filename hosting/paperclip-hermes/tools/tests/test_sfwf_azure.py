@@ -606,6 +606,16 @@ class AzureBaseTests(unittest.TestCase):
             with self.assertRaises(context.WorkflowError):
                 azure.login("mint", "vault")
 
+    def test_a_cli_timeout_is_a_named_refusal_and_a_vm_start_gets_15_minutes(self):
+        def run(argv, timeout, **kwargs):
+            raise subprocess.TimeoutExpired(argv, timeout)
+        with mock.patch.object(azure, "_login_entry", return_value={"directory": "/nonexistent"}), \
+                mock.patch.object(azure, "vm_show", return_value={"id": RESOURCE}), mock.patch.object(azure.subprocess, "run", side_effect=run) as calls:
+            for call, seconds in ((azure.start, 900), (azure.deallocate, 120)):
+                with self.subTest(call.__name__), self.assertRaisesRegex(context.WorkflowError, "^azure-error: CLI request timed out$"):
+                    call("demo")
+                self.assertEqual(calls.call_args.kwargs["timeout"], seconds)
+
     def test_login_session_survives_cli_process(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "env"

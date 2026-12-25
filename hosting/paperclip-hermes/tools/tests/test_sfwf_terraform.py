@@ -4,6 +4,7 @@ import copy
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -59,7 +60,7 @@ elif args[0] == 'output':
     if not pathlib.Path(os.environ['STUB_LOG'] + '.applied').exists(): sys.exit(1)
     print(json.dumps(None if os.environ.get('EMPTY_JOIN_KEY') else 'join-' + 'fixture'))
 elif args[0] == 'apply':
-    if os.environ.get('APPLY_FAIL'): sys.exit(1)
+    if os.environ.get('APPLY_FAIL'): print(os.environ.get('APPLY_STDERR', ''), file=sys.stderr); sys.exit(1)
     pathlib.Path(os.environ['STUB_LOG'] + '.applied').touch()
 elif args[0] == 'init':
     pass
@@ -79,7 +80,7 @@ class TerraformTests(unittest.TestCase):
         binary.write_text("#!" + sys.executable + "\n" + STUB)
         binary.chmod(0o755)
         az = self.root / "az"
-        az.write_text("#!" + sys.executable + "\n" + "import json, os, sys\nwith open(os.environ['STUB_LOG'], 'a') as out: out.write(json.dumps(['az', *sys.argv[1:]]) + '\\n')\nif os.environ.get('PREREQ_FAIL'): sys.exit(1)\nprint('Registered')\n")
+        az.write_text("#!" + sys.executable + "\n" + "import json, os, sys\nwith open(os.environ['STUB_LOG'], 'a') as out: out.write(json.dumps(['az', *sys.argv[1:]]) + '\\n')\nif os.environ.get('PREREQ_FAIL'): print(os.environ.get('PREREQ_STDERR', ''), file=sys.stderr); sys.exit(1)\nprint(os.environ.get('PREREQ_STATE', 'Registered'))\n")
         az.chmod(0o755)
         self.patchers = [mock.patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"], STUB_LOG=str(self.log),
             TF_VERSION=(ROOT / ".terraform-version").read_text().strip(), VM_ADDRESS=terraform.VM_ADDRESS, VM_RESOURCE=RESOURCE, RENDER_DATA=CUSTOM, STATE_DATA=CUSTOM, DIGEST=DIGEST,
@@ -274,6 +275,48 @@ class TerraformTests(unittest.TestCase):
             terraform.host_plan("demo", env="production", apply=False, override_replace=False, working_dir=self.root, custom_data=CUSTOM)
         self.assertTrue(any(call[0] == "az" for call in self.calls()))
         self.assertFalse(any(call[0] == "terraform" and ("plan" in call or "apply" in call) for call in self.calls()))
+
+        for name, extra, reason in (("missing", {"PREREQ_STATE": "NotRegistered"}, "Microsoft.Compute is not registered"),
+                                    ("az", {"PREREQ_FAIL": "1", "PREREQ_STDERR": "ERROR: private-detail"}, "")):
+            with self.subTest(name), mock.patch.dict(os.environ, extra), self.assertRaises(context.WorkflowError) as caught:
+                terraform.host_plan("demo", env="production", apply=False, override_replace=False, working_dir=self.root, custom_data=CUSTOM)
+            self.assertEqual((caught.exception.outcome, caught.exception.reason), ("prerequisites-failed", reason))
+
+    # The two layouts of terraform/internal/command/format/diagnostic.go v1.17.2: with colours and a left rule, and plain.
+    @staticmethod
+    def ruled(text):
+        red, reset = "\x1b[31m", "\x1b[0m"
+        body = "".join(red + "│" + reset + (" " + line if line else "") + "\n" for line in text.splitlines())
+        return red + "╷" + reset + "\n" + body.replace("Error: ", "\x1b[1m" + red + "Error: " + reset, 1) + red + "╵" + reset + "\n"
+
+    def test_only_a_safe_part_of_a_terraform_error_is_printed(self):
+        secret = "Secr3t0fixture/value"
+        source = "  with module.host.x,\n  on main.tf line 5, in resource \"x\" \"y\":\n   5:   name = \"" + secret + "\"\n\n"
+        azapi = ("Error: Failed to create/update resource\n\n" + source + "creating/updating Resource " + secret + ": PUT\nhttps://example.test/\n" + "-" * 80
+                 + "\nRESPONSE 409: 409 Conflict\nERROR CODE: AllocationFailed\n" + "-" * 80
+                 + '\n{\n  "error": {\n    "code": "AllocationFailed",\n    "message": "' + secret + '"\n  }\n}\n')
+        azurerm = ("Error: creating Managed Disk\n\n" + source + "performing CreateOrUpdate: unexpected status 403 (403 Forbidden) with\nerror: "
+                   "RequestDisallowedByPolicy: Resource " + secret + " was disallowed\nby policy.\n")
+        acl = ("Error: Invalid ACL\n\n" + source + "ACL validation failed: test(s) failed; [{alice@example.com [address\n\"tag:pcpilot:443\": want: Drop, got: Accept]}]\n")
+        syntax = "Error: Invalid ACL\n\n" + source + "invalid access controls: line 3, column 5 (400)\n"
+        for name, text, expected in (
+                ("azapi", azapi, "Azure error code AllocationFailed"), ("azurerm", azurerm, "Azure error code RequestDisallowedByPolicy"),
+                ("two errors", azapi + "\n" + azurerm + "\n" + azapi, "Azure error code AllocationFailed, RequestDisallowedByPolicy"),
+                ("policy test", acl, 'Invalid ACL: ACL validation failed: test(s) failed; [{alice@example.com [address "tag:pcpilot:443": want: Drop, got: Accept]}]'),
+                ("policy syntax", syntax, "Invalid ACL: invalid access controls: line 3, column 5 (400)"),
+                ("policy among others", azurerm + "\n" + acl + "\nError: Other\n\n" + secret + "\n", 'Invalid ACL: ACL validation failed: test(s) failed; '
+                 '[{alice@example.com [address "tag:pcpilot:443": want: Drop, got: Accept]}]'),
+                ("policy without a right to read", "Error: Invalid ACL\n\n" + source + secret + " (403)\n", ""),
+                ("policy without an answer", "Error: Invalid ACL\n\n" + source + "Post " + secret + ": connection refused\n", ""),
+                ("a value in the place of a code", "Error: x\n\nstatus 400 with error: " + secret + ": text\nERROR CODE: " + secret + "\nwith error: The " + secret + "\n", ""),
+                ("anything else", "Error: Other\n\n" + secret + "\n", "")):
+            for layout, shown in (("plain", text), ("ruled", "".join(map(self.ruled, re.split(r"\n(?=Error: )", text))))):
+                with self.subTest(name, layout=layout), mock.patch.dict(os.environ, APPLY_FAIL="1", APPLY_STDERR=shown):
+                    with self.assertRaises(context.WorkflowError) as caught:
+                        terraform.tf(self.root, "apply", "fixture", target="demo", identity="deploy")
+                    self.assertEqual(caught.exception.guidance, expected)
+                    self.assertEqual(caught.exception.reason, "saved plan operation")
+                    self.assertNotIn(secret, str(caught.exception))
 
     def test_tailnet_unknown_join_key_applied_then_encrypted(self):
         for generation in (0, 1):

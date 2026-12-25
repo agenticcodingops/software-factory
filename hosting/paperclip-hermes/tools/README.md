@@ -1211,6 +1211,8 @@ The child uses `AZURE_CONFIG_DIR` for that private Azure CLI session and
 Ambient `ARM_*` and `AZURE_*` values are removed before the CLI authentication
 settings are added. Terraform logging and ambient CLI arguments are also
 removed, so they cannot record sensitive output or change authentication.
+Terraform's error output is withheld. Only two parts of it are printed: at most
+three Azure error codes, and Tailscale's text under `Invalid ACL`.
 This follows the documented
 [azurerm CLI authentication](https://registry.terraform.io/providers/hashicorp/azurerm/latest/docs/guides/azure_cli),
 [azuread CLI authentication](https://registry.terraform.io/providers/hashicorp/azuread/latest/docs/guides/azure_cli)
