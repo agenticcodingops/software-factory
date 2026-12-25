@@ -1427,6 +1427,7 @@ def finalize(job, entries, approved, source):
 def rollback(job, opts, vm, entries, source, tag, last):
     t, sha = job.target, job.sha
     tags = azure.vm_tags(t)
+    approved = tags.get("sf-approved-sha")
     # The approved tag alone does not prove the kit rolled back: a stop between the
     # recovery-tag and approved-tag writes leaves approved == recovery SHA while the
     # host still runs the candidate (journal unresolved for another SHA).
@@ -1438,12 +1439,10 @@ def rollback(job, opts, vm, entries, source, tag, last):
         # Recovery authority is needed; an expired deadline refuses before sfctl rollback.
         live_recovery_until(tags, rs=sha)
     if tags.get("sf-approved-sha") != sha or on_candidate:
-        if rolled_back_to(last, sha) and last.get("candidate_sha") == tags.get("sf-approved-sha"):
-            # An earlier run, or sfctl rollback typed on the host, did the kit part but not the tag write. The kit
-            # refuses a second rollback (kit-control.py read_operation), so only prove that the host is healthy.
+        if kit_rolled_back(t, last, sha, approved):
             job.line("rollback: the kit rollback already ran; checking the host")
             start_services(job, vm, rolled_back=True)
-            if not healthy(runcmd.health(t)):
+            if not settled_health(t):
                 raise refused("rollback-failed", "the kit is rolled back but the host is not healthy; to see why, run on the "
                               "host: sudo " + runcmd.KIT + "/sfctl health, then dispatch ph-deploy again")
         else:
@@ -1475,12 +1474,27 @@ def rollback(job, opts, vm, entries, source, tag, last):
     start_services(job, vm)
     clear_recovery(job, sha, sha, source, unhealthy="rollback-failed")
     close_rollback_alerts(job, sha, (runcmd.kit_status(t) or {}).get("last-op") or {})
+    if approved != sha:
+        alerts.resolve("owner-trust-step", t, approved)  # the same alert when a backup replaced the journal
     job.line("rollback: complete")
 
 
 def rolled_back_to(last, sha):
     return (last.get("operation") == "upgrade" and last.get("phase") == "rolled-back"
             and last.get("previous_sha") == sha)
+
+
+def kit_rolled_back(target, last, sha, approved):
+    """True when an earlier run, or sfctl rollback typed on the host, did the kit part but not the tag write.
+
+    The kit refuses a second rollback (kit-control.py read_operation). Every later backup replaces its finished journal,
+    also the pre-stop backup of the run that stopped. The kit takes no backup while an upgrade is unresolved
+    (backup-restore.py require_resolved_upgrade), so the agent's active kit is the proof then, as in finalize().
+    """
+    if last.get("operation") == "backup":
+        agent_status, _ = runcmd.agent(target, "status")
+        return agent_status.get("current") == sha
+    return rolled_back_to(last, sha) and last.get("candidate_sha") == approved
 
 
 def close_rollback_alerts(job, sha, last):

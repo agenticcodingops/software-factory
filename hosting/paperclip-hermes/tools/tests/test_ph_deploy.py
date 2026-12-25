@@ -3470,6 +3470,7 @@ class HandoffStateTests(DeployTestCase):
             self.hooks["rollback"] = lambda: self.health.update(healthy=False)
             self.refused(self.run_deploy(), "rollback-failed")
             self.assertEqual((self.power, self.services_stopped, self.tags["sf-approved-sha"]), ("deallocated", True, w.NEW))
+            self.assertEqual(self.kit["last-op"]["operation"], "backup")  # the pre-stop backup replaced the journal
             self.log.clear()
             self.new_run()
             self.health.update(healthy=True)
@@ -3482,6 +3483,13 @@ class HandoffStateTests(DeployTestCase):
             self.assertEqual(order, sorted(order), self.log)
             self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": w.OLD}])
             self.assertIn("rollback: complete", self.stdout)
+            self.assertIn(("owner-trust-step", w.NEW), self.resolved())  # the stale forward handoff
+        with self.subTest("a backup replaced the journal but the candidate is still active"):
+            self.fresh()
+            self.rollback_world()
+            self.kit["last-op"] = {"operation": "backup", "phase": "complete"}
+            self.refused(self.run_deploy(), "rollback-failed")
+            self.assertEqual(self.protocol_writes(), [])
         with self.subTest("handoff already merged"):
             self.fresh()
             finished(entries=w.NEW)
@@ -3501,7 +3509,8 @@ class HandoffStateTests(DeployTestCase):
         with self.subTest("the recovery tag changes before the write"):
             self.fresh()
             finished()
-            self.hooks["health"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER}) if self.names().count("command") > 3 else None
+            started = ("sfctl", "start-services")
+            self.hooks["health"] = lambda: self.tags.update({"sf-recovery-sha": w.OTHER}) if started in self.commands() else None
             self.refused(self.run_deploy(), "tags-changed")
             self.assertEqual(self.approved_writes(), [])
         with self.subTest("after the window"):
