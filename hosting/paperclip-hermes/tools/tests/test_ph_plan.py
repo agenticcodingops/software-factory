@@ -530,6 +530,8 @@ class PlanTests(ReadonlyTestCase):
         self.event_name("schedule")
         with mock.patch.dict(os.environ, PLAN_ACTIONS=json.dumps({"trust": ["update"]})):
             self.assertEqual(self.run_cli(), 0)
+        text = self.alerts_of("trust-drift")[0]["body"]
+        self.assertLess(text.index("merge it first"), text.index("Otherwise run `sf-bootstrap.sh trust --apply`"))
         self.assertEqual(self.run_cli(), 0)
         self.assertEqual(self.alerts_of("trust-drift")[0]["state"], "closed")
         self.reset()

@@ -147,11 +147,20 @@ def init(directory, backend_name, target, side):
         raise context.WorkflowError("instance-setting-missing", "backends." + backend_name) from None
     # Session subscription/tenant are forcibly appended by terraform.tf.
     # https://developer.hashicorp.com/terraform/language/backend/azurerm
-    terraform.tf(directory, "init", "-input=false",
-                 "-backend-config=storage_account_name=" + backend["storage_account_name"],
-                 "-backend-config=resource_group_name=" + backend["resource_group_name"],
-                 "-backend-config=container_name=tfstate", "-backend-config=key=" + backend["key"],
-                 target=target, identity="plan", side=side)
+    try:
+        terraform.tf(directory, "init", "-input=false",
+                     "-backend-config=storage_account_name=" + backend["storage_account_name"],
+                     "-backend-config=resource_group_name=" + backend["resource_group_name"],
+                     "-backend-config=container_name=tfstate", "-backend-config=key=" + backend["key"],
+                     target=target, identity="plan", side=side)
+    except context.WorkflowError as exc:
+        if exc.outcome != "terraform-failed":
+            raise
+        # init writes an empty state when there is none, and the plan identity may only read.
+        # https://github.com/hashicorp/terraform/blob/v1.17.2/internal/backend/remote-state/azure/backend_state.go
+        raise context.WorkflowError("terraform-failed", "Terraform could not open the state of " + backend_name + ": it is missing or "
+                                    "the plan identity cannot read it; run the trust command of first-install.md, A8, again with "
+                                    "--apply, it creates a missing state, then run this workflow again", exc.guidance) from None
 
 
 @contextmanager
@@ -710,7 +719,10 @@ def main():
                         guard_error = exc
                     if os.environ["GITHUB_EVENT_NAME"] == "schedule":
                         if changed:
-                            alerts.open_or_update("trust-drift", "all", "trust", "Trust drift", redact("run `sf-bootstrap.sh trust --apply`\n" + "\n".join(changed)))
+                            alerts.open_or_update("trust-drift", "all", "trust", "Trust drift", redact(
+                                "If a pull request that changes `config/instance.tfvars.json` is open after a trust run, merge it first. "
+                                "Otherwise run `sf-bootstrap.sh trust --apply`. The next daily run without a change closes this issue.\n"
+                                + "\n".join(changed)))
                         elif guard_error is None:
                             alerts.resolve("trust-drift", "all", "trust")
                     if guard_error is not None:
