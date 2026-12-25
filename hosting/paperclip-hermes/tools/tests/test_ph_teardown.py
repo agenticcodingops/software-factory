@@ -815,6 +815,8 @@ class DestroyTests(TeardownTestCase):
                 text = self.alerts[("teardown-failed", w.TARGET, KEY)]["text"]
                 self.assertIn("remove the remaining host resources of demo (the tailnet device of its deleted VM is already gone) by hand", text)
                 self.assertNotIn(dns, text)
+                older = "Another device still needs removal. It is on the " + teardown.MACHINES + "an older machine of this host"
+                (self.assertIn if result[0] == "delete-refused" else self.assertNotIn)(older, text)
 
     def test_protection_restore_failure_raises_urgent_alert(self):
         self.destroy_inputs()

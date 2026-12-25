@@ -1062,7 +1062,8 @@ def settle_marker(job, key, otherwise):
 def disk_gone(target, key, progress):
     text = DISK_GONE.format(t=target, key=key, device=progress["device"])
     if progress["device_name"] is not None:
-        text += ". The device is on the " + MACHINES + progress["device_name"]
+        still = "Another device still needs removal. It" if progress["device"] == DEVICE_GONE else "The device"
+        text += ". " + still + " is on the " + MACHINES + progress["device_name"]
     return text
 
 
@@ -1127,9 +1128,10 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
             reason = outcome if outcome in tailscale.REASONS else None
             run_id, attempt = job.stamp()
             own = any(progress["device_name"].startswith(name + " ") for name in gone)
-            find = "It is on the " + MACHINES + (
-                "an older machine of this host with tag:pcpilot; the tailnet-node records in receipts/" + t + "/ name it" if own
-                else progress["device_name"])
+            if own:
+                progress.update(device=DEVICE_GONE, device_name="an older machine of this host with tag:pcpilot; the "
+                                "tailnet-node records in receipts/" + t + "/ name it")
+            find = "It is on the " + MACHINES + progress["device_name"]
             told = ""
             if reason == "no-node-record":
                 told = " The device of the destroyed VM has no record of its own and still needs a check."
@@ -1146,8 +1148,6 @@ def window(job, kit, vm, guid, disk, variables, data, authorization, run, progre
                 job.alert("teardown-failed", "The tailnet device of " + t + " was not deleted: the recorded device delete "
                           "stopped (" + reason + "). Remove it by hand. " + find, key="device-" + run_id + "-" + attempt)
             job.line("remove the tailnet device by hand. " + find)
-            if own:
-                progress.update(device_name=None, device=DEVICE_GONE)
         elif device == "deleted":
             progress.update(device_name=None, device=DEVICE_GONE)
         job.line("tailnet device: " + device)
