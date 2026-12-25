@@ -137,7 +137,8 @@ jobs:
         run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py resolve --target "$SF_TARGET"
   host:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    # Azure can return the result of each host command minutes late.
+    timeout-minutes: 120
     permissions:
       actions: read
       contents: read
