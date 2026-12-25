@@ -271,12 +271,23 @@ def restore_power(job):
             job.line("pre-stop backup transport failed; deallocating anyway")
         except Exception:
             job.line("pre-stop backup or its receipt failed; deallocating anyway")
+    before = None
+    if job.proof is None:
+        try:
+            before = azure.power_state(t)
+        except Exception:
+            pass
     stop = SimpleNamespace(target=t, lines=[], sleep=sleep, now=now)
     stopped, stopped_at = ops.deallocate(stop)
     for text in stop.lines:
         job.line(text)
     if stopped is False:
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
+    if stopped and before == job.power:
+        # The start failed, or a step before it. Nothing ran, so a stop receipt would report a missing backup that no stop
+        # needed. The request above is sent all the same: a start that timed out here can still be under way in Azure.
+        job.line("power restored: the VM had not started; no stop receipt")
+        return
     if stopped is None:
         job.line("stop: power state unreadable after the completed deallocation; the receipt relies on the request")
     initialized = job.proof is not None

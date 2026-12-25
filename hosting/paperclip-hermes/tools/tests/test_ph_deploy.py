@@ -2339,6 +2339,7 @@ class RestorePowerTests(DeployTestCase):
             with self.subTest(name):
                 self.fresh()
                 self.power, real = "deallocated", w.azure.blob_write
+                self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")  # a re-apply: after an upgrade the kit takes no backup
                 with patcher():
                     self.ok(self.run_deploy())
                 self.assertEqual(self.power, "deallocated")
@@ -2372,6 +2373,32 @@ class RestorePowerTests(DeployTestCase):
                 self.assertEqual(self.power, "deallocated")
                 self.absent("command", "backup.sh")
                 self.assertIs(self.stop_record()["initialized"], expected)
+
+    def test_a_vm_that_never_started_gets_no_stop_receipt(self):
+        def start(after):
+            def failing(target):
+                self.log.append(("start",))
+                self.power = after
+                raise context.WorkflowError("azure-failed", "vm start")
+            return failing
+
+        def no_tags(target, values):
+            raise context.WorkflowError("azure-failed", "tag update")
+        for name, attribute, change, recorded in (
+                ("the start fails", "start", start("deallocated"), False),
+                ("the maintenance tag fails before the start", "_write_tags", no_tags, False),
+                ("the start times out but goes on", "start", start("starting"), True)):
+            with self.subTest(name):
+                self.fresh()
+                self.power = "deallocated"
+                record = self.backup(self.now - timedelta(hours=1))
+                self.records[record["backup_id"] + ".json"] = record
+                with mock.patch.object(w.azure, attribute, change):
+                    self.assertIsInstance(self.run_deploy(), context.WorkflowError)
+                self.at("deallocate")
+                self.assertEqual(self.power, "deallocated")
+                self.assertEqual("stop-200-1.json" in self.records, recorded)
+                self.assertNotIn("stop-outstanding", self.alert_kinds())
 
     def test_a_slow_or_failed_deallocation(self):
         def world(requests, states):
