@@ -484,10 +484,11 @@ class Bootstrap:
                                   stderr=subprocess.PIPE, check=False, pass_fds=pass_fds, env=environment)
         if proc.returncode and empty_on and re.search(empty_on, proc.stderr):
             return b"" if raw else {}
-        # The azurerm backend writes this. Terraform puts a frame around its errors and breaks long lines.
-        if proc.returncode and args[0] == "terraform" and re.search(rb"state\W+blob\W+is\W+already\W+locked", proc.stderr):
-            blob = re.search(rb"Path:\s+(tfstate/[A-Za-z0-9_.-]+)", proc.stderr)
-            lock = re.search(rb"ID:\s+(" + GUID.pattern.encode() + rb")", proc.stderr)
+        # The azurerm backend writes this. Terraform puts a frame around its errors, colors them also in a pipe, and breaks long lines.
+        plain = re.sub(rb"\x1b\[[0-9;]*m", b"", proc.stderr) if proc.returncode and args[0] == "terraform" else b""
+        if re.search(rb"state\W+blob\W+is\W+already\W+locked", plain):
+            blob = re.search(rb"Path:\s+(tfstate/[A-Za-z0-9_.-]+)", plain)
+            lock = re.search(rb"ID:\s+(" + GUID.pattern.encode() + rb")", plain)
             raise Refusal(f"The Terraform state {blob[1].decode() if blob else 'of this stack'} is locked"
                           f"{' (lock ID ' + lock[1].decode() + ')' if lock else ''}. Another run uses it now, or an earlier run was cut off. "
                           "First make sure that no other bootstrap command and no workflow of the instance repository runs. If none runs, "

@@ -409,6 +409,10 @@ PY
   NAMES_TAKEN=kv-example run trust --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'REFUSED: Azure cannot give you the name kv-example: it is already taken'* ]]
+  # A deleted vault of this subscription in another region blocks the name too: the provider cannot recover it there.
+  NAMES_TAKEN=kv-example OWN_VAULT=deletedVaults OWN_VAULT_REGION=other-region run trust
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Azure cannot give you the name kv-example: it is already taken'* ]]
   refute_match 'group create|storage account create|assignment create|^terraform ' "$CALLS"
 }
 

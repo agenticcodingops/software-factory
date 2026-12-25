@@ -122,9 +122,11 @@ class BootstrapSecurityTests(unittest.TestCase):
     def test_a_terraform_that_does_not_end_after_an_interrupt_is_killed(self):
         process = Mock()
         process.communicate.side_effect = [b.Refusal('Interrupted'), subprocess.TimeoutExpired('terraform', b.TERRAFORM_STOP), (b'', b'')]
-        with patch.object(b.subprocess, 'Popen', return_value=process):
+        with patch.object(b.subprocess, 'Popen', return_value=process) as popen:
             with self.assertRaisesRegex(b.Refusal, 'Interrupted'):
                 self.app.run('terraform', 'apply')
+        # Without its own session, Ctrl+C reaches Terraform a second time, and it then exits without saving its state.
+        self.assertIs(popen.call_args.kwargs['start_new_session'], True)
         process.send_signal.assert_called_once_with(signal.SIGINT)
         self.assertEqual(process.communicate.call_args_list[1].kwargs, {'timeout': b.TERRAFORM_STOP})
         process.kill.assert_called_once_with()

@@ -645,7 +645,7 @@ if exe == 'az':
         out({'nameAvailable': json.loads(option('--body'))['name'] not in os.environ.get('NAMES_TAKEN', '').split()})
     if args[:3] == ['rest', '--method', 'get'] and re.search('/(vaults|deletedVaults)[?]', option('--url')):
         own = os.environ.get('OWN_VAULT') == re.search('/(vaults|deletedVaults)[?]', option('--url'))[1]
-        out({'value': [{'name': 'kv-example', 'properties': {'location': 'Example-Region'}}] if own else []})
+        out({'value': [{'name': 'kv-example', 'properties': {'location': os.environ.get('OWN_VAULT_REGION', 'Example-Region')}}] if own else []})
     if args[:3] == ['storage', 'account', 'create']: state['oauth_default'] = None; out({})
     if args[:3] == ['storage', 'account', 'show']:
         out({'allowSharedKeyAccess': bool(os.environ.get('BAD_STORAGE')), 'allowBlobPublicAccess': False, 'enableHttpsTrafficOnly': True, 'minimumTlsVersion': 'TLS1_2', 'sku': {'name': 'Standard_GRS'}, 'publicNetworkAccess': 'Enabled', 'networkRuleSet': {'defaultAction': 'Allow'}, 'defaultToOAuthAuthentication': state.get('oauth_default', True)})
@@ -738,9 +738,11 @@ if exe == 'az':
 if exe == 'terraform':
     command_args = args[1:]
     if os.environ.get('TF_LOCKED') and command_args[0] == os.environ['TF_LOCKED']:
-        # The words of Terraform 1.17.2 (backend/remote-state/azure/client.go and states/statemgr/locker.go), with its frame.
-        print(SECRET + '\n│ Error: Error acquiring the state lock\n│ \n│ Error message: state blob is\n│ already locked\n│ Lock Info:\n'
-              '│   ID:        00000000-0000-0000-0000-000000000000\n│   Path:      tfstate/trust.tfstate\n│   Who:       person@device', file=sys.stderr)
+        # The words of Terraform 1.17.2 (backend/remote-state/azure/client.go and states/statemgr/locker.go), with its frame and
+        # its colors, which it also writes to a pipe (command/format/diagnostic.go).
+        print(SECRET + '\n' + '\n'.join('\x1b[31m│\x1b[0m \x1b[0m' + line for line in (
+            '\x1b[1m\x1b[31mError: \x1b[0m\x1b[0m\x1b[1mError acquiring the state lock\x1b[0m', '', 'Error message: state blob is', 'already locked\x1b[0m', 'Lock Info:',
+            '  ID:        00000000-0000-0000-0000-000000000000', '  Path:      tfstate/trust.tfstate', '  Who:       person@device')), file=sys.stderr)
         sys.exit(1)
     if os.environ.get('TF_SIGNAL') and command_args[0] == 'apply':
         # The real one ends in order at the first SIGINT, and at once at a second one.
