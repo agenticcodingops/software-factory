@@ -540,9 +540,15 @@ identity from Key Vault into a kernel pipe and checking it through `age` (no
 `ph-teardown` holds `sf-host-<target>` and runs one host job (`host`,
 `production`, identities deploy and mint). `mode=park`: final backup through
 the kit credential when the host is initialized (skipped with a line when it is
-not), deallocate on failure after a backup, apply a plan that only deletes the
+not), stop the VM, write a `park-pending-<run>-<attempt>` record (a failed write
+refuses `park-record-failed` and deletes nothing), apply a plan that only deletes the
 VM, OS disk, NIC, NSG, network and public IP, verify that the protected data
-disk is the only disk left, and write a park receipt. `mode=destroy`: typed
+disk is the only disk left, and write a park receipt. When the run stops after the apply
+(`park-receipt-failed`, or a cancelled run), the next `mode=park` finds no VM, repeats the same
+checks and writes the receipt from the pending record. It does so only when Azure's Activity
+Log is readable, shows the deletion of the parked VM and shows no VM created, started or changed since the record. The
+disk must have been last in use more than 30 minutes ago, and at most 2 minutes after that deletion; otherwise it refuses `park-receipt-incomplete` and writes nothing
+(`teardown.unproven_park`). Until that receipt exists, a destroy refuses the backup of an older park. `mode=destroy`: typed
 `confirm_destroy=DESTROY <t>`, a fresh (under 24 h) final backup or the park's
 `backup_receipt` whose blob hash is re-verified, an authorization record, an
 open `disk-unprotected` marker, a zero-delete preparatory apply of the merged
@@ -555,11 +561,18 @@ resumes the destroy (the block is alert-only; no workflow reads the alert).
 A destroy interrupted after the data disk was deleted (the destroy apply
 failing part-way, or the tailnet cleanup or removal checks failing after it)
 has no protection left to restore: it resolves the marker and raises
-`teardown-failed` naming the operator's steps, because no workflow resumes it
+`teardown-failed` naming the operator's steps (a run cancelled after the destroy apply only prints
+them, and leaves the marker open), because no workflow resumes it
 (a re-run refuses with no VM and no park receipt) and no destroy receipt or
 manifest is written. The operator removes the remaining host resources and the
 tailnet device by hand and records the outcome for review with the run's
-`receipts/<t>/destroy-auth-<run>-<attempt>.json`.
+`receipts/<t>/destroy-auth-<run>-<attempt>.json`. When only the last step fails, the target is
+destroyed but has no destroy receipt: the run refuses `destroy-record-failed` and prints a manifest that names the
+authorization instead.
+
+After a vault switch, a destroy of a parked target verifies the copy of its final backup: the committed migration map
+gives the new name, and `config/receipts/vault-move.json` the version and the hash of the copy, which must
+equal the kit receipt's (`teardown.stored_backup`). The authorization names what was verified.
 
 First install in two runs. `deploy.install_settings` checks the settings before anything changes in
 Azure: `instance-setting-missing: <key>` for an absent or malformed value, `schedule-mismatch` when
@@ -726,16 +739,28 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   the run raises `restore-pending`, ph-deploy refuses `restore-required`, and
   ph-ops only deallocates it. So no workflow takes its first data backup or
   upgrades it (ADR step 6) until a reviewed PR turns the flag on.
+  The four entries must keep their release until `re-authorization complete`: when they
+  move while a stopped run has left its upgrade unfinished, both releases refuse, and
+  [Before a flag is turned on](../../../docs/operator/before-flags.md#keep-the-four-entries-until-the-re-authorization-is-complete)
+  has the recovery (issue 124).
 - P-U (implemented, disabled until a live probe under the production Tailscale
   credential confirms the token exchange, the device delete and the node fields
   of `tailscale status --json`): a first install records the joined node as
   `tailnet-node-<vmGuid>` (best effort; never fails the join), and with
   `teardown.DEVICE_DELETE` True a destroy deletes exactly the recorded nodes
-  through `sfwf/tailscale.py` after verifying each one's node ID, tag and DNS
-  name, and reads each back absent. While the flag is False, and for a VM with
+  through `sfwf/tailscale.py` after verifying each one's node ID, tag, DNS
+  name and host name, and reads each back absent. A record holds what a host reported about itself, so the
+  host name comes from the reviewed `name` in `config/host-<t>.tfvars.json`: the live `hostname` must equal
+  it, the DNS name must start with it (a number that Tailscale adds is allowed), and no other target may have the
+  same name. Otherwise nothing is deleted (`device-unverified`). A run that deleted only some
+  nodes names the ones that are gone. While the flag is False, and for a VM with
   no node record (a rebuilt VM, or one joined before this release), the destroy
   reports the device as `operator-pending` and raises `teardown-failed` with the recorded name and node ID
-  and the address of the Machines page.
+  and the address of the Machines page. `mode=probe-device` is the live probe (`tailscale.probe`): under the
+  same identity, and with the flag False, it runs the exchange, reads each recorded node, and prints only
+  status codes, field names and the result of each check. It starts nothing, runs no host command or Terraform, writes no
+  receipt and never deletes. It refuses `tailnet-probe-failed`, or `tailnet-probe-inconclusive` when no
+  VM runs or the VM has no node record.
 - P-B: VM replacement is park then rebuild until plan-guard allows a
   single-run replacement.
 - Destroy resume: a destroy interrupted after the data disk was deleted is

@@ -2544,6 +2544,28 @@ class ReauthorizeTests(DeployTestCase):
                     self.assertIn(("alert", "deploy-failed", w.NEW), self.log)
                     self.absent("command")
 
+    def test_moved_callers_recover_by_naming_the_first_release_again(self):
+        """Issue 124: the recovery in docs/operator/before-flags.md, after main moved past an unfinished re-authorization."""
+        self.restored_world(kit=w.OLD)
+        self.failing.add("complete-upgrade")
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.assertEqual((self.kit["last-op"]["phase"], self.kit["last-op"]["candidate_sha"]), ("healthy-awaiting-handoff", w.NEW))
+
+        def release(sha, pin, main):
+            self.new_run()
+            self.sha, self.deploy_pin = sha, pin
+            self.entries = {caller: main for caller in self.entries}
+            return self.run_deploy()
+        first = self.deploy_pin
+        self.refused(release(w.NEW, first, w.OTHER), "reauthorize-release-mismatch")
+        self.refused(release(w.OTHER, (w.OTHER, "v0.0.9"), w.OTHER), "previous-upgrade-unresolved")
+        self.assertEqual(self.approved_writes(), [])
+        self.assertNotIn(self.COMPLETE, self.records)
+        self.ok(release(w.NEW, first, w.NEW))
+        self.assertIn("re-authorization complete", self.stdout)
+        self.assertEqual(self.approved_writes(), [{"sf-approved-sha": w.NEW}])
+        self.assertEqual(self.records[self.COMPLETE]["sha"], w.NEW)
+
     def test_resume_before_and_after_the_tag_write(self):
         for kit in (w.NEW, w.OLD):
             with self.subTest("stop between the record and the tag write", kit=kit):

@@ -58,7 +58,7 @@ confirm the UTC times against it.
 | `ph-deploy.yml` | push to `main` touching `config/**` (except `config/receipts/**`) or the caller itself; dispatch |
 | `ph-restore.yml` | dispatch (`phase` required: rebuild or restore) |
 | `ph-vault-move.yml` | dispatch (`phase` required: fence, barrier-check, switch or verify) |
-| `ph-teardown.yml` | dispatch (`mode` required: park or destroy) |
+| `ph-teardown.yml` | dispatch (`mode` required: park, destroy or probe-device) |
 | `ph-plan.yml` | pull requests touching `config/**` or `.github/**`; nightly at 06:00 UTC |
 | `ph-tailnet-import.yml` | dispatch |
 | `ph-move.yml` | dispatch (`phase` required) |

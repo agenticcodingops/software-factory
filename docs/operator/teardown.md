@@ -10,7 +10,10 @@ Use this when you want to stop paying for the host. Placeholders are the ones in
 | `park` | the VM, its OS disk, NIC, public IP, network security group and network | the data disk (protected), every backup, the vault |
 | `destroy` | everything `park` deletes, plus the data disk, after a fresh verified final backup | every backup, the vault |
 
-Neither mode deletes the vault resource group `rg-<prefix>-vault` (state, backups, Key Vault).
+A third mode, `probe-device`, deletes nothing. It is a check for
+[`DEVICE_DELETE`](before-flags.md#125-device_delete).
+
+Neither `park` nor `destroy` deletes the vault resource group `rg-<prefix>-vault` (state, backups, Key Vault).
 Backups are under a 30-day write-once retention and cannot be deleted early. No workflow removes
 the vault, and this guide does not cover deleting it by hand. Storage in the vault still costs a
 little each month.
@@ -64,7 +67,8 @@ If the run stops:
 | any other stop after a line that starts with `deallocated` and before `preparatory apply`, without one of the lines below | nothing was deleted, the VM is off and its applications stay stopped. Dispatch again: the new run takes a new final backup if the host had one, and does not start the applications |
 | `destroy interrupted; protection restored` | protection is back on; dispatch again as in [After an unprotected-disk notice](#after-an-unprotected-disk-notice), steps 2 to 4 (if the VM is already gone, step 4 says which hosts can be retried) |
 | `destroy interrupted after the data disk was deleted ...` | follow the steps printed on that line and report |
-| `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice) |
+| `refused: ... destroy-record-failed` | the target is destroyed; only its receipt could not be written. Do not dispatch the destroy again, and close the issue `disk-unprotected: <target>` if it is still open. Go on with step 5 above: the printed JSON line then names the run's authorization, `receipts/<target>/destroy-auth-<key>.json` |
+| `NOTICE URGENT: the data disk of <target> may be unprotected` | a recovery warning, never part of a successful destroy: the run was cancelled inside the window in which protection is off, or it failed there and could not re-apply protection (`_destroy` and `protect` in `hosting/paperclip-hermes/tools/sfwf/teardown.py`). The issue `disk-unprotected: <target>` stays open. **Stop**: do not dispatch anything else for this target (nothing reads the issue, so nothing stops other runs). Follow [After an unprotected-disk notice](#after-an-unprotected-disk-notice). When the notice goes on with `or already deleted`, first look in the Azure portal for the disk that it names. If the disk is gone, follow the rest of the notice instead |
 
 **About `--remove-target`.** The printed `trust ... --remove-target` command refuses to remove the
 last target and the trust home (the target of your first `trust`). With one target, skip it: the
@@ -157,15 +161,17 @@ The protection is a setting of the Terraform code, and only the interrupted dest
 without it. Azure itself holds no lock on the disk. A cancelled run prints the notice without
 checking anything, so it may come before or after the VM and the data disk were deleted.
 
-1. Stop automatic runs until the recovery is complete. `ph-ops` and `ph-cost-guard` run on a
-   schedule, and the cost guard can dispatch a park. Skip a workflow your instance does not have
+1. Stop automatic runs until the recovery is complete. `ph-ops`, `ph-cost-guard` and
+   `ph-host-monitor` run on a schedule. The cost guard can dispatch a park, and the monitor can dispatch a `ph-power`
+   stop. Until you turn them on again, no workflow watches the host and no alert arrives. Skip a workflow your instance does not have
    yet (the ops callers arrive in
    [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)):
 
    ```sh
-   gh workflow list --all --repo <org>/<instance-repo>   # note the state of both before you change it
+   gh workflow list --all --repo <org>/<instance-repo>   # note the state of all three before you change it
    gh workflow disable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow disable ph-cost-guard.yml --repo <org>/<instance-repo>
+   gh workflow disable ph-host-monitor.yml --repo <org>/<instance-repo>
    gh api --paginate "repos/<org>/<instance-repo>/actions/runs?per_page=100" \
      --jq '.workflow_runs[] | select(.status != "completed") | [.id, .name, .status, .display_title] | @tsv'
    ```
@@ -173,9 +179,9 @@ checking anything, so it may come before or after the VM and the data disk were 
    With one target this pauses nothing else; with more, it pauses their nightly stop and cost
    guard too. Cancel every queued or waiting run for this target with
    `gh run cancel <run-id> --repo <org>/<instance-repo>`. Wait until every run in progress
-   that can touch this target has ended: the interrupted destroy, and any `ph-ops` or
-   `ph-cost-guard` run, because those cover every target and a cost guard run can dispatch a park.
-   Then run the last command again, and cancel a park it dispatched. Go on only when no such run is
+   that can touch this target has ended: the interrupted destroy, and any `ph-ops`,
+   `ph-cost-guard` or `ph-host-monitor` run, because those cover every target and can dispatch a park or a stop.
+   Then run the last command again, and cancel a park or a stop that they dispatched. Go on only when no such run is
    left. A run for another target only can stay.
 2. Find the data disk's resource ID: it is on the interrupted run's
    `destroy authorized: <target>; data disk <disk-id>; ...` line. Then list what exists:
@@ -214,6 +220,7 @@ checking anything, so it may come before or after the VM and the data disk were 
    on, but only the workflows that were `active` in step 1:
 
    ```sh
+   gh workflow enable ph-host-monitor.yml --repo <org>/<instance-repo>
    gh workflow enable ph-ops.yml --repo <org>/<instance-repo>
    gh workflow enable ph-cost-guard.yml --repo <org>/<instance-repo>
    ```
@@ -229,6 +236,9 @@ hold the Terraform state lock: stop and report it.
 While `DEVICE_DELETE` is off in `hosting/paperclip-hermes/tools/sfwf/teardown.py` (it is off in
 this release), the destroy never deletes the host's tailnet device; its receipt says
 `operator-pending`. A parked host's device also stays.
+
+When a line says `Already gone, do not look for: ...`, those machines no longer exist. Remove only
+the machine that the line names after `remove the tailnet device by hand`.
 
 1. Open the [Machines page](https://console.tailscale.com/admin/machines) of the Tailscale admin console.
 2. Find the machine that the run named after `remove the tailnet device by hand`. If the run printed
@@ -257,6 +267,15 @@ until the restore work of #123 and #124 ships (see [Before a flag is turned on](
   off (#123, `_restore` in `hosting/paperclip-hermes/tools/sfwf/restore.py`).
 - `ph-deploy` refuses `restore-required` on a rebuilt VM while
   `deploy.REAUTHORIZE_RESTORED` is off (#124, `select_path` in `deploy.py`).
+
+A park has succeeded when its log ends with `parked: <target>; ...`. If the run stops:
+
+| Line | What to do |
+| --- | --- |
+| `refused: ... park-record-failed` or `final-backup-failed` | nothing was deleted. Dispatch the park again |
+| `refused: ... park-receipt-failed`, or any other stop after a line that starts with `deallocated`, without one of the lines below | the VM may be deleted while its park receipt is missing, and a destroy needs that receipt; until then it refuses `backup-receipt-required` or `backup-receipt-invalid`. Wait 30 minutes, then dispatch the park again. It ends with `park receipt completed ...`; if the VM still exists, it does a normal park |
+| `refused: ... park-receipt-incomplete` | no VM exists, and the run could not show that nothing used the disk since the interrupted park. Dispatch again when the line says so; otherwise stop and report |
+| `refused: ... park state unexpected` or `the resource group must hold only the data disk` | something that the park should have deleted is still there. Delete nothing by hand; stop and report |
 
 A parked target can still be destroyed, but only for 24 hours after the park's final backup:
 `destroy` then needs `-f backup_receipt=<backup-id>`, the ID from the park's
