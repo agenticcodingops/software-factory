@@ -3,6 +3,8 @@
 Use this when you want to stop paying for the host. Placeholders are the ones in
 [Values you will use](first-install.md#values-you-will-use).
 
+To use a backup after the host is gone, see [Restore](restore.md): Azure deletes each backup after 45 days.
+
 `ph-teardown` has two modes:
 
 | Mode | Deletes | Keeps |

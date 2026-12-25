@@ -746,7 +746,9 @@ Follow-ups, each a named fail-closed refusal or alert in this release:
   backup or deallocation if the live or parked VM is another instance.
   ph-teardown passes no `expected_vm`.
 
-Live acceptance (release-blocking, operator): teardown park and destroy with
+Live acceptance (operator, before real data goes on the server, except where
+[Live checks that can wait](../../../docs/operator/live-checks.md#live-checks-that-can-wait)
+gives a later date): teardown park and destroy with
 injected failures between the preparatory apply and the destroy and during
 partial destruction; key-rotation restore and restore with rebuild (blocked
 while `restore.STAGED_FETCH` is False; P-F needs live probe Q-D of the ACL
