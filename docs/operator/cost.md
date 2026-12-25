@@ -119,7 +119,8 @@ Azure budgets and the daily stop still work.
 
 1. If the subscription is new, wait: Microsoft says that Cost Management can take
    [up to 48 hours](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets)
-   to work.
+   to work, and a forecast needs
+   [one week after the first charges](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes).
 2. Otherwise run the [A8](first-install.md#a8-create-the-vault-and-identities-trust) `trust` command again, first dry,
    then with `--apply`. It gives the workflow's identity the role **Cost Management Reader** back.
 3. The issue closes itself after the next daily run that can read the cost. If it stays open, report it.

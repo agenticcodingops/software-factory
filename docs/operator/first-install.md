@@ -133,7 +133,8 @@ Write these down before you start. Every command uses these placeholders.
    - The organization's Actions policy must enable Actions for all repositories or for selected
      ones (then add the instance repository after `init` creates it).
    - If the policy allows only selected actions, it must allow
-     `<source-repo>/.github/workflows/*@<release-sha>`.
+     `<source-repo>/.github/workflows/*@<release-sha>`. Also select **Allow actions created by GitHub**,
+     or allow `actions/checkout@*`: the workflows themselves use `actions/checkout`.
 2. **Azure.** Your own user login (not a service principal) with the **Owner** role on the
    vault subscription and on the target subscription. `trust` checks this with
    `az role assignment list` and refuses otherwise.
@@ -206,18 +207,19 @@ Then sign in:
 
 ```sh
 az login
-gh auth login --hostname github.com --git-protocol https --scopes workflow
+gh auth login --hostname github.com --git-protocol https --scopes workflow,admin:org
 gh auth setup-git
 ```
 
-The `workflow` scope is required: the bootstrap and your own pushes write files under
-`.github/workflows/`. If you are signed in already, add it with
-`gh auth refresh --hostname github.com --scopes workflow`. `gh auth setup-git` lets `git push` use
-this login.
+Both scopes are required. With `workflow`, the bootstrap and your own pushes can write files under
+`.github/workflows/`. With `admin:org`, the bootstrap can see the organization's plan and its Actions
+policy (step A3) and its rulesets (step A11). If you are signed in already, add them with
+`gh auth refresh --hostname github.com --scopes workflow,admin:org`. `gh auth setup-git` lets
+`git push` use this login.
 
-Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists `workflow`
-under the token scopes. The bootstrap refuses any GitHub write when the signed-in user is not the
-operator.
+Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists both
+`workflow` and `admin:org` under the token scopes. The bootstrap refuses any GitHub write when the
+signed-in user is not the operator.
 
 ### The private instance repository
 
@@ -321,7 +323,9 @@ which.
 
    Expected: `READ` lines, then `DRY-RUN: create missing template files, ...`. A
    `REFUSED: Verified GitHub Enterprise required` line means the organization is not on
-   Enterprise: stop.
+   Enterprise: stop. If the line says instead that GitHub did not show the plan or the Actions policy,
+   your login has no `admin:org` scope, or you are not an owner of `<org>`: fix that as in
+   [Local tools](#local-tools) and run the command again.
 
 2. Run the same command with `--apply` at the end.
 
@@ -505,7 +509,8 @@ What each value means:
   and refuses `instance-setting-missing` while one is absent or has another form. Later runs do not
   change them on the host.
 - `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. Entry names must
-  start with a letter and contain only letters, digits, `_` and `-`. The ops refs come later
+  start with a letter and contain only letters, digits, `_` and `-`. In `plan` and `deploy`, use no `_`
+  and at most 36 characters, because Tailscale does not allow more. The ops refs come later
   (step B6). The `ph-teardown` refs are here so that [Teardown](teardown.md) works later.
 
 ### A6. Probe the workflow refs (`oidc-probe`)
@@ -757,8 +762,10 @@ keeps its public part in `config/age-pending.json`. Choose one way:
    import PR (A13 step 1), the hardening PR (A13 steps 2-4), then the first deploy, which applies
    the hardening.
 
-   **If you see** `Tailscale federation readback mismatch` or a failed `POST tailnet/-/keys` in
-   step 5 although the tags are saved, stop and report the line.
+   **If you see** `Tailscale did not create <name>` in step 5, check that the tags are saved and that
+   you are an admin of the tailnet, then do steps 4 and 5 again. If it comes back, or if you see
+   `Tailscale federation readback mismatch in <name>: <fields>`, stop and report the whole line. It
+   names the fields that differ and holds no secret.
 3. Print the subjects, for your record:
 
    ```sh
@@ -796,8 +803,8 @@ GitHub write when the signed-in user is not `operator_login`):
 | `instance-repo` | `<org>/<instance-repo>` | admin (you created it) |
 
 It saves the receipt only after all of them are written and read back. If the dry run stops
-reading an organization's rulesets, add the organization scope to your `gh` login
-(`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
+reading an organization's rulesets, check that `gh auth status` lists `admin:org`
+([Local tools](#local-tools)) and run it again.
 
 **Before you add `--apply`**, look at `"reviewer"` in `<instance-dir>/bootstrap.json`. It shows the
 logins in use ([Who approves a review](#who-approves-a-review)):
@@ -1169,15 +1176,30 @@ does not set it). A merge to `main` that changes `config/**` (except `config/rec
    check both SHA-256 hashes, open the PR, let `ph-plan` pass, then
    [review and merge](#review-and-merge) it.
 
+   Before you merge, compare every value under `settings` in `config/tailnet/import.json` with the
+   Tailscale admin console (the settings pages, and the DNS page for HTTPS certificates). An empty
+   `acls_external_link` is normal: it means that no link is set. If another value differs, for example
+   `network_flow_logging_on` is `false` although flow logs are on, do not merge: stop and report it.
+
    Expected: `ph-plan` on that PR reports no resource diff and lists policy-lint findings
    without failing.
 
-2. Write the hardening PR on a new branch. Edit `config/tailnet/policy.hujson`:
+   If `ph-tailnet-import` fails, its summary says why. When it names a scope, do steps 4 and 5 of
+   [A10](#a10-federate-tailscale-tailscale) again, bring the changed `config/tailnet/federation.json`
+   to `main` through a pull request, and dispatch the workflow again. If step 5 does not change that
+   file, the scopes are not the reason: stop and report the summary. When it says that HTTPS
+   certificates read as off, turn them on first (admin console, DNS page).
+
+2. Write the hardening PR on a new branch. Edit `config/tailnet/policy.hujson`, with ASCII characters
+   only:
    - keep the `tagOwners` from A10;
    - add the grant `{"src": ["<tailnet-login>"], "dst": ["tag:pcpilot"], "ip": ["tcp:22", "tcp:443", "tcp:9443"]}`;
    - remove or narrow every existing grant or ACL whose `src` or `dst` is `*`, `autogroup:member`
      or `autogroup:tagged` in a way that covers `tag:pcpilot`;
    - add no grant whose source is `tag:pcpilot`;
+   - remove `funnel` from `nodeAttrs`, if it is there. Tailscale adds it when somebody turns on
+     [Funnel](https://tailscale.com/docs/features/tailscale-funnel). policy-lint always refuses it, and
+     without it nobody in your tailnet can use Funnel;
    - add the SSH rule `{"action": "check", "src": ["<tailnet-login>"], "dst": ["tag:pcpilot"], "users": ["admin"]}`.
      Only you sign in for this, at most about every 12 hours; agents and workflows are not affected.
      To sign in more often, add a shorter period such as `"checkPeriod": "1h"` to the rule, which needs

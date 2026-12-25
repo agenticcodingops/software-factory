@@ -264,6 +264,9 @@ scheduled operations and upgrades.
 and its applications to take a last backup. From B6 on, `ph-ops` looks at both servers, so issues about the old one can
 go on, and runs can be red because of it.
 
+The lock also blocks other changes to the VM, such as tags and extensions. Leave it on for as long as the VM exists. When
+you no longer need the old server, report it first: its data disk can hold work that is in no backup.
+
 If you give up the replacement and want the old server back, first do items 2 to 4 of step 2 for the **new** VM, if it
 exists. The same rule holds: only one of them may run. Then remove the lock of the old one:
 

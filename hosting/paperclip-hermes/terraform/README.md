@@ -351,9 +351,19 @@ See the [review and self-audit record](review-audit.md) for pinned-source eviden
 
 Run `bash ci/check.sh` from the repository root using the README's installed tools. Terraform tests
 are shared under `terraform/tests`, linked into each root's local `tests` directory. They use mocks
-only; no cloud credentials are required. CI also inspects verbose test-plan JSON for forbidden secret
-resources, PEM material, network intermediaries, inbound allows and lifecycle rules. Production plan
-JSON and test logs must stay private in instance workflows.
+only; no cloud credentials are required. For the `tailnet` stack, `ci/check-terraform.sh` then runs
+[`tailnet_provider_check.py`](../tools/tests/tailnet_provider_check.py): the real, pinned provider
+against a local fake of the Tailscale API, from the import to the second deploy. To run it alone:
+
+```sh
+stack=hosting/paperclip-hermes/terraform/stacks/tailnet
+terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly
+python3 hosting/paperclip-hermes/tools/tests/tailnet_provider_check.py "$stack/.terraform/providers"
+```
+
+CI also inspects verbose test-plan JSON for forbidden secret resources, PEM material, network
+intermediaries, inbound allows and lifecycle rules. Production plan JSON and test logs must stay
+private in instance workflows.
 
 Checkov scans committed code, excluding downloaded `.terraform` examples. Narrow inline exceptions
 are attached to the exact affected resources: ADR-mandated exact registry releases instead of Git
