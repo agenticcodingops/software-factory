@@ -636,6 +636,9 @@ last check. With `--apply`, everything else is finished and saved by then.
 
 - `... set monthly_credit`: add `monthly_credit` ([A5](#a5-fill-in-the-instance-configuration)) and run the
   same command again.
+- `... Azure refused the forecast request`: if the subscription is less than 48 hours old, wait until then and run
+  the same command again. Otherwise check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and
+  that your network works. The rest of `trust` is finished, also here. If the request is still refused, report it.
 - `... Azure gave no forecast`, and the target subscription already has costs from more than a week ago:
   check `cost-query.json` ([A7](#a7-create-the-cost-query)), above all its dates, and run the same command
   again.

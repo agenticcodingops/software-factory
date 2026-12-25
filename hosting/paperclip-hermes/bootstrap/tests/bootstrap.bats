@@ -265,6 +265,14 @@ PYCODE
   done
 }
 
+@test 'trust does not call a refused forecast request normal' {
+  export NO_COST=refused
+  run trust
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Azure refused the forecast request'* ]]
+  [[ "$output" != *'Azure gave no forecast'* && "$output" != *RBACAccessDenied* ]]
+}
+
 @test 'trust waits more than ten minutes for a new data role and stops at an interrupt' {
   local args=(trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" --resource-group rg-example --location example-region --apply)
   python3 - "$BATS_TEST_DIRNAME/../bootstrap.py" <<'PY'

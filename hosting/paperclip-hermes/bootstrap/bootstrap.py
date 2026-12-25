@@ -448,7 +448,8 @@ class Bootstrap:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def run(self, *args, data=None, change=False, raw=False, pass_fds=(), env=None, not_found=False):
+    def run(self, *args, data=None, change=False, raw=False, pass_fds=(), env=None, not_found=False, empty_on=None):
+        """empty_on: a pattern in the error text of the command that means "there is nothing yet", not a failure."""
         progress(("APPLY " if change else "READ ") + shlex.join(map(str, args)) +
               (" < [in-memory stdin]" if data is not None else ""), flush=True)
         if change and not self.a.apply:
@@ -458,6 +459,8 @@ class Bootstrap:
             environment.update(AZURE_LOGGING_ENABLE_LOG_FILE="false", AZURE_CORE_COLLECT_TELEMETRY="false")
         proc = subprocess.run(list(map(str, args)), input=data, stdin=subprocess.DEVNULL if data is None else None, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, check=False, pass_fds=pass_fds, env=environment)
+        if proc.returncode and empty_on and re.search(empty_on, proc.stderr):
+            return b"" if raw else {}
         require(proc.returncode == 0 or (not_found and re.match(rb"HTTP/\S+ 404[ \r\n]", proc.stdout)),
                 f"{args[0]} operation failed (diagnostics withheld; may contain secrets)")
         if raw:
@@ -2024,11 +2027,12 @@ class Bootstrap:
         # https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes#faileddependency
         try:
             cost = self.az("rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01",
-                           "--body", "@/dev/stdin", data=pack(self.load("cost-query.json", {})))
+                           "--body", "@/dev/stdin", data=pack(self.load("cost-query.json", {})), empty_on=rb"Failed ?Dependency")
         except Refusal:
             if self.interrupted:
                 raise
-            cost = {}
+            raise Refusal("Verified cost forecast and monthly_credit required for cost headroom: Azure refused the forecast request. This is not the normal "
+                          "answer of the first week. docs/operator/first-install.md step A8 says what to check") from None
         rows = cost.get("properties", {}).get("rows", [])
         require(rows, "Verified cost forecast and monthly_credit required for cost headroom: Azure gave no forecast. This is normal until about a week after the "
                 "first charges in the target subscription. " + ("The vault, the identities and the configuration files are ready"

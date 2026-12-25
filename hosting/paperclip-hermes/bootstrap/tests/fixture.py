@@ -689,7 +689,9 @@ if exe == 'az':
     if args[:2] == ['vm', 'list-usage']: out([{'name': {'value': 'Total Regional vCPUs'}, 'limit': '20', 'currentValue': '4'}, {'name': {'value': 'standardBASv2Family'}, 'limit': '12', 'currentValue': '0'}])
     if args[:3] == ['rest', '--method', 'post'] and arm.endswith('/forecast'):
         sys.stdin.read()
-        if os.environ.get('NO_COST') == 'error': sys.exit(1)  # FailedDependency: too little cost history.
+        if os.environ.get('NO_COST') == 'refused': sys.exit('ERROR: Forbidden({"error":{"code":"RBACAccessDenied"}})')
+        # Too little cost history. `az rest` prints the reason and then the body of the answer.
+        if os.environ.get('NO_COST') == 'error': sys.exit('ERROR: Failed Dependency({"error":{"code":"FailedDependency"}})')
         if os.environ.get('NO_COST'): out(b'', raw=True)  # HTTP 204
         out({'properties': {'rows': [[10]], 'columns': [{'name': 'Cost', 'type': 'Number'}]}})
 if exe == 'terraform':
