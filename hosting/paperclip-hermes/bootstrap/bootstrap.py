@@ -321,6 +321,10 @@ TEMPLATE_PRESET = "github>agenticcodingops/software-factory//renovate/instance#v
 
 
 ACTIONS_REFUSAL = "Change org Actions allowed_actions to explicitly allow the pinned source workflows"
+# https://docs.github.com/en/rest/orgs/orgs#get-an-organization
+# https://docs.github.com/en/rest/actions/permissions#get-github-actions-permissions-for-an-organization
+ORG_SCOPE = ("you must be an organization owner, and your gh login needs the scope admin:org: "
+             "run gh auth refresh --hostname github.com --scopes admin:org, then rerun this command")
 
 
 def template_callers():
@@ -464,6 +468,19 @@ class Bootstrap:
             return None if status[1] == b"404" else json.loads(payload)
         return self.run(*args, data=pack(body) if body is not None else None,
                         change=method != "GET", raw=raw)
+
+    def gh_pages(self, path, key=None):
+        """Every entry of a paged GitHub listing, or a refusal: only a page with fewer than 100 entries is the last one."""
+        # https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
+        entries = []
+        for number in range(1, 101):
+            page = self.gh(f"{path}?per_page=100&page={number}")
+            page = page.get(key) if key else page
+            require(isinstance(page, list), f"GitHub listing is unreadable: {path}")
+            entries += page
+            if len(page) < 100:
+                return entries
+        raise Refusal(f"GitHub listing has more than 100 pages: {path}")
 
     def setting(self, path, body):
         if "/actions/variables/" in path:
@@ -656,8 +673,9 @@ class Bootstrap:
                 if not branches:
                     self.gh(path, "POST", {"name": "main", "type": "branch"})
 
-    def check_selected_actions(self, patterns, source, sha, exists):
-        """init: the probe and the reusable of every caller init will stage (absent on the instance's main) must be allowed."""
+    def check_selected_actions(self, selected, source, sha, exists):
+        """init: the probe and the reusable of every caller init will stage (absent on the instance's main) must be allowed,
+        and so must the actions that these workflows use."""
         import fnmatch
         present = set()
         if exists:
@@ -1105,16 +1123,21 @@ class Bootstrap:
         machine = self.machine_user()
         org = self.cfg("org")
         organization = self.gh(f"orgs/{org}")
-        require(organization.get("plan", {}).get("name") == "enterprise", "Verified GitHub Enterprise required; Free/Pro/Team/unknown refused")
-        policy = self.gh(f"orgs/{org}/actions/permissions")
+        # GitHub leaves the plan out for a login that may not see it, so a missing plan says nothing about the plan.
+        require(organization.get("plan"), "GitHub did not show the plan of the organization: " + ORG_SCOPE)
+        require(organization["plan"].get("name") == "enterprise", "Verified GitHub Enterprise required; Free/Pro/Team/unknown refused")
+        try:
+            policy = self.gh(f"orgs/{org}/actions/permissions")
+        except Refusal:
+            raise Refusal("GitHub did not show the Actions policy of the organization: " + ORG_SCOPE) from None
         require(policy.get("enabled_repositories") in ("all", "selected"), "Change org Actions enabled_repositories to selected or all")
-        patterns = None
+        selected = None
         if policy.get("allowed_actions") == "selected":
             source = self.a.source_repo or self.config.get("source_repo")
             sha = self.a.release_sha or self.config.get("release_sha")
             if source and sha:
-                patterns = self.gh(f"orgs/{org}/actions/permissions/selected-actions").get("patterns_allowed", [])
-        require(policy.get("allowed_actions") == "all" or patterns is not None, ACTIONS_REFUSAL)
+                selected = self.gh(f"orgs/{org}/actions/permissions/selected-actions")
+        require(policy.get("allowed_actions") == "all" or selected is not None, ACTIONS_REFUSAL)
         # The template callers and renovate.json name a published release: resolve its tag
         # before any write (only GETs ran so far), and again just before staging (apply).
         source = self.a.source_repo or self.config.get("source_repo")
@@ -1126,11 +1149,10 @@ class Bootstrap:
         self.template_reusables(source, sha)
         reviewers = [self.gh(f"users/{u}")["id"] for u in self.cfg("reviewer").split(",")]
         require(1 <= len(reviewers) <= 6 and len(reviewers) == len(set(reviewers)), "Select one to six distinct reviewers")
-        existing = self.gh(f"orgs/{org}/repos?per_page=100")
-        require(len(existing) < 100, "Paginate the organization inventory before bootstrap (ambiguous repo existence)")
+        existing = self.gh_pages(f"orgs/{org}/repos")
         matches = [r for r in existing if r["name"] == self.cfg("instance_repo")]
-        if patterns is not None:
-            self.check_selected_actions(patterns, source, sha, bool(matches))
+        if selected is not None:
+            self.check_selected_actions(selected, source, sha, bool(matches))
         if not matches:
             self.gh(f"orgs/{org}/repos", "POST", {"name": self.cfg("instance_repo"), "private": True, "auto_init": True})
             if not self.a.apply:
@@ -1140,8 +1162,8 @@ class Bootstrap:
             repo = self.gh(f"repos/{self.repo()}")
             require(repo.get("private") is True, "Instance repository must be private")
             if policy["enabled_repositories"] == "selected":
-                enabled = self.gh(f"orgs/{org}/actions/permissions/repositories?per_page=100")
-                require(any(r["id"] == repo["id"] for r in enabled.get("repositories", [])), "Change org Actions selected repositories to enable this instance")
+                enabled = self.gh_pages(f"orgs/{org}/actions/permissions/repositories", "repositories")
+                require(any(r["id"] == repo["id"] for r in enabled), "Change org Actions selected repositories to enable this instance")
             if not matches and repo.get("default_branch") != "main":
                 self.gh(f"repos/{self.repo()}/branches/{repo['default_branch']}/rename", "POST", {"new_name": "main"})
                 repo = self.gh(f"repos/{self.repo()}")

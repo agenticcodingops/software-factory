@@ -182,6 +182,29 @@ def body():
     return json.load(sys.stdin)
 
 
+def listing_page(entries, path):
+    """GitHub shows 30 entries a page unless per_page asks for more, at most 100."""
+    query = dict(part.split('=', 1) for part in path.partition('?')[2].split('&') if part)
+    size, page = min(int(query.get('per_page', 30)), 100), int(query.get('page', 1))
+    return entries[(page - 1) * size:page * size]
+
+
+def tailscale_credential(request):
+    """A created federated identity as Tailscale shows it, or a refused request. Rules and scope names:
+    https://tailscale.com/docs/reference/trust-credentials#scopes and https://api.tailscale.com/api/v2 (createKey)."""
+    scopes, tags = request.get('scopes', []), request.get('tags', [])
+    for scope in scopes:
+        if scope.removesuffix(':read') not in ('policy_file', 'devices:core', 'devices:posture_attributes', 'auth_keys', 'dns',
+                                               'feature_settings', 'networking_settings', 'logs:network'): sys.exit(22)
+    for suffix in ('', ':read'):
+        if 'policy_file' + suffix in scopes and not {'devices:posture_attributes' + suffix, 'devices:core:read'} <= set(scopes): sys.exit(22)
+    if not scopes or not request.get('issuer') or not request.get('subject'): sys.exit(22)
+    if not tags and {'devices:core', 'auth_keys'} & set(scopes): sys.exit(22)
+    if os.environ.get('TS_EXTRA_TAG') and not tags: request['tags'] = ['tag:unexpected']
+    if not request.get('tags'): request.pop('tags', None)  # The reference shows a credential without tags with no tags field.
+    return request
+
+
 def failure(label):
     if os.environ.get('FAIL') and os.environ['FAIL'] in label:
         print(SECRET, file=sys.stderr)  # An SDK can echo a secret on errors.
@@ -240,12 +263,21 @@ if exe == 'gh':
             os.kill(os.getppid(), signal.SIGTERM)
             sys.exit(1)
     if path == 'user': out({'login': os.environ.get('GH_LOGIN', 'operator'), 'type': 'User'})
-    if path == 'orgs/sample': out({'plan': {'name': os.environ.get('PLAN', 'enterprise')}})
-    if path == 'orgs/sample/actions/permissions': out({'enabled_repositories': 'all', 'allowed_actions': 'all' if not os.environ.get('BAD_ACTIONS') else 'selected'})
-    if path == 'orgs/sample/actions/permissions/selected-actions': out({'patterns_allowed': json.loads(os.environ.get('ALLOWED_PATTERNS', '[]'))})
+    # The guide's login: gh adds repo, read:org and gist to the scopes that it is asked for.
+    org_admin = 'admin:org' in os.environ.get('GH_SCOPES', 'workflow,admin:org').split(',')
+    if path == 'orgs/sample': out({'login': 'sample', **({'plan': {'name': os.environ.get('PLAN', 'enterprise')}} if org_admin else {})})
+    if path.startswith('orgs/sample/actions/') and not org_admin:
+        print('gh: Forbidden (HTTP 403)', file=sys.stderr)
+        sys.exit(1)
+    if path == 'orgs/sample/actions/permissions':
+        out({'enabled_repositories': 'selected' if 'enabled_repos' in state else 'all', 'allowed_actions': 'all' if not os.environ.get('BAD_ACTIONS') else 'selected'})
+    if path == 'orgs/sample/actions/permissions/selected-actions':
+        out({'github_owned_allowed': bool(os.environ.get('GITHUB_OWNED')), 'verified_allowed': False, 'patterns_allowed': json.loads(os.environ.get('ALLOWED_PATTERNS', '[]'))})
+    if path.startswith('orgs/sample/actions/permissions/repositories?'):
+        out({'total_count': len(state['enabled_repos']), 'repositories': listing_page(state['enabled_repos'], path)})
     if path.startswith('users/'): out({'id': state.get('user_id', 2 if path.endswith('second') else 1)})
     if path.startswith('orgs/sample/repos'):
-        out([{'name': 'instance'}])
+        out(listing_page(state.get('org_repos', [{'name': 'instance'}]), path))
     if path.startswith('orgs/sample/teams/'):
         slug = path.rsplit('/', 1)[1]
         if slug not in state.get('teams', {}): sys.exit(4)

@@ -131,7 +131,8 @@ Write these down before you start. Every command uses these placeholders.
    - The organization's Actions policy must enable Actions for all repositories or for selected
      ones (then add the instance repository after `init` creates it).
    - If the policy allows only selected actions, it must allow
-     `<source-repo>/.github/workflows/*@<release-sha>`.
+     `<source-repo>/.github/workflows/*@<release-sha>`. Also select **Allow actions created by GitHub**,
+     or allow `actions/checkout@*`: the workflows themselves use `actions/checkout`.
 2. **Azure.** Your own user login (not a service principal) with the **Owner** role on the
    vault subscription and on the target subscription. `trust` checks this with
    `az role assignment list` and refuses otherwise.
@@ -204,18 +205,19 @@ Then sign in:
 
 ```sh
 az login
-gh auth login --hostname github.com --git-protocol https --scopes workflow
+gh auth login --hostname github.com --git-protocol https --scopes workflow,admin:org
 gh auth setup-git
 ```
 
-The `workflow` scope is required: the bootstrap and your own pushes write files under
-`.github/workflows/`. If you are signed in already, add it with
-`gh auth refresh --hostname github.com --scopes workflow`. `gh auth setup-git` lets `git push` use
-this login.
+Both scopes are required. With `workflow`, the bootstrap and your own pushes can write files under
+`.github/workflows/`. With `admin:org`, the bootstrap can see the organization's plan and its Actions
+policy (step A3) and its rulesets (step A11). If you are signed in already, add them with
+`gh auth refresh --hostname github.com --scopes workflow,admin:org`. `gh auth setup-git` lets
+`git push` use this login.
 
-Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists `workflow`
-under the token scopes. The bootstrap refuses any GitHub write when the signed-in user is not the
-operator.
+Expected: `gh api user --jq .login` prints `<operator-login>`, and `gh auth status` lists both
+`workflow` and `admin:org` under the token scopes. The bootstrap refuses any GitHub write when the
+signed-in user is not the operator.
 
 ### The private instance repository
 
@@ -319,7 +321,9 @@ which.
 
    Expected: `READ` lines, then `DRY-RUN: create missing template files, ...`. A
    `REFUSED: Verified GitHub Enterprise required` line means the organization is not on
-   Enterprise: stop.
+   Enterprise: stop. If the line says instead that GitHub did not show the plan or the Actions policy,
+   your login has no `admin:org` scope, or you are not an owner of `<org>`: fix that as in
+   [Local tools](#local-tools) and run the command again.
 
 2. Run the same command with `--apply` at the end.
 
@@ -706,8 +710,8 @@ GitHub write when the signed-in user is not `operator_login`):
 | `instance-repo` | `<org>/<instance-repo>` | admin (you created it) |
 
 It saves the receipt only after all of them are written and read back. If the dry run stops
-reading an organization's rulesets, add the organization scope to your `gh` login
-(`gh auth refresh --hostname github.com --scopes admin:org`) and run it again.
+reading an organization's rulesets, check that `gh auth status` lists `admin:org`
+([Local tools](#local-tools)) and run it again.
 
 **Before you add `--apply`**, look at `"reviewer"` in `<instance-dir>/bootstrap.json`. It shows the
 logins in use ([Who approves a review](#who-approves-a-review)):
