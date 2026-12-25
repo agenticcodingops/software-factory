@@ -67,7 +67,7 @@ The table says what the code is made to do. The only runs on record are the CI t
 | **Cloud identity** | None on the VM. The kit also blocks the metadata address for the containers. Both still need a live check | None from the kit. If your cloud gives the machine an identity, remove it. The kit also blocks the IPv4 metadata address |
 | **Data on disk** | Azure disk encryption, with encryption at host switched on | Not encrypted by the kit. Encrypt the disk yourself: rollback copies on it are not encrypted |
 | **Backups** | Before each planned stop, and at night if the host still runs. Encrypted, to Azure Blob in a separate vault. Workflows renew the short-lived upload access | The timer works only with Azure Blob and an access token of at most 7 days, which you renew by hand. An encrypted backup to a local folder exists only as a manual command |
-| **Restore** | By hand. The restore workflow is switched off | By hand, with the same commands |
+| **Restore** | By hand, on the same host or on a newly installed one ([guide](../operator/restore.md)). The restore workflow is switched off. A host that it rebuilt, or a parked host, cannot return to service in this release ([Limits](../site/limits.md#what-it-does-not-do-yet)) | By hand, with the same commands |
 | **Upgrades of the kit** | An approved workflow. A failed health check starts the rollback | The same kit command by hand, with the same rollback. You finish it with a second command |
 | **Approvals and audit** | A person approves each deployment, and GitHub keeps the history | None. Whoever has root on the machine decides |
 
@@ -166,7 +166,7 @@ Warnings about subscriptions. They are the same for A and B:
 3. **B is called supported only when all of these are true:**
    - one page leads from the download to sign-in, a backup, a restore and an upgrade;
    - the gaps 2, 3, 4, 8 and 9 of the list above are gone, and the page tells the reader to install from a Git checkout because of gap 6;
-   - a test shows whether the containers can reach the local network, and the page says how to prevent it;
+   - a test shows whether the containers can reach the local network (gap 10), and the page says how to prevent it;
    - a scheduled backup works without Azure, or the page says clearly that there is none;
    - a CI job runs `bootstrap.sh` on a clean Ubuntu 24.04 machine;
    - one install on a real machine is recorded.
