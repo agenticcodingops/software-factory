@@ -461,8 +461,9 @@ To renew, deploy the same release again, even if nothing else has to change:
 An upgrade, a finalize and a completed rollback also set a new date. `ph-power`, `ph-ops` and
 `ph-rotate-age` do not.
 
-**If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), the command above
-is refused. Finish [C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date.
+**If the last upgrade is not finalized** (an issue `handoff-expired: <target>` is open), finish
+[C5](live-checks.md#c5-finalize-the-upgrade) instead: its finalize sets the new date and closes the upgrade.
+The command above only sets the date and prints the handoff manifest again.
 
 **If the run fails** with `the VM's expires tag was not renewed`, everything before that step is
 done. Dispatch it again: the next run finishes it.
