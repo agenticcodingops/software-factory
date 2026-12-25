@@ -332,8 +332,10 @@ def delegation_key_probe():
 
 
 def blob_list(target, account, container, prefix="", *, identity=None):
+    # Without --num-results the CLI returns at most 5000 blobs and still succeeds; "*" returns all.
+    # https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list
     return az("storage", "blob", "list", "--account-name", account, "--container-name", container,
-              "--prefix", prefix, "--auth-mode", "login", target=target, side="vault", identity=identity)
+              "--prefix", prefix, "--num-results", "*", "--auth-mode", "login", target=target, side="vault", identity=identity)
 
 
 def blob_properties(target, account, container, name, *, identity=None):

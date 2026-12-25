@@ -345,6 +345,13 @@ not start it with `ph-power`, the hours count from the first `ph-ops` run that s
 `config/instance.tfvars.json`; for `shutdown_time`, see
 [A12](first-install.md#a12-commit-the-instance-configuration).
 
+When Azure turns the host off at `shutdown_time`, no backup is taken before the stop, and `ph-ops` keeps a
+`dead-man: <target>` issue open and fails until a workflow stops the host the next time. To avoid this,
+stop the host yourself before that time: use the `ph-power` command below with `action=stop`.
+
+The workflows also stop the host when the cost forecast is too high. The issue `cost-forecast: <target>`
+then says what you can do.
+
 **Start the host again** with `ph-power`, and wait until the run is green:
 
 ```sh

@@ -162,9 +162,9 @@ without it. Azure itself holds no lock on the disk. A cancelled run prints the n
 checking anything, so it may come before or after the VM and the data disk were deleted.
 
 1. Stop automatic runs until the recovery is complete. `ph-ops`, `ph-cost-guard` and
-   `ph-host-monitor` run on a schedule. The cost guard can dispatch a park, and the monitor can dispatch a `ph-power`
-   stop. Until you turn them on again, no workflow watches the host and no alert arrives. Skip a workflow your instance does not have
-   yet (the ops callers arrive in
+   `ph-host-monitor` run on a schedule, and each of them can stop the VM. In a release that can bring a parked host
+   back, the cost guard can also dispatch a park. Until you turn them on again, no workflow watches the host and no
+   alert arrives. Skip a workflow your instance does not have yet (the ops callers arrive in
    [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)):
 
    ```sh
