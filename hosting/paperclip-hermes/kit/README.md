@@ -484,7 +484,8 @@ The operator completes these steps:
    the classic runner (`runner: "legacy"` at hire time in the current
    [adapter reference](https://docs.paperclip.ing/reference/adapters/claude-code/));
    [Paperclip Runner](https://docs.paperclip.ing/reference/adapters/paperclip-runner/)
-   ignores custom `command`. Confirm the fields at this pinned tag with L1/L2.
+   ignores custom `command`. Nobody has checked these fields on a real host yet: if
+   Paperclip shows other names, stop and report it.
    Use the **local** execution target, with no Paperclip environment or sandbox
    and no `filesystemScope`. Filesystem scopes relocate `HOME` and
    `CLAUDE_CONFIG_DIR`; remote targets seed credentials from `$HOME/.claude`
@@ -494,16 +495,17 @@ The operator completes these steps:
    Set `runtimeConfig.heartbeat.enabled: false` and turn off every automatic
    wake switch available (assignment, mention and on-demand wakes by other
    agents). Current [routine docs](https://docs.paperclip.ing/guides/projects-workflow/routines/)
-   describe `enabled: false`, `wakeOnDemand: true` as defaults; confirm with L8.
+   describe `enabled: false`, `wakeOnDemand: true` as defaults. Nobody has checked this
+   on a real host yet: look at the values yourself.
    Attach no routine, give it no issues that other agents work on, and give no
    other agent permission to invoke it. The wrapper permits only unset
    `PAPERCLIP_WAKE_REASON`, `issue_commented`, `task_retry` and `retry_failed_run`;
    all other reasons, including empty, refuse. **It cannot see who started a
    run**: an agent can invoke with any reason or none, and can comment on an
    assigned issue. Allowed or unset reasons cannot prove operator initiation.
-   L9 must confirm whether Paperclip can prevent other agents invoking or
-   waking it, and the reason used by a board user's Run now. If those controls
-   cannot be established, leave the Paperclip agent disabled and use only
+   Nobody has checked yet whether Paperclip can prevent other agents invoking or
+   waking it, or which reason a board user's Run now uses. If you cannot find those
+   controls, leave the Paperclip agent disabled and use only
    interactive CLI sessions through the wrapper.
 
    **Attach no Paperclip AI connection**, and never connect a Claude or
@@ -514,10 +516,11 @@ The operator completes these steps:
    refuses its empty `ANTHROPIC_API_KEY` and relocated `CLAUDE_CONFIG_DIR`, but
    by then Paperclip has already stored the credential.
 
-   Sign in once with the unmodified CLI, running as the container user:
+   Sign in once with the unmodified CLI, running as the container user. Run this on
+   your computer in the tailnet. `<host-dns-name>` is the name in the address of Paperclip:
 
    ```sh
-   docker compose exec -it -u 1000:1000 paperclip claude-subscription
+   tailscale ssh admin@<host-dns-name> -t "cd /opt/software-factory/current && sudo docker compose --env-file .secrets/compose.env exec -it -u 1000:1000 paperclip claude-subscription"
    ```
 
    Use the CLI's own `/login` command and complete Anthropic's flow in the
@@ -526,8 +529,8 @@ The operator completes these steps:
    [authentication docs](https://code.claude.com/docs/en/authentication), Linux
    credentials are mode 0600 in `CLAUDE_CONFIG_DIR/.credentials.json`, here
    `/claude-auth/.claude/.credentials.json`. The entrypoint creates only the
-   directory, owner 1000:1000 and mode 0700. L4 must locate the account file
-   `.claude.json`; if written under `/paperclip`, account details would be
+   directory, owner 1000:1000 and mode 0700. Nobody has checked yet where the CLI
+   writes the account file `.claude.json`; if written under `/paperclip`, account details would be
    backed up, although the subscription token must remain on `claude_auth`.
 
    Verify a real Paperclip run: its log must contain exactly the preflight
@@ -538,8 +541,8 @@ The operator completes these steps:
    ```
 
    A run without this banner bypassed the preflight: stop and fix the agent
-   config (L3). L5 confirms that the interactive login is the one the agent
-   uses; L6 confirms runtime uid/gid 1000:1000 and upstream ownership repair.
+   config. Nobody has checked on a real host yet that the agent uses the interactive
+   login, or that it runs as uid/gid 1000:1000.
    Paperclip's "subscription" billing label is not proof: the pinned
    [adapter](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/execute.ts)
    derives it from API-key and Bedrock settings, so `ANTHROPIC_AUTH_TOKEN`,
@@ -576,11 +579,18 @@ The operator completes these steps:
    spend limit enforced.
 5. Configure a Paperclip `hermes_gateway` agent with base URL `https://caddy`
    and the separate `HERMES_GATEWAY_KEY` as its bearer secret, stored through
-   Paperclip's encrypted secret store. Plain non-loopback HTTP is rejected by
+   Paperclip's encrypted secret store. The install made this key. Read it on your
+   computer, paste it into Paperclip, then clear the screen:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo cat /opt/software-factory/current/.secrets/hermes-gateway-key
+   ```
+
+   Plain non-loopback HTTP is rejected by
    the adapter. A reverse callback into Paperclip would require a separately
    scoped credential; none is configured here.
 6. Add the fixture token to Paperclip's GitHub connection and select that
-   connection for the coding worker, as in pilot step 10. In these runs,
+   connection for the coding worker. In these runs,
    **Paperclip's broker supplies git and gh credentials**. It disables system
    Git configuration (`GIT_CONFIG_SYSTEM=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`),
    so the kit's `/etc/gitconfig` helper does not run. The kit's `gh` wrapper
@@ -1388,7 +1398,7 @@ recovery archive.
 ### What is not recovered
 
 - After every supported restore, sign the Claude subscription agent in again
-  through the wrapper (L7). Restore requires a fresh Compose project with no
+  through the wrapper. Restore requires a fresh Compose project with no
   existing containers, volumes or networks; it refuses reuse of an existing
   `claude_auth` on the same host/project. A fresh host, or a fresh project on
   the same host, creates it empty. The restore volume override retains its
@@ -1613,8 +1623,8 @@ fenced fresh-host restore contract above.
   [ACP implementation](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/packages/adapters/claude-local/src/server/acp.ts),
   [managed AI connections](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/services/ai-connection-runtime.ts)
   and [wake scheduling](https://github.com/paperclipai/paperclip/blob/v2026.1214.0/server/src/services/heartbeat/scheduling.ts).
-- Claude/Paperclip current docs, checked 2026-12-06 (supplied facts; live probes
-  L1-L9 above remain operator work):
+- Claude/Paperclip current docs, checked 2026-12-06 (supplied facts; not
+  checked on a real host):
   [classic adapter](https://docs.paperclip.ing/reference/adapters/claude-code/),
   [Runner](https://docs.paperclip.ing/reference/adapters/paperclip-runner/),
   [heartbeats/routines](https://docs.paperclip.ing/guides/projects-workflow/routines/),
