@@ -28,6 +28,7 @@ SETTINGS = {
     "posture_identity_collection_on": bool, "https_enabled": bool,
     "network_flow_logging_on": bool, "route_selection": str,
 }
+SCOPES = "run sf-bootstrap.sh tailscale again (first-install.md, A10), it replaces an identity that has other scopes"
 FILES = frozenset({"config/tailnet/policy.hujson", "config/tailnet/import.json"})
 
 
@@ -77,6 +78,18 @@ def _before(data, address):
     return value
 
 
+def _complete(settings):
+    """Refuse values that only a token without the scope of a setting can give: the provider reads a left-out setting as "", 0 or false."""
+    # https://tailscale.com/api#tag/tailnetsettings/GET/tailnet/{tailnet}/settings
+    missing = [key for key in ("users_role_allowed_to_join_external_tailnet", "route_selection", "devices_key_duration_days") if not settings[key]]
+    if missing:
+        raise context.WorkflowError("refused", "Tailscale left out tailnet settings (" + ", ".join(missing) +
+                                    "): the plan identity needs feature_settings:read; " + SCOPES)
+    if settings["https_enabled"] is not True:
+        raise context.WorkflowError("refused", "HTTPS certificates read as off: turn them on in the Tailscale admin console, page DNS; "
+                                    "if they are on, the plan identity needs networking_settings:read; " + SCOPES)
+
+
 def lint(policy, data, live_policy, operator):
     # The merged helper expects filenames, not the JSON/text values themselves.
     with tempfile.TemporaryDirectory(prefix="sf-baseline-lint-") as directory:
@@ -104,7 +117,13 @@ def live_read(*, target=None):
             with plan.stack_copy("tailnet") as directory:
                 (directory / "imports.tf").write_text(render_imports(manifest), encoding="ascii")
                 plan.init(directory, "tailnet", target, "vault")
-                result = plan.saved(directory, variables, target, "vault")
+                try:
+                    result = plan.saved(directory, variables, target, "vault")
+                except context.WorkflowError as exc:
+                    if exc.outcome != "terraform-failed":
+                        raise
+                    raise context.WorkflowError("terraform-failed", "Terraform could not read the tailnet or its state; "
+                                                "if a Tailscale scope is missing, " + SCOPES) from None
                 try:
                     terraform._guard(result)
                     if pass_number == 1:
@@ -112,11 +131,16 @@ def live_read(*, target=None):
                         settings = _before(result.data, "module.tailnet.tailscale_tailnet_settings.this")
                         dns = _before(result.data, "module.tailnet.tailscale_dns_preferences.this")
                         policy = acl["acl"]
-                        if not isinstance(policy, str) or not policy.isascii():
+                        if not isinstance(policy, str):
                             raise context.WorkflowError("invalid-state", "unknown live policy")
+                        if not policy.isascii():
+                            number = next(n for n, line in enumerate(policy.split("\n"), 1) if not line.isascii())
+                            raise context.WorkflowError("refused", f"the live policy is not ASCII, first in line {number}: replace such characters "
+                                                        "in the Tailscale admin console, page Access controls, then run this workflow again")
                         manifest["settings"] = {k: settings[k] for k in SETTINGS}
                         manifest["magic_dns"] = dns["magic_dns"]
                         render_imports(manifest)
+                        _complete(manifest["settings"])
                         variables.update(policy=policy, settings=manifest["settings"], magic_dns=manifest["magic_dns"])
                     else:
                         if not plan.no_diff(result.data) or not all(any(r.get("address") == address for r in result.data["resource_changes"]) for address in IMPORTS):

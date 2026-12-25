@@ -122,6 +122,31 @@ assert_no_secrets() {
   refute_match 'GH_BODY' "$CALLS"
 }
 
+@test 'init names the missing admin:org scope instead of the wrong plan or a hidden error' {
+  export GH_SCOPES=workflow
+  run released_init
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: GitHub did not show the plan of the organization: '*'--scopes admin:org'* ]]
+  [[ "$output" != *'Enterprise required'* ]]
+  unset GH_SCOPES
+  json_edit "$FAKE_DB" "d['forbidden']=['orgs/sample/actions/permissions']"
+  run released_init
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: GitHub did not show the Actions policy of the organization: '*'--scopes admin:org'* ]]
+  refute_match 'GH_BODY' "$CALLS"
+}
+
+@test 'init reads every page of the organization repositories' {
+  json_edit "$FAKE_DB" "d['org_repos']=[{'name': f'other-{i}'} for i in range(200)]+[{'name': 'instance'}]; d['enabled_repos']=[{'id': 100+i} for i in range(100)]+[{'id': 8}]"
+  run released_init --apply
+  [ "$status" -eq 0 ]
+  refute_match -- '--method POST orgs/sample/repos' "$CALLS"
+  json_edit "$FAKE_DB" "d['enabled_repos'].pop()"
+  run released_init --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'Change org Actions selected repositories to enable this instance'* ]]
+}
+
 @test 'single reviewer disables self-review prevention and Enterprise waits at both gates' {
   run released_init --apply
   [ "$status" -eq 0 ]
@@ -510,6 +535,50 @@ assert {v['client_id'] for v in receipt.values()}==set(cloud['federations'])
 assert {'TAILSCALE_SF_PLAN_BOOTSTRAP','TAILSCALE_SF_PRODUCTION_BOOTSTRAP'}<=set(cloud['variables'])
 PYTS
   assert_no_secrets
+}
+
+@test 'tailscale accepts a credential as Tailscale shows it and refuses other rights' {
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 0 ]
+  refute_match 'TS_BODY.*"tags": \[\]' "$CALLS"
+  # A second run keeps both identities, also when a scope that another one includes is not shown.
+  json_edit "$FAKE_DB" "[f['scopes'].remove('devices:core:read') for f in d['federations'].values() if 'devices:core' in f['scopes']]"
+  : > "$CALLS"
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 0 ]
+  refute_match 'TS_BODY|HTTP DELETE.*/keys/federation' "$CALLS"
+  # A tag on the plan identity and a missing scope are other rights: both identities are replaced.
+  json_edit "$FAKE_DB" "[f.update(tags=['tag:unexpected']) if 'tags' not in f else f['scopes'].remove('dns:read') for f in d['federations'].values()]"
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -E 'HTTP DELETE.*/keys/federation' "$CALLS")" -eq 2 ]
+  json_edit "$FAKE_DB" "d['federations'].clear()"
+  export TS_EXTRA_TAG=1
+  run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Tailscale federation readback mismatch in sf-plan-bootstrap: tags; '* ]]
+}
+
+@test 'tailscale names a workflow entry whose name Tailscale does not allow' {
+  # https://tailscale.com/api, createKey: a description has at most 50 letters, digits, hyphens and spaces.
+  for name in phPlan_R1 "phPlan$(printf 'x%.0s' {1..40})"; do
+    NAME=$name python3 - <<'PY'
+import json, os
+from pathlib import Path
+home=Path(os.environ['SF_INSTANCE_DIR'])
+for path, key in (('config/instance.tfvars.json', 'workflow_refs'), ('config/receipts/oidc.json', 'claims')):
+    data=json.loads((home/path).read_text()); entries=data[key]['plan']
+    data[key]['plan']={os.environ['NAME']: next(iter(entries.values()))}
+    (home/path).write_text(json.dumps(data))
+PY
+    json_edit "$FAKE_DB" "d.pop('token_revoked', None)"
+    : > "$CALLS"
+    run bash -c 'printf "%s" tskey-api-fixture-secret | bash "$1" tailscale --token-stdin --apply' _ "$bootstrap"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"REFUSED: Tailscale does not allow the name sf-plan-$name: "*"rename the workflow_refs entry $name"* ]]
+    refute_match 'TS_BODY' "$CALLS"
+    python3 -c "import json,os; assert json.load(open(os.environ['FAKE_DB']))['token_revoked']"
+  done
 }
 
 @test 'tailscale refuses missing HTTPS and DNS and revokes token on both failures' {
@@ -1231,8 +1300,18 @@ PYPRESET
   [ "$status" -eq 1 ]
   [[ "$output" == *'REFUSED: Change org Actions allowed_actions to explicitly allow the pinned source workflows'* ]]
   assert_no_init_write
+  # The workflows themselves run actions/checkout, which a selected policy does not allow by itself.
   export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/*@*"]'
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: The organization allows only selected Actions, and not these that the pinned workflows use: actions/checkout@'*'Allow actions created by GitHub'* ]]
+  assert_no_init_write
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/*@*","actions/checkout@*"]'
   run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --dry-run
+  [ "$status" -eq 0 ]
+  export ALLOWED_PATTERNS='["example-org/example-instance/.github/workflows/*@*"]' GITHUB_OWNED=1
+  run boot init --org sample --instance-repo instance --reviewer first --probe-run 1 --release-sha "$sha" --dry-run
+  [ "$status" -eq 0 ]
   [[ "$output" != *'allowed_actions'* ]]
   grep -F 'selected-actions' "$CALLS"
   # An instance that already has every caller stages none, so only the probe must be allowed.
