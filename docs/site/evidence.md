@@ -24,8 +24,9 @@ The repository was created on 2026-11-26 ([initial commit `a860f0e`](https://git
 | [30](https://github.com/agenticcodingops/software-factory/pull/30) | 2026-11-30 | WP6 part: run-command rights on the drill resource group | 8 files, +416 / −23, 3 commits |
 | [31](https://github.com/agenticcodingops/software-factory/pull/31) | 2026-11-30 | WP6 part: shared workflow runtime, self-checkout, workflow policy and host-tool installer | 46 files, +6,643 / −0 (merge diff, [`e7e4cc1`](https://github.com/agenticcodingops/software-factory/commit/e7e4cc1)) |
 | [45](https://github.com/agenticcodingops/software-factory/pull/45) | 2026-11-30 | Tool docs: global/nonlocal handling and Rule H path-binding residual | 1 file, +6 / −1 (merge diff, [`f8a6577`](https://github.com/agenticcodingops/software-factory/commit/f8a6577)) |
+| [47](https://github.com/agenticcodingops/software-factory/pull/47) | 2026-11-30 | Branch coverage report for the kit and the tools | 6 files, +87 / −4, 1 commit |
 
-Later pull requests that changed what a user can do or trust. This list is a selection. The [changelog](../../CHANGELOG.md) and the [list of merged pull requests](https://github.com/agenticcodingops/software-factory/pulls?q=is%3Apr+is%3Amerged) are complete.
+Later pull requests that changed what a user can do or trust. This list is a selection. The [list of merged pull requests](https://github.com/agenticcodingops/software-factory/pulls?q=is%3Apr+is%3Amerged) is complete. The [changelog](../../CHANGELOG.md) has the features and fixes of each release.
 
 | PR | Merged | What it added |
 | --- | --- | --- |
@@ -105,7 +106,7 @@ Two runs show how the tests grew. Both are CI runs for a push to `main`:
 
 The stack order follows `ci/check-terraform.sh`, which walks the stacks in sorted order ([ci/check-terraform.sh](../../ci/check-terraform.sh)). On 2026-11-30 `kit-e2e` was a separate workflow; since PR 146 it is a job of CI.
 
-CI on `main` passed for every merge commit from `7f52ef0` (2026-11-26) to `dcb7555` (2026-11-30), except `2acf438`. Its run, [46323747243](https://github.com/agenticcodingops/software-factory/actions/runs/46323747243) on `2acf438`, was cancelled after 20 seconds. The next push started run [46323761591](https://github.com/agenticcodingops/software-factory/actions/runs/46323761591), which passed. The CI concurrency group cancels in-progress runs on the same ref ([ci.yml](../../.github/workflows/ci.yml)).
+CI on `main` passed for every merge commit from `7f52ef0` (2026-11-26) to `dcb7555` (2026-11-30), except `2acf438`. Its run, [46323747243](https://github.com/agenticcodingops/software-factory/actions/runs/46323747243) on `2acf438`, was cancelled after 20 seconds. The next push started run [46323761591](https://github.com/agenticcodingops/software-factory/actions/runs/46323761591), which passed. At that time a new push cancelled the run in progress on the same branch. Since [PR 146](https://github.com/agenticcodingops/software-factory/pull/146), a push to `main` no longer cancels an older run ([ci.yml](../../.github/workflows/ci.yml)).
 
 CI also passed for the two merges that followed: run [46480362425](https://github.com/agenticcodingops/software-factory/actions/runs/46480362425) at `e7e4cc1` and run [46483860943](https://github.com/agenticcodingops/software-factory/actions/runs/46483860943) at `f8a6577`.
 
@@ -126,20 +127,20 @@ CI also passed for the two merges that followed: run [46480362425](https://githu
 
 Run [49460460719](https://github.com/agenticcodingops/software-factory/actions/runs/49460460719) failed with `HTTP 422: Cannot upload assets to an immutable release`. Immutable releases had just been turned on, and the workflow still published a release before it uploaded the files ([issue 117](https://github.com/agenticcodingops/software-factory/issues/117)). [PR 119](https://github.com/agenticcodingops/software-factory/pull/119) changed the order: the files go on a draft first. v0.7.1 stays without a kit archive ([Releases and protection](../ci.md#releases-and-protection)).
 
-### CI on `main` was red for five days, and v0.9.0 was published in that time (2026-12-18 to 2026-12-23)
+### CI on `main` was red for five days, and two releases were published in that time (2026-12-18 to 2026-12-23)
 
-From run [50360917606](https://github.com/agenticcodingops/software-factory/actions/runs/50360917606) (2026-12-18) to run [51356014598](https://github.com/agenticcodingops/software-factory/actions/runs/51356014598) (2026-12-23), no CI run on `main` was green. The failing job was the vulnerability scan; one of the runs also failed `Repository checks`. v0.9.0 was published while its run on `main`, [51326380572](https://github.com/agenticcodingops/software-factory/actions/runs/51326380572), was red. [PR 143](https://github.com/agenticcodingops/software-factory/pull/143) moved Paperclip to a newer version and renewed the documented exceptions, and run [51459294023](https://github.com/agenticcodingops/software-factory/actions/runs/51459294023) was green again. [PR 147](https://github.com/agenticcodingops/software-factory/pull/147) then made green CI on `main` a condition for every release.
+From run [50360917606](https://github.com/agenticcodingops/software-factory/actions/runs/50360917606) (2026-12-18) to run [51356014598](https://github.com/agenticcodingops/software-factory/actions/runs/51356014598) (2026-12-23), no CI run on `main` was green. The vulnerability scan failed in each of these ten runs, and one run also failed `Repository checks`. The Release workflow did not look at CI then, so it published v0.8.0 and v0.9.0 seconds after their CI runs on `main` had started. Both runs failed later: [50404560554](https://github.com/agenticcodingops/software-factory/actions/runs/50404560554) for v0.8.0 and [51326380572](https://github.com/agenticcodingops/software-factory/actions/runs/51326380572) for v0.9.0. [PR 143](https://github.com/agenticcodingops/software-factory/pull/143) moved Paperclip to a newer version and renewed the documented exceptions, and run [51459294023](https://github.com/agenticcodingops/software-factory/actions/runs/51459294023) was green again. [PR 147](https://github.com/agenticcodingops/software-factory/pull/147) then made green CI on `main` a condition for every release.
 
 ### Releases up to v0.9.0 could not complete a first install (found 2026-12-24)
 
-The offline tests did not catch this, because no real host had been built. Among the defects: the workflows used a wrong path for the kit on the host, the kit's scripts were not executable, and the host had no account to sign in with ([PR 152](https://github.com/agenticcodingops/software-factory/pull/152)). The secrets that an operator must supply also had no way to reach the host during the install ([PR 158](https://github.com/agenticcodingops/software-factory/pull/158)). The fixes are tested offline. A live install has not confirmed them.
+The offline tests did not catch this, and no real host had been built. Among the defects: the workflows used a wrong path for the kit on the host, the kit's scripts were not executable, and the host had no account to sign in with ([PR 152](https://github.com/agenticcodingops/software-factory/pull/152)). The secrets that an operator must supply also had no way to reach the host during the install ([PR 158](https://github.com/agenticcodingops/software-factory/pull/158)). The fixes are tested offline. A live install has not confirmed them.
 
 ### Review findings recorded in the tree
 
 - WP4: an independent pre-push review on 2026-11-26. Sixteen findings were accepted as valid. One claim within a finding, an apply-only failure, was declined with a source ([terraform review-audit](../../hosting/paperclip-hermes/terraform/review-audit.md#independent-pre-push-review-wp4fix4)).
 - WP5: an independent security review. "Every finding is valid." The table lists 17 resolutions with regression tests ([bootstrap review-audit](../../hosting/paperclip-hermes/bootstrap/review-audit.md)).
 - WP3: 17 findings fixed beyond the supplied review, each with regression coverage in the kit tests ([WP3 recovery audit](../wp3-recovery-audit.md)).
-- Research: a review from "a different model family than the plan's author" on 2026-11-29 rejected A01, A06 and A07, deferred A03, and accepted A02, A04, A05 and A08 with changes ([adversarial review](../research/factory-adoption-review.md)).
+- Research: a review from "a different model family than the plan's author" on 2026-11-29 rejected A01, A06 and A07, left A03 to the operator, and accepted A02, A04, A05 and A08 with changes ([adversarial review](../research/factory-adoption-review.md)). ADR 0002 later reopened A01, A03 and one part of A04 ([ADR 0002](../adr/0002-change-risk-tiers.md)).
 
 ### A measured gap in test discovery
 
@@ -147,7 +148,7 @@ On Python 3.11, `python -m unittest discover` over an empty directory prints "Ra
 
 ## Scheduled jobs
 
-- `Renovate Paperclip index` runs every day. Every run from 2026-11-28 to 2026-12-24 succeeded; the first was [46164180561](https://github.com/agenticcodingops/software-factory/actions/runs/46164180561).
+- `Renovate Paperclip index` is scheduled every day. Every run from 2026-11-28 to 2026-12-24 succeeded; the first was [46164180561](https://github.com/agenticcodingops/software-factory/actions/runs/46164180561).
 - CI runs every week, Monday 06:17, with `kit-e2e` as one of its jobs ([ci.yml](../../.github/workflows/ci.yml)).
 - `Guard mutation testing` runs every week ([guard-mutation.yml](../../.github/workflows/guard-mutation.yml)). Run [50730830384](https://github.com/agenticcodingops/software-factory/actions/runs/50730830384) on 2026-12-21 succeeded.
 - `Kit soak` runs the nightly backup 30 times in a row, every Sunday ([Weekly soak run](../ci.md#weekly-soak-run)). Its first run on `main`, started by hand on 2026-12-24, passed ([51684331548](https://github.com/agenticcodingops/software-factory/actions/runs/51684331548)).

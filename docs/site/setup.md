@@ -47,12 +47,12 @@ bash ci/check.sh
 
 When it worked, the last line is "All repository checks passed."
 
-**CI-proven.** CI runs `ci/install-tools.sh` and `bash ci/check.sh` with the versions above. Run [51684328340](https://github.com/agenticcodingops/software-factory/actions/runs/51684328340) on `main` at [`d4e2802`](https://github.com/agenticcodingops/software-factory/commit/d4e2802), 2026-12-24, ended with that line. CI runs the bootstrap's Bats tests in a second job, `Bootstrap tests`.
+**CI-proven.** CI runs `ci/install-tools.sh` and `bash ci/check.sh --repository` with the versions above. Run [51684328340](https://github.com/agenticcodingops/software-factory/actions/runs/51684328340) on `main` at [`d4e2802`](https://github.com/agenticcodingops/software-factory/commit/d4e2802), 2026-12-24, ended with that line. CI runs the bootstrap's Bats tests in a second job, `Bootstrap tests`, with `bash ci/check.sh --bootstrap-tests`. Without an option, the script runs both parts.
 
 Notes:
 
 - The kit unit tests use `sudo` when not run as root ([ci/check.sh](../../ci/check.sh)).
-- **Not verified:** the README states a minimum of Docker Compose v2.33.1 for the unit-test profile matrix. CI runs Compose 5.8.1, which meets that minimum ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)). No run here tests version 2.33.1 itself.
+- **Not verified:** the README states a minimum of Docker Compose v2.33.1 for the unit-test profile matrix. CI runs these tests with the `docker compose` of the GitHub runner, 2.38.2 on 2026-12-24 ([README](../../README.md#local-checks)). No run here tests version 2.33.1 itself. The standalone Compose 5.8.1 in the table serves only the release-notes gate and its tests ([release-notes-gate.py](../../ci/renovate/release-notes-gate.py)).
 - **Not verified:** the venv step. CI installs the Python requirements without a venv ([ci.yml](../../.github/workflows/ci.yml)).
 - After regenerating the npm lock file, run `python3 ci/normalize-npm-lock.py` ([Local checks](../ci.md#local-checks)).
 

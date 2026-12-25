@@ -14,7 +14,7 @@ Questions an article would need answered that this repository cannot answer. The
 
 ## Release and settings
 
-1. When will the committed ruleset payloads be applied to this repository and its organization? On 2026-12-24 `main` had an active ruleset that blocks deletion and force pushes and requires a pull request. The committed payloads are stricter. The [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md#rollout) has the steps, and each one is the operator's. A smaller rule, only for green checks, is in [Require green checks before a merge](../ci.md#require-green-checks-before-a-merge).
+1. When will the committed ruleset payloads be applied to this repository and its organization? On 2026-12-24 `main` had an active ruleset, but not the one from the payloads, which is stricter. The [rulesets README](../../hosting/paperclip-hermes/rulesets/README.md#rollout) has the steps, and each one is the operator's. A smaller rule, only for green checks, is in [Require green checks before a merge](../ci.md#require-green-checks-before-a-merge).
 2. Is the Mend Renovate app installed? No pull request from Renovate was found on 2026-12-24.
 
 ## Measurements the repository does not hold
@@ -26,7 +26,7 @@ Questions an article would need answered that this repository cannot answer. The
 5. How much did the automated reviews cost, in money or subscription usage?
 6. How long did each work package take in human time, and how much of it was review and approval?
 7. How many operator approvals does one upstream release need in practice? The ADR names approval fatigue as a risk ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)), but there is no measurement.
-8. Does the stated minimum of Docker Compose v2.33.1 work? CI runs only 5.8.1 ([README](../../README.md#local-checks); [ci/install-tools.sh](../../ci/install-tools.sh)).
+8. Does the stated minimum of Docker Compose v2.33.1 work? The [README](../../README.md#local-checks) states it. CI tests the kit only with the version on the GitHub runner, 2.38.2 on 2026-12-24 ([run 51684328340](https://github.com/agenticcodingops/software-factory/actions/runs/51684328340)).
 
 ## Who wrote what
 
