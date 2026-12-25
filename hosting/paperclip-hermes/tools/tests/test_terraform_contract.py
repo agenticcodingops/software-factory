@@ -69,6 +69,15 @@ class PinTests(unittest.TestCase):
         # Unset keeps the policy on destroy; any value, also false, gives the imported baseline a diff.
         self.assertNotRegex(text, r"(?m)^\s*reset_acl_on_destroy\s*=")
 
+    def test_backup_account_containers_state_their_version_level_immutability(self):
+        # AzAPI 2.14.0 compares a null property with the answer of Azure: enabled = true for a container of an account with
+        # this feature would be a difference in every plan, and trust refuses a plan with a difference.
+        text = (BASE / "modules/trust/storage.tf").read_text()
+        containers = text.split('module "backups" {', 1)[1].split("containers = {", 1)[1].split("\n  }", 1)[0]
+        found = re.findall(r'^    (\w+)\s*= \{ name = .*$', containers, re.M)
+        self.assertEqual(found, ["backups", "staging"])
+        self.assertEqual(containers.count("immutable_storage_with_versioning = { enabled = true }"), 2)
+
     def test_ops_federation_has_no_environment_only_fallback(self):
         text = (BASE / "modules/trust/main.tf").read_text()
         self.assertIn(":job_workflow_ref:${ref}", text)

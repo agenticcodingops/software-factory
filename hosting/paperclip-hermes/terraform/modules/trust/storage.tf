@@ -26,7 +26,9 @@ module "backups" {
     backups = { name = "backups", immutable_storage_with_versioning = { enabled = true } }
     # Retain the old container so upgrading does not try to delete locked staging blobs.
     # All restore/operator grants now point to module.staging; no new uploads go here.
-    staging = { name = "restore-staging" }
+    # The account already has version-level immutability, so the setting changes nothing for the container. It is written
+    # here because AzAPI shows a difference in every plan if it is null and Azure returns enabled = true.
+    staging = { name = "restore-staging", immutable_storage_with_versioning = { enabled = true } }
   }
   storage_management_policy_rule = {
     backups = {
