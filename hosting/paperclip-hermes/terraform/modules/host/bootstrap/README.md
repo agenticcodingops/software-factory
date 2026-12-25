@@ -312,22 +312,24 @@ See [blkid](https://man7.org/linux/man-pages/man8/blkid.8.html),
 
 ### Package pins
 
-The age pin is `1.1.1-1ubuntu0.24.04.3` from noble-security (also in updates).
+The age pin is a minimum: `1.1.1-1ubuntu0.24.04.3` from noble-security (also in updates).
+Cloud-init installs the newest age from Ubuntu's signed index, and makes no delivery key
+if that version is older. The Ubuntu index keeps only the newest update of a package, so
+an exact version would stop every new VM of a published release at the next age update.
 See [package metadata](https://packages.ubuntu.com/noble/age) and the
 [Ubuntu changelog](https://changelogs.ubuntu.com/changelogs/pool/universe/a/age/age_1.1.1-1ubuntu0.24.04.3/changelog).
 The [Ubuntu CVE review](https://ubuntu.com/security/CVE-2024-56327) and
 [USN-8372-1](https://ubuntu.com/security/notices/USN-8372-1) report a plugin-name
 validation issue, fixed for noble in `1.1.1-1ubuntu0.24.04.3+esm1` via ESM Apps.
 That is outside the required public pockets and is not silently substituted.
-This public pin retains that known issue. The root-only identity generated here
+The minimum version retains that known issue. The root-only identity generated here
 is native X25519; the agent invokes only `age-keygen -y` with descriptor-read
 input and accepts only native recipient output. The wider kit age usage needs
 its own security follow-up.
 
-A superseded updates or security version can leave the archive. Installing a
-new VM then fails closed until the pin is raised; existing VMs' creation data
-remains fixed. The same review discipline applies to the exact Tailscale pin
-`1.104.7` from the stable noble index. Age and Tailscale retain their exact pins. `parted` and `e2fsprogs` are also
+Raise the minimum when a reviewed Ubuntu update fixes something that matters here; existing VMs' creation data
+remains fixed. Tailscale keeps its exact pin,
+`1.104.7` from the stable noble index: that repository also keeps old versions. `parted` and `e2fsprogs` are also
 requested explicitly for the disk initializer; image-compatible disk utilities
 and normal package dependencies remain apt-managed.
 
