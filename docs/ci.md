@@ -353,8 +353,9 @@ The rule below asks for one thing: the `checks` status from GitHub Actions must 
 human approval, so a person who works alone, or an agent, can still merge.
 
 It is not one of the managed [ruleset payloads](../hosting/paperclip-hermes/rulesets/README.md).
-`public-repo.json` there is stricter: it also needs an approving review of a second person. It requires
-`checks` too, so remove this rule when you apply that one.
+`public-repo.json` there is stricter: it also needs an approving review of a second person, but organization
+administrators can bypass both the review and the checks through a pull request. It requires `checks` too. Both rules
+can be on together; keep this one if administrators must not merge red tests either.
 
 An administrator of the repository runs this once, in a Linux, macOS or WSL shell:
 
@@ -379,12 +380,17 @@ gh api --method POST repos/agenticcodingops/software-factory/rulesets --input - 
 JSON
 ```
 
-It prints the number of the new rule. Check that the rule is active; this must print `checks`:
+It prints the number of the new rule. Put that number in the first line below, and check that this rule is active. The
+output must be `checks`; no output means that the rule is not active:
 
 ```bash
+RULE=<number>
 gh api repos/agenticcodingops/software-factory/rules/branches/main \
-  --jq '.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context'
+  --jq ".[] | select(.ruleset_id == $RULE and .type == \"required_status_checks\") | .parameters.required_status_checks[].context"
 ```
+
+To find the number again later:
+`gh api repos/agenticcodingops/software-factory/rulesets --jq '.[] | [.id, .name] | @tsv'`.
 
 Nobody can bypass the rule, administrators included. If it ever blocks a repair, turn it off and on again under
 **Settings > Rules > Rulesets > software-factory-checks**, or delete it with the number from the first command:
