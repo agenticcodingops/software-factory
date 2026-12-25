@@ -14,7 +14,7 @@ flowchart LR
   kit --> e2e["Test: kit-e2e, separate from the mock plans"]
   ci --> rel["Release: kit archive, checksum, attestation"]
   e2e --> rel
-  rel --> setup["Setup: operator bootstrap, run once by a person"]
+  rel --> setup["Setup: operator bootstrap, several steps run by a person"]
   setup --> azure["Platform: trust, host and tailnet stacks, tested offline only"]
   azure --> approve["Deploy: ph-deploy, approved by a person in the production environment, never run live"]
 ```
