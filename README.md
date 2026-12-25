@@ -26,20 +26,23 @@ later than v0.9.0. Read the [limits](docs/site/limits.md) first.
 
 ## Choose how to host it
 
-The agents always run in Docker containers. You choose who creates and operates the machine that runs Docker.
+The agents always run in containers. You choose who creates and operates the machine that runs them. None of the options is
+ready for production.
 
 | Option | Choose it when | What works today |
 | --- | --- | --- |
 | **A. Azure VM, operated by this project.** Terraform and GitHub Actions create, back up, stop and remove one VM | You want approved deployments, scheduled backups and cost checks, and you have GitHub Enterprise and Azure | Pilot: tested offline only, never run on a real subscription |
-| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have no GitHub Enterprise or Azure, or you want to choose the machine and its hours. You do the updates, backups and monitoring yourself | Not supported yet. The kit is Implemented, but there is no complete guide, no test of the whole installer, and no scheduled backup without Azure storage |
+| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have no GitHub Enterprise or Azure, or you want to choose the machine and its hours. You do upgrades, backups and monitoring by hand | Not supported yet. The kit is Implemented, but there is no complete guide, no test of the whole installer, and no scheduled backup without Azure storage |
 | **C. Managed container service,** such as Azure Container Apps | You want no operating system to look after | Not started, and not planned for now |
 
 You do not need a VM to use a Claude or ChatGPT subscription: the sign-in happens inside a container, so it is the same
-for A and B. The kit limits a Claude subscription to one person who starts and watches the runs. For a team or for
-unattended agents, use an API key. Hermes accepts only an OpenAI API key today.
+for A and B. No sign-in has been recorded on a real host yet. The kit's rules limit a Claude subscription to one person who
+starts and watches the runs, and the provider's terms still apply. For a team or for unattended agents, use an API key.
+Hermes accepts only an OpenAI API key today.
 
+Azure is the only cloud with automation today. AWS may follow, without a promise or a date.
 [ADR 0003](docs/adr/0003-hosting-options.md) (status: Proposed) compares cost, security, backups and sign-in types, and
-says what a later AWS version would need.
+says what an AWS version would need.
 
 ## Status
 
