@@ -196,7 +196,7 @@ The workflow changes nothing on Azure and prints no token.
 
    Expected before you merge: `ph-plan` is **red on this pull request**, and it opens an issue
    `Workflow shape suspect` that names `.github/workflows/live-check-p1.yml`. That is right: it reports every workflow
-   that it does not know. Merge anyway, for this file only. The workflow must be on `main`, because GitHub lets only
+   that it does not know. Merge anyway, for this file only: put no other change in this pull request. The workflow must be on `main`, because GitHub lets only
    `main` use the environment `ops`.
 5. Run it:
 
@@ -212,7 +212,7 @@ The workflow changes nothing on Azure and prints no token.
    no entry fits this workflow.
 
    - `P1 FAILED`: **stop.** Put no real data on the server. Turn it off with `ph-power` and report.
-   - `P1 UNCLEAR`: the check says nothing. Report the lines above it.
+   - `P1 UNCLEAR`, or a red run without a `P1` line: the check says nothing. Report the lines above it.
 6. Remove the workflow on the same day, whatever the result is:
 
    ```sh

@@ -142,7 +142,8 @@ You install the release that **made the backup**. A kit only restores a backup o
 
 4. Delete the whole `"ops": {...}` entry from `workflow_refs` in `config/instance.tfvars.json`. Step 6
    refuses with `Stale ops SHAs` otherwise. Until you hand the ops callers off again in step 9, the
-   scheduled runs of the old server fail. That is expected.
+   scheduled runs of the old server fail. That is expected. The old server then gets no new backup, and Azure
+   deletes each old one 45 days after it was made.
 5. Write new dates in `cost-query.json` ([A7](first-install.md#a7-create-the-cost-query)).
 6. Create the identities for the new target. This is step
    [A8](first-install.md#a8-create-the-vault-and-identities-trust) with one more option,
@@ -236,7 +237,7 @@ has measured how long; allow half a day, and begin early.
 
    All three can stop the server: `ph-host-monitor` starts a `ph-power` stop when the server has run for
    `daily_run_hours`, also if a restore is in progress. Until you turn them on again, no workflow watches the
-   server and no alert arrives.
+   server and no alert arrives. The budgets in Azure still work, and they can still stop the server.
 
    The last command lists the runs that have not ended. Expected: nothing. If it lists a run of one of these
    three, of `ph-power` or of `ph-deploy`, wait until it has ended and run the last command again.
@@ -322,10 +323,11 @@ key.
    Expected: one line that starts with `age1`. If it says `A restore identity already exists`, run
    `sudo /opt/software-factory/current/sfctl restore-abort` and try again. The key is lost if the server
    restarts; then do this whole part again.
-2. **On your computer**, with that line as `<restore-recipient>`:
+2. **On your computer**, in `bash` or `zsh`, with that line as `<restore-recipient>`:
 
    ```sh
    set -o pipefail
+   rm -f "$HOME/sf-restore/recovery.tar.age"
    age --decrypt --identity <key-file> "$HOME/sf-restore/backup.tar.age" |
      age --encrypt --recipient <restore-recipient> --output "$HOME/sf-restore/recovery.tar.age" && echo READY
    ```
@@ -363,6 +365,9 @@ Expected: `Verified recovery bundle hashes and manifest`. It changes nothing. If
 data is still there. Do not add `--staged` here, because that deletes the one-use key.
 
 ### 5. Delete the present application data
+
+The commands of parts 5 and 6 come from the code and have never run on a real server. Your first real restore is their
+first run. Try it once while the server holds only test data.
 
 **From here on the applications are down, and the present data is deleted.** Go on only if part 4 printed its
 expected line and you have the copy of part 2.
