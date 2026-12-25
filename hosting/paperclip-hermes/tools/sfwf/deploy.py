@@ -58,6 +58,7 @@ LAPSE = timedelta(seconds=60)
 FIRST_BACKUP_REASON = "nightly"  # kit/backup.sh: the scheduled full backup; pre-upgrade needs a previous release
 PIN_POLLS = 45  # one a minute: on the first boot cloud-init may check the whole data disk
 SECRETS = ("github-token", "openai-api-key")  # the names sfctl configure-install may report as missing
+HEALTH_POLLS = 10  # 30 seconds apart, as long as the kit waits for its services (backup-restore.py restart_services)
 SAS_MARGIN = timedelta(hours=72)  # a resumed first install delivers a new SAS when the last one ends sooner
 ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-failed", "public-ip-unavailable": "deploy-failed",
           "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
@@ -1184,9 +1185,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         check_health(job, failed=bool(result.exit_code))
     elif mode == "reapply":
         check_health(job)
-    elif not healthy(runcmd.health(t)):  # resume: the run that upgraded the host may have stopped before its check
+    elif not settled_health(t):  # resume: the run that upgraded the host may have stopped before its check
+        if rs:
+            live_recovery_until(tags, rs=rs)  # after the window a run at the recovery SHA is refused too
         # Only with the recovery tags does a run at the recovery SHA roll back (decide).
-        raise refused("deploy-failed", "the upgraded host is not healthy, so this version is not approved; " + (
+        raise refused("deploy-failed", "the upgraded host is not healthy, so this run approves and hands over nothing; " + (
             "dispatch ph-deploy again, or roll back with ph-deploy at the recovery SHA " + rs if rs else
             "dispatch ph-deploy again, or go back by hand: run on the host: sudo " + runcmd.KIT + "/sfctl rollback"))
     job.line(port_scan(public_ip(t, vm)))
@@ -1299,6 +1302,17 @@ def publish_tags(job, previous, source):
 
 def healthy(health):
     return isinstance(health, dict) and health.get("healthy") is True
+
+
+def settled_health(target):
+    """Healthy now or within five minutes. Docker starts the services of an unresolved upgrade with the VM, because the kit
+    takes no pre-stop backup then, and nothing waits for them."""
+    for attempt in range(HEALTH_POLLS):
+        if attempt:
+            sleep(30)
+        if healthy(runcmd.health(target)):
+            return True
+    return False
 
 
 def clear_recovery(job, approved, recovery_sha, source, *, unhealthy="finalize-unverified"):

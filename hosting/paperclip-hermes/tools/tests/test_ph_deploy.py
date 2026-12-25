@@ -132,6 +132,7 @@ class DeployTestCase(World, unittest.TestCase):
 
     def pending(self, **tags):
         self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.NEW, previous=w.OLD)
+        self.agent_current = w.NEW
         self.tags.update(tags)
 
     def until(self, hours):
@@ -672,6 +673,20 @@ class UpgradeTests(DeployTestCase):
                 self.assertEqual(self.protocol_writes(), [])
                 self.assertEqual(self.manifests(), [])
                 self.at("alert", "deploy-failed", w.NEW)
+        with self.subTest("the candidate is unhealthy after the window: the advice names no rollback that would be refused"):
+            self.fresh()
+            self.pending(**dict(until, **{"sf-approved-sha": w.NEW, "sf-recovery-until": self.until(-1)}))
+            self.health.update(healthy=False)
+            self.refused(self.run_deploy(), "recovery-expired")
+            self.assertEqual((self.protocol_writes(), self.manifests()), ([], []))
+        with self.subTest("the services still start after the boot"):
+            self.fresh()
+            self.pending()
+            self.power = "deallocated"
+            self.health.update(healthy=False)
+            self.hooks["health"] = lambda: self.health.update(healthy=self.names().count("sleep") >= 3)
+            self.ok(self.run_deploy())
+            self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
         with self.subTest("journal awaiting handoff for another candidate"):
             self.fresh()
             self.kit["last-op"] = w.journal("healthy-awaiting-handoff", candidate=w.OTHER, previous=w.OLD)
