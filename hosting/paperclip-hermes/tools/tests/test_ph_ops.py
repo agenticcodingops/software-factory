@@ -1128,6 +1128,42 @@ class SessionTests(unittest.TestCase):
             self.assertNotIn("BACKUP_CONTAINER_SAS_URL",log.read_text())
 
 
+class OperatorPagesTests(unittest.TestCase):
+    """The operator pages quote the workflows' own texts and know every alert."""
+
+    @staticmethod
+    def page(name):
+        return " ".join((ROOT / name).read_text(encoding="utf-8").split())
+
+    def test_the_alert_page_explains_every_alert(self):
+        rows = [line.split("|") for line in (ROOT / "docs/operator/alerts.md").read_text(encoding="utf-8").splitlines()
+                if line.startswith("| `")]
+        self.assertEqual([row for row in rows if len(row) != 6 or not all(cell.strip() for cell in row[1:5])], [])
+        listed = " ".join(row[1] for row in rows) + self.page("docs/operator/alerts.md").split("## Names that you do not get", 1)[1]
+        self.assertEqual([kind for kind in sorted(alerts.KINDS) if "`" + kind + "`" not in listed], [])
+
+    def test_the_pages_quote_the_missing_forecast(self):
+        text = str(ops.NoForecast())
+        self.assertIn(text + ". Evaluation failed closed.", self.page("docs/operator/cost.md"))
+        for name in ("live-checks.md", "alert-drills.md"):
+            with self.subTest(name):
+                self.assertIn("`" + text.split(". ")[0] + ".`", self.page("docs/operator/" + name))
+
+    def test_the_guide_quotes_the_refused_start_and_the_removed_disk(self):
+        for source, parts, name in (
+                ("ops.py", ("start: refused: command outside the authorized mode", "; the handoff after an upgrade is not "
+                            "complete: finish it (docs/operator/live-checks.md, C5), then start again"), "live-checks.md"),
+                ("deploy.py", ("first install: continuing after a host apply that created no VM; the data disk ", "is gone"), "first-deploy.md")):
+            with self.subTest(name):
+                code = (TOOLS / "sfwf" / source).read_text(encoding="utf-8")
+                for part in parts:
+                    self.assertIn('"' + part + '"', code)
+                self.assertIn("`" + "".join(parts) + "`", self.page("docs/operator/" + name))
+
+    def test_the_kit_readme_names_no_check_that_the_operator_cannot_find(self):
+        self.assertNotRegex(self.page("hosting/paperclip-hermes/kit/README.md"), r"pilot step|\bL[1-9]\b")
+
+
 from test_sfwf_config import FakeAPITestCase
 
 
