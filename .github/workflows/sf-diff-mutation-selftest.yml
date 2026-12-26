@@ -1,0 +1,39 @@
+name: sf-diff-mutation-selftest
+
+# Calls sf-diff-mutation.yml on planted changes, and passes only when the gate gives each one its expected verdict.
+# Nothing requires this status, so a paths filter is safe here.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/sf-diff-mutation*.yml
+      - ci/diff-mutation.py
+      - ci/diff_mutation/**
+      - ci/requirements-mutation.txt
+      - ci/tests/diff_mutation_fixture.py
+      - ci/tests/fixtures/diff-mutation/**
+      - risk-map/risk_map.py
+  schedule:
+    - cron: '25 5 * * 1'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scenario:
+    name: ${{ matrix.scenario }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every scenario of ci/tests/fixtures/diff-mutation/scenarios.json. A unit test compares the two lists.
+        scenario: [
+          strong, weak, accepted, accepted-too-late, stale, t3-survivor, mixed, mixed-accepted,
+          timeout, port, order, leftovers, unclean, forged, removed, constant, csharp, typescript,
+          comment, docs,
+        ]
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sf-diff-mutation.yml
+    with:
+      self-test: ${{ matrix.scenario }}
+      artifact-name: diff-mutation-result-${{ matrix.scenario }}
+      timeout-minutes: 15

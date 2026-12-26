@@ -1,0 +1,22 @@
+{
+  "strong": {"layers": ["change", "strong"], "verdict": "pass", "reason": "score 100.00% meets the floor", "exit": 0},
+  "weak": {"layers": ["change", "weak"], "verdict": "fail", "reason": "is below the floor of 70.00%", "exit": 1, "survivors": true},
+  "accepted": {"before": ["accepted-list"], "layers": ["accepted"], "verdict": "pass", "reason": "with 1 of 3 mutants accepted as equivalent", "exit": 0, "accepted": 1},
+  "accepted-too-late": {"layers": ["accepted", "accepted-list"], "verdict": "fail", "reason": "is below the floor of 70.00%", "exit": 1, "survivors": true},
+  "stale": {"layers": ["change", "strong", "stale"], "verdict": "fail", "reason": "stale accepted survivor", "exit": 1},
+  "t3-survivor": {"layers": ["refund"], "verdict": "fail", "reason": "T3: 1 of 9 mutants were not detected and are not accepted", "exit": 1, "survivors": true},
+  "mixed": {"layers": ["mixed", "strong"], "verdict": "fail", "reason": "function fee, which mutmut cannot mutate", "exit": 1},
+  "mixed-accepted": {"before": ["unmutated-list"], "layers": ["mixed", "strong"], "verdict": "pass", "reason": "changed parts of the code got no mutants", "exit": 0},
+  "timeout": {"layers": ["loop"], "verdict": "fail", "reason": "2 of 9 detected mutants timed out", "exit": 1},
+  "port": {"layers": ["change", "port"], "verdict": "fail", "reason": "is below the floor of 70.00%", "exit": 1, "survivors": true},
+  "order": {"layers": ["order"], "verdict": "fail", "reason": "fail on their own without any mutant, before its first mutant", "exit": 1},
+  "leftovers": {"layers": ["change", "leftovers"], "verdict": "fail", "reason": "is below the floor of 70.00%", "exit": 1, "survivors": true},
+  "unclean": {"layers": ["change", "unclean"], "verdict": "fail", "reason": "fail on their own without any mutant, after shop.price.x_discount", "exit": 1},
+  "forged": {"layers": ["change", "weak", "forged"], "verdict": "fail", "reason": "is below the floor of 70.00%", "exit": 1, "survivors": true},
+  "removed": {"layers": ["removed"], "verdict": "fail", "reason": "method LimitedAccount.may_order of a class that still exists", "exit": 1},
+  "constant": {"layers": ["constant"], "verdict": "fail", "reason": "the changed code gave no mutants", "exit": 1},
+  "csharp": {"layers": ["csharp"], "verdict": "fail", "reason": "no mutation tool supports this file", "exit": 1},
+  "typescript": {"layers": ["typescript"], "verdict": "fail", "reason": "no mutation tool supports this file", "exit": 1},
+  "comment": {"layers": ["comment"], "verdict": "not_applicable", "reason": "no code changed", "exit": 0},
+  "docs": {"layers": ["docs"], "verdict": "not_applicable", "reason": "no T2 or T3 path changed", "exit": 0}
+}
