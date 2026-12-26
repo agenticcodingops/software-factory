@@ -160,7 +160,10 @@ class DeployWorld:
         self.join_stdout, self.join_exit = "", 0
         self.node_stdout = ""
         # The VM, its tags and its host state: an initialized host at OLD by default.
-        self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example", "location": "uksouth"}
+        self.vm = {"id": vm_id(), "vmId": GUID, "timeCreated": (NOW - timedelta(days=30)).isoformat(), "name": "example", "location": "uksouth",
+                   "vm_size": "Standard_B2as_v2"}
+        self.offered = {"Standard_B2as_v2", "Standard_B4as_v2", "Standard_D4as_v5"}  # the sizes Azure can give this VM
+        self.planned_sizes = []  # vm_size in the variables of every host plan
         self.vm_present, self.in_state = True, True
         self.tags = {"sf-approved-sha": OLD, "sf-delivery-recipient": RECIPIENT + ";vm=" + GUID}
         self.vm_custom_data = CUSTOM_OLD
@@ -344,10 +347,12 @@ class DeployWorld:
 
     def start(self, target):
         self.log.append(("start",))
+        self.hook("start")
         self.power = "running"
 
     def deallocate(self, target):
         self.log.append(("deallocate",))
+        self.hook("deallocate")
         self.power = "deallocated"
 
     def write_tags(self, target, values):
@@ -431,6 +436,19 @@ class DeployWorld:
             self.log.append(("disk-list",))
             # Without --subscription the CLI asks the login's default subscription, which here has no such disk.
             return copy.deepcopy(self.disks) if args[2:4] == ("--subscription", SUBSCRIPTION) else []
+        if args[:4] == ("vm", "list-vm-resize-options", "--ids", self.vm["id"]):
+            self.log.append(("resize-options",))
+            self.hook("resize-options")
+            return [{"name": name, "numberOfCores": 2} for name in sorted(self.offered)]
+        if args[:4] == ("resource", "patch", "--ids", self.vm["id"]):
+            # Only the size may be in the body: everything else of the VM stays as it is.
+            body = json.loads(args[args.index("--properties") + 1])
+            if set(body) != {"hardwareProfile"} or set(body["hardwareProfile"]) != {"vmSize"} or self.power != "deallocated":
+                raise AssertionError("unexpected VM write " + json.dumps(body))
+            self.log.append(("size", body["hardwareProfile"]["vmSize"]))
+            self.vm["vm_size"] = body["hardwareProfile"]["vmSize"]  # Azure can show it also after a failure
+            self.hook("size")
+            return {}
         raise AssertionError("unexpected az " + " ".join(args[:3]))
 
     # ------------------------------------------------------------ Terraform
@@ -509,6 +527,8 @@ class DeployWorld:
             speculative = "-refresh=false" in args
             given = variables.get("bootstrap_custom_data")
             self.log.append(("plan", kind, self.label(given), variables.get("bootstrap_render_for_new_vm"), speculative, identity, side))
+            if kind == "host":
+                self.planned_sizes.append(variables.get("vm_size"))
             self.hook("plan-" + kind)
             Path(out).write_text(json.dumps(self.plan_for(kind, variables, speculative)))
             return ""
@@ -526,7 +546,8 @@ class DeployWorld:
             if kind == "host" and terraform._creates_vm(data):
                 self.created += 1
                 self.vm = {"id": vm_id(), "vmId": NEW_GUID if self.created == 1 else str(uuid.UUID(int=10 + self.created)),
-                           "timeCreated": self.now.isoformat(), "name": "example", "location": "uksouth"}
+                           "timeCreated": self.now.isoformat(), "name": "example", "location": "uksouth",
+                           "vm_size": "Standard_B2as_v2"}
                 self.vm_present, self.in_state, self.tags = True, True, {}
                 self.vm_custom_data = data["planned_values"]["outputs"]["invariants"]["value"]["custom_data"]
                 self.power = "running"

@@ -530,6 +530,16 @@ class WorkflowPolicyTests(unittest.TestCase):
                 value_model["jobs"]["host"]["extra_steps"] = "      - run: " + policy.CLI + "print-context\n        " + key + ": " + value + "\n"
                 self.assert_rule("execution", value_model)
 
+    def test_the_vm_size_input_reaches_only_the_resolve_job_of_ph_deploy(self):
+        path = ROOT / ".github/workflows/ph-deploy.yml"
+        self.assertIn("SF_VM_SIZE: ${{ inputs.vm_size }}", path.read_text())
+        self.assertEqual(policy.check(path), [])
+        for job in ("resolve", "host"):
+            with self.subTest(job=job):
+                value = model()
+                value["jobs"][job]["env"]["SF_VM_SIZE"] = "${{ inputs.vm_size }}"
+                self.assert_rule("execution", value)
+
     def test_step_and_job_env_cannot_override_context(self):
         for key in ("SF_JOB_KIND", "SF_TARGET", "SF_IDENTITIES", "SF_GATE_CLEARANCE", "SF_JOB_CONTEXT", "SF_OTHER", "GITHUB_TOKEN", "BASH_ENV"):
             with self.subTest(key=key, scope="step"):

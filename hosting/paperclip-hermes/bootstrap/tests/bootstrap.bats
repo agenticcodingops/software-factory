@@ -1136,7 +1136,7 @@ v['backends']['host-primary']=dict(v['backends']['trust'],key='host-primary.tfst
 root=Path.cwd()/'hosting/paperclip-hermes/terraform/stacks/host/variables.tf'
 import re
 v={k: 'fixture' for k,b in re.findall(r'^variable "([^"]+)" \{\n(.*?)^}',root.read_text(),re.M|re.S) if not re.search(r'^\s*default\s*=',b,re.M)}
-v.update(budget_start='obsolete input', always_on='true', rg_managed_by='host',resource_group_name='rg-example',subscription_resource_id='/subscriptions/'+os.environ['TARGET_SUB'],protocol_tags={k:'original' for k in ('sf-approved-sha','sf-recovery-sha','sf-recovery-until','sf-delivery-recipient','sf-maintenance-until')},bootstrap_custom_data=base64.b64encode(b'original bootstrap').decode())
+v.update(budget_start='obsolete input', always_on='true', allowed_vm_sizes=['Standard_B2as_v2','Standard_B4as_v2'], vm_size='Standard_B2as_v2', rg_managed_by='host',resource_group_name='rg-example',subscription_resource_id='/subscriptions/'+os.environ['TARGET_SUB'],protocol_tags={k:'original' for k in ('sf-approved-sha','sf-recovery-sha','sf-recovery-until','sf-delivery-recipient','sf-maintenance-until')},bootstrap_custom_data=base64.b64encode(b'original bootstrap').decode())
 (home/'config/host-primary.tfvars.json').write_text(json.dumps(v))
 PY
   run trust --scope subscription --apply
@@ -1155,6 +1155,8 @@ assert 'budget_start' not in v
 # Terraform would read the string "true" as true. It gets the decision of the workflows; the file keeps the operator's text.
 applied=json.loads(next(l for l in lines[rg:] if l.startswith('TF_VARS ')).split(' ',1)[1])
 assert applied['always_on'] is False and v['always_on']=='true'
+# The workflows read allowed_vm_sizes. Terraform has no such variable, so it does not get it, and the file keeps it.
+assert 'allowed_vm_sizes' not in applied and v['allowed_vm_sizes']==['Standard_B2as_v2','Standard_B4as_v2']
 assert len(v['protocol_tags'])==5 and v['protocol_tags']['sf-maintenance-until']=='original'
 assert __import__('base64').b64decode(v['bootstrap_custom_data'])==b'original bootstrap'
 PY

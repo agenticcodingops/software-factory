@@ -105,10 +105,17 @@
       "default": ["paperclip", "hermes"]
     },
     "vm_size": {
-      "description": "Azure VM size. Leave it out to use the size that fits the apps.",
+      "description": "Azure VM size of the Basv2, Dasv5 or Easv5 family, for example Standard_B4as_v2. Leave it out to use the size that fits the apps.",
       "type": ["string", "null"],
-      "pattern": "^[A-Za-z0-9_]+$",
+      "pattern": "^Standard_(B(2|4|8|16|32)as_v2|D(2|4|8|16|32|48|64|96)as_v5|E(2|4|8|16|20|32|48|64|96)as_v5)$",
       "default": null
+    },
+    "allowed_vm_sizes": {
+      "description": "The sizes that a ph-deploy run may set with its vm_size input. While the server has a size of this list, later runs keep it. Without this list, vm_size alone sets the size. The workflows read this list, Terraform does not.",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {"type": "string", "pattern": "^Standard_(B(2|4|8|16|32)as_v2|D(2|4|8|16|32|48|64|96)as_v5|E(2|4|8|16|20|32|48|64|96)as_v5)$"}
     },
     "shutdown_time": {
       "description": "Local shutdown time as HHMM.",

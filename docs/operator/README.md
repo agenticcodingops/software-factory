@@ -27,6 +27,7 @@ behaves differently, stop and report it.
 | You want the server on 24 hours a day (not supported yet) | [Run the server 24 hours a day](first-deploy.md#run-the-server-24-hours-a-day) |
 | The GitHub token expires soon | [Renew the GitHub token](first-deploy.md#renew-the-github-token) |
 | You want another time zone, stop time or model | [Change a host setting later](first-deploy.md#change-a-host-setting-later) |
+| You want a bigger or a smaller server | [Change the size](first-deploy.md#change-the-size) |
 | You install a newer release | [Install a later release](upgrade.md) |
 | The new release does not work, and you want the old one back | [Upgrade, step 5](upgrade.md#5-check-the-applications), at once: it is possible for 24 hours only |
 | A deploy run stops | [When the run stops](first-deploy.md#b4-when-the-run-stops) |

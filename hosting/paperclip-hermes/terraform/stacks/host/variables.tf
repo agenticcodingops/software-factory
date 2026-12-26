@@ -64,6 +64,10 @@ variable "vm_size" {
   type        = string
   description = "Optional per-target size override."
   default     = null
+  validation {
+    condition     = var.vm_size == null || can(regex("^Standard_(B(2|4|8|16|32)as_v2|D(2|4|8|16|32|48|64|96)as_v5|E(2|4|8|16|20|32|48|64|96)as_v5)$", var.vm_size))
+    error_message = "vm_size must be a Basv2, Dasv5 or Easv5 size, for example Standard_B4as_v2."
+  }
 }
 
 variable "shutdown_time" {

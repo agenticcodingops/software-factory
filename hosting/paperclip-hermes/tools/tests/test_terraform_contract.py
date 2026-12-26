@@ -19,7 +19,7 @@ import host_state_fixture as host_state
 from test_sfwf_azure import CUSTOM, DIGEST
 from test_terraform_guards import module
 from trust_fixture import targets as trust_targets
-from sfwf import tailnet, terraform
+from sfwf import config, tailnet, terraform
 
 BASE = Path(__file__).resolve().parents[2] / "terraform"
 renderer = module("render-host")
@@ -57,6 +57,15 @@ class PinTests(unittest.TestCase):
         for path in (BASE / "modules").glob("*/versions.tf"):
             for version in re.findall(r'version\s*=\s*"([^\"]+)"', path.read_text()):
                 self.assertIn("<", version)
+
+    def test_the_tools_and_terraform_have_the_same_default_vm_size(self):
+        text = (BASE / "modules/host/main.tf").read_text()
+        two, one = re.search(r'sku_size\s*= coalesce\(var\.vm_size, length\(var\.apps\) == 2 \? "(\w+)" : "(\w+)"\)\n', text).groups()
+        for apps, size in ((None, two), (["paperclip", "hermes"], two), (["paperclip"], one), (["hermes"], one)):
+            for values in ({}, {"vm_size": None}):
+                with self.subTest(apps=apps, values=values):
+                    self.assertEqual(config.wanted_size(values | ({} if apps is None else {"apps": apps}), None, "")[0], size)
+        self.assertEqual(config.wanted_size({"vm_size": "Standard_B8as_v2"}, None, "")[0], "Standard_B8as_v2")
 
     def test_protection_and_join_generation_are_literal_and_independent(self):
         text = (BASE / "modules/host/main.tf").read_text()

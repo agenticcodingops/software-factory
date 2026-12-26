@@ -36,6 +36,9 @@ on:
         required: false
         type: boolean
         default: false
+      vm_size:
+        required: false
+        type: string
 permissions: {}
 jobs:
   run:
@@ -54,3 +57,4 @@ jobs:
       override_replace: ${{ inputs.override_replace == true }}
       override_cost: ${{ inputs.override_cost == true }}
       finalize_handoff: ${{ inputs.finalize_handoff == true }}
+      vm_size: ${{ inputs.vm_size }}

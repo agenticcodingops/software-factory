@@ -22,7 +22,7 @@ If somebody shuts the VM down from inside, with `sudo poweroff` for example, Azu
 | Vault: backups, Terraform state, Key Vault | full price. Each backup is deleted after 45 days | under £3 |
 | Budgets, action groups, the small stop app | almost nothing | about 0 |
 
-While the VM is on, it costs about £0.14 an hour more with both apps. So 8 hours every day is about £50 a month in
+While the VM is on, it costs about £0.14 an hour more with both apps and the default size ([a bigger size costs more](#budget-for-a-bigger-server)). So 8 hours every day is about £50 a month in
 total, and 12 hours every day about £67. [ADR 0003](../adr/0003-hosting-options.md) uses newer prices and comes to about £40
 for 8 hours. Plan with the higher number until your first real bill. A server that runs 24 hours a day costs about £57 a
 month with one app and £105 with both ([the budget for it](#budget-for-a-server-that-runs-24-hours-a-day)).
@@ -77,6 +77,24 @@ Set `pilot_monthly_cap` and `headroom` to the budget that you want, before the f
   subscription. The example has 150, so about 20 is left for the vault and everything else.
 - When that forecast is above 95 % of `monthly_credit`, the workflows stop the VM too. With 150 that is 142.50, far above
   the cost of this server alone.
+
+### Budget for a bigger server
+
+If you [change the size](first-deploy.md#change-the-size), the budget does not change with it. These are Azure list prices for UK South in pounds, before tax,
+read on 2026-12-26. They are not bills:
+
+| Size | An hour | 8 hours | 31 days with 8 hours, with the disks and the IP address (£8.8) |
+| --- | --- | --- | --- |
+| `Standard_B2as_v2` | £0.0648 | £0.52 | about £25 |
+| `Standard_B4as_v2` | £0.1296 | £1.04 | about £41 |
+| `Standard_B8as_v2` | £0.2593 | £2.07 | about £73 |
+
+- **For a few busy days**, one day of 8 hours on `Standard_B8as_v2` costs about £1 more than on `Standard_B4as_v2`. Check that your budget has room for it.
+- **For a whole month** on `Standard_B8as_v2`, the example budget of 80 is too low. The calculation above gives a budget of at least £103: £73, and £9 for 4 more
+  days, divided by 0.8. Raise `pilot_monthly_cap` and `headroom`, and check that `monthly_credit` is still high enough. Do this before you change the size.
+- The `ph-deploy` run shows the prices of both sizes before you approve it, and `ph-plan` shows them on a pull request that changes `vm_size`. They are in US dollars. The run
+  warns when 30 days of the new size cost more than 80 % of the budget or 85 % of `monthly_credit`. It compares the numbers without converting the currency, and the disks
+  are not in them. It never refuses the size because of the cost.
 
 ### Budget for a server that runs 24 hours a day
 
@@ -271,6 +289,7 @@ starts it again. A stop by the workflows themselves opens this issue too, becaus
    | Look at | It says |
    | --- | --- |
    | the open issues `expires`, `cost-forecast` and `stop-outstanding` of the same target | the workflows stopped it |
+   | an open issue `deploy-failed` with `resize-failed` in the text | a size change failed, and the server did not start again ([what to do](first-deploy.md#if-the-run-stops-with-resize-failed)) |
    | your mail from Azure | the budget `<target>-rg` reached 80 % or 100 % |
    | the last runs of `ph-ops`, `ph-cost-guard` and `ph-power` under **Actions** | which workflow stopped it, or who started that run |
    | the **Activity log** of the VM in the Azure portal | who or what stopped it in Azure |

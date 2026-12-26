@@ -48,7 +48,7 @@ public. Leave out your names, addresses, IDs and the content of your data.
 
 | Alert | Meaning | What to do | Closes by itself |
 | --- | --- | --- | --- |
-| `deploy-failed` | a `ph-deploy` run stopped | [When the run stops](first-deploy.md#b4-when-the-run-stops) | By hand, when a later run ends well. A few close themselves |
+| `deploy-failed` | a `ph-deploy` run stopped. With `resize-failed` in the text, a size change did not work. **If the text says `THE HOST IS OFF`, the apps are away until you act** | [When the run stops](first-deploy.md#b4-when-the-run-stops). For `resize-failed`: [the steps](first-deploy.md#if-the-run-stops-with-resize-failed) | By hand, when a later run ends well. A few close themselves |
 | `push-target-ambiguous` | a merge started a `ph-deploy` run that did not know its target. Nothing was deployed | with `default-target-missing`, nothing: this is normal after a merge | By hand |
 | `owner-trust-step` | a deploy ended well. You must now hand off the ops workflows | first install: [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), then [C1](live-checks.md#c1-finalize-the-first-install). Upgrade: [steps 5 to 7](upgrade.md#5-check-the-applications) | Yes, by the finalize |
 | `handoff-pending`, `handoff-expiring`, `handoff-expired` | the handoff after an upgrade is open, has less than two hours left, or is late | [Upgrade, step 6](upgrade.md#6-hand-off-the-ops-workflows) | Yes, after the handoff |
@@ -65,7 +65,7 @@ public. Leave out your names, addresses, IDs and the content of your data.
 
 | Alert | Meaning | What to do | Closes by itself |
 | --- | --- | --- | --- |
-| `host-run-cancelled` | somebody or something cancelled a run while it used the server | look at the run. If you did not cancel it, find out who did. Dispatch it again if you still need it ([D3](alert-drills.md#d3-cancelled-run)) | By hand. It can open again until the run is 48 hours old |
+| `host-run-cancelled` | somebody or something cancelled a run while it used the server | look at the run. If you did not cancel it, find out who did. Dispatch it again if you still need it ([D3](alert-drills.md#d3-cancelled-run)). If the text says that the run was changing the VM size, the server can be off: [what to do](first-deploy.md#if-the-run-stops-with-resize-failed) | By hand. It can open again until the run is 48 hours old |
 | `approval-hold-cancelled` | a run waited too long for your approval and blocked a stop, so it was cancelled | dispatch it again, and approve it at once | By hand |
 | `queue-overflow` | too many runs wait for this server | cancel the runs that you do not need | Yes |
 

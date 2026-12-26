@@ -387,7 +387,8 @@ Do this before the `sf-recovery-until` time from C2. Do [Q-C](#q-c-only-the-reco
 during this run.
 
 1. Take the Q-C "before" snapshot.
-2. Open a PR that changes the `ph-deploy` caller back to R1. Merge it.
+2. Open a PR that changes the `ph-deploy` caller back to R1. If the caller passes `vm_size` and R1 does not have this input (v0.10.1 and earlier), remove
+   both `vm_size` parts in the same PR, or GitHub refuses the run. Merge it.
 3. Dispatch `ph-deploy` with `-f target=<target>` (no `finalize_handoff`) and approve it.
 4. Expected log: `mode: rollback`, `rollback: sf-approved-sha restored to the recovery SHA`,
    `tags: sf-recovery-sha and sf-recovery-until removed`, `rollback: complete`.
@@ -410,7 +411,7 @@ during this run.
 3. Wait until `sf-recovery-until` has passed. Do not hand off the ops callers meanwhile. While
    you wait, the monitor and `ph-ops` raise handoff and SHA-mismatch alerts for this target, and
    `ph-ops` may only stop the VM: that is expected. `ph-power` cannot start it either (see C2). Note the alert titles.
-4. Open a PR that changes the `ph-deploy` caller to R1. Merge it.
+4. Open a PR that changes the `ph-deploy` caller to R1, as in C3 step 2. Merge it.
 5. Dispatch `ph-deploy` with `-f target=<target>` and approve it.
 6. Expected: after the guard lines,
    `refused: refused: recovery-expired: no indefinite recovery authorization`. The run stops
@@ -565,6 +566,66 @@ that, list it with `sudo ls -la /data/rollback` and remove what you no longer ne
 
 > **Report back (disk):** the `df` line, the two `du` lines, the database size and `required`,
 > after the first install and after each upgrade, and whether a threshold was crossed.
+
+## Change the size and go back
+
+**When.** After [C1](#c1-finalize-the-first-install), and best **before you put real data on the server**. Nobody has run it yet.
+
+**What it proves.** That one approved run makes a real server bigger and smaller again, that Azure really gives it the new size, and how long the
+apps are away. Tests in the repository can only imitate Azure.
+
+This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While the bigger size runs, the VM costs twice as much
+([the price](cost.md#budget-for-a-bigger-server)).
+
+1. Do steps 1 and 2 of [Change the size](first-deploy.md#change-the-size): the quota, and the list `allowed_vm_sizes` with both sizes.
+2. Start the server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step) if it is off. Then look at it:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> nproc
+   ```
+
+   Expected: `4`.
+3. Open a second terminal on your computer. This writes every 10 seconds if the page answers. Let it run until the end of step 7. If you have only
+   Hermes, write `https://<host-dns-name>:9443/`:
+
+   ```sh
+   while sleep 10; do
+     echo "$(date -u +%H:%M:%S) $(curl -s -o /dev/null --max-time 5 -w '%{http_code}' https://<host-dns-name>/)"
+   done | tee size-change.txt
+   ```
+
+   The first number is what the page answers normally. `000`, or a number that starts with `5`, means that the apps are away.
+4. Do [step 3](first-deploy.md#3-change-it) of the same page with `vm_size=Standard_B8as_v2`. Before you approve, write down the cost lines from the summary.
+
+   Expected: the run is green, with these lines:
+
+   ```text
+   VM size: changing Standard_B4as_v2 to Standard_B8as_v2; the host is off for some minutes
+   VM size: Standard_B8as_v2; the host is healthy
+   host applied
+   health: healthy
+   ```
+
+5. Look at the server and at Azure:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> nproc
+   az vm show --ids <vm-id> --query hardwareProfile.vmSize -o tsv
+   ```
+
+   Expected: `8`, and `Standard_B8as_v2`. Compare both: after a change that failed, Azure
+   [can show a size that the server does not have](https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm).
+   Open the apps and sign in.
+6. Go back: do step 3 of that page again with `vm_size=Standard_B4as_v2`.
+
+   Expected: the same lines with the two sizes changed round, and the run is green.
+7. Do the commands of step 5 again. Expected: `4`, and `Standard_B4as_v2`. Then stop the second terminal with Ctrl+C.
+8. In `size-change.txt`, find the times when the apps were away. Each run can have two: a short one for the backup, and one for the size.
+
+If a run stops with `resize-failed`, do [what the text says](first-deploy.md#if-the-run-stops-with-resize-failed). That is a useful result too: report it.
+
+> **Report back (size):** the URLs and the duration of both runs, their `VM size:` lines or the `refused:` line, the three `nproc` results, the
+> cost lines, and for how long the apps were away in each run.
 
 ## Live checks that can wait
 

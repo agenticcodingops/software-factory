@@ -134,3 +134,70 @@ class ConfigTests(FakeAPITestCase):
         self.value["client_ids"]["target"].pop("deploy")
         with self.assertRaises(config.ConfigError):
             config.client_id("demo", "deploy", "target")
+
+
+class VmSizeTests(unittest.TestCase):
+    LIST = ["Standard_B2as_v2", "Standard_B4as_v2", "Standard_B8as_v2"]
+
+    def test_only_the_three_families_are_sizes_of_this_host(self):
+        good = ["Standard_" + size for size in (
+            *(f"B{n}as_v2" for n in (2, 4, 8, 16, 32)), *(f"D{n}as_v5" for n in (2, 4, 8, 16, 32, 48, 64, 96)),
+            *(f"E{n}as_v5" for n in (2, 4, 8, 16, 20, 32, 48, 64, 96)))]
+        bad = ["Standard_B2als_v2", "Standard_B2ats_v2", "Standard_B2s", "Standard_B2ps_v2", "Standard_B64as_v2", "Standard_D4ps_v6",
+               "Standard_D4as_v6", "Standard_D4ads_v5", "Standard_D4s_v5", "Standard_E4-2as_v5", "Standard_E112ias_v5", "Standard_D20as_v5",
+               "standard_b2as_v2", "Standard_B2as_v2 ", "Standard_B2as_v2\n", "x Standard_B2as_v2", "", "B2as_v2", None, 4, ["Standard_B2as_v2"]]
+        for size in good:
+            with self.subTest(size):
+                self.assertTrue(config.vm_size_valid(size))
+                self.assertEqual(config.wanted_size({"vm_size": size}), (size, ""))
+        for size in bad:
+            with self.subTest(size):
+                self.assertFalse(config.vm_size_valid(size))
+                if size is not None:
+                    with self.assertRaisesRegex(config.ConfigError, "Basv2.*Dasv5.*Easv5"):
+                        config.wanted_size({"vm_size": size})
+
+    def test_the_default_follows_the_apps(self):
+        for values, expected in (({}, "Standard_B4as_v2"), ({"vm_size": None, "apps": ["hermes", "paperclip"]}, "Standard_B4as_v2"),
+                                 ({"apps": ["hermes"]}, "Standard_B2as_v2"), ({"apps": ["hermes", "hermes"]}, "Standard_B2as_v2"),
+                                 ({"apps": ["hermes"], "vm_size": "Standard_D4as_v5"}, "Standard_D4as_v5")):
+            with self.subTest(values):
+                self.assertEqual(config.wanted_size(values)[0], expected)
+
+    def test_the_decision(self):
+        values = {"vm_size": "Standard_B2as_v2", "allowed_vm_sizes": self.LIST}
+        plain = {"vm_size": "Standard_B2as_v2"}
+        for name, args, size, words in (
+                ("the input wins", (values, "Standard_B4as_v2", "Standard_B8as_v2"), "Standard_B8as_v2", ["input vm_size"]),
+                ("a listed live size stays", (values, "Standard_B8as_v2"), "Standard_B8as_v2", ["kept", "Standard_B2as_v2"]),
+                ("another spelling", (values, "standard_b8as_v2"), "Standard_B8as_v2", ["kept"]),
+                ("the live size is the configured one", (values, "Standard_B2as_v2"), "Standard_B2as_v2", []),
+                ("a live size that left the list", (values, "Standard_B16as_v2"), "Standard_B2as_v2",
+                 ["Standard_B16as_v2", "not in allowed_vm_sizes", "to the configured size Standard_B2as_v2"]),
+                ("no VM", (values, None), "Standard_B2as_v2", []),
+                ("no list", (plain, "Standard_B8as_v2"), "Standard_B2as_v2", ["Standard_B8as_v2", "to the configured size Standard_B2as_v2"]),
+                ("no list, equal", (plain, "Standard_B2as_v2"), "Standard_B2as_v2", [])):
+            with self.subTest(name):
+                found, reason = config.wanted_size(*args)
+                self.assertEqual((found, bool(reason)), (size, bool(words)))
+                for word in words:
+                    self.assertIn(word, reason)
+                self.assertNotIn("\n", reason)
+
+    def test_what_is_refused(self):
+        for values, requested in (({"allowed_vm_sizes": "Standard_B2as_v2"}, ""), ({"allowed_vm_sizes": []}, ""), ({"allowed_vm_sizes": None}, ""),
+                                  ({"allowed_vm_sizes": ["Standard_B2as_v2", "Standard_D4ps_v6"]}, ""), ({"allowed_vm_sizes": [None]}, ""),
+                                  ({}, "Standard_B2as_v2"), ({"allowed_vm_sizes": self.LIST}, "Standard_B16as_v2"),
+                                  ({"allowed_vm_sizes": self.LIST}, "nonsense")):
+            with self.subTest(values=values, requested=requested), self.assertRaisesRegex(config.ConfigError, "vm_size"):
+                config.wanted_size(values, "Standard_B2as_v2", requested)
+
+    def test_variables_change_only_with_a_list_or_an_input(self):
+        plain = {"vm_size": "Standard_B2as_v2", "name": "x"}
+        self.assertIs(config.sized_variables(plain, {"vm_size": "Standard_B8as_v2"}), plain)
+        self.assertIs(config.sized_variables(plain, {}), plain)
+        listed = dict(plain, allowed_vm_sizes=self.LIST)
+        self.assertEqual(config.sized_variables(listed, {"vm_size": "Standard_B8as_v2"}), dict(listed, vm_size="Standard_B8as_v2"))
+        self.assertEqual(config.sized_variables(listed, None), listed)
+        with self.assertRaisesRegex(config.ConfigError, "did not return the size"):
+            config.sized_variables(listed, {"id": "x"})
