@@ -1,0 +1,5 @@
+[Unit]
+Description=Paperclip and Hermes containers
+# Issue 213. By default, systemd stops a slice early in a shutdown and ends all its processes at once. With this line
+# Docker stops the containers in their order, as it does for system.slice. A slice without a file has the default too.
+DefaultDependencies=no

@@ -28,6 +28,7 @@ HOST = Path('/etc/paperclip-hermes')
 STATE = r.STATE_DIR
 ROLLBACK_ROOT = Path('/data/rollback')
 UNITS = Path('/etc/systemd/system')
+CGROUP = Path('/sys/fs/cgroup')
 # apt reads this directory in the order of the names, and a later value wins: https://manpages.ubuntu.com/manpages/noble/en/man5/apt.conf.5.html
 APT_CONF = Path('/etc/apt/apt.conf.d')
 REBOOT_CONF = '52paperclip-hermes-reboot'
@@ -999,6 +1000,8 @@ def complete_upgrade(sha, operation_id):
         healthy = health()
     if not healthy:
         r.fail('Completion requires a healthy stack')
+    # Here and not in upgrade(): the kit before this one runs that. Never fails the completion.
+    try_install_slices()
     completed = journal('complete', **operation_fields(record), completed_at=r.utc())
     prune_rollback_points(completed)
     print(json.dumps({'journal': 'complete'}, separators=(',', ':')))
@@ -1042,6 +1045,54 @@ def reboot_settings(backup_minute):
             f'Unattended-Upgrade::Automatic-Reboot-Time "{minute//60:02}:{minute%60:02}";\n')
 
 
+def install_slices():
+    # Issue 213: with both applications, each one may use at most the share of the memory in its slice file. One application
+    # has no other one to protect, so it gets no limit. A host prepared for a restore has no compose.env yet and gets none
+    # either; the workflow runs 'sfctl messaging' after the restore, which sets it. Containers that run keep running.
+    # systemd turns the share into bytes at each load, so it follows the size of the VM.
+    values = settings()
+    both = bool(values) and {'paperclip', 'hermes'} <= set(values.get('COMPOSE_PROFILES', 'paperclip,hermes').split(','))
+    for path in sorted((KIT / 'systemd').glob('sfkit*.slice')):
+        text = path.read_text()
+        if not both:
+            text = re.sub(r'(?m)^MemoryMax=.*$', 'MemoryMax=infinity', text)
+        atomic_write(UNITS / path.name, text.encode(), 0o644)
+    r.run(['systemctl', 'daemon-reload'])
+
+
+def try_install_slices():
+    # For commands whose own result must not depend on the limits. 'sfctl configure-host' tries again.
+    try:
+        install_slices()
+    except Exception as failure:
+        print('Warning: the memory limits were not installed: ' + type(failure).__name__, file=sys.stderr)
+
+
+def memory_status():
+    # limit_mib is null while a slice has no limit or no container. The counts are null when the journal cannot be read.
+    # 'journalctl -k' reads only the current boot, and most hosts are off at night. The kernel prints at most 10 of these
+    # lines in 5 seconds, so a count can be too low.
+    kills = {'paperclip': 0, 'hermes': 0, 'other': 0}
+    try:
+        with tempfile.TemporaryFile() as lines:
+            r.run(['timeout', '30', 'journalctl', '_TRANSPORT=kernel', '--since=-7d', '--output=cat', '--no-pager'], output=lines)
+            lines.seek(0)
+            for line in lines:
+                if line.startswith(b'oom-kill:'):
+                    found = re.search(rb'task_memcg=/sfkit\.slice/sfkit-(paperclip|hermes)\.slice/', line)
+                    kills[found.group(1).decode() if found else 'other'] += 1
+    except (r.RecoveryError, OSError):
+        kills = dict.fromkeys(kills)
+    result = {name: {'killed_7d': count} for name, count in kills.items()}
+    for name in ('paperclip', 'hermes'):
+        try:
+            limit = int((CGROUP / f'sfkit.slice/sfkit-{name}.slice/memory.max').read_text()) // 1048576
+        except (OSError, ValueError):
+            limit = None
+        result[name]['limit_mib'] = limit
+    return result
+
+
 def configure_host(prepare_only=False, keep_timer=False):
     config = json.loads((HOST / 'config.json').read_text()) if (HOST / 'config.json').exists() else {}
     zone = config.get('timezone', 'Etc/UTC')
@@ -1061,7 +1112,7 @@ def configure_host(prepare_only=False, keep_timer=False):
         destination.write_text(text)
         destination.chmod(0o644)
     atomic_write(APT_CONF / REBOOT_CONF, reboot_settings(backup_minute).encode(), 0o644)
-    r.run(['systemctl', 'daemon-reload'])
+    install_slices()  # also loads the two units above
     if keep_timer:
         return
     if not prepare_only and (HOST / 'backup.env').exists():
@@ -1181,7 +1232,9 @@ def main():
             result['github-token'] = {'expires_at': receipt.get('expires_at') if github_token_matches(receipt) else None}
         # Issue 127: the workflow checks this key before it asks this kit for restore.sh --activate and restore-abort.
         result['restore-activate'] = True
-        print(json.dumps(result))
+        result['memory'] = memory_status()
+        # Compact: Azure returns only 4 KB of the output.
+        print(json.dumps(result, separators=(',', ':')))
         return 0
     # Every mutation shares the operation lock. recover-locked is internal:
     # parent retains the lock while synchronously invoking previous code.
@@ -1265,6 +1318,7 @@ def main():
         elif args.command == 'messaging':
             require_resolved_upgrade_for_startup()
             update_settings(KIT_MESSAGING_OFF='1' if args.mode == 'off' else None)
+            try_install_slices()  # a restore can bring other applications than the host was prepared for
             r.Compose(KIT, 'paperclip-hermes')('up', '-d', '--wait')
         elif args.command == 'start-services':
             start_services()
