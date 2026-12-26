@@ -27,7 +27,8 @@ total, and 12 hours every day about £67. [ADR 0003](../adr/0003-hosting-options
 for 8 hours. Plan with the higher number until your first real bill.
 
 These costs are **not** in the Azure budgets: OpenAI, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
-limit at OpenAI yourself.
+limit at OpenAI yourself, and turn on **Enforce a hard limit** there. Without it, the limit only warns, and
+[requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform).
 
 **GitHub Actions costs money too in a private repository.** `ph-host-monitor` runs two jobs every 15 minutes, day and night, and GitHub
 [counts at least one minute for each job](https://docs.github.com/en/billing/reference/actions-runner-pricing). That is about
@@ -46,17 +47,33 @@ The budget of the host's resource group is the lower of `pilot_monthly_cap` and 
 Both are in `config/host-<target>.tfvars.json` ([A12](first-install.md#a12-commit-the-instance-configuration)). Azure
 stops the VM when 80 % is spent, and again at 100 %.
 
-If you write `"override_cost": true` in that file, `headroom` does not count: a cap of 35 and a headroom of 20 then give a
-budget of 35, not 20. The input `override_cost` of a `ph-deploy` run does not change the budget. It only skips the
+If you write `"override_cost": true` in that file, `headroom` does not count: a cap of 80 and a headroom of 50 then give a
+budget of 80, not 50. The input `override_cost` of a `ph-deploy` run does not change the budget. It only skips the
 `headroom` check of that run.
 
-**The example values in A12 give a budget of 20.** The disks and the IP address alone take about 15 of it. So with
-8 hours a day, expect Azure to stop the VM for the budget after about ten days. `ph-cost-guard` acts some days earlier,
-but only at its daily run at 07:00 UTC. That is safe, but it can surprise you. If you want
-to use the server every day, decide what you accept and set both values to at least that amount, before the first
-deploy. `headroom` is also in `config/instance.tfvars.json`: change it in both files. `ph-deploy` then also asks for
-that much free credit: it refuses with `headroom` when the forecast leaves less than `headroom` free. For example, a server
-that costs 50 and a headroom of 55 need a `monthly_credit` of at least 105, plus everything else in the subscription.
+**The example values in A12 give a budget of 80 pounds.** That lasts a full month with both apps and 8 hours a day:
+
+| Step | With the prices of ADR 0003 | With the prices on this page |
+| --- | --- | --- |
+| Cost of the server in a month of 31 days | about £41 | about £50 |
+| `ph-cost-guard` acts early: add the cost of 4 more days | about £46 | about £57 |
+| The VM stops at 80 % of the budget: divide by 0.8 | **a budget of at least £58** | **a budget of at least £72** |
+
+The example is a little higher than 72, because the 4 days count the cost of the **whole** subscription, and
+because a day can be longer than 8 hours. For your own hours or currency, do the same calculation. A budget that is too low is
+safe, but it can surprise you: with a budget of 20, Azure stops the VM after about ten days, and `ph-cost-guard` some days
+earlier.
+
+Set `pilot_monthly_cap` and `headroom` to the budget that you want, before the first deploy. `headroom` is also in
+`config/instance.tfvars.json`: change it in both files.
+
+- `headroom` is also the credit that must stay free: `ph-deploy` refuses with `headroom` when the forecast of the
+  whole subscription leaves less than that.
+- `monthly_credit` is the most that the whole subscription may cost in a month. It must be at least `headroom` plus that
+  forecast. For example, a server that costs 50 and a headroom of 80 need at least 130, plus everything else in the
+  subscription. The example has 150, so about 20 is left for the vault and everything else.
+- When that forecast is above 95 % of `monthly_credit`, the workflows stop the VM too. With 150 that is 142.50, far above
+  the cost of this server alone.
 
 ## What stops the VM
 
