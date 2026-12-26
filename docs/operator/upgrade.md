@@ -270,7 +270,8 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
 5. Only if the server was installed with v0.11.0 or earlier, and you have not run this command on a later release yet: run
    `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host` once. It gives the server its
    [reboot time for security updates](first-deploy.md#the-server-can-reboot-at-night), and the check that no backup, restore or
-   upgrade runs at that time. An upgrade does not do this.
+   upgrade runs at that time. It also turns on the [daily update of Docker and
+   Tailscale](first-deploy.md#docker-and-tailscale-update-by-themselves). An upgrade does not do this.
 
 With more than one target, do steps 4 to 7 for each target before step 8.
 
