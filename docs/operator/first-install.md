@@ -135,7 +135,8 @@ You cannot change the region after step A8. In Microsoft's
 - **Programmatic name** is the value for `<region>`.
 
 The region does not need availability zones. It must offer the size of the VM to your subscription. The
-[check in A2](#check-before-you-create-anything) looks at this and at the paired region. If you install a release that
+[check in A2](#check-before-you-create-anything) looks at this and at the paired region. If its line `VM size` says
+`NOT KNOWN`, do what the line says, and run the check again before step A8. If you install a release that
 does not have the check, do item 2 of [First deployment, B1](first-deploy.md#b1-before-you-dispatch) before step A8.
 
 ## Prerequisites
@@ -375,7 +376,7 @@ You need these numbers too. You write the same ones in [A5](#a5-fill-in-the-inst
 
 | Option | What it is |
 | --- | --- |
-| `--hours` | How many hours a day the server will run: at most 14, or 24 for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day) |
+| `--hours` | How many hours a day the server will run: at most 14, or 24 for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day). For 24, take the three amounts from [Cost](cost.md#budget-for-a-server-that-runs-24-hours-a-day). The check then counts with `"override_cost": true`, which that page tells you to set |
 | `--currency` | The billing currency of the target subscription, for example `GBP`. The three amounts below are in this currency |
 | `--monthly-credit`, `--headroom` | `monthly_credit` and `headroom` in A5 |
 | `--pilot-monthly-cap` | `pilot_monthly_cap` in A12. [Cost](cost.md#check-your-budget-before-the-first-month) says how to choose it |
@@ -392,8 +393,10 @@ Expected: `READ` lines, then one line for each point, then `CHECK: <n> OK, 0 FAI
 - `OK`: nothing to do.
 - `FAILED`: the line says what to do. Do it, and run the command again. It ends with `REFUSED` and exit code 1 until no line fails.
 - `NOT KNOWN`: the point could not be read. **This does not mean that it is good.** The line says if this is normal
-  now, and which later step looks again. In a new subscription, Azure has no cost forecast. It may also refuse to show the vCPU
-  quota, the VM size and the names until step A8 has registered its services.
+  now, and what to do. In a new subscription, Azure has no cost forecast, and it may refuse to show the names until step A8
+  has registered its services. It may also refuse to show the VM size and the vCPU quota. **Clear these two before step A8**,
+  because you cannot change the region after it: the line `VM size` gives you an `az vm list-skus` command. The command
+  registers `Microsoft.Compute` in your subscription and creates no resource. Then run the check again.
 
 The check cannot see everything. It does not look at your Entra role, at Tailscale or at the
 Actions policy of the organization (the dry run in A3 does that). The budget line knows only the price of the server, not its disks and not
