@@ -765,6 +765,21 @@ Find the text of the last line here. Running the same command again is safe: it 
 - `The region <region> has no paired region, ...`: choose another region ([Choose the region](#choose-the-region)). Write it
   as `location` in `config/instance.tfvars.json` and in your list of [values](#values-you-will-use), and use it for
   `--location`. This run has created nothing.
+
+  Did you run `trust --apply` in this region before, with a release up to v0.11.0? Then that run created the group
+  `rg-<prefix>-vault` in the old region, and a later run would use it. Before you run again, look into the group:
+
+  ```sh
+  az resource list --resource-group rg-<prefix>-vault --subscription <vault-subscription-id> --query "[].id" -o tsv
+  ```
+
+  If this prints `ResourceGroupNotFound`, there is nothing to delete. If it prints nothing, the group is empty. Delete it:
+
+  ```sh
+  az group delete --name rg-<prefix>-vault --subscription <vault-subscription-id>
+  ```
+
+  If it prints a resource, do not delete the group. Stop and report the line. This was not tried on a real subscription.
 - `Azure does not list the region <region> ...`: compare `location` in `config/instance.tfvars.json` with the column
   **Programmatic name** of the list of regions.
 - `Azure did not give its list of regions, ...`: Azure did not answer. This run has created nothing. Run the same command
