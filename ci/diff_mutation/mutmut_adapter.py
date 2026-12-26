@@ -22,7 +22,7 @@ import time
 import tokenize
 import tomllib
 
-from . import GATE, GateError, risk_map
+from . import GATE, GateError, python_lines, risk_map
 from .adapters import BOTH_TIERS, MODULE, ONLY_T3, Adapter, Gap, Inspection, Mutant
 
 REQUIREMENTS = GATE / "ci/requirements-mutation.txt"
@@ -91,12 +91,14 @@ class _Source:
 
     def __init__(self, text):
         tree = ast.parse(text)
+        self.text, self.statements = text, python_lines.statements(text, tree)
         for node in ast.walk(tree):
             # A docstring is text for a reader. mutmut does not mutate it either.
             if isinstance(node, (ast.Module, ast.ClassDef, *FUNCTIONS)) and ast.get_docstring(node, clean=False) is not None:
                 node.body = node.body[1:] or [ast.Pass()]
         self.units = {}  # unit: the content of each definition, because Python lets a later one replace it
         self.lines = {}  # unit: the line of each definition with code
+        self.code = {}  # unit: the statements of each definition with code
         self.hidden = {}  # name: the content of each definition that mutmut never looks at
         self.classes = set()
         self.pieces = []  # (kind, key, line) of every part of the file
@@ -125,8 +127,10 @@ class _Source:
             unit = f"x{SEPARATOR}{owner}{SEPARATOR}{node.name}" if owner else f"x_{node.name}"
             self.units.setdefault(unit, []).append(ast.dump(node))
             self.lines.setdefault(unit, [])
+            self.code.setdefault(unit, [])
             if not _is_stub(node):
                 self.lines[unit].append(node.lineno)
+                self.code[unit] += [part for part in self.statements if _first_line(node) <= part.first <= node.end_lineno]
             self.spans.append((_first_line(node), node.end_lineno, display(unit)))
             self.pieces.append(("function", unit, node.lineno))
         elif not isinstance(node, ast.Pass):
@@ -169,11 +173,11 @@ def _numbers(lines):
 def inspect(path, base, head):
     try:
         after = _Source(head.decode("utf-8"))
-    except (SyntaxError, ValueError, RecursionError) as error:
+    except (SyntaxError, tokenize.TokenError, ValueError, RecursionError) as error:
         raise GateError(f"{risk_map.shown(path)}: cannot read it as Python: {risk_map.shown(str(error))}") from None
     try:
         before = _Source((base or b"").decode("utf-8"))
-    except (SyntaxError, ValueError, RecursionError):
+    except (SyntaxError, tokenize.TokenError, ValueError, RecursionError):
         before = _Source("")  # nothing to compare with, so all code of the head counts as changed
 
     def steered(name):
@@ -223,7 +227,8 @@ def inspect(path, base, head):
             gaps.append(Gap(path, name, f"method {name} of a class that still exists", ONLY_T3, removed=True))
     unchanged = None if changed or gaps else "only comments, docstrings or layout changed"
     return Inspection(path=path, changed=frozenset(changed), units=frozenset(after.units), lines=after.lines, gaps=tuple(gaps),
-                      unchanged=unchanged)
+                      fresh={unit: frozenset(python_lines.changed(before.code.get(unit, []), after.code[unit])) for unit in changed},
+                      before=before.text, unchanged=unchanged)
 
 
 def neutral(text):
@@ -267,6 +272,25 @@ def describe(original, mutated):
     blocks = difflib.SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
     parts = [(before[a:b], after[c:d]) for kind, a, b, c, d in blocks if kind != "equal"]
     return "; ".join(f"{' '.join(old)} → {' '.join(new)}" for old, new in parts)
+
+
+def _skipped(found, unit, answer, mutated):
+    """Return a Gap for each function that mutmut skips inside this one, and one for the changed lines that it leaves alone."""
+    name, gaps, inside = display(unit), [], set()
+    lines = set(found.fresh[unit]) - set(answer["touched"])
+    for part in answer["skipped"]:
+        if part["function"] not in found.lines[unit]:
+            continue
+        if part["name"]:
+            gaps.append(Gap(found.path, part["name"], f"function {part['name']}, which mutmut cannot mutate", BOTH_TIERS))
+            inside.update(range(part["start"], part["end"] + 1))
+        else:
+            # Also when a mutant touches the line: "not isinstance(a, B)" loses its "not", but B stays.
+            lines.add(part["start"])
+    # A function with no mutant at all has a Gap of its own.
+    if mutated and lines - inside:
+        gaps.append(Gap(found.path, name, f"line {_numbers(lines - inside)} of function {name}", ONLY_T3))
+    return gaps
 
 
 class Mutmut(Adapter):
@@ -320,7 +344,7 @@ class Mutmut(Adapter):
             "pytest_add_cli_args": ["-p", "no:cacheprovider", *context.config.pytest_args],
             "pytest_add_cli_args_test_selection": list(context.config.tests),
         }), encoding="utf-8")
-        listed = self._ask(context, "mutant list", list=paths)
+        listed = self._ask(context, "mutant list", list={found.path: neutral(found.before) for found in inspections})
         names = Counter(row["name"] for answer in listed.values() for row in answer["mutants"])
         mutants, gaps = [], []
         for found in inspections:
@@ -341,8 +365,10 @@ class Mutmut(Adapter):
                 name = display(unit)
                 if not found.lines[unit] or not set(found.lines[unit]) <= set(answer["mutable"]):
                     gaps.append(Gap(found.path, name, f"function {name}, which mutmut cannot mutate", BOTH_TIERS))
-                elif unit not in mutated:
+                    continue
+                if unit not in mutated:
                     gaps.append(Gap(found.path, name, f"function {name}, which has nothing to mutate"))
+                gaps += _skipped(found, unit, answer, unit in mutated)
         return mutants, gaps
 
     def _ask(self, context, name, **request):
@@ -353,11 +379,13 @@ class Mutmut(Adapter):
         if not mutants:
             return {}
         names = {mutant.key: mutant.key.rpartition("#")[0] for mutant in mutants}
+        # No test ran yet: these are the files of the commit, what pip built from them, and the settings of the gate.
+        shutil.copytree(context.workspace, context.folder / "exported", symlinks=True)
         # For the tests of each function. This also runs all tests without a mutant, and once with a function that always
         # raises, so mutmut stops here when the tests fail or do not reach the code. Its result for the one mutant is not used.
         context.execute([context.mutmut, "run", "--max-children", "1", names[mutants[0].key]], context.workspace, "mutmut run")
         stats = json.loads((context.workspace / "mutants/mutmut-stats.json").read_text(encoding="utf-8"))
-        shutil.rmtree(context.workspace / "mutants")
+        self._renew(context)
         wanted = {}
         for mutant in mutants:
             wanted.setdefault(mutant.path, []).append(names[mutant.key])
@@ -382,6 +410,17 @@ class Mutmut(Adapter):
                 self._control(context, originals, tests, function, f"after {name} ({outcomes[mutant.key]})")
         return outcomes
 
+    @staticmethod
+    def _renew(context):
+        """Start again from the exported files. A test may have added, changed or deleted any file, and must not find that later."""
+        context.workspace.chmod(0o700)
+        for folder, names, _ in os.walk(context.workspace):
+            for path in (Path(folder, name) for name in names):
+                if not path.is_symlink():
+                    path.chmod(0o700)  # a test may also have locked a folder
+        shutil.rmtree(context.workspace)
+        shutil.copytree(context.folder / "exported", context.workspace, symlinks=True)
+
     def _control(self, context, originals, tests, function, moment):
         """Run the same tests in the same order without a mutant, and return how long that took."""
         started = time.monotonic()
@@ -389,10 +428,12 @@ class Mutmut(Adapter):
         if outcome != "survived":
             context.execute.show(f"the tests of {function} without a mutant, {moment}", text)
             raise GateError(f"the tests of {function} fail on their own without any mutant, {moment}, so a failing test proves "
-                            "nothing. They may need another test first, or leave something behind, or be unstable")
+                            "nothing. They may need another test first, or leave something behind outside the repository, or be "
+                            "unstable")
         return time.monotonic() - started
 
     def _test(self, context, files, tests, name, limit):
+        self._renew(context)
         for path, content in files.items():
             file = context.workspace / path
             file.write_bytes(content)

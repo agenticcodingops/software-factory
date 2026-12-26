@@ -354,6 +354,61 @@ class InspectionTests(unittest.TestCase):
                 mutmut_adapter.inspect("a.py", None, content)
 
 
+class ChangedLineTests(unittest.TestCase):
+    BEFORE = "def f(user, a):\n    b = a + 1\n    return user.ok\n"
+
+    def fresh(self, after, before=BEFORE):
+        found = mutmut_adapter.inspect("a.py", before.encode(), after.encode())
+        return sorted(line for lines in found.fresh.values() for line in lines)
+
+    def edit(self, old, new):
+        self.assertIn(old, self.BEFORE)
+        return self.fresh(self.BEFORE.replace(old, new).replace("+ 1", "+ 2"))
+
+    def test_a_changed_line_counts(self):
+        for old, new, lines in (
+                ("user.ok", "user.no", [3]), ("user.ok", "user.ok and a", [3]), ("return user.ok", "return", [3]),
+                ("return user.ok", "pass", [3]), ("return user.ok", "raise Denied", [3]), ("a):", "a, c=None):", [1]),
+                ("a):", "a, *, c=(1, 2)):", [1]), ("return user.ok", "if a:\n        return user.ok", [3, 4]),
+                ("return user.ok", 'return """\n  x\n"""', [3, 4, 5]), ("return user.ok", "return [\n        user.ok,\n        a,\n    ]", [4, 5]),
+                ("return user.ok", "try:\n        a()\n    except E:\n        raise", [4, 5, 6]),
+                ("user, a", 'é: "ß", a="ü" ', [1])):
+            with self.subTest(new=new):
+                self.assertEqual(self.edit(old, new), [2, *lines] if lines[0] > 1 else [1, 2])
+
+    def test_a_line_without_code_that_does_something_does_not_count(self):
+        for old, new in (("user.ok", "user.ok  # note"), ("    return", "\n    # note\n    return"), ("(user, a)", "(user: User, a: 'int') -> bool"),
+                         ("(user, a)", "(\n    user,\n    b,\n)"), ("f(user", "g(user"), ("    return", "    c: int\n    return"),
+                         ("def f", "@staticmethod\ndef f")):
+            with self.subTest(new=new):
+                changed = self.fresh(self.BEFORE.replace(old, new).replace("+ 1", "+ 2"), "" if "g(" in new else self.BEFORE)
+                text = self.BEFORE.replace(old, new).split("\n")
+                self.assertEqual([text[line - 1].strip() for line in changed][:1], ["b = a + 1"])
+                self.assertLessEqual(len(changed), 2 if "g(" in new else 1)
+        self.assertEqual(self.edit("    b", '    """Doc."""\n    b'), [3])
+
+    def test_a_type_hint_next_to_code_does_not_make_its_line_count(self):
+        before = "def f(user, a=None):\n    b = a + 1\n    c = user\n    return c\n"
+        after = before.replace("a=None)", "a: 'A' = None) -> C").replace("c = user", "c: D = user").replace("+ 1", "+ 2")
+        self.assertEqual(self.fresh(after, before), [2])
+
+    def test_lines_that_only_structure_the_code_do_not_count(self):
+        after = "def f(user, a):\n    b = a + 1\n    if (\n        a\n    ):\n        c()\n    else:\n        d()\n    try:\n        e()\n    finally:\n        g()\n"
+        self.assertEqual(self.fresh(after), [4, 6, 8, 10, 12])
+
+    def test_the_part_of_a_statement_that_went_is_its_line(self):
+        long = "def f(a):\n    return [\n        a.b,\n        a.c,\n    ]\n"
+        self.assertEqual(self.fresh("def f(user, a):\n    b = a + 1\n    return user\n"), [3])
+        self.assertEqual(self.fresh(long.replace("        a.c,\n", ""), long), [3])
+        self.assertEqual(self.fresh(long.replace("a.c", "a.d"), long), [4])
+
+    def test_a_removed_line_has_no_line(self):
+        self.assertEqual(self.fresh("def f(user, a):\n    return user.ok\n"), [])
+
+    def test_the_body_of_an_overload_never_runs(self):
+        self.assertEqual(self.fresh("@overload\ndef f(a): ...\ndef f(a):\n    return a.b\n", ""), [4])
+
+
 class MutmutTests(unittest.TestCase):
     def setUp(self):
         self.recorded = json.loads((CI / "tests/fixtures/diff-mutation-mutmut.json").read_text(encoding="utf-8"))

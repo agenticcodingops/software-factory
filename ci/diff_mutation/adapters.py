@@ -30,6 +30,8 @@ class Inspection:
     changed: frozenset = frozenset()  # the units (functions) to mutate
     units: frozenset = frozenset()  # every unit of the head file
     lines: dict = field(default_factory=dict)  # the first line of each definition of a unit
+    fresh: dict = field(default_factory=dict)  # for each changed unit, the changed lines that a mutant should touch
+    before: str = ""  # the text of the file before the change, or nothing when it cannot be read
     gaps: tuple = ()
     unchanged: str | None = None  # why there is nothing to judge; None when there is
 
@@ -77,7 +79,10 @@ class Adapter:
         raise NotImplementedError
 
     def plan(self, context, inspections):
-        """Return every Mutant of the changed units, and a Gap for each changed unit without one. Run no test."""
+        """Return every Mutant of the changed units, and a Gap for each changed part without one. Run no test.
+
+        A part is a unit, a function inside a unit that the tool skips, or a changed line that no mutant touches.
+        """
         raise NotImplementedError
 
     def run(self, context, mutants):
