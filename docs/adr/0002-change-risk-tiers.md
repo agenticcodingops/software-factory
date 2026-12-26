@@ -134,6 +134,15 @@ The ids below are fixed. The risk map, the gate result and the checks use exactl
 - Survivors that do not change behaviour go on a reviewed list with a one-line reason each. A listed survivor that no longer survives fails the check. At T3, any survivor that is not listed fails it too.
 - Changed code that produces no mutants, or that no tool supports, fails, unless [When c) and d) do not apply](#when-c-and-d-do-not-apply) covers it.
 
+**Note, 2026-12-26: how the first gate applies item d).** The orchestrator took these decisions while building [the gate](../../ci/diff-mutation.md) (issue #72). They sharpen the text above, and the last one relaxes it.
+
+- **A kill needs a control.** A mutant counts as killed only if the same tests, in the same order, pass without a mutant just before and just after it. If they do not, the check fails.
+- **The reviewed list comes from the base commit,** like every other exemption (Decision 1, rule 5). An entry that the change adds takes effect later. A T3 change with a true equivalent therefore needs two pull requests.
+- **"Changed code that produces no mutants" is judged for each function, not for each file.** A changed function that the tool cannot mutate fails at T2 and T3. So does a change that produces no mutants at all.
+- **Removed code is named.** A method removed from a class that still exists fails at T3, because the class then behaves like its parent.
+- **What is only listed.** Next to code with mutants, these do not fail: code outside functions at T2, and at both tiers imports, the first line of a new class, a function with nothing to mutate, and other removed code. At T3, code outside functions fails.
+- **The way out** of the last three points is an entry with a reason in the base commit's gate config. It is an exclusion for one function instead of a whole path.
+
 **e) `property-tests`.** Code that handles money, quotas, state machines or untrusted input has tests over generated inputs. The inputs include zero, negative, fractional, maximum and out-of-range values. The seed is printed, and running again with it repeats the run.
 
 **f) `contract-tests`.** Each boundary between a client and an interface has a schema taken from the running service, or from the real definition when there is no service. The client's fixtures are checked against it. CI fails when either side changes alone.
@@ -164,6 +173,7 @@ Some T2 and T3 changes cannot make a test fail on the base commit, or have no co
 | Comment-only edit in a code file | A parser reads the same program from both commits, and no comment that steers a tool changed, such as a lint or type suppression | Every suite that the file can affect, run on the head, and `review-coverage` |
 
 - If CI cannot decide, both items apply. A path with no rule always owes both.
+- **Note, 2026-12-26 (item d):** "the same program" includes the order of its parts, so a moved function is not a comment-only edit. A changed docstring is one, although a program can read its docstrings. A change that only removes whole functions, classes or files has nothing to mutate, so item d) reports it as `not applicable` with the reason "code removed" and the names.
 - Adding or widening an exclusion is a T3 change, and it takes effect only for later changes.
 - An exclusion says that an item does not fit a path. A waiver ([Decision 2](#decision-2-who-may-merge-release-and-promote)) removes an item that does fit, so it needs an expiry date.
 

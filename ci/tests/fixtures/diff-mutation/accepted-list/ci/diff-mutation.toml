@@ -1,0 +1,12 @@
+version = 1
+test_files = ["tests/**"]
+
+[floors]
+T2 = 70
+T3 = 85
+
+[python]
+tests = ["tests"]
+
+[accepted_survivors]
+"shop.price.x_refund__mutmut_1#c8467931" = "For an amount of 0, both conditions give 0."
