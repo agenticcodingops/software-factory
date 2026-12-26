@@ -47,3 +47,33 @@ PY
   [[ "$output" == *'kit: 1 ran, 1 skipped'* ]]
   [[ "$output" == *'must-run test is missing: hosting.paperclip-hermes.kit.tests.test_backup_restore.RootPathTests'* ]]
 }
+
+@test 'another repository checks its own real reports' {
+  guard="$PWD/ci/count_tests.py"
+  cd "$BATS_TEST_TMPDIR" || return
+  printf '@test "%s" { %s; }\n' one true two true three 'skip "no tool"' > some.bats
+  bats --tap some.bats > some.tap
+  bats --formatter tap13 some.bats > some13.tap
+  bats --formatter junit some.bats > bats.xml
+  printf 'def test_one():\n    pass\n' > test_some.py
+  python3 -m pytest -q -p no:cacheprovider --junitxml=pytest.xml test_some.py
+  cat > suites.json <<'JSON'
+{"version": 1, "suites": [
+  {"name": "tap", "format": "tap", "reports": ["some*.tap"], "min_tests": 4, "must_run": ["one"]},
+  {"name": "bats", "format": "junit", "reports": ["bats.xml"], "min_tests": 2, "must_run": ["some.bats.two"]},
+  {"name": "pytest", "format": "junit", "reports": ["pytest.xml"], "min_tests": 1, "must_run": ["test_some.test_one"]}
+]}
+JSON
+  run python3 -I "$guard" --config suites.json --json-out counts.json
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'tap: 4 passed / 6 total / 2 skipped / 0 failed (floor 4)'* ]]
+  [[ "$output" == *'bats: 2 passed / 3 total / 1 skipped / 0 failed (floor 2)'* ]]
+  [ "$(jq -r '.schema + " " + .verdict' counts.json)" = 'sf-test-count/1 pass' ]
+
+  bats --formatter junit empty > bats.xml || true
+  python3 -m pytest -q -p no:cacheprovider --junitxml=pytest.xml empty || true
+  run python3 -I "$guard" --config suites.json
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'pytest: no tests ran'* ]]
+  [[ "$output" == *'bats: no tests ran'* ]]
+}

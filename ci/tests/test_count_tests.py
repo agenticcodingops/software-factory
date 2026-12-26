@@ -94,6 +94,13 @@ class RuleTests(CountTestCase):
                          (0, "example: 3 ran, 1 skipped (floor 3)\n"))
         self.assertEqual(self.count(report, must_run=["kit.test_a.Part"])[0], 1)
 
+    def test_a_failure_or_a_doctype_in_a_junit_report_fails(self):
+        cases = '<testsuite><testcase classname="a" name="b"/><testcase classname="a" name="c">{}</testcase></testsuite>'
+        status, output = self.count(self.report("run.xml", cases.format("<failure/>")))
+        self.assertEqual((status, output), (1, "example: 1 tests failed\nexample: 2 ran, 0 skipped (floor 1)\n"))
+        with self.assertRaisesRegex(ValueError, "DOCTYPE"):
+            self.count(self.report("run.xml", "<!DOCTYPE testsuite>" + cases.format("")))
+
     def test_an_unreadable_report_or_unknown_suite_stops_the_run(self):
         for source in (self.root / "missing.tap", self.report("cut.xml", "<testsuites><testcase")):
             with self.subTest(source=source.name), self.assertRaises((OSError, SyntaxError)):
@@ -266,6 +273,12 @@ class RepositoryTests(unittest.TestCase):
         counts = json.loads(count_tests.COUNTS.read_text(encoding="utf-8"))
         used = re.findall(r"-m ci\.count_tests ([a-z-]+) ", CHECK + CI + PACKAGE)
         used += re.findall(r"^ *bats_suite ([a-z-]+) ", CHECK, re.MULTILINE)
+        # ci/check-terraform.sh checks every stack in one loop.
+        terraform = (ROOT / "ci/check-terraform.sh").read_text(encoding="utf-8")
+        self.assertIn('  suite=terraform-$(basename "$stack")\n', terraform)
+        self.assertIn('  python3 -m ci.count_tests "$suite" ', terraform)
+        used += [f"terraform-{path.parent.name}" for path in
+                 (ROOT / "hosting/paperclip-hermes/terraform/stacks").glob("*/main.tf")]
         self.assertEqual(set(used), set(counts))
         for suite, rules in counts.items():
             with self.subTest(suite=suite):

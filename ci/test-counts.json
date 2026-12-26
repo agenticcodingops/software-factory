@@ -1,5 +1,5 @@
 {
-  "ci-tests": {"floor": 83, "must_run": []},
+  "ci-tests": {"floor": 136, "must_run": []},
   "risk-map": {"floor": 27, "must_run": []},
   "sf-required": {"floor": 30, "must_run": []},
   "tools": {"floor": 1554, "must_run": []},
@@ -16,7 +16,10 @@
       "hosting.paperclip-hermes.kit.tests.test_runtime_scripts.HermesTests.test_bot_names_runs_hermes_as_its_own_user"
     ]
   },
-  "bats-ci": {"floor": 20, "must_run": []},
+  "bats-ci": {"floor": 22, "must_run": []},
   "bats-bootstrap": {"floor": 194, "must_run": []},
+  "terraform-host": {"floor": 44, "must_run": []},
+  "terraform-tailnet": {"floor": 14, "must_run": []},
+  "terraform-trust": {"floor": 32, "must_run": []},
   "renovate": {"floor": 106, "must_run": []}
 }

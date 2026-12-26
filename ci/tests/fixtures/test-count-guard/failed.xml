@@ -1,0 +1,5 @@
+<testsuite name="bad" tests="3" failures="1" errors="1">
+  <testcase classname="bad" name="passes"/>
+  <testcase classname="bad" name="fails"><failure message="planted"/></testcase>
+  <testcase classname="bad" name="stops"><error message="planted"/><skipped/></testcase>
+</testsuite>

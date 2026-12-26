@@ -1,0 +1,38 @@
+name: Test count guard
+description: Fail when a test suite ran no tests, too few tests, or skipped a must-run test. See docs/test-count-guard.md in this repository.
+inputs:
+  config:
+    description: Path of the config file in the calling repository.
+    default: ci/test-suites.json
+  suites:
+    description: Names of the suites to check, one on each line. Empty checks every suite of the config file.
+    default: ''
+  json-out:
+    description: Path for the JSON result. Empty uses a new file in the temporary directory of the runner.
+    default: ''
+outputs:
+  result:
+    description: Path of the JSON result. It is also set when a suite failed, but not when nothing could be checked.
+    value: ${{ steps.guard.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - id: guard
+      shell: bash
+      env:
+        CONFIG: ${{ inputs.config }}
+        SUITES: ${{ inputs.suites }}
+        JSON_OUT: ${{ inputs.json-out }}
+      # GitHub downloads the whole repository of an action, so the script has the same commit as this file:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/variables
+      run: |
+        [[ $JSON_OUT != *$'\n'* ]] || { echo 'json-out must be one line' >&2; exit 2; }
+        result=${JSON_OUT:-$(mktemp "$RUNNER_TEMP/test-counts.XXXXXX")}
+        guard=(python3 -I "$GITHUB_ACTION_PATH/../../../ci/count_tests.py" "--config=$CONFIG" "--json-out=$result")
+        while read -r suite; do
+          [[ -z $suite ]] || guard+=("--suite=$suite")
+        done <<< "$SUITES"
+        status=0
+        "${guard[@]}" || status=$?
+        [[ ! -s $result ]] || echo "result=$result" >> "$GITHUB_OUTPUT"
+        exit "$status"
