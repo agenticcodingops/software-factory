@@ -50,6 +50,22 @@ class BootstrapSecurityTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('[ ! -e ', result.stdout + result.stderr)
 
+    def test_terraform_gets_always_on_only_as_the_workflows_decide_it(self):
+        def variables(value, target='primary', instance=None, entry=None):
+            path = self.home / f'config/targets/{target}.json'
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(entry or {}))
+            return self.app.host_stack_vars({'name': target, 'always_on': value}, target, instance or {})
+        self.assertEqual(variables(True), {'name': 'primary', 'always_on': True})
+        for value in (False, None, 'true', 1, 'yes', [True]):
+            with self.subTest(value=value):
+                self.assertIs(variables(value)['always_on'], False)
+        for case, drill in (('the default name', dict(target='drill')), ('the drill target', dict(instance={'drill_target': 'primary'})),
+                            ('is_drill', dict(entry={'is_drill': True}))):
+            with self.subTest(case=case):
+                self.assertIs(variables(True, **drill)['always_on'], False)
+        self.assertEqual(self.app.host_stack_vars({'name': 'other'}, 'other', {'always_on': True}), {'name': 'other'})
+
     def test_ops_refs_and_callers_require_configured_source_before_lookup(self):
         source = "agenticcodingops/software-factory"
         self.app.config["source_repo"] = source

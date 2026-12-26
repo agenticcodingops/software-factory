@@ -226,6 +226,8 @@ map and receives no protocol or maintenance tags. Ordinary `tags` cannot supply 
 The tools own `expires`: each approved `ph-deploy` run that ends well moves it to 30 days later. Terraform
 sets it only on a VM that has none, to 30 days after the plan. The NIC gets `tags` only, not the tags of the VM.
 Shutdown defaults to 22:00 and backup to 21:15; invalid times or a smaller gap fail planning.
+`always_on = true` turns the daily shutdown off: the schedule stays and Azure gets it as disabled, without a change to
+the VM. The tools pass `true` only for a literal `true` in the host file of a target that is not a drill.
 `tools/plan-guard.py PLAN.json` rejects protected deletions/replacements and retention/lifecycle changes.
 `--override-replace` authorizes delete-only VM changes, which have no successor to preserve.
 Updates and replacements still reject protocol/maintenance tag changes and changed/unknown existing VM bootstrap data.
@@ -280,8 +282,8 @@ upload path must be migrated to that object prefix by the runtime package before
 Mock plan inspection verifies both actions and both prefix filters.
 
 RG budgets are `max(5, min(cap, headroom))`, with the approved override using the cap. Alerts are
-50% actual email, 80% and 100% actual deallocation, 100% forecast email. The credit budget uses
-70% actual email, 85% and 100% actual deallocation, and 100% forecast email;
+50% actual email, 80% and 100% actual deallocation and email, 100% forecast email. The credit budget uses
+70% actual email, 85% and 100% actual deallocation and email, and 100% forecast email;
 `billing_month_verified=false` selects Monthly and **email only** until self-test 7 passes.
 Email and deallocation action groups are separate, so email thresholds cannot stop a VM.
 The Consumption Logic App and its SF VM Deallocator assignment are in the target RG and its POST

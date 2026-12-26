@@ -24,7 +24,8 @@ If somebody shuts the VM down from inside, with `sudo poweroff` for example, Azu
 
 While the VM is on, it costs about £0.14 an hour more with both apps. So 8 hours every day is about £50 a month in
 total, and 12 hours every day about £67. [ADR 0003](../adr/0003-hosting-options.md) uses newer prices and comes to about £40
-for 8 hours. Plan with the higher number until your first real bill.
+for 8 hours. Plan with the higher number until your first real bill. A server that runs 24 hours a day costs about £57 a
+month with one app and £105 with both ([the budget for it](#budget-for-a-server-that-runs-24-hours-a-day)).
 
 These costs are **not** in the Azure budgets: OpenAI, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
 limit at OpenAI yourself, and turn on **Enforce a hard limit** there. Without it, the limit only warns, and
@@ -37,7 +38,9 @@ Enterprise Cloud
 [includes 300 US dollars a month](https://docs.github.com/en/billing/concepts/product-billing/github-actions), for all
 repositories of the organization together. When that is used up, GitHub can stop all workflows, for example
 because of a budget. **Then no workflow stops the server, backs it up or sends an alert.** Only `shutdown_time` and
-the Azure budgets still work. So look at the Actions usage and budget of `<org>` now, and once a month.
+the Azure budgets still work. With `always_on`, `shutdown_time` does not stop the server either
+([what you lose](#when-github-actions-does-not-run)). So [set a GitHub usage alert](#set-a-github-usage-alert) now, and look
+at the Actions usage of `<org>` once a month.
 
 To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host).
 
@@ -75,17 +78,57 @@ Set `pilot_monthly_cap` and `headroom` to the budget that you want, before the f
 - When that forecast is above 95 % of `monthly_credit`, the workflows stop the VM too. With 150 that is 142.50, far above
   the cost of this server alone.
 
+### Budget for a server that runs 24 hours a day
+
+This is for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day). The example values are
+too low for it: `ph-cost-guard` stops a server with both apps after about two weeks, and one with one app at the end of a long month.
+
+**These are estimates, not bills.** They use Azure list prices for UK South in pounds, before tax, read on 2026-12-26, and a
+month of 31 days (744 hours). **They are right only if nothing else in the subscription costs money**, except £3 for the vault:
+
+| | One app, `Standard_B2as_v2` | Both apps, `Standard_B4as_v2` |
+| --- | --- | --- |
+| VM | 744 × £0.0648 = £48.2 | 744 × £0.1296 = £96.4 |
+| Two disks and the IP address | £8.8 | £8.8 |
+| **Together** | **£57.0** | **£105.2** |
+| `pilot_monthly_cap` | **90** | **160** |
+| `monthly_credit`, at least | **100** | **160** |
+| `headroom` | **20** | **20** |
+| Room for disk transactions | about £6 | about £7 |
+
+- Add `"override_cost": true` to `config/host-<target>.tfvars.json`. Then the budget is `pilot_monthly_cap`, and `headroom`
+  does not lower it.
+- Set `headroom` to 20, also in `config/instance.tfvars.json`. With the 80 of the example, `ph-deploy` refuses with `headroom`,
+  because a credit of 100 minus a forecast of about 60 leaves only 40.
+- **Why the numbers are so much higher than the cost:** Azure stops the server at 80 % of the budget. `ph-cost-guard` stops it
+  at 80 % of the budget and at 85 % of `monthly_credit`, in both cases about four days early. It counts these four days with the
+  cost of the **whole subscription**. So you need at least:
+  - `pilot_monthly_cap` = (one month of the server + four days of the whole subscription) ÷ 0.8
+  - `monthly_credit` = (one month of the whole subscription + four days of it) ÷ 0.85
+- **If something else in the subscription costs money, both numbers go up.** Example: one app, and £100 a month for other things.
+  The whole subscription is then £160 a month, and four days of it are £20.6. The cap must be at least (57 + 20.6) ÷ 0.8 = £98, and
+  the credit at least (160 + 20.6) ÷ 0.85 = £213. Add some room for the disk transactions.
+- **Disk transactions are extra.** Azure [bills each read and write](https://learn.microsoft.com/en-us/azure/virtual-machines/disks-types#standard-ssd-transactions)
+  of these disks: about £0.0015 for 10,000. Five a second, all month, are about £2. Nobody has measured the real number. After
+  the first week, look at **Cost analysis** and correct the cap.
+- With another region, size or currency, use the same formula with your own prices.
+
 ## What stops the VM
 
 | Who | When | Tries a backup first? | What you see |
 | --- | --- | --- | --- |
-| `ph-host-monitor` through `ph-power`, or `ph-ops` every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours` | yes | nothing: this is the normal stop |
+| `ph-host-monitor` through `ph-power`, or `ph-ops` every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours`. Not with `always_on`, unless a `ph-ops` run cannot read your settings from GitHub | yes | nothing: this is the normal stop |
 | `ph-ops`, at the same times | **30 days after the last `ph-deploy` run that ended well**: the date in the VM's `expires` tag has passed | yes | the issue `expires: <target>`, from three days before. See [below](#the-issue-expires-target) |
 | `ph-ops`, at the same times | the cost forecast is above 95 % of `monthly_credit` | yes | the issue `cost-forecast: <target>` |
 | `ph-cost-guard`, every day at 07:00 UTC | the forecast is above 95 %, or a limit below is near | yes | for the forecast, the issue. For a limit, only the line `cost thresholds: ...` in the run |
-| The Azure budget of the resource group | 80 % and 100 % of the budget are spent. At 80 %, not during maintenance (see below) | **no** | **no mail and no issue** ([#186](https://github.com/agenticcodingops/software-factory/issues/186)). The VM is off |
-| The Azure budget of the subscription | 85 % and 100 % of `monthly_credit` are spent | **no** | a mail only, and no stop, until `billing_month_verified` is `true`. The default is `false` |
-| Azure's schedule | `shutdown_time` | **no** | the issue `dead-man: <target>` until a workflow stops the VM the next time |
+| The Azure budget of the resource group | 80 % and 100 % of the budget are spent. At 80 %, not during maintenance (see below) | **no** ([#186](https://github.com/agenticcodingops/software-factory/issues/186)) | a mail from Azure that names the budget `<target>-rg`. After the next `ph-ops` run also the issue `dead-man: <target>` |
+| The Azure budget of the subscription | 85 % and 100 % of `monthly_credit` are spent | **no** | a mail. Azure stops the VM only if `billing_month_verified` is `true`. The default is `false` |
+| Azure's schedule | `shutdown_time`. Not with `always_on` | **no** | the issue `dead-man: <target>` until a workflow stops the VM the next time |
+
+With `always_on`, each stop in this table also opens the issue `host-off: <target>` ([what to do](#the-issue-host-off-target)).
+
+**The mails at 80 % and 100 % are new.** Release v0.10.1 and earlier do not send them. An existing server gets them with the
+`ph-deploy` run that installs a later release. No budget mail and no budget stop has been tested on real Azure yet.
 
 **"Yes" is not a guarantee.** If the backup fails, or the server does not answer, the workflow stops the VM all the same.
 Nothing is deleted: the data stays on the disk, but the newest changes are in no backup. The run is then red. After a failed
@@ -96,7 +139,8 @@ run is green, close the issue. If not, report it.
 acts some days early, because Azure reports cost late (`thresholds` in
 `hosting/paperclip-hermes/tools/sfwf/ops.py`).
 
-**During maintenance**, Azure does not stop the VM at 80 % of the first budget or 85 % of the second. Maintenance is the
+**During maintenance**, Azure does not stop the VM at 80 % of the first budget or 85 % of the second. It sends the mail all the
+same. Maintenance is the
 time, at most two hours, that a workflow such as `ph-deploy` reserves with the tag `sf-maintenance-until` on the VM. If
 the VM still runs after it, the next daily `ph-cost-guard` run stops it. At 100 %, Azure stops the VM also during
 maintenance.
@@ -107,6 +151,49 @@ is too high, the next `ph-ops` run stops it again.
 Azure counts cost with a delay of 8 to 24 hours and
 [checks a budget once a day](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets).
 So every rule on this page can be a day late. **None of them is a hard limit.**
+
+## Set a GitHub usage alert
+
+Do this once, before you rely on the workflows, and always before you use `always_on`. You must be an owner or a billing
+manager of the account that pays: the enterprise, or the organization `<org>`.
+
+1. On GitHub, open the enterprise or the organization, select **Billing & Licensing**, then **Budgets and alerts**
+   ([GitHub's steps](https://docs.github.com/en/billing/how-tos/set-up-budgets#viewing-budgets)).
+2. Under **Included usage alerts**, select **Receive alerts when my included usage reaches 90% and 100%**.
+3. Look for a budget for **Actions** in the list. If **Stop usage when budget limit is reached** is on, GitHub stops all your
+   workflows at that amount. Select **Receive budget threshold alerts** in that budget too, and choose an amount that is well
+   above your normal month.
+
+If the account has no valid payment method, GitHub
+[blocks the workflows](https://docs.github.com/en/billing/concepts/product-billing/github-actions#using-more-than-your-included-compute-usage)
+as soon as the included amount is used.
+
+## When GitHub Actions does not run
+
+This can happen because of a budget, a missing payment method or an outage at GitHub. The server itself goes on. What you lose:
+
+| | Normal server | Server with `always_on` |
+| --- | --- | --- |
+| The daily stop | Azure still stops it at `shutdown_time`, without a backup | there is none |
+| The stop at the expiry date, at a high forecast and by `ph-cost-guard` | lost | lost |
+| Alerts and issues, `host-off` too | lost | lost |
+| The check that backups exist, and the backup that `ph-ops` takes after a missed one | lost | lost |
+| The nightly backup on the server | runs only if the server is on at that time | goes on for about 3 to 7 days. Then its credential expires, because only the workflows renew it |
+| `ph-power` and `ph-deploy` | do not run | do not run |
+| The Azure budgets | still send mails, and the one of the resource group still stops the server | the same. **Nothing else stops this server** |
+
+What to do:
+
+1. Look at **Budgets and alerts** as above, and at [GitHub Status](https://www.githubstatus.com/). Solve the reason.
+2. If it takes longer than a day, decide if the server may go on. To stop it without the workflows:
+
+   ```sh
+   az vm deallocate --ids <vm-id>
+   ```
+
+   This takes no backup first. `<vm-id>` is the output of
+   `az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[0].id" -o tsv`.
+3. When the workflows run again, start the server with `ph-power`. This renews the credential and takes a backup.
 
 ## What each alert means and what to do
 
@@ -153,7 +240,7 @@ you spent too much. The run is red, and this check stops nothing while it cannot
 ### The issue `cost-authz: <target>`
 
 Azure refused to show the cost to the workflow. Nothing is known about your spending, and this check stops nothing. The
-Azure budgets and the daily stop still work.
+Azure budgets and the daily stop still work. A server with `always_on` has no daily stop.
 
 1. If the subscription is new, wait: Microsoft says that Cost Management can take
    [up to 48 hours](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets)
@@ -168,10 +255,37 @@ Azure budgets and the daily stop still work.
 The server has an expiry date, so that a server you forget does not cost money for ever: the `expires` tag on the VM.
 Every `ph-deploy` run that ends well sets it to 30 days later. From three days before that date `ph-ops` keeps this issue
 open. After the date, **every** `ph-ops` run stops the VM. You can still start it with `ph-power`, but by day it runs for
-two hours at most. Nothing is deleted, and each of these stops takes a backup first if the server is healthy.
+two hours at most. Nothing is deleted, and each of these stops takes a backup first if the server is healthy. **This also stops
+a server with `always_on`:** if nobody approves a renewal within 30 days, it goes off and stays off.
 
 Run the command in the issue and approve the run. The steps are in
 [Renew the server's expiry date](first-deploy.md#renew-the-servers-expiry-date).
+
+### The issue `host-off: <target>`
+
+Only for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day). It should run, but it is off. No workflow
+starts it again. A stop by the workflows themselves opens this issue too, because the server is then off all the same.
+
+1. Find the reason:
+
+   | Look at | It says |
+   | --- | --- |
+   | the open issues `expires`, `cost-forecast` and `stop-outstanding` of the same target | the workflows stopped it |
+   | your mail from Azure | the budget `<target>-rg` reached 80 % or 100 % |
+   | the last runs of `ph-ops`, `ph-cost-guard` and `ph-power` under **Actions** | which workflow stopped it, or who started that run |
+   | the **Activity log** of the VM in the Azure portal | who or what stopped it in Azure |
+
+2. Solve the reason first. After the expiry date, [renew it](first-deploy.md#renew-the-servers-expiry-date). For cost, see the
+   part of this page about that alert. If you start the server before that, it can go off again.
+3. Start it, and wait until the run is green:
+
+   ```sh
+   gh workflow run ph-power.yml --repo <org>/<instance-repo> --ref main -f target=<target> -f action=start
+   ```
+
+4. The next `ph-ops` run closes the issue.
+5. If an issue `dead-man: <target>` is open too, the stop had no backup. Step 3 has taken a new one, so the next `ph-ops` run closes
+   this issue too.
 
 ### The mails from Azure about a budget
 
@@ -182,9 +296,11 @@ that you can allow.
 | Budget in the mail | Threshold | Meaning | Do |
 | --- | --- | --- | --- |
 | `<target>-rg` | 50 % actual | the server used half of its budget | compare with the day of the month |
+| `<target>-rg` | 80 % actual | **Azure stops the server now**, without a backup. Not during maintenance | read [Check your budget](#check-your-budget-before-the-first-month). Raise the budget on purpose, or leave the server off until next month. Then start it with `ph-power`. If you start it without a change, Azure stops it again at 100 %, and `ph-cost-guard` at its next daily run |
+| `<target>-rg` | 100 % actual | **Azure stops the server now**, also during maintenance | the same |
 | `<target>-rg` | 100 % forecast | it will probably reach its budget | use it less, or raise the budget on purpose. Expect a stop at 80 % |
 | `<target>-subscription` | 70 % actual | the subscription used 70 % of the credit | look at **Cost analysis** |
-| `<target>-subscription` | 85 % or 100 % actual | nearly all of the credit is used | stop the VM with `ph-power` yourself. With the default setting nothing else does it because of this mail |
+| `<target>-subscription` | 85 % or 100 % actual | nearly all of the credit is used | stop the VM with `ph-power` yourself. With the default setting nothing else does it because of this mail. With `billing_month_verified` set to `true`, Azure stops it |
 | `<target>-subscription` | 100 % forecast | the credit will probably not last | as for `cost-forecast` |
 
 If the subscription has a [spending limit](https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/spending-limit)
@@ -202,4 +318,5 @@ subscription:
   after 1 to 90 days, with everything in it.
 
 **If the VM is off and you do not know why:** look at the last `ph-ops` and `ph-cost-guard` runs. If neither stopped
-it, look at the budgets of `<target-rg>` in the Azure portal, and at `shutdown_time`.
+it, look for a mail about the budget `<target>-rg`, and at `shutdown_time`. For a server with `always_on`, start with
+[the issue `host-off`](#the-issue-host-off-target).

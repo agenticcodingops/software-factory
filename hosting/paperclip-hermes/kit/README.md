@@ -205,9 +205,12 @@ the coding services; the sandbox never receives a model or application key.
 `/etc/paperclip-hermes/config.json` accepts `timezone` (default `Etc/UTC`) and
 `shutdown_time` (default `22:00`), plus the non-secret `target` and `vm_id`
 used by unattended backup receipts. Keep this file root-owned 0600. Bootstrap sets the host timezone and renders the
-nightly timer 45 minutes before shutdown, without catch-up persistence. It enables
-the timer only when validated `backup.env` exists; prepare-only always leaves it
-disabled. On a first install `ph-deploy` writes this file, and the settings in `compose.env`, with
+nightly timer 45 minutes before shutdown, without catch-up persistence. It also lets the
+host reboot at 04:00 local time, only on a day when an installed update needs it. If the nightly
+backup starts less than 3 hours before 04:00, or in the 15 minutes after it, the reboot comes 3 hours
+after the start of the backup. The applications start again after the reboot, and `sudo shutdown -c`
+cancels a planned one. Bootstrap enables the timer only when validated `backup.env` exists; prepare-only
+always leaves it disabled. On a first install `ph-deploy` writes this file, and the settings in `compose.env`, with
 `sfctl configure-install`; nothing updates them later. The future workflow start path must renew credentials before explicitly running
 its catch-up backup; the systemd timer does not catch up at boot.
 
@@ -698,6 +701,7 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/docker/daemon.json`, `/etc/containerd/config.toml` | Host only | Data-root, image-store and logging settings |
 | `/etc/systemd/system/{docker,containerd}.service.d/paperclip-hermes.conf`, `/usr/local/sbin/paperclip-hermes-block-metadata` | Host only | Mount dependencies and persistent metadata block |
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.sources` | Host only | Docker package source |
+| `/etc/apt/apt.conf.d/52paperclip-hermes-reboot` | Host only | Reboot after updates that need it; `sfctl configure-host` writes it again, and no backup contains it |
 | `/etc/fstab`, `/var/lib/tailscale` | Host only | Operator-managed mount and tailnet state; handle node re-enrolment deliberately on restore |
 | `/etc/paperclip-hermes/config.json` (0600 root) | Host only | Timezone, shutdown time, backup target and VM resource identity |
 | `/etc/paperclip-hermes/delivery.key` (0600 root) | **Never mounted** | Host delivery identity for encrypted join and backup-credential envelopes; not the long-term backup decryption identity |
@@ -1117,7 +1121,8 @@ separate read credential, not the host's SAS.
 
 `sudo ./sfctl configure-host` installs the supplied units, renders the timer
 from `config.json` and enables it only with validated `backup.env`; prepare-only
-leaves it disabled. The service uses `/opt/software-factory/current` for both
+leaves it disabled. It also writes the reboot setting described above. An upgrade does not run it, so
+run it once after the first upgrade to a kit that has this setting. The service uses `/opt/software-factory/current` for both
 WorkingDirectory and ExecStart. If installing manually, set both in the
 **installed** service to the **absolute checkout path** and render the timer
 after installing the supplied default, before enabling it. Edit only the installed

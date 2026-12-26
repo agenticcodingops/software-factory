@@ -375,7 +375,7 @@ def _rebuild(job):
     deploy.policy_lint(job)
     job.line("policy-lint: enforcing passed")
     rg = resource_group(t)
-    variables = config.load("config/host-" + t + ".tfvars.json")
+    variables = deploy.keep_daily_stop(job, config.load_host_variables(t))
     if variables.get("parked", False) is not False:
         raise context.WorkflowError("invalid-state", "parked configuration")
     # Step 2: a CURRENT tag decides "no rebuild needed" before maintenance, any apply, fetch or join key.
@@ -385,7 +385,7 @@ def _rebuild(job):
             # A deallocated VM cannot answer a run command: start it under maintenance first (recorded deviation).
             prepare(job, vm)
             wait_ready(t, sleep, "re-run the approved rebuild")
-            job.line("power left as is after a refusal; ph-ops stops the VM with its own pre-stop backup")
+            job.line("power left as is after a refusal; " + deploy.later_stop(t))
         status, _ = runcmd.agent(t, "status")
         if rebuild_finished(vm, status, job.sha, t):
             raise deploy.refused("phase-finished", FINISHED.format(t=t, rg=rg))

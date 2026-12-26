@@ -809,10 +809,21 @@ def trust_read_findings(plan):
     return errors
 
 
+ALWAYS_ON_RUN = "always_on_only_disables_the_daily_shutdown"
+
+
 def host_tag_findings(run, plan):
-    """An unchanged host plans no new value, also no new expires date, and a tag of the tools reaches only the VM."""
+    """An unchanged host plans no new value, also no new expires date, a tag of the tools reaches only the VM, and
+    always_on reaches only Azure's daily shutdown."""
     vm = "module.host.module.vm[0].azapi_resource.this_linux_virtual_machine[0]"
     expected = [] if run == "unchanged_host_plans_no_change" else [vm + " tags"]
+    if run == ALWAYS_ON_RUN:
+        schedule = 'module.host.module.vm[0].azapi_resource.this_shutdown_schedule["daily"]'
+        expected = [schedule + " body"]
+        change = next((r["change"] for r in plan["resource_changes"] if r["address"] == schedule), {})
+        before, after = (((change.get(side) or {}).get("body") or {}).get("properties") or {} for side in ("before", "after"))
+        if change.get("actions") != ["update"] or before.get("status") != "Enabled" or after != before | {"status": "Disabled"}:
+            return [f"{run}: the plan must update only the status of the daily shutdown, from Enabled to Disabled"]
     found = []
     for resource in plan["resource_changes"]:
         change = resource["change"]
@@ -853,7 +864,7 @@ def main():
                 # The general guard refuses initial immutability/lifecycle setup
                 # in trust's create plans. Keep it on the existing lifecycle deltas;
                 # trust_resource_findings audits every trust test_plan above.
-                if event.get("@testrun") in {"park_guard_accepts_vm_and_state_only_patch_delete", "adding_lexically_first_target_preserves_trust_home"}:
+                if event.get("@testrun") in {"park_guard_accepts_vm_and_state_only_patch_delete", "adding_lexically_first_target_preserves_trust_home", ALWAYS_ON_RUN}:
                     spec = importlib.util.spec_from_file_location("plan_guard", Path(__file__).with_name("plan-guard.py"))
                     plan_guard = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(plan_guard)
@@ -861,7 +872,7 @@ def main():
                     changes = event["test_plan"]["resource_changes"]
                     if event.get("@testrun") == "park_guard_accepts_vm_and_state_only_patch_delete" and not any(r["type"] == "azapi_update_resource" and "this_os_disk_network_access" in r["address"] and r["change"]["actions"] == ["delete"] for r in changes):
                         errors.append("park regression did not exercise AVM OS disk patch deletion")
-                if event.get("@testrun") in {"unchanged_host_plans_no_change", "tool_tag_writes_change_only_the_vm"}:
+                if event.get("@testrun") in {"unchanged_host_plans_no_change", "tool_tag_writes_change_only_the_vm", ALWAYS_ON_RUN}:
                     errors.extend(host_tag_findings(event["@testrun"], event["test_plan"]))
                 if event.get("@testrun") == "baseline_no_diff":
                     # Use the full generated plan, including local Terraform resources.

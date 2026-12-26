@@ -363,7 +363,8 @@ has measured how long; allow half a day, and begin early.
    ([part 7](#7-check-and-put-it-back-into-service), item 5).
 
    Azure still turns the VM off at `shutdown_time`, and the nightly backup starts 45 minutes before that.
-   Be ready before then. Dispatch no other workflow for this target until the end, except where this page
+   Be ready before then. **With [`always_on`](first-deploy.md#run-the-server-24-hours-a-day), Azure does not turn it off.** Only
+   the Azure budget can still stop it, so do not leave the work half done. Dispatch no other workflow for this target until the end, except where this page
    says so.
 2. Start the server, also if it is on already, and wait until the run is green:
 
@@ -578,7 +579,8 @@ to back up applications that may not exist. Then do this in this order:
 
 If `recover` or a check of part 4 fails now, or if the restore fails a second time, stop and report. Until you have
 help, leave the automatic runs off and do not start the server with `ph-power`. Azure still turns it off at
-`shutdown_time`.
+`shutdown_time`. **With `always_on` it does not:** turn the server off yourself with `az vm deallocate --ids <vm-id>`, or it runs and
+costs money day and night.
 
 ### 7. Check and put it back into service
 
@@ -621,7 +623,8 @@ help, leave the automatic runs off and do not start the server with `ph-power`. 
    ```
 
    Expected: all three show `active`. If the server has run longer than `daily_run_hours` by now, a workflow takes
-   a backup and stops it soon after this. That is the normal daily stop. Let it end before item 6.
+   a backup and stops it soon after this. That is the normal daily stop. Let it end before item 6. With `always_on` there is no
+   such stop.
 6. Start the server with `ph-power` once more, as in part 1. This takes a backup and restarts the
    applications, so that they use the new token. Expected: the run is green, and `last-backup` in
    `sfctl status` is newer than the restore.

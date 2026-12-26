@@ -2,6 +2,7 @@
 
 - **Status:** Accepted, 2026-12-25, but only for the list [Decided](#decided). Everything in [Proposed](#proposed) is a recommendation and is not accepted yet.
 - **Applies to:** `hosting/paperclip-hermes/`. It changes no code and no setting. [ADR 0001](0001-azure-deployment.md) stays the design of the Azure option. Release v0.10.1 contains option A only, and this ADR adds nothing to it.
+- **Changed on 2026-12-26:** the code after v0.10.1 has an opt-in setting, `always_on`, that lets option A run 24 hours a day ([issue 211](https://github.com/agenticcodingops/software-factory/issues/211)). It has never run on a real Azure server and is not supported yet. The recommendation below does not change.
 - **Facts:** terms, plans, prices and product facts were read on 2026-12-25 and change often. Check them again before you rely on them. This is not legal advice.
 - **Words:** the "operator" is the person accountable for a repository. "The kit" is the [Docker Compose kit](../../hosting/paperclip-hermes/kit/README.md). "Plan" means a ChatGPT or Claude subscription. "Documented" means that a page of the vendor describes this kind of use. It does not mean that the vendor names this kit. "Unclear" means that we found no statement that settles it.
 
@@ -32,11 +33,11 @@ The operator decided this on 2026-12-25:
 
 1. **Support option A now.** It is the way to install release v0.10.1.
 2. **Support option B later.** B is your own Ubuntu machine with only the kit. Its first backup without Azure is an encrypted local folder, with a clear warning to copy it elsewhere. Tailscale stays required, because it keeps every port closed to the internet.
-3. **The budget webhook of option A becomes optional, and stays on by default.** It is the only part that needs the Entra Application Administrator role. Without it, a stop because of cost depends on GitHub Actions alone.
+3. **The budget webhook of option A becomes optional, and stays on by default.** It is the only part that needs the Entra Application Administrator role. Without it, a stop because of cost depends on GitHub Actions alone. A host with `always_on` must keep it: `ph-plan` and `ph-deploy` refuse the setting without the webhook application, because that host has no daily stop by Azure.
 4. **Hermes supports more than one way to pay, and the operator chooses:** an OpenAI API key, Azure OpenAI, an Anthropic API key (also one that the monthly [API credit](#plans-that-include-api-credit) of a Claude plan pays for), and a ChatGPT plan for heavy coding work through OpenAI's Codex program. Today only the OpenAI API key is built. The Claude plan itself was also asked for. We found no way that Anthropic allows ([why](#hermes)), so this part cannot be built today.
 5. **Heavy work goes to a plan where the vendor allows it.** API keys are for limited work.
 6. **Option C is not built now.** The condition was that it is cheaper and easy to manage, and by list prices it is not cheaper ([Cost](#cost)). It gets a [one-day test](#a-one-day-test-of-option-c) for about £5, after option A works. The test answers what documents cannot.
-7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. Automate the updates of Docker and Tailscale.
+7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. Automate the updates of Docker and Tailscale. Until that is built, the operator does it [by hand once a month](../operator/first-deploy.md#update-docker-and-tailscale-once-a-month).
 
 ## Proposed
 
@@ -61,8 +62,8 @@ Calculated from the [Azure Retail Prices API](https://prices.azure.com/api/retai
 
 | Design | 24 hours a day (730 h) | 12 hours (365 h) | 8 hours (243.3 h) |
 | --- | --- | --- | --- |
-| **A, both applications:** 4 vCPU, 16 GiB (B4as_v2) | £103, not possible today | £56 | £40 |
-| **A, one application:** 2 vCPU, 8 GiB (B2as_v2) | £56, not possible today | £32 | £25 |
+| **A, both applications:** 4 vCPU, 16 GiB (B4as_v2) | £103, only with `always_on`, not proven | £56 | £40 |
+| **A, one application:** 2 vCPU, 8 GiB (B2as_v2) | £56, only with `always_on`, not proven | £32 | £25 |
 | **C, Dedicated plan:** 4 vCPU, 16 GiB, both applications | £328 | £204 | £162 |
 | **C, Consumption plan:** 4 vCPU, 8 GiB, always active | £364 | £191 | £133 |
 | **C, Consumption plan,** completely idle all day | £124 | | |
@@ -70,9 +71,9 @@ Calculated from the [Azure Retail Prices API](https://prices.azure.com/api/retai
 - **A** = hours × £0.129628 (or £0.064814) + £8.82. The £8.82 is always charged: data disk £4.03, system disk £2.01, IP address £2.78. The template sets no size for the system disk, so its price assumes 32 GiB.
 - **C, Dedicated** = hours × (4 × £0.061656 + 16 × £0.005062) + 730 × £0.076251 plan fee + £19.74 for the load balancer, address and files + £13.82, £8.53 or £6.77 for a small PostgreSQL server. It assumes that the machine behind it goes to zero when the applications stop. That is not tested. If it does not, C costs about £320 at any schedule.
 - **C, Consumption** = hours × £0.4612 − £5.76 free amount + the same network, files and database. The idle row uses the lower idle price. Real use lies between the two rows, and nobody has measured where.
-- **Is this fair to C?** C pays for a managed database and a private network, and A runs its database on the VM. Without both, the cheapest C at 8 hours would still cost about £110. But C could run all day, and A cannot.
+- **Is this fair to C?** C pays for a managed database and a private network, and A runs its database on the VM. Without both, the cheapest C at 8 hours would still cost about £110. C is made to run all day. A does it only with `always_on`, which nobody has tested on Azure, and with a pause every night for the backup.
 - [ADR 0001](0001-azure-deployment.md#cost-guardrails) still shows £50 and £67 for A. It uses £0.142 an hour and £15.2 of fixed cost. It should be corrected after the first real bill.
-- **Set the budget first.** The example settings give a budget of £80, which lasts a month at 8 hours a day. The examples in release v0.10.1 gave 20: Azure then stops the VM in the second week. See [Check your budget](../operator/cost.md#check-your-budget-before-the-first-month).
+- **Set the budget first.** The example settings give a budget of £80, which lasts a month at 8 hours a day. The examples in release v0.10.1 gave 20: Azure then stops the VM in the second week. See [Check your budget](../operator/cost.md#check-your-budget-before-the-first-month). For 24 hours a day, see [the budget for it](../operator/cost.md#budget-for-a-server-that-runs-24-hours-a-day).
 - **Reservations:** a one-year reservation pays only above 430 hours a month, and a three-year one above 277. Measure first.
 - **On AWS** the order is the same. In London, a VM with 4 vCPU and 16 GiB ([EC2](https://aws.amazon.com/ec2/pricing/on-demand/) t3a.xlarge) costs about $73 at 12 hours a day. [Fargate](https://aws.amazon.com/fargate/pricing/) with 4 vCPU, 8 GiB, a database and files costs about $116.
 
@@ -86,7 +87,7 @@ Containers are cheap when they scale to zero. This workload does not:
 - **Security would get weaker in two places.** Container Apps ["doesn't support encryption in transit for NFS file shares"](https://learn.microsoft.com/en-us/azure/container-apps/storage-mounts), and its settings have no place for the capability limits that the kit uses.
 - **It is a new product.** Backup, restore, upgrade, cost stop and tests would have to be written again.
 
-What C would save is the care of the operating system. That saving is small: Ubuntu [installs security updates by default](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/), and the daily stop and start loads a new kernel. Docker and Tailscale are the gap.
+What C would save is the care of the operating system. That saving is small: Ubuntu [installs security updates by default](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/), and the daily stop and start loads a new kernel. After v0.10.1, a host that is on at night also reboots at about 04:00 when an update needs it. Docker and Tailscale are the gap.
 
 **For companies:** if your rules forbid virtual machines, C could be right although it costs about £120 to £150 more a month at 8 to 12 hours a day. If you already run Kubernetes, look at that first.
 
@@ -188,7 +189,7 @@ What stays open:
 
 - GitHub Enterprise ([$21 per user a month](https://github.com/pricing), with a 30-day trial), because required reviewers on a private repository [need it](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). The agents need a second GitHub account. It [takes a second seat](https://docs.github.com/en/billing/reference/github-license-users) if it joins the same organization.
 - The Owner role on each Azure subscription, and the Entra Application Administrator role until the webhook is optional.
-- It is not a 24/7 service. It stops after 8 hours by default and after 14 at most, and nothing starts it again.
+- By default it is not a 24/7 service. It stops after 8 hours by default and after 14 at most, and nothing starts it again. The setting [`always_on`](../operator/first-deploy.md#run-the-server-24-hours-a-day) removes this daily stop, but it is not supported yet. The stop after 30 days without a renewal and all cost stops stay.
 - A new subscription has no cost forecast at first, and some types, such as Azure for Students, [cannot pass the cost checks](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
 
 **Option B** is not supported yet. It is called supported when these gaps are closed and one install on a real machine is recorded:

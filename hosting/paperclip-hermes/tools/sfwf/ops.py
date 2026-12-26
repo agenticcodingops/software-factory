@@ -418,6 +418,15 @@ class Run:
     receipts_valid: bool = False
     host_answered: bool = False
     notifications: object = field(default_factory=Notifications)
+    always_on_cache: object = None
+    recovered: bool = False
+
+    @property
+    def always_on(self):
+        """config.always_on, read once, so that all duties of a run agree."""
+        if self.always_on_cache is None:
+            self.always_on_cache = config.always_on(self.target)
+        return self.always_on_cache
 
     def records(self):
         if self.receipt_cache is None:
@@ -520,10 +529,8 @@ class Run:
         self.duty("host status", self.observe_host)
         return True
 
-    def long(self, name, argv, *, protected=None, canary=False):
-        if self.mode == "refuse":
-            self.lines.append(name + ": skipped: refuse mode")
-            return None
+    def affordable(self, name):
+        """True while this run has a slot and the time for one more long host command; else a line says why not."""
         if self.deadline is None:
             try:
                 self.deadline = job_deadline(self.target)
@@ -538,10 +545,18 @@ class Run:
                 except Exception:
                     self.failed = True
                     self.lines.append(name + ": deferred: job and run start metadata unavailable")
-                    return None
+                    return False
         # The 2 hours that a script may run, and the 20 minutes that RunCommand waits for Azure after it.
         if self.slots >= 2 or self.deadline - self.now() < timedelta(minutes=140):
             self.lines.append(name + ": deferred: per-run budget")
+            return False
+        return True
+
+    def long(self, name, argv, *, protected=None, canary=False):
+        if self.mode == "refuse":
+            self.lines.append(name + ": skipped: refuse mode")
+            return None
+        if not self.affordable(name):
             return None
         if self.mode == "recovery":
             # The recovery window can end during a run, so each host command needs a decision on fresh tags. A failed
@@ -684,6 +699,31 @@ def nightly(run):
     return True
 
 
+def catch_up(run):
+    """Take the missed nightly backup of an always_on host. True: taken. False: failed, with its alert. None: not tried.
+
+    A restored host (proof "restore") has already had its first-sight backup in this run. The kit refuses a backup while
+    another operation is unresolved, and an upgrade that waits for its finalize keeps its rollback point.
+    """
+    if not run.always_on or run.power != "running" or run.mode != "normal" or run.proof != "backup" or run.transport_failed:
+        return None
+    if (run.vm["tags"].get("sf-recovery-sha") or not isinstance(run.kit, dict) or service_unresolved(run.kit)
+            or (run.kit.get("last-op") or {}).get("phase") in RECOVERY_PHASES or op_running(run.kit) and not backup_cut_off(run)):
+        run.lines.append("catch-up backup: skipped: an operation on the host is not finished")
+        return None
+    if not run.affordable("catch-up backup"):
+        return None
+    run.lines.append("catch-up backup: the last data backup is too old; taking one now")
+    try:
+        return nightly(run)
+    except runcmd.RunCommandTransportError:
+        run.transport()
+    except Exception:
+        run.failed = True
+        run.finding("backup-failed", "Data backup failed; inspect the private host journal.")
+    return False
+
+
 def service_unresolved(kit):
     """True for a backup or restore journal that is not complete (backup-restore.py require_no_service_operation)."""
     service = (kit or {}).get("service-op")
@@ -692,6 +732,26 @@ def service_unresolved(kit):
 
 def op_running(kit):
     return ((kit or {}).get("last-op") or {}).get("phase") == "running"
+
+
+# A backup ends within the 2 h 15 min of kit/systemd/paperclip-hermes-backup.service, or the 2 h of a run command.
+BACKUP_LIMIT = timedelta(hours=2, minutes=30)
+
+
+def backup_cut_off(run):
+    """True when last-op says "running" for a backup that cannot run any more, after a reset of the host for example.
+
+    Only the next backup writes last-op again: sfctl recover closes service-op alone (kit-control.py
+    recover_service_operation), and a host that dies during the upload leaves nothing to recover. Recover holds op.lock,
+    so no backup ran while it did. If this is wrong, the kit refuses the new backup at op.lock.
+    """
+    op = (run.kit or {}).get("last-op") or {}
+    if op.get("operation") != "backup" or op.get("phase") != "running":
+        return False
+    try:
+        return run.recovered or run.now() - timeguard.instant(op.get("started_at")) > BACKUP_LIMIT
+    except (ValueError, TypeError):
+        return False
 
 
 def _waiting(run, tags, kit):
@@ -881,7 +941,16 @@ def intervals(starts, stops, now, current=None):
     return merged
 
 
-def dead_man(run):
+def runtime_threshold(run):
+    """The running hours without a data backup that dead_man accepts.
+
+    An always_on host has only its nightly backup: every 24 hours, and 25 when the clock goes back in autumn.
+    """
+    hours = configured(run.target, "backup_runtime_threshold_hours", 24)
+    return max(26, hours) if run.always_on else hours
+
+
+def dead_man(run, *, may_catch_up=False):
     if run.vm is None:
         run.failed = True
         run.lines.append("dead-man: current VM identity unavailable; no receipt trusted")
@@ -903,13 +972,22 @@ def dead_man(run):
     window = configured(run.target, "pre_stop_backup_window_minutes", 15)
     adapted = [normalized(b) if any(receipts.correlate(normalized(b), s, window_minutes=window) for s in stops) else correlation_record(b) for b in backups]
     result = receipts.dead_man(adapted, stops, running,
-        threshold_hours=configured(run.target, "backup_runtime_threshold_hours", 24), window_minutes=window)
-    if result["runtime_exceeded"]:
+        threshold_hours=runtime_threshold(run), window_minutes=window)
+    taken = catch_up(run) if result["runtime_exceeded"] and may_catch_up else None
+    if taken:
+        run.clear("backup-failed")
+        return dead_man(run)
+    # A backup that failed just now has its own alert. A second one would say the same.
+    if result["runtime_exceeded"] and taken is None:
         run.finding("dead-man", "Runtime since latest successful data backup exceeds threshold.", "runtime")
-    elif run.power == "deallocated" or current is not None or starts:
+    elif not result["runtime_exceeded"] and (run.power == "deallocated" or current is not None or starts):
         run.clear("dead-man", "runtime")
     matched = [s for s in stops if any(correlate(b, s, window) for b in backups)]
-    latest = max((timeguard.instant(s["stopped_at"]) for s in matched), default=None)
+    covered = [s["stopped_at"] for s in matched]
+    if run.always_on:
+        # The disk outlives a stop, so a later backup holds the data. This host may never have a later stop with a backup.
+        covered += [b["completed_at"] for b in backups]
+    latest = max(map(timeguard.instant, covered), default=None)
     for s in stops:
         key = "stop-" + s["stop_operation_id"]
         if s.get("initialized") is False and not s["stop_operation_id"].startswith("observed-"):
@@ -968,14 +1046,29 @@ def open_starts(run, starts, stops):
     return [v for v in starts if of_this_vm(run, v) and (stopped is None or timeguard.instant(v["started_at"]) > stopped)]
 
 
+def running_since(start):
+    """The start of the run that a receipt belongs to: an observed one can name an earlier start (observe_start)."""
+    begin = timeguard.instant(start["started_at"])
+    try:
+        return min(begin, timeguard.instant(start["running_since"])) if start.get("observed") is True else begin
+    except (KeyError, ValueError, TypeError):
+        return begin
+
+
 def newest_start(starts):
     """The newest ph-power start, else the earliest observed one, else None.
 
-    observe_start writes a receipt only while no other one can be read, so an
-    observed start never replaces an earlier clock and never postpones a stop.
+    observe_start writes a receipt only while no other one can be read, or on an
+    always_on host while the newest is over 30 days old, so an observed start
+    never replaces an earlier clock and never postpones a stop.
     """
     opened = [v for v in starts if v.get("observed") is not True]
     return (max if opened else min)(opened or starts, key=lambda v: timeguard.instant(v["started_at"]), default=None)
+
+
+def session_hours(run):
+    """The hours from a start to the stop_due_at of its receipt. An always_on host gets a date only to keep the format."""
+    return timeguard.EXPIRY / timedelta(hours=1) if run.always_on else min(14, configured(run.target, "daily_run_hours", 14))
 
 
 def observe_start(run):
@@ -984,26 +1077,36 @@ def observe_start(run):
     ARM may give no start time (the sample response has none for PowerState/running), and a VM that ph-power did
     not start has no receipt. The clock then begins at first sight. Later passes find this receipt and write no
     other. Its name has the ph-power form, which deploy.PRE_DATA_RECORD accepts for a target that never held data.
+
+    An always_on host also gets one when ARM gives the start, and again 30 days after its newest: receipts older than
+    47 days are not read (read_receipts), and ph-backup-verify knows the days that a host ran only from them.
     https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/instance-view
     """
     if run.power != "running":
         return
-    try:
-        azure.start_time(run.target)
-        return
-    except Exception:
-        pass
+    if not run.always_on:
+        try:
+            azure.start_time(run.target)
+            return
+        except Exception:
+            pass
     _, starts, stops = run.groups()
-    if open_starts(run, starts, stops):
+    begin = run.now()
+    opened = open_starts(run, starts, stops)
+    if opened and not (run.always_on and begin - max(timeguard.instant(v["started_at"]) for v in opened) > timeguard.EXPIRY):
         return
     try:
-        hours = min(14, configured(run.target, "daily_run_hours", 14))
+        hours = session_hours(run)
     except Exception:
         hours = 14
-    begin = run.now()
-    run.save_receipt("start", operation(), dict(target=run.target, vm_id=run.vm["id"], started_at=begin.isoformat(),
-        stop_due_at=(begin + timedelta(hours=hours)).isoformat(), observed=True))
-    run.lines.append("uptime: start receipt written at first sight; the runtime limits count from now")
+    receipt = dict(target=run.target, vm_id=run.vm["id"], started_at=begin.isoformat(),
+                   stop_due_at=(begin + timedelta(hours=hours)).isoformat(), observed=True)
+    if opened:
+        # The older receipts leave the horizon before the backups of their days leave the weekly check.
+        receipt["running_since"] = min(map(running_since, opened)).isoformat()
+    run.save_receipt("start", operation(), receipt)
+    run.lines.append("uptime: start receipt written: always-on, and the newest one was missing or over 30 days old" if run.always_on else
+                     "uptime: start receipt written at first sight; the runtime limits count from now")
 
 
 def named_starts(run):
@@ -1095,6 +1198,14 @@ def drill_valid(name):
             and entry.get("resource_group_name") == "rg-" + prefix + "-drill")
 
 
+def expired(run):
+    """True from the date in the expires tag; an absent or unreadable date is no limit here (expires raises its alert)."""
+    try:
+        return timeguard.instant(azure.expires(run.vm["tags"])) <= run.now()
+    except (ValueError, TypeError):
+        return False
+
+
 def stop_due(run):
     """Due at the recorded start deadline, the daily runtime or the 14 h cap; a drill target also at 3 h.
 
@@ -1110,14 +1221,14 @@ def stop_due(run):
     the bounded maintenance wait, the pre-stop backups and ARM deallocation.
     The expires tag and the ARM uptime come first: a VM that is due by them
     stops without a receipt download, which can fail or take long.
+    An always_on host (config.always_on, never a drill) has only the expires date.
     """
     if run.power != "running":
         return False
-    try:
-        if timeguard.instant(azure.expires(run.vm["tags"])) <= run.now():
-            return True
-    except (ValueError, TypeError):
-        pass
+    if expired(run):
+        return True
+    if run.always_on:
+        return False
     due = False
     started = running_start(run)
     if started is not None:
@@ -1211,9 +1322,16 @@ def session_stop(run, session):
     Success means ARM confirmed deallocation, or the session is provably over
     or was never opened and the host is not due, or a repeated attempt of its
     start opened it later and has its own stop request.
+    On an always_on host no session is ever due: only the expires date stops it.
     """
     if run.power == "deallocated":
         stop(run)
+        return
+    if run.always_on:
+        if expired(run):
+            stop(run, "expires")
+        else:
+            run.lines.append("stop: skipped: always-on")
         return
     state, deadline, attempt = session_state(run, session)
     if state == "superseded":
@@ -1273,6 +1391,13 @@ def recover(run):
         run.lines.append("recover: skipped: no eligible initialized interrupted operation")
 
 
+def recover_and_refresh(run):
+    """recover, then the new journals, which decide whether catch_up may take a backup."""
+    if recover(run) and run.always_on:
+        run.recovered = True
+        run.kit = runcmd.kit_status(run.target)
+
+
 def token_expiry(run):
     record = (run.kit or {}).get("github-token")
     if record is None:
@@ -1305,6 +1430,27 @@ def expires(run):
                 + "\n\nIf nothing changed on main, the run deploys the same release again. It starts the server if it is off, sets the date "
                 "to 30 days later and closes this issue. Renew the worker's GitHub token at the same time: it also lasts 30 days "
                 "(docs/operator/first-deploy.md, \"Renew the server's expiry date\").")
+
+
+def host_off(run, stopped=None):
+    """Alert while an always_on host is off. It never starts the host. An unreadable power state changes nothing."""
+    if run.vm is None or not run.always_on or run.power == "running":
+        run.clear("host-off")
+        return
+    if run.power not in ("deallocated", "stopped"):
+        return
+    why = {"expires": "This ph-ops run stopped it, because its expiry date has passed. ",
+           "cost": "This ph-ops run stopped it, because the cost forecast is too high. "}.get(stopped) or (
+        "Its expiry date has passed, so ph-ops stops it at every run. " if expired(run) else "")
+    run.finding("host-off", "This server is set to run 24 hours a day (always_on), but it is off. " + why
+                + "The usual reasons are: the expiry date has passed, the cost forecast is too high, an Azure budget stopped it, "
+                "a person stopped it, or Azure had a problem. Where to look: the open issues expires, cost-forecast and "
+                "stop-outstanding of this target, the last runs of ph-ops, ph-cost-guard and ph-power under Actions, and the "
+                "Activity log of the VM in the Azure portal. No workflow starts the server again. "
+                "NEXT: solve the reason first (after the expiry date: renew it with the command in the issue expires), then start the "
+                "server with this command:\n\n"
+                "gh workflow run ph-power.yml --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + run.target
+                + " -f action=start\n\nThe next ph-ops run closes this issue when the server runs.")
 
 
 def worm(run):
@@ -1372,13 +1518,23 @@ def handoff(run):
             run.clear(kind)
 
 
+def ignored_setting(run):
+    try:
+        if "always_on" in config.instance():
+            run.lines.append(config.ALWAYS_ON_IGNORED)
+    except config.ConfigError:
+        pass  # The duties that need this file report it.
+
+
 def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     target = target or os.environ["SF_TARGET"]
     context.require_host(target)
     run = Run(target, "ph-ops.yml", clock or _utcnow, sleep, deadline)
     try:
         run.begin()
+        ignored_setting(run)
         absent = run.vm is None and run.vm_observed
+        stopped = None
         if run.vm is not None:
             inside = duty_window(run)
             due_values = []
@@ -1390,12 +1546,12 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             if due_values != [True] and run.power not in (None, "deallocated"):
                 run.duty("cost forecast", lambda: excess.extend(forecast_excess(run)))
             due = due_values == [True] or bool(excess)
+            delivered = []
             if run.proof == "restore" and run.mode == "recovery" and (due or not inside):
                 run.duty("first-sight backup", lambda: run.finding("host-first-backup-failed", "needs a run at the approved SHA"))
             if due:
                 run.lines.append("re-mint, first-sight backup, recover: deferred: stop due")
             elif inside and host_initialized(run.state) and run.mode != "refuse":
-                delivered = []
                 run.duty("re-mint", lambda: delivered.append(remint(run, force=run.proof == "restore")))
                 if run.proof == "restore":
                     if run.mode == "normal" and delivered == [True]:
@@ -1407,20 +1563,30 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             else:
                 run.lines.append("re-mint, first-sight backup: skipped: duty window, host state or mode")
             if due:
-                run.duty("stop", lambda: stop(run, "cost forecast" if excess else "uptime cap, daily runtime or expires"))
+                stopped = "cost" if excess else "expires"
+                run.duty("stop", lambda: stop(run, "cost forecast" if excess else "expires" if run.always_on else
+                                              "uptime cap, daily runtime or expires"))
                 if excess:
                     run.duty("cost alert", lambda: forecast_alert(run, *excess))
             else:
                 run.lines.append("stop: not due")
                 run.duty("start observation", lambda: observe_start(run))
-            run.duty("dead-man", lambda: dead_man(run))
-            if not due and inside and run.proof != "restore":
-                run.duty("recover", lambda: recover(run))
-            elif not due:
-                run.lines.append("recover: skipped: window or first-sight backup priority")
+            def recovery():
+                if not due and inside and run.proof != "restore":
+                    run.duty("recover", lambda: recover_and_refresh(run))
+                elif not due:
+                    run.lines.append("recover: skipped: window or first-sight backup priority")
+            if run.always_on:
+                recovery()  # First: the kit refuses the catch-up backup while a backup that was cut off is unresolved.
+            # A backup needs the credential, so none is tried after a re-mint that failed or was deferred.
+            run.duty("dead-man", lambda: dead_man(run, may_catch_up=not due and inside and delivered == [True]))
+            if not run.always_on:
+                recovery()
             run.lines.append("disk usage: not reported by the kit")
         elif not absent:
             run.duty("dead-man", lambda: dead_man(run))
+        if run.vm_observed:
+            run.duty("host-off", lambda: host_off(run, stopped))
         for name, callback in (("token expiry", token_expiry), ("expires", expires), ("WORM", worm), ("old trust", old_trust), ("handoff", handoff)):
             if absent and callback not in (worm, old_trust):
                 continue  # These two read only configuration, so they also hold for a parked target.
@@ -1473,7 +1639,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                 if run.vm["tags"].get("sf-recovery-sha") else ""))
             run.finish()
         try:
-            hours = min(14, configured(target, "daily_run_hours", 14))
+            hours = session_hours(run)
         except Exception:
             hours = 14
             run.failed = True

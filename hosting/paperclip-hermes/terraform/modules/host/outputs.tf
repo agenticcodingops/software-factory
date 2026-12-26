@@ -24,6 +24,7 @@ output "invariants" {
     tags                  = var.parked ? null : local.vm_tags
     shutdown              = var.shutdown_time
     shutdown_timezone     = local.shutdown_timezone
+    shutdown_enabled      = !var.always_on
     backup                = var.backup_time
     generated_private_key = var.parked ? null : module.vm[0].admin_generated_ssh_private_key
   }

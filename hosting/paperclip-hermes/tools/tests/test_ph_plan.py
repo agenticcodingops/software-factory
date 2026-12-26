@@ -394,6 +394,64 @@ class PlanTests(ReadonlyTestCase):
                     self.assertIn("credential configuration changed", self.output)
         self.files[BASE]["config/host-a.tfvars.json"] = original
 
+    def always_on(self, value=True, **changes):
+        host = dict(self.value("config/host-a.tfvars.json"), always_on=value, operator_email="operator@example.com",
+                    alert_application={"object_id": guid(41), "identifier_uri": "api://" + guid(42), "monitor_application_id": guid(43)})
+        host.update(changes)
+        for ref in (BASE, HEAD):
+            self.put(ref, "config/host-a.tfvars.json", host)
+
+    def host_variables(self):
+        return next(r["variables"] for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "host")
+
+    def test_always_on_plans_the_decision_and_the_cost_of_24_hours(self):
+        original = self.value("config/host-a.tfvars.json")
+        self.assertEqual(self.run_cli(), 0, self.error)
+        self.assertNotIn("always_on", self.host_variables())
+        for value, expected, estimate in ((True, True, "72.00/30 days, always_on: 24 hours a day"), ("true", False, "6.00/30 days"),
+                                          (1, False, "6.00/30 days"), (None, False, "6.00/30 days")):
+            with self.subTest(value=value):
+                self.reset()
+                self.always_on(value)
+                self.assertEqual(self.run_cli(), 0, self.output)
+                self.assertIs(self.host_variables()["always_on"], expected)
+                self.assertEqual("always_on has no effect: write true without quotes" in self.output, type(value) is not bool)
+                self.assertIn("Retail Prices estimate USD " + estimate, self.output)
+                self.assertNotIn(config.ALWAYS_ON_IGNORED, self.output)
+        instance = self.value("config/instance.tfvars.json")
+        with self.subTest("a drill"):
+            self.reset()
+            self.always_on()
+            for ref in (BASE, HEAD):
+                self.put(ref, "config/instance.tfvars.json", dict(instance, drill_target="a"))
+            self.assertEqual(self.run_cli(), 0, self.output)
+            self.assertIs(self.host_variables()["always_on"], False)
+            self.assertIn("Retail Prices estimate USD 6.00", self.output)
+        with self.subTest("in the instance file"):
+            self.reset()
+            for ref in (BASE, HEAD):
+                self.put(ref, "config/host-a.tfvars.json", original)
+                self.put(ref, "config/instance.tfvars.json", dict(instance, always_on=True))
+            self.assertEqual(self.run_cli(), 0, self.output)
+            self.assertNotIn("always_on", self.host_variables())
+            self.assertEqual(self.output.count(config.ALWAYS_ON_IGNORED), 1)
+
+    def test_always_on_needs_the_mail_address_and_the_webhook_application(self):
+        application = {"object_id": guid(41), "identifier_uri": "api://" + guid(42), "monitor_application_id": guid(43)}
+        for change, missing in (({"operator_email": "nobody"}, "operator_email"), ({"operator_email": None}, "operator_email"),
+                                ({"alert_application": None}, "alert_application.object_id"),
+                                ({"alert_application": dict(application, monitor_application_id="")}, "alert_application.monitor_application_id")):
+            with self.subTest(change):
+                self.reset()
+                self.always_on(**change)
+                self.assertEqual(self.run_cli(), 1)
+                self.assertIn("always_on needs " + missing, self.output)
+                self.assertIn("config/host-a.tfvars.json", self.output)
+                self.assertFalse([r for r in self.records("terraform") if Path(r["directory"]).name == "host"])
+                self.reset()
+                self.always_on("true", **change)  # a daily-stop host
+                self.assertEqual(self.run_cli(), 0, self.output)
+
     def test_a_refused_host_setting_is_named(self):
         # Azure allows the parentheses. The operator must read why this product refuses them.
         target = self.value("config/targets/a.json")

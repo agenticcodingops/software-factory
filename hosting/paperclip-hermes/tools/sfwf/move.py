@@ -604,7 +604,7 @@ def _prepare(job):
         raise deploy.refused("restore-fetch-unavailable", STAGED_FETCH)
     deploy.policy_lint(job)
     job.line("policy-lint: enforcing passed")
-    variables = config.load("config/host-" + t + ".tfvars.json")
+    variables = deploy.keep_daily_stop(job, config.load_host_variables(t))
     if variables.get("parked", False) is not False:
         raise context.WorkflowError("invalid-state", "parked configuration")
     if inputs["drill"]:
@@ -1008,7 +1008,7 @@ def _fence(job):
             job.power = None  # deploy.restore_power would write a stop record with mint
             azure.deallocate(f)
             if azure.power_state(f) != "deallocated":
-                job.line("power restore failed; ph-ops stops the VM on its next run")
+                job.line("power restore failed; " + deploy.later_stop(f))
         raise
     # PR15 (issue 99): the move restore runs the fence backup's kit, which must record restore evidence. Refused before
     # messaging changes; cleanup restores the source's power state.

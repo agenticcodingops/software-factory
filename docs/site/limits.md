@@ -1,6 +1,6 @@
 # Limits
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status).
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status). The texts about `always_on` and the nightly reboot were checked on 2026-12-26 against the code that adds them. No release up to v0.10.1 contains them.
 
 Read this page before you install. It says what the first installable release does not do.
 
@@ -58,7 +58,13 @@ What you must have:
 What the design does not cover:
 
 - **One Entra tenant for a vault move.** The new vault must be in the same tenant as the old one and as every active host ([Vault migration, Run order](../../hosting/paperclip-hermes/bootstrap/README.md#run-order)). Hosts can be in at most one tenant other than the vault's ([Moving a target](../../hosting/paperclip-hermes/bootstrap/README.md#moving-a-target)).
-- **It is not a 24/7 service.** The host stops every day: soon after it has run for `daily_run_hours` (8 in the template, 14 at most), or at `shutdown_time` if that comes first. If the normal stop is missed, `ph-ops` stops the host as a backstop: up to two hours late by day and up to eight hours late at night, plus the time the run needs, unless `shutdown_time` comes earlier. No schedule starts it again: you do that with `ph-power` ([First deploy, B6](../operator/first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step); [ops.py](../../hosting/paperclip-hermes/tools/sfwf/ops.py)).
+- **By default it is not a 24/7 service.** The host stops every day: soon after it has run for `daily_run_hours` (8 in the template, 14 at most), or at `shutdown_time` if that comes first. If the normal stop is missed, `ph-ops` stops the host as a backstop: up to two hours late by day and up to eight hours late at night, plus the time the run needs, unless `shutdown_time` comes earlier. No schedule starts it again: you do that with `ph-power` ([First deploy, B6](../operator/first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step); [ops.py](../../hosting/paperclip-hermes/tools/sfwf/ops.py)).
+- **A mode for 24 hours a day exists, but it is not supported yet.** The setting `always_on` has only offline tests. It has never run on a real Azure server, and its live check is open ([issue 211](https://github.com/agenticcodingops/software-factory/issues/211)). Also with this mode ([Run the server 24 hours a day](../operator/first-deploy.md#run-the-server-24-hours-a-day)):
+  - the apps pause every night for the backup. Nobody has measured for how long;
+  - the host stops, and stays off, when nobody approves a renewal within 30 days, or when a cost limit is reached. If a `ph-ops` run cannot read the settings from GitHub, it uses the daily stop and can stop the host too. No workflow starts it again; `ph-ops` only opens the issue `host-off`;
+  - when GitHub Actions does not run, there is no check of the backups, no stop at the expiry date and no alert, and `shutdown_time` no longer protects you. Only the Azure budgets still act ([what you lose](../operator/cost.md#when-github-actions-does-not-run)).
+- **The host can reboot at about 04:00 local time**, only when a security update needs it. This is true for all hosts, and it has not been tested on a real server ([details](../operator/first-deploy.md#the-server-can-reboot-at-night)).
+- **Docker and Tailscale are not updated automatically.** You do it by hand once a month ([steps](../operator/first-deploy.md#update-docker-and-tailscale-once-a-month)).
 - **Only the same release can finish an interrupted first install** ([First deploy, B4](../operator/first-deploy.md#b4-when-the-run-stops)).
 - **Four host settings stay as installed.** After the install, no workflow changes `timezone`, `shutdown_time`, `fixture_repository` or `hermes_model` on the host ([Change a host setting later](../operator/first-deploy.md#change-a-host-setting-later)).
 - **You renew the agents' GitHub token by hand** every 30 days, in two places ([Renew the GitHub token](../operator/first-deploy.md#renew-the-github-token)).
@@ -69,6 +75,7 @@ What the design does not cover:
 Risks that the design accepts:
 
 - If you work alone and choose `--solo-operator`, you can merge your own pull requests without a second person ([Who approves a review](../operator/first-install.md#who-approves-a-review)).
+- The stop by an Azure budget takes no backup first. You get a mail, and `ph-ops` opens an issue ([What stops the VM](../operator/cost.md#what-stops-the-vm)).
 - Cost data lags 8 to 24 hours, and up to about 72. A budget alert is "a coarse guard, not a precise one" ([ADR 0001, Context](../adr/0001-azure-deployment.md#context)). The ADR's cost table is UK retail estimates, not measured bills ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
 - The Logic App that stops the VM on a budget alert can still act in the short moment after a maintenance run starts ([ADR 0001, Cost guardrails](../adr/0001-azure-deployment.md#cost-guardrails)).
 - Terraform changes cannot be rolled back automatically, so destructive plans are refused before apply ([ADR 0001, decision 10](../adr/0001-azure-deployment.md#decisions)).
@@ -97,6 +104,8 @@ All of these were open on 2026-12-25. The link shows the state now.
 | [93](https://github.com/agenticcodingops/software-factory/issues/93) | Follow-ups for the vault move |
 | [90](https://github.com/agenticcodingops/software-factory/issues/90) | Follow-ups for teardown and restore |
 | [58](https://github.com/agenticcodingops/software-factory/issues/58), [86](https://github.com/agenticcodingops/software-factory/issues/86) | Follow-ups for the ops and deploy workflows |
+| [211](https://github.com/agenticcodingops/software-factory/issues/211) | The mode for 24 hours a day: what must be proven on a real server |
+| [186](https://github.com/agenticcodingops/software-factory/issues/186) | The stop by an Azure budget takes no backup. The missing mail is solved in the code |
 | [159](https://github.com/agenticcodingops/software-factory/issues/159) | What to do with a first install that stopped halfway |
 | [177](https://github.com/agenticcodingops/software-factory/issues/177) | More checks for hosts that install from a fork |
 | [10](https://github.com/agenticcodingops/software-factory/issues/10) | WP9: the rest of the documentation |

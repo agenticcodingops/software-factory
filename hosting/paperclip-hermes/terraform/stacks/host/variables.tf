@@ -72,6 +72,13 @@ variable "shutdown_time" {
   default     = "2200"
 }
 
+variable "always_on" {
+  type        = bool
+  description = "Run 24 hours a day: turn Azure's daily shutdown off."
+  default     = false
+  nullable    = false
+}
+
 variable "backup_time" {
   type        = string
   description = "Local backup HHMM, at least 45 minutes before shutdown."

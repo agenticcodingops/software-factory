@@ -13,6 +13,7 @@ module "host" {
   apps                        = var.apps
   vm_size                     = var.vm_size
   shutdown_time               = var.shutdown_time
+  always_on                   = var.always_on
   backup_time                 = var.backup_time
   timezone                    = var.timezone
   allow_disk_destroy          = var.allow_disk_destroy

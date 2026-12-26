@@ -533,6 +533,13 @@ class Monitor:
         return self.attempts[run["id"]]
 
     def scheduled_target(self, target):
+        if config.always_on(target):
+            self.lines.append(target + ": always-on: no session stop")
+            try:
+                alerts.resolve_superseded("stop-outstanding", target, "session-", text="Resolved: this host is always-on, so no session stops it.")
+            except Exception:
+                self.failed("notification stop-outstanding")
+            return
         starts = [r for r in self.runs if self.started(r, target, self.accepted.get(r["id"], []))]
         succeeded = bool(starts)
         # A start that failed after the boot leaves a running host. Only its receipts

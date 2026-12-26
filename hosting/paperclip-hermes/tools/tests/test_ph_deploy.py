@@ -228,6 +228,64 @@ class GuardTests(DeployTestCase):
             self.forecast = 950.0  # below the headroom: override_cost "true" skips only that guard
             self.ok(self.run_deploy())
 
+    def always_on(self, value=True, **changes):
+        self.fresh()
+        self.host_values.update(always_on=value, operator_email="operator@example.com", alert_application={
+            "object_id": w.NEW_GUID, "identifier_uri": "api://" + w.NEW_GUID, "monitor_application_id": w.NEW_GUID})
+        self.host_values.update(changes)
+
+    def test_always_on_reaches_terraform_only_as_the_decision(self):
+        for value, drill, expected in ((True, "drill", True), ("true", "drill", False), (1, "drill", False), (None, "drill", False), (True, w.TARGET, False)):
+            with self.subTest(value=value, drill=drill):
+                self.always_on(value)
+                self.values["drill_target"] = drill
+                with mock.patch.object(self, "plan_for", wraps=self.plan_for) as plans:
+                    self.ok(self.run_deploy())
+                given = [call.args[1]["always_on"] for call in plans.call_args_list if call.args[0] == "host"]
+                self.assertTrue(given)
+                for item in given:
+                    self.assertIs(item, expected)
+
+    def test_always_on_guards(self):
+        for change, missing in (({"operator_email": ""}, "operator_email"), ({"alert_application": {}}, "alert_application.object_id")):
+            with self.subTest(change):
+                self.always_on(**change)
+                refusal = self.run_deploy()
+                self.refused(refusal, "always-on-settings")
+                self.assertIn(missing, str(refusal))
+                self.assertIn("config/host-" + w.TARGET + ".tfvars.json", str(refusal))
+                self.assert_untouched()
+        for value, text in ((True, "nightly backup starts 45 minutes before that time"), ("true", "of the instance shutdown")):
+            with self.subTest(window=value):
+                self.always_on(value)
+                self.values.update(shutdown_time="1300")
+                refusal = self.run_deploy()
+                self.refused(refusal, "shutdown-window")
+                self.assertIn(text, str(refusal))
+                self.assert_untouched()
+
+    def test_always_on_waits_for_the_first_install_and_the_handoff(self):
+        for path in ("fresh", "resume", "no ops callers yet"):
+            with self.subTest(path=path):
+                self.always_on()
+                if path == "no ops callers yet":
+                    self.entries["ph-ops.yml"] = None
+                else:
+                    self.first_install_world()
+                if path == "resume":
+                    self.host_values["always_on"] = False
+                    self.interrupt_on("applied-host")
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_deploy()
+                    self.new_run()
+                    self.resume_render, self.data_disk = self.fresh_render, "mounted-existing"
+                    self.host_values["always_on"] = True
+                    self.log.clear()
+                refusal = self.run_deploy()
+                self.refused(refusal, "always-on-too-early")
+                self.assertIn("remove always_on from config/host-" + w.TARGET + ".tfvars.json", str(refusal))
+                self.assert_untouched()
+
     def test_guard_5_refusals_say_what_to_do(self):
         for error, texts in ((context.WorkflowError("prerequisites-failed", "Microsoft.Insights is not registered"),
                               ("Microsoft.Insights is not registered in the target subscription", "A8, again with --apply")),
@@ -666,6 +724,20 @@ class UpgradeTests(DeployTestCase):
         self.assertNotIn("sas", [entry[0] for entry in second])
         self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
         self.assertEqual(len(self.manifests()), 1)
+
+    def test_who_stops_a_vm_that_a_cancelled_run_leaves_on(self):
+        for always_on in (False, True):
+            with self.subTest(always_on=always_on):
+                self.power = "deallocated"
+                with mock.patch.object(deploy.config, "always_on", return_value=always_on):
+                    text = deploy.later_stop(w.TARGET)
+                    self.interrupt_on("nmap")
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_deploy()
+                self.assertIn(text, self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"])
+                self.assertEqual("ph-power action=stop" in text, always_on)
+                self.assertEqual("ph-ops stops the VM" in text, not always_on)
+                self.setUp()
 
     def test_resume_cases(self):
         with self.subTest("(ii) between the recovery-tag and approved-tag writes"):
@@ -2874,6 +2946,17 @@ class ReauthorizeTests(DeployTestCase):
                 if reason == "reauthorize-release-mismatch":
                     self.assertIn(("alert", "deploy-failed", w.NEW), self.log)
                     self.absent("command")
+
+    def test_always_on_needs_one_more_run(self):
+        for value in (True, False):
+            with self.subTest(always_on=value):
+                self.fresh()
+                self.restored_world()
+                self.host_values.update(always_on=value, operator_email="operator@example.com", alert_application={
+                    "object_id": w.GUID, "identifier_uri": "api://budget", "monitor_application_id": w.GUID})
+                self.ok(self.run_deploy())
+                self.assertIn("re-authorization complete", self.stdout)
+                self.assertEqual("dispatch ph-deploy once more to turn it off" in self.stdout, value)
 
     def test_moved_callers_recover_by_naming_the_first_release_again(self):
         """Issue 124: the recovery in docs/operator/before-flags.md, after main moved past an unfinished re-authorization."""

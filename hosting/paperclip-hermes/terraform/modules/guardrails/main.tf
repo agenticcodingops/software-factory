@@ -6,6 +6,8 @@ locals {
   # Half a penny plus floating-point slack tolerates rounded monetary notifications.
   threshold_ratio = "div(add(float(triggerBody()?['data']?['NotificationThresholdAmount']), 0.005000001), float(triggerBody()?['data']?['Budget']))"
   hard_ratio      = "div(float(triggerBody()?['data']?['NotificationThresholdAmount']), float(triggerBody()?['data']?['Budget']))"
+  # The stop itself is silent, so every notification that stops the VM also mails the operator (#186).
+  contact_groups = { for action, groups in { email = ["email"], deallocate = ["deallocate", "email"] } : action => [for group in groups : module.action_group[group].resource_id] }
   deallocate = {
     type     = "Http"
     inputs   = { method = "POST", uri = "https://management.azure.com${var.vm_resource_id}/deallocate?api-version=2024-07-01", authentication = { type = "ManagedServiceIdentity", audience = "https://management.azure.com/" }, retryPolicy = { type = "none" } }
@@ -130,7 +132,7 @@ resource "azurerm_consumption_budget_resource_group" "pilot" {
       threshold      = notification.value.threshold
       threshold_type = notification.value.type
       operator       = "GreaterThanOrEqualTo"
-      contact_groups = [module.action_group[notification.value.action].resource_id]
+      contact_groups = local.contact_groups[notification.value.action]
     }
   }
 }
@@ -150,7 +152,7 @@ resource "azurerm_consumption_budget_subscription" "credit" {
       threshold      = notification.value.threshold
       threshold_type = notification.value.type
       operator       = "GreaterThanOrEqualTo"
-      contact_groups = [module.action_group[notification.value.action].resource_id]
+      contact_groups = local.contact_groups[notification.value.action]
     }
   }
 }

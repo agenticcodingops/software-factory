@@ -38,6 +38,8 @@ def isolate_host_state(tmp_path, monkeypatch):
     monkeypatch.setattr(c, 'STATE', tmp_path / 'default-state')
     monkeypatch.setattr(r, 'LOCK_DIR', tmp_path / 'default-lock')
     monkeypatch.setattr(c, 'HOST', tmp_path / 'default-host')
+    (tmp_path / 'apt.conf.d').mkdir()
+    monkeypatch.setattr(c, 'APT_CONF', tmp_path / 'apt.conf.d')
     # Upgrade fixtures model an installed immutable checkout, not this edit tree.
     monkeypatch.setattr(r, 'kit_modified', lambda: False)
 
@@ -578,6 +580,53 @@ def test_timezone_timer_and_credential_gate(tmp_path,has_credential,prepare_only
     assert run.call_args_list[0].args[0]==['timedatectl','set-timezone','Europe/London']
     assert run.call_args.args[0][1]==('enable' if has_credential and not prepare_only else 'disable')
     assert validate.called==(has_credential and not prepare_only)
+
+
+# The backup starts 45 minutes before shutdown_time. A reboot must not come up to 15 minutes before or 3 hours after that.
+@pytest.mark.parametrize('shutdown,reboot', [
+    ('22:00', '04:00'), ('23:00', '04:00'), ('00:20', '04:00'), ('01:44', '04:00'), ('01:45', '04:00'), ('01:46', '04:01'),
+    ('02:30', '04:45'), ('04:44', '06:59'), ('04:45', '07:00'), ('04:46', '07:01'), ('05:00', '07:15'), ('05:01', '04:00'), ('12:00', '04:00')])
+def test_a_host_reboots_for_updates_away_from_the_backup(tmp_path, shutdown, reboot):
+    host = tmp_path / 'host'; host.mkdir(mode=0o700)
+    units = tmp_path / 'units'; units.mkdir()
+    (host / 'config.json').write_text(json.dumps({'timezone': 'Europe/London', 'shutdown_time': shutdown}))
+    directory_mode = c.APT_CONF.stat().st_mode
+    with patch.object(c, 'HOST', host), patch.object(c, 'UNITS', units), patch.object(c.r, 'run'):
+        for _ in range(2):  # a second run replaces the file
+            c.configure_host()
+    path = c.APT_CONF / '52paperclip-hermes-reboot'
+    assert [item.name for item in c.APT_CONF.iterdir()] == [path.name]
+    assert path.name > '50unattended-upgrades'
+    assert path.stat().st_mode & 0o777 == 0o644 and c.APT_CONF.stat().st_mode == directory_mode
+    assert [line for line in path.read_text().splitlines() if not line.startswith('//')] == [
+        'Unattended-Upgrade::Automatic-Reboot "true";', f'Unattended-Upgrade::Automatic-Reboot-Time "{reboot}";']
+
+
+def test_a_backup_ends_before_the_reboot():
+    unit = (KIT / 'systemd/paperclip-hermes-backup.service').read_text()
+    assert 'TimeoutStartSec=2h\n' in unit and 'TimeoutStopSec=15min\n' in unit
+
+
+def test_the_reboot_file_appears_only_complete(tmp_path):
+    names = []
+
+    def fsync(descriptor):
+        names.extend(item.name for item in c.APT_CONF.iterdir())
+        raise OSError('disk full')
+    with patch.object(c.os, 'fsync', side_effect=fsync), pytest.raises(OSError):
+        c.atomic_write(c.APT_CONF / 'example', b'text', 0o644)
+    # apt skips a name that starts with a dot.
+    assert len(names) == 1 and names[0].startswith('.')
+    assert not list(c.APT_CONF.iterdir())
+
+
+def test_every_service_comes_back_after_a_reboot():
+    """Docker starts an 'unless-stopped' container again, except one that was stopped before the reboot."""
+    text = (KIT / 'compose.yaml').read_text()
+    assert text.count('restart: ') == 1 and 'x-runtime: &runtime\n  restart: unless-stopped\n' in text
+    services = re.split(r'(?m)^  (?=[a-z][a-z-]*:$)', text.split('\nservices:\n', 1)[1].split('\nnetworks:\n', 1)[0])[1:]
+    assert len(services) >= 5
+    assert all('    <<: *runtime\n' in service for service in services), [service.split(':')[0] for service in services]
 
 
 def test_host_rejects_ipv6_and_requires_dashboard_pair():

@@ -317,9 +317,9 @@ def after_failure(job):
                 deallocate(job)
                 job.line("deallocated after the final backup; no further backup")
         except Exception:
-            job.line("deallocation after the final backup failed; ph-ops stops the VM with its own pre-stop backup")
+            job.line("deallocation after the final backup failed; " + deploy.later_stop(job.target))
     elif job.started:
-        job.line("power left as is; ph-ops stops the VM with its own pre-stop backup")
+        job.line("power left as is; " + deploy.later_stop(job.target))
 
 
 # ---------------------------------------------------------------- custom_data (6.6 step 4)
@@ -533,7 +533,7 @@ def _park(job, vm, run, attempt):
             unused = log_shows_stop(job, vm, since)
         if not unused:
             job.line("the host may hold data: the parked disk is not recorded as empty")
-    variables = config.load("config/host-" + t + ".tfvars.json")
+    variables = config.load_host_variables(t)
     with deploy.host_stack(t) as directory:
         disk, state = disk_id(directory, t)
         data, source = custom_data_bytes(t, vm["vmId"], directory, variables, state)
@@ -986,7 +986,7 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
         RENDER.authorize(authorization, t, run)
     except (ValueError, KeyError, TypeError, AttributeError):
         raise deploy.refused("backup-receipt-invalid", "render-host refused the authorization") from None
-    variables = config.load("config/host-" + t + ".tfvars.json")
+    variables = config.load_host_variables(t)
     with deploy.host_stack(t) as directory:
         disk, state = disk_id(directory, t)
         data, source = custom_data_bytes(t, guid, directory, variables, state)

@@ -215,6 +215,14 @@ def run_job(job, body):
         job.finish()
 
 
+def later_stop(target):
+    """Who stops a VM that this run leaves running. ph-ops never stops an always_on host for its running time."""
+    if config.always_on(target):
+        return ("this always_on server stays on until its expiry date or a cost limit; if it must be off, stop it with ph-power "
+                "action=stop")
+    return "ph-ops stops the VM on its next run"
+
+
 def cleanup(job):
     t = job.target
     if job.maintenance:
@@ -227,8 +235,8 @@ def cleanup(job):
         run, attempt = job.stamp()
         try:
             alerts.open_or_update("host-run-cancelled", t, run + "-" + attempt, "host-run-cancelled: " + t,
-                                  job.workflow + " was cancelled; maintenance was cleared. The stop and its pre-stop "
-                                  "backup are left to ph-ops (a cancelled step has seconds, not minutes).")
+                                  job.workflow + " was cancelled; maintenance was cleared. The run did not stop the VM (a "
+                                  "cancelled step has seconds, not minutes). If the VM is on: " + later_stop(t) + ".")
         except Exception:
             job.line("host-run-cancelled notification failed")
         return
@@ -236,7 +244,7 @@ def cleanup(job):
         try:
             restore_power(job)
         except Exception:
-            job.line("power restore failed; ph-ops stops the VM on its next run")
+            job.line("power restore failed; " + later_stop(t))
             try:
                 # Key "ops": ph-ops closes this alert on its first run that finds the VM deallocated.
                 alerts.open_or_update("stop-outstanding", t, "ops", "stop-outstanding: " + t,
@@ -919,10 +927,37 @@ def guards(job, opts):
     try:
         timeguard.instance_window(ops.setting(t, "shutdown_time"), ops.setting(t, "timezone"), now=now())
     except timeguard.ShutdownTooClose:
-        raise refused("shutdown-window", "within 150 minutes of the instance shutdown") from None
+        raise refused("shutdown-window", "within 150 minutes of shutdown_time; this always_on host does not stop then, but its nightly "
+                      "backup starts 45 minutes before that time" if config.always_on(t) else
+                      "within 150 minutes of the instance shutdown") from None
     except (ValueError, TypeError, KeyError, OSError):  # ZoneInfo raises each of these for a name it cannot use
         raise refused("shutdown-settings", "set shutdown_time (HHMM) and timezone (for example Europe/London) in the settings") from None
     return lines
+
+
+def guard_always_on(target, variables):
+    """The settings that always_on needs, checked on the values that this run applies."""
+    problem = config.always_on_refusal(variables, target)
+    if problem is not None:
+        raise refused("always-on-settings", problem)
+
+
+def guard_always_on_ready(target, variables, path, source):
+    """Without Azure's daily shutdown, only the ops workflows and the budget stop a VM: they must know this target first.
+
+    A first install ends before the handoff of its callers, and can stop earlier with the VM on.
+    """
+    if variables.get("always_on") is True and (path in ("fresh", "resume") or None in caller_entries(target, source).values()):
+        raise refused("always-on-too-early", "remove always_on from config/host-" + target + ".tfvars.json until the first install and "
+                      "the handoff of its ops callers are complete; until then only Azure's daily shutdown stops the server")
+
+
+def keep_daily_stop(job, variables):
+    """The variables for a VM that a restore or a move makes: ph-ops may be paused, and only a later ph-deploy approves it."""
+    if variables.get("always_on") is not True:
+        return variables
+    job.line("always_on: not for this VM yet; Azure stops it at shutdown_time until a ph-deploy run of the approved server applies the setting")
+    return dict(variables, always_on=False)
 
 
 def guard_plan(job, opts, vm, names, directory, variables, path):
@@ -2046,7 +2081,8 @@ def main():
         job.alert_key = ("finalize-" if opts["finalize_handoff"] else "") + job.sha
         lines = guards(job, opts)
         check_receipt_account()
-        variables = config.load("config/host-" + job.target + ".tfvars.json")
+        variables = config.load_host_variables(job.target)
+        guard_always_on(job.target, variables)
         with host_stack(job.target) as directory:
             vm = azure.vm_show(job.target)
             path, names = select_path(job, vm, directory)
@@ -2056,6 +2092,7 @@ def main():
                 raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
             if path not in ("upgrade", "reauthorize") and opts["stacks"] != STACKS:
                 raise refused("invalid-input", "first install requires stacks=tailnet,host")
+            guard_always_on_ready(job.target, variables, path, source)
             settings = install_settings(job.target, variables) if path in ("fresh", "resume") else None
             guard_plan(job, opts, vm, names, directory, variables, path)
             for line in lines:
@@ -2065,6 +2102,8 @@ def main():
                 existing(job, opts, vm, names, directory, variables, source, tag)
             elif path == "reauthorize":
                 reauthorize(job, opts, vm, names, source, tag)
+                if variables.get("always_on") is True:
+                    job.line("always_on: this run did not change Azure's daily shutdown; dispatch ph-deploy once more to turn it off")
             else:
                 first_install(job, opts, vm, names, directory, variables, source, tag, path, settings)
             renew_expiry(job)

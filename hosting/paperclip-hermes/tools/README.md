@@ -156,6 +156,31 @@ no start receipt of this VM is open, for example after a start in the portal. Th
 count from that first sight. An observed start opens no session, and an earlier `ph-power` receipt goes
 before it, so it never postpones a stop.
 
+A host with `"always_on": true` in `config/host-<t>.tfvars.json` runs 24 hours a day (issue 211).
+`config.always_on_value` is the only decision: a JSON `true` in the host file of a target that is not a drill.
+Every other value, a file that cannot be read and the same key in `config/instance.tfvars.json` keep the daily
+stop. Terraform would convert the string `"true"` to a bool, so each workflow that plans the host stack takes its
+variables from `config.load_host_variables` or `config.host_variables`, never from the raw file. For such a host:
+
+- `ph-ops` stops it only for its `expires` date or the cost forecast. `ph-cost-guard` and the operator's own stop
+  do not change. The monitor requests no session stop, and a session stop that still arrives ends green with
+  `stop: skipped: always-on`.
+- `stop_due_at` in a start receipt is 30 days after the start, and nothing stops the host at that time. `ph-ops`
+  writes a new observed start when the newest open one is over 30 days old, because receipts older than 47 days are
+  not read. After `always_on` is turned off, the next `ph-ops` run stops a host that has run over 14 hours.
+- The dead-man limit is at least 26 hours, because two nightly backups are 25 hours apart when the clock goes back.
+  Over the limit, `ph-ops` takes one backup itself, but only in its duty window, in normal mode, with a good backup
+  credential and with no unfinished operation on the host. A failed one opens `backup-failed` and not `dead-man` too.
+  `ph-backup-verify` accepts a day without a backup if the two backups around it are within the same limit. If the second
+  one came later, but early enough to be the catch-up (at most 18 hours over the limit, and under 46), it prints a line.
+  Any other missed day is a finding. A stop without a backup leaves `dead-man` when a later backup exists.
+- `host-off` is open while the host exists and does not run. No workflow starts it again.
+- `ph-plan` estimates 24 hours a day. `ph-plan` and `ph-deploy` refuse the setting without `operator_email` and the
+  three values of `alert_application`. `ph-deploy` also refuses it before the first install and the handoff of the ops
+  callers are complete, and a VM that `ph-restore` or `ph-move` makes keeps the daily shutdown until a later `ph-deploy`,
+  because until then no ops workflow is sure to stop it. `ph-deploy` still refuses from 150 minutes before `shutdown_time`, because the
+  nightly backup starts 45 minutes before it.
+
 Receipts are read newest first, for at most 20 minutes. Those not read by then count as unreadable, so a
 slow vault does not use up the time that a stop needs.
 
@@ -944,7 +969,7 @@ No ph-* or gate decision reads an issue, label or comment as input. Closing,
 editing or deleting an alert grants nothing. Only alerts.py and status.py call
 the issues API; public notification functions return None. Alert markers are
 `<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
-Ops kinds include `dead-man`, `backup-failed` and `backup-verify-failed`, and the
+Ops kinds include `dead-man`, `backup-failed`, `backup-verify-failed` and `host-off`, and the
 ph-deploy and ph-selftest kinds are `push-target-ambiguous`, `deploy-failed`,
 `port-scan-open` and `selftest-failed`, and the ph-restore and ph-teardown kinds
 are `restore-failed`, `restore-pending`, `teardown-failed` and
@@ -953,7 +978,7 @@ are `restore-failed`, `restore-pending`, `teardown-failed` and
 are listed state=all, the lowest number is updated and reopened before duplicates
 are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 41 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 42 protocol
 notification kinds, including display-only merge-gate-missing.
 
 Status has one issue, re-pinned on every update with
