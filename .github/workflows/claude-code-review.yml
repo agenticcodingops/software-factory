@@ -18,7 +18,9 @@ jobs:
     # non-human actor. Skip those runs too (the sender check); a human push still runs it.
     # Fork PRs get no secrets and a read-only token, so the review could not run for them;
     # review only PRs from branches in this repository.
+    # The plugin does not review a draft. Marking it ready starts a run of its own.
     if: >-
+      !github.event.pull_request.draft &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.type != 'Bot' && github.event.sender.type != 'Bot'
     # One run per PR at a time, so a push during a review cannot start a second review before
@@ -119,11 +121,24 @@ jobs:
       # `disableAllHooks` stopped a loaded hook (measured on 2.1.316 and 2.1.325), so claude_args passes
       # `--setting-sources user`, which keeps settings from the checkout out. The hook itself is
       # installed in the user settings, by the `settings` input.
+      #
+      # The guard also refuses the summary comment until the plugin's agents have run (#253). The model
+      # sometimes started none of them and still posted "No issues found", and the head then counted as
+      # reviewed. The same script runs as a PostToolUse hook on the Agent tool ("Task" in older versions)
+      # and writes one line per finished agent to review-agents.log, next to itself, where the review
+      # cannot write. It does not read the transcript: that file can lag behind (hooks documentation).
+      # Only a number is compared, never the wording of a prompt. The plugin's steps 1 to 3 start one
+      # agent each (may this PR be reviewed, which CLAUDE.md files apply, what changed) and step 4 starts
+      # four: two for CLAUDE.md, which have nothing to do in a repository without one, and two for bugs.
+      # So a review has at least 3 + 2 = 5. Measured on 2026-12-26 in 39 runs of this plugin
+      # that logged the number: a run that followed all the steps had 7 or more, every other run 4 or fewer.
+      # An agent that another agent started does not count.
       - name: Write the review comment guard
         run: |
           cat > "$RUNNER_TEMP/review-comment-guard.js" <<'GUARD'
           if (require.main === module) setTimeout(() => finish(2, "the guard timed out."), 10000);
 
+          const fs = require("fs");
           const path = require("path");
 
           // A word the shell passes through as written: no quote, backslash, #, $, backtick, ; & | < > ( )
@@ -154,6 +169,19 @@ jobs:
           // the model runs it through the Skill tool, and blocking that makes the model improvise a review without the
           // plugin's steps. A skill's body can carry its own allowed-tools, so only this one command is allowed, by name.
           const PLUGIN_COMMANDS = ["code-review:code-review", "code-review"];
+          // One agent for each of the plugin's steps 1 to 3, and the two bug agents of step 4 (#253).
+          const MIN_AGENTS = 5;
+          const AGENT_LOG = path.join(__dirname, "review-agents.log");
+
+          // True for a PostToolUse event of an agent that the main model started and that finished its work.
+          function finishedAgent(event) {
+            return ["Agent", "Task"].includes(event.tool_name) && !event.agent_id &&
+              (event.tool_response || {}).status === "completed";
+          }
+
+          function countAgents() {
+            return fs.existsSync(AGENT_LOG) ? fs.readFileSync(AGENT_LOG, "utf8").split("\n").length - 1 : 0;
+          }
 
           // Returns null to let the call go on to the normal permission check, or the reason to block it.
           function decide(tool, input, ctx) {
@@ -177,7 +205,12 @@ jobs:
               "gh pr comment " + ctx.pr + " --body-file " + file,
               "gh pr comment https://github.com/" + ctx.repo + "/pull/" + ctx.pr + " --body-file " + file,
             ];
-            if (comments.includes(command)) return null;
+            if (comments.includes(command)) {
+              if (ctx.agents >= MIN_AGENTS) return null;
+              return "this is not a full review yet: " + ctx.agents + " agents have finished, and steps 1 to 4 of the code-review " +
+                "command need at least " + MIN_AGENTS + ". Launch the missing agents of these steps now, with the Agent tool. " +
+                "Then write the summary again from their results and post it. Only if the step 1 agent said to stop, post nothing.";
+            }
             // One line, and no control character, so a quoted string cannot hide a second command.
             if (!/[\x00-\x1f\x7f]/.test(command) && READ.test(command)) {
               for (const word of command.match(WORDS) || []) {
@@ -213,12 +246,16 @@ jobs:
               } catch (e) {
                 finish(2, "the hook input could not be read.");
               }
-              const why = decide(event.tool_name, event.tool_input || {}, { pr, repo, ws });
+              if (event.hook_event_name === "PostToolUse") {
+                if (finishedAgent(event)) fs.appendFileSync(AGENT_LOG, event.tool_use_id + "\n");
+                finish(0);
+              }
+              const why = decide(event.tool_name, event.tool_input || {}, { pr, repo, ws, agents: countAgents() });
               if (why) finish(2, why);
               finish(0);
             });
           } else {
-            module.exports = { decide };
+            module.exports = { decide, finishedAgent };
           }
           GUARD
           node --check "$RUNNER_TEMP/review-comment-guard.js"
@@ -282,7 +319,8 @@ jobs:
           # docs/configuration.md, "Custom Environment Variables", names `settings` `env`.
           # The action merges this into ~/.claude/settings.json before it installs the
           # plugin. The POSTING RULES ask for the foreground too, as a second layer.
-          # The same input carries the comment guard written above, as a PreToolUse hook on every tool.
+          # The same input carries the comment guard written above, as a PreToolUse hook on every tool, and
+          # as a PostToolUse hook that counts the finished agents.
           settings: |
             {
               "env": {
@@ -292,6 +330,18 @@ jobs:
                 "PreToolUse": [
                   {
                     "matcher": "*",
+                    "hooks": [
+                      {
+                        "type": "command",
+                        "timeout": 30,
+                        "command": "node '${{ runner.temp }}/review-comment-guard.js' ${{ github.event.pull_request.number }} ${{ github.repository }} '${{ github.workspace }}' || exit 2"
+                      }
+                    ]
+                  }
+                ],
+                "PostToolUse": [
+                  {
+                    "matcher": "Agent|Task",
                     "hooks": [
                       {
                         "type": "command",
@@ -337,8 +387,11 @@ jobs:
             The diff of the reviewed commit is in ${{ runner.temp }}/review.diff, and the checkout is that commit.
             Read the diff from that file with the Read tool, never with gh pr diff, which shows a later push if one lands,
             and tell every agent you launch to do the same.
+            Launch every agent of the plugin's steps 1 to 4 with the Agent tool, however small the change is, and never review
+            the change yourself in place of an agent. The summary comment is refused until at least five of them have finished.
+            If the step 1 agent finds a condition to stop, end the run and post nothing: the job then reports that this was no full review.
             Pass commit_id set to the reviewed SHA on every inline comment, and use the reviewed SHA in every code link.
-            Always post exactly one summary comment, after any inline comments, whether or not issues were found.
+            Unless you stopped at step 1, always post exactly one summary comment, after any inline comments, whether or not issues were found.
             Its first line is exactly `Reviewed head: ${{ steps.head.outputs.sha }}`, followed by the plugin's summary;
             when issues were posted inline, list each in one line in place of "No issues found".
             POSTING RULES (follow exactly):
@@ -382,3 +435,29 @@ jobs:
           # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
           # or https://code.claude.com/docs/en/cli-reference for available options
 
+      # The job is green only after a full review (#253). It is red when the review posted no summary for
+      # this head, which is also how a right stop at the plugin's step 1 ends (a trivial change, for
+      # example): nothing was reviewed, so nothing may look like a pass. The execution log is a second
+      # check, independent of the guard: it counts the agents that the main model started. If a summary
+      # got out without them, its text is replaced. If it stayed, a re-run would skip this head.
+      - name: Check that a full review was posted
+        if: steps.head.outputs.reviewed == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ steps.head.outputs.sha }}
+          LOG: ${{ steps.claude-review.outputs.execution_file }}
+        run: |
+          set -euo pipefail
+          # A log that cannot be read counts as no agents.
+          agents=$(jq '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and (.name == "Agent" or .name == "Task")) | .id] | unique | length' "$LOG") || agents=0
+          found=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[] | select(.user.type == "Bot" and .user.login == "claude[bot]") | select((.body | split("\n")[0] | rtrimstr("\r")) == "Reviewed head: " + env.SHA) | .id')
+          echo "Head $SHA; review agents started: $agents; summary comments: ${found:-none}"
+          if [ -n "$found" ] && [ "$agents" -ge 5 ]; then exit 0; fi
+          why="No full review of $SHA: the review started $agents agents, and a full review needs at least 5. This is not a pass."
+          for id in $found; do
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$why" > /dev/null
+          done
+          echo "::error title=No full review::$why Either the model skipped the review agents, or the plugin decided that this change needs no review. Re-run this job to try again."
+          exit 1

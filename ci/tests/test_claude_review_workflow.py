@@ -1,0 +1,136 @@
+"""Tests of the scripts inside the Claude review workflow. They need node and jq, and no network."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SHA = "a" * 40
+STEPS = {step["name"]: step for step in yaml.safe_load(
+    (ROOT / ".github/workflows/claude-code-review.yml").read_text(encoding="utf-8"))["jobs"]["claude-review"]["steps"]}
+# Stands in for gh: lists the comments of a file, and writes down every other call.
+GH = """#!/bin/bash
+if [[ $2 == --paginate ]]; then exec jq -r "$5" "$COMMENTS"; fi
+printf '%s\\n' "$*" >> "$CALLS"
+"""
+
+
+class ReviewTestCase(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.temp = Path(temporary.name)
+
+    def run_step(self, name, **env):
+        return subprocess.run(["bash", "-c", STEPS[name]["run"]], capture_output=True, text=True, timeout=60, check=False,
+                              env={**os.environ, "RUNNER_TEMP": str(self.temp), **env})
+
+
+class CommentGuardTests(ReviewTestCase):
+    def setUp(self):
+        super().setUp()
+        written = self.run_step("Write the review comment guard")
+        self.assertEqual(written.returncode, 0, written.stderr)
+        self.summary = "gh pr comment 7 --repo o/r --body-file /ws/.review-summary.md"
+
+    def hook(self, event, tool="Agent", **fields):
+        return subprocess.run(["node", self.temp / "review-comment-guard.js", "7", "o/r", "/ws"], capture_output=True, text=True,
+                              input=json.dumps({"hook_event_name": event, "tool_name": tool, "tool_use_id": "toolu_1", **fields}),
+                              timeout=60, check=False)
+
+    def finish(self, status="completed", **fields):
+        self.assertEqual(self.hook("PostToolUse", tool_response={"status": status}, **fields).returncode, 0)
+
+    def shell(self, command):
+        return self.hook("PreToolUse", "Bash", tool_input={"command": command})
+
+    def test_summary_waits_for_five_finished_agents(self):
+        for done in range(5):
+            refused = self.shell(self.summary)
+            self.assertEqual(refused.returncode, 2)
+            self.assertIn(f"{done} agents have finished", refused.stderr)
+            self.finish()
+        for command in (self.summary, "gh pr comment 7 --body-file /ws/.review-summary.md",
+                        "gh pr comment https://github.com/o/r/pull/7 --body-file /ws/.review-summary.md"):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell(command).returncode, 0)
+
+    def test_only_a_finished_agent_of_the_main_model_counts(self):
+        for _ in range(5):
+            self.finish(status="async_launched")
+            self.finish(agent_id="nested")
+            self.finish(tool="Read")
+            self.hook("PostToolUse", tool_response="the agent failed")
+            self.hook("PreToolUse", tool_input={"prompt": "review"})
+        self.assertIn("0 agents have finished", self.shell(self.summary).stderr)
+        for _ in range(5):
+            self.finish(tool="Task")
+        self.assertEqual(self.shell(self.summary).returncode, 0)
+
+    def test_the_other_rules_do_not_change_after_the_agents(self):
+        self.assertEqual(self.shell("gh pr view 7").returncode, 0)
+        for _ in range(5):
+            self.finish()
+        for command in ("gh pr comment 8 --repo o/r --body-file /ws/.review-summary.md",
+                        "gh pr comment 7 --body-file .git/config", self.summary + " --body-file .git/config",
+                        self.summary + "; id", "gh pr view 7 --jq env", "rm -f review-agents.log"):
+            with self.subTest(command=command):
+                self.assertEqual(self.shell(command).returncode, 2)
+        write = self.hook("PreToolUse", "Write", tool_input={"file_path": str(self.temp / "review-agents.log")})
+        self.assertEqual(write.returncode, 2)
+
+    def test_settings_install_the_guard_for_both_events(self):
+        hooks = json.loads(STEPS["Run Claude Code Review"]["with"]["settings"])["hooks"]
+        self.assertEqual([hooks[event][0]["matcher"] for event in ("PreToolUse", "PostToolUse")], ["*", "Agent|Task"])
+        self.assertEqual(hooks["PreToolUse"][0]["hooks"], hooks["PostToolUse"][0]["hooks"])
+
+
+class FullReviewCheckTests(ReviewTestCase):
+    def check(self, log, *bodies, login="claude[bot]"):
+        """Run the step and return its exit code, its output and the calls that change something."""
+        (self.temp / "bin").mkdir(exist_ok=True)
+        (self.temp / "bin/gh").write_text(GH, encoding="utf-8")
+        (self.temp / "bin/gh").chmod(0o755)
+        comments = [{"id": number, "user": {"type": "Bot", "login": login}, "body": body} for number, body in enumerate(bodies, 1)]
+        (self.temp / "comments").write_text(json.dumps(comments), encoding="utf-8")
+        (self.temp / "calls").write_text("", encoding="utf-8")
+        if log is not None:
+            (self.temp / "log").write_text(json.dumps(log), encoding="utf-8")
+        done = self.run_step("Check that a full review was posted", PR="7", REPO="o/r", SHA=SHA,
+                             LOG="" if log is None else str(self.temp / "log"), COMMENTS=str(self.temp / "comments"),
+                             CALLS=str(self.temp / "calls"), PATH=f"{self.temp / 'bin'}:{os.environ['PATH']}")
+        return done.returncode, done.stdout, (self.temp / "calls").read_text(encoding="utf-8")
+
+    @staticmethod
+    def log(agents, parent=None, name="Agent"):
+        return [{"type": "system", "subtype": "init"}, *(
+            {"type": "assistant", "parent_tool_use_id": parent, "message": {"content": [
+                {"type": "text", "text": "next"}, {"type": "tool_use", "id": f"toolu_{number}", "name": name}]}}
+            for number in range(agents)), {"type": "result"}]
+
+    def test_full_review_passes(self):
+        for name in ("Agent", "Task"):
+            code, _, calls = self.check(self.log(5, name=name), "hello", f"Reviewed head: {SHA}\r\n\r\nNo issues found.")
+            self.assertEqual((code, calls), (0, ""))
+
+    def test_no_summary_for_this_head_fails(self):
+        for bodies, login in (((), "claude[bot]"), ((f"Reviewed head: {'b' * 40}",), "claude[bot]"),
+                              ((f"Reviewed head: {SHA}",), "other[bot]")):
+            with self.subTest(bodies=bodies, login=login):
+                code, output, calls = self.check(self.log(7), *bodies, login=login)
+                self.assertEqual((code, calls), (1, ""))
+                self.assertIn("::error title=No full review::No full review of " + SHA, output)
+
+    def test_summary_without_the_agents_fails_and_is_replaced(self):
+        for log in (self.log(0), self.log(4), self.log(7, parent="toolu_9"), self.log(7, name="Read"), None):
+            code, _, calls = self.check(log, "hello", f"Reviewed head: {SHA}\n\nNo issues found.")
+            self.assertEqual(code, 1)
+            self.assertRegex(calls, rf"\Aapi -X PATCH repos/o/r/issues/comments/2 -f body=No full review of {SHA}: .*\n\Z")
+
+
+if __name__ == "__main__":
+    unittest.main()
