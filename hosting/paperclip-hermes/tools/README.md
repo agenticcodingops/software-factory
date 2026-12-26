@@ -1012,7 +1012,7 @@ No ph-* or gate decision reads an issue, label or comment as input. Closing,
 editing or deleting an alert grants nothing. Only alerts.py and status.py call
 the issues API; public notification functions return None. Alert markers are
 `<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
-Ops kinds include `dead-man`, `backup-failed`, `backup-verify-failed` and `host-off`, and the
+Ops kinds include `dead-man`, `backup-failed`, `backup-verify-failed`, `host-off` and `memory-kill`, and the
 ph-deploy and ph-selftest kinds are `push-target-ambiguous`, `deploy-failed`,
 `port-scan-open` and `selftest-failed`, and the ph-restore and ph-teardown kinds
 are `restore-failed`, `restore-pending`, `teardown-failed` and
@@ -1021,8 +1021,14 @@ are `restore-failed`, `restore-pending`, `teardown-failed` and
 are listed state=all, the lowest number is updated and reopened before duplicates
 are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 42 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 43 protocol
 notification kinds, including display-only merge-gate-missing.
+
+`memory-kill` comes from the key `memory` of `sfctl status`, which older kits do not have. `ph-ops` opens it while a count of
+the last 7 days is above 0, and closes it when all three are 0. Like every alert it is one issue without comments: a new count
+rewrites the text, the same count writes nothing, and an issue closed by hand opens again. The count alone cannot tell an old
+stop from a new one, so a closed issue is no answer to it. A count that is `null` or not a whole number in range changes nothing.
+The check is not a duty: it never fails the run, also when the issue cannot be written.
 
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).
