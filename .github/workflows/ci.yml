@@ -216,6 +216,31 @@ jobs:
           SF_REQUIRE_TAGS: '1'
         run: python3 -m ci.count_tests journal-compat discover -s hosting/paperclip-hermes/tools/tests -p test_journal_compat.py -v
 
+  red-green:
+    # Advice only: "checks" does not need this job. The operator decides whether it becomes required.
+    # Pull requests only, because a release needs a green CI run on main, and this must not be able to block one.
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/sf-red-green.yml
+    with:
+      # The first match wins, so the kit's pytest files come before the unittest globs. They need root, as in ci/check.sh.
+      adapters: |
+        [
+          {"adapter": "pytest", "globs": ["hosting/paperclip-hermes/kit/tests/test_*.py"], "root": true},
+          {"adapter": "unittest", "globs": ["**/tests/test_*.py", "ci/renovate/test_*.py"]},
+          {"adapter": "bats", "globs": ["**/*.bats"], "args": ["--jobs", "4", "--no-parallelize-across-files"]}
+        ]
+      timeout-minutes: 40
+      node-version: '24.22.3'
+      terraform-version-file: .terraform-version
+      setup: |
+        sudo apt-get update -qq
+        sudo apt-get install -y shellcheck bats
+        python3 -m pip install -r ci/requirements.txt
+        bash ci/install-tools.sh "$RUNNER_TEMP/wp1-bin"
+        echo "$RUNNER_TEMP/wp1-bin" >> "$GITHUB_PATH"
+
   checks:
     name: checks
     needs: [repository, bootstrap-tests, vulnerability-scope, vulnerabilities, journal-compat, kit-e2e-scope, kit-e2e]
