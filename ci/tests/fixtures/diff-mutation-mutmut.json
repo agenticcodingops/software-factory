@@ -4522,6 +4522,163 @@
    }
   }
  },
+ "isinstance-swapped": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     9,
+     10
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age, seen):",
+       "    limited = None",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = None",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(None)",
+       "    return limited and age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 10,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited or age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_5",
+      "line": 10,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_5(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_6",
+      "line": 10,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_6(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 31"
+      ]
+     }
+    ]
+   }
+  }
+ },
  "isinstance-accepted": {
   "mutant list": {
    "src/access/delete.py": {

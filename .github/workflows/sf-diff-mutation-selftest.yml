@@ -28,7 +28,7 @@ jobs:
         scenario: [
           strong, weak, accepted, accepted-too-late, stale, t3-survivor, mixed, mixed-accepted,
           timeout, port, order, leftovers, unclean, unclean-folder, forged, nested, nested-handler,
-          nested-accepted, nested-unchanged, isinstance, isinstance-accepted, untouched-lines, notes,
+          nested-accepted, nested-unchanged, isinstance, isinstance-swapped, isinstance-accepted, untouched-lines, notes,
           snapshot, snapshot-committed, removed, constant, csharp, typescript, comment, docs,
         ]
     permissions:

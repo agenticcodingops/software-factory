@@ -19,6 +19,7 @@
   "nested-accepted": {"before": ["guard-base", "guard-list"], "layers": ["guard-strong"], "verdict": "pass", "reason": "T3: score 100.00%", "exit": 0},
   "nested-unchanged": {"before": ["guard-base"], "layers": ["guard-outer"], "verdict": "pass", "reason": "T3: score 100.00%", "exit": 0},
   "isinstance": {"before": ["delete-base"], "layers": ["delete-wide"], "verdict": "fail", "reason": "no mutant checks: line 7 of function may_delete", "exit": 1},
+  "isinstance-swapped": {"before": ["types-base"], "layers": ["types-swapped"], "verdict": "fail", "reason": "no mutant checks: line 7 of function may_delete", "exit": 1},
   "isinstance-accepted": {"before": ["delete-base", "delete-list"], "layers": ["delete-wide", "delete-tested"], "verdict": "pass", "reason": "1 changed part of the code got no mutants", "exit": 0},
   "untouched-lines": {"before": ["delete-base"], "layers": ["delete-role"], "verdict": "fail", "reason": "no mutant checks: line 9, 10 of function may_delete", "exit": 1},
   "notes": {"before": ["delete-base"], "layers": ["delete-notes"], "verdict": "pass", "reason": "T3: score 100.00% meets the floor of 85.00%", "exit": 0},

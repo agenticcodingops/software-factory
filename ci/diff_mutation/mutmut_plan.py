@@ -10,7 +10,7 @@ many mutants at once. Check the imported functions when the version in ci/requir
 """
 
 import ast
-from collections import Counter
+import difflib
 import json
 from pathlib import Path
 import sys
@@ -111,25 +111,30 @@ def watched(path, text):
     for function, node in watch.skipped:
         definition = isinstance(node, (cst.FunctionDef, cst.ClassDef))
         first = min(position[part].start.line for part in (node, *(node.decorators if definition else ())))
-        skipped.append({"function": position[function.name].start.line, "start": first, "end": position[node].end.line,
-                        "name": named(node) if definition else None, "in": named(node), "content": content(wrapper.module, node)})
+        skipped.append({"of": named(function), "function": position[function.name].start.line, "start": first,
+                        "end": position[node].end.line, "name": named(node) if definition else None, "in": named(node),
+                        "content": content(wrapper.module, node)})
     return sorted(touched), skipped
 
 
 def fresh(path, text, base):
-    """Return what watched() returns, without the skipped parts that the same function already had."""
+    """Return what watched() returns, without the skipped parts that the same function already had, in the same order."""
+    def by_function(parts):
+        found = {}
+        for part in parts:
+            found.setdefault(part.pop("of"), []).append((part, (part.pop("in"), part.pop("content"))))
+        return found
+
     try:
-        known = Counter((part["in"], part["content"]) for part in watched(path, base)[1])
+        known = by_function(watched(path, base)[1])
     except (cst.ParserSyntaxError, SyntaxError, ValueError):
-        known = Counter()  # nothing to compare with, so all of it is new
+        known = {}  # nothing to compare with, so all of it is new
     touched, skipped = watched(path, text)
     result = []
-    for part in skipped:
-        key = part.pop("in"), part.pop("content")
-        if known[key]:
-            known[key] -= 1
-        else:
-            result.append(part)
+    for function, parts in by_function(skipped).items():
+        # In order, and not only by number: two types that change places in two isinstance() calls change what the code does.
+        matcher = difflib.SequenceMatcher(None, [key for _, key in known.get(function, ())], [key for _, key in parts], autojunk=False)
+        result += [part for kind, _, _, first, last in matcher.get_opcodes() if kind != "equal" for part, _ in parts[first:last]]
     return {"touched": touched, "skipped": result}
 
 
