@@ -986,8 +986,11 @@ class UpdateTests(Fixture, unittest.TestCase):
         # The server was off for long, or nobody knows since when it runs.
         self.started = self.now - timedelta(minutes=119)
         self.assertEqual(self.observe("ok", 15 * 24, 15 * 24)[1:], ([], False))
-        with mock.patch.object(ops, "known_start", side_effect=RuntimeError):
-            self.assertEqual(self.observe("ok", 15 * 24, 15 * 24)[1:], ([], False))
+        self.log.clear()
+        with mock.patch.object(azure, "start_time", side_effect=RuntimeError), mock.patch.object(ops, "read_receipts", side_effect=RuntimeError):
+            self.run_ops()
+        lines, alerted, closed = self.seen()
+        self.assertEqual((len(lines), alerted, closed), (1, [], False))
 
     def test_wrong_values_or_no_report_change_no_alert(self):
         for changes in ({"result": "free text"}, {"result": ["ok"]}, {"at": "free text"}, {"at": 7}, {"at": 7, "held": "free text"}, {"result": None, "at": None, "current_at": None}):
