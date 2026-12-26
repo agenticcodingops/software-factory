@@ -38,8 +38,14 @@ if command -v docker || command -v dockerd; then
   exit 1
 fi
 
-# The file takes only the space that is used.
-truncate -s 20G /sf-data.img
+# Paperclip needs about 17 GB in the new Docker. The file takes only the space that is used, so a full runner disk would
+# show up as a damaged data disk.
+df -h /
+if (( $(df --output=avail --block-size=1G / | tail -n 1) < 20 )); then
+  echo 'The runner has less than 20 GB of free space, which is too little for this test.' >&2
+  exit 1
+fi
+truncate -s 30G /sf-data.img
 mkfs.ext4 -q -L sf-data /sf-data.img
 install -d /data
 mount -o loop /sf-data.img /data
