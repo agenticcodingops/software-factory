@@ -448,8 +448,9 @@ jobs:
       # that changes this file can never get this review, so red would only block it for good. It gets no
       # `Reviewed head` comment, so it does not count as reviewed. If the pull request does not change the
       # file, an empty output is an error.
+      # It also runs when the review step failed, because a summary can be out by then.
       - name: Check that a full review was posted
-        if: steps.head.outputs.reviewed == 'false'
+        if: ${{ !cancelled() && steps.head.outputs.reviewed == 'false' }}
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
@@ -460,7 +461,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$CONCLUSION" ]; then
-            if grep -q '^diff --git a/\.github/workflows/claude-code-review\.yml ' "$RUNNER_TEMP/review.diff"; then
+            if grep -q '^diff --git a/\.github/workflows/claude-code-review\.yml b/\.github/workflows/claude-code-review\.yml$' "$RUNNER_TEMP/review.diff"; then
               echo "::warning title=Not reviewed::No review of $SHA: this is not a pass. The action did not run, because this pull request changes the review workflow. A re-run does not help: use another reviewer."
               exit 0
             fi
@@ -475,6 +476,7 @@ jobs:
           why="No full review of $SHA: this is not a pass. Review agents started: $agents (a full review needs at least 5)."
           echo "::error title=No full review::$why Summary comment: ${found:-none}. Either the model did not finish the review, or the pull request was closed or made a draft. Re-run this job to try again."
           for id in $found; do
-            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$why" > /dev/null
+            gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$why" > /dev/null ||
+              echo "::error title=Delete this comment::Comment $id is not a review, and it could not be replaced. Delete it by hand: while it is there, a re-run skips $SHA."
           done
           exit 1

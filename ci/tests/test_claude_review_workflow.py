@@ -13,10 +13,11 @@ SHA = "a" * 40
 WORKFLOW = ".github/workflows/claude-code-review.yml"
 STEPS = {step["name"]: step for step in yaml.safe_load(
     (ROOT / WORKFLOW).read_text(encoding="utf-8"))["jobs"]["claude-review"]["steps"]}
-# Stands in for gh: lists the comments of a file, and writes down every other call.
+# Stands in for gh: lists the comments of a file, and writes down every other call, which ends with PATCH_EXIT.
 GH = """#!/bin/bash
 if [[ $2 == --paginate ]]; then exec jq -r "$5" "$COMMENTS"; fi
 printf '%s\\n' "$*" >> "$CALLS"
+exit "$PATCH_EXIT"
 """
 
 
@@ -100,7 +101,7 @@ class PromptTests(unittest.TestCase):
 
 
 class FullReviewCheckTests(ReviewTestCase):
-    def check(self, log, *bodies, login="claude[bot]", conclusion="success", changed="README.md"):
+    def check(self, log, *bodies, login="claude[bot]", conclusion="success", changed="README.md", patch=0):
         """Run the step and return its exit code, its output and the calls that change something."""
         (self.temp / "bin").mkdir(exist_ok=True)
         (self.temp / "bin/gh").write_text(GH, encoding="utf-8")
@@ -115,7 +116,7 @@ class FullReviewCheckTests(ReviewTestCase):
             (self.temp / "log").write_text(json.dumps(log), encoding="utf-8")
         done = self.run_step("Check that a full review was posted", PR="7", REPO="o/r", SHA=SHA, CONCLUSION=conclusion,
                              LOG="" if log is None else str(self.temp / "log"), COMMENTS=str(self.temp / "comments"),
-                             CALLS=str(self.temp / "calls"), PATH=f"{self.temp / 'bin'}:{os.environ['PATH']}")
+                             CALLS=str(self.temp / "calls"), PATCH_EXIT=str(patch), PATH=f"{self.temp / 'bin'}:{os.environ['PATH']}")
         return done.returncode, done.stdout, (self.temp / "calls").read_text(encoding="utf-8")
 
     @staticmethod
@@ -144,6 +145,13 @@ class FullReviewCheckTests(ReviewTestCase):
             self.assertEqual(code, 1)
             self.assertRegex(calls, rf"\Aapi -X PATCH repos/o/r/issues/comments/2 -f body=No full review of {SHA}: .*\n\Z")
 
+    def test_a_false_summary_that_cannot_be_replaced_is_reported(self):
+        bodies = [f"Reviewed head: {SHA}\n\nNo issues found."] * 2
+        code, output, calls = self.check(self.log(0), *bodies, patch=1)
+        self.assertEqual((code, calls.count("PATCH")), (1, 2))
+        for number in (1, 2):
+            self.assertIn(f"::error title=Delete this comment::Comment {number} is not a review", output)
+
     def test_action_that_did_not_run_passes_only_if_the_workflow_changed(self):
         code, output, calls = self.check(None, conclusion="", changed=WORKFLOW)
         self.assertEqual((code, calls), (0, ""))
@@ -151,6 +159,8 @@ class FullReviewCheckTests(ReviewTestCase):
         code, output, calls = self.check(None, conclusion="")
         self.assertEqual((code, calls), (1, ""))
         self.assertIn("The action did not run.", output)
+        # Git does not quote a space, so this name puts the path of the workflow into the line of another file.
+        self.assertEqual(self.check(None, conclusion="", changed=WORKFLOW + " b/x")[0], 1)
         # A review that did run gets no exception.
         self.assertEqual(self.check(self.log(0), changed=WORKFLOW)[0], 1)
 
