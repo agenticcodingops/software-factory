@@ -12,6 +12,7 @@ The guide has these parts:
 - [Live checks](live-checks.md): checks built into the first install and its first upgrades,
   with what to report back.
 - [Teardown](teardown.md): how to remove the host if you want to stop paying for it.
+- [Remove everything](remove-everything.md): how to remove also the backups, the vault and all access.
 - Later, when you need them: [Cost](cost.md), [Restore](restore.md) and [Break glass](break-glass.md). The
   [index](README.md) says which page to read when.
 - [Before a flag is turned on](before-flags.md): steps for later. They are **not** needed for the
