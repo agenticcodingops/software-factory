@@ -93,7 +93,7 @@ read on 2026-12-26. They are not bills:
 - **For a whole month** on `Standard_B8as_v2`, the example budget of 80 is too low. The calculation above gives a budget of at least £103: £73, and £9 for 4 more
   days, divided by 0.8. Raise `pilot_monthly_cap` and `headroom`, and check that `monthly_credit` is still high enough. Do this before you change the size.
 - The `ph-deploy` run shows the prices of both sizes before you approve it, and `ph-plan` shows them on a pull request that changes `vm_size`. They are in US dollars. The run
-  warns when 30 days of the new size cost more than 80 % of the budget or 85 % of `monthly_credit`. It compares the numbers without converting the currency, and the disks
+  warns when 30 days of the new size cost more than 80 % of the budget or 85 % of `monthly_credit`. If your two files in `config/` have different limits, it uses the lower one. It compares the numbers without converting the currency, and the disks
   are not in them. It never refuses the size because of the cost.
 
 ### Budget for a server that runs 24 hours a day

@@ -582,9 +582,10 @@ This check goes from `Standard_B4as_v2` to `Standard_B8as_v2` and back. While th
 
    ```sh
    tailscale ssh admin@<host-dns-name> nproc
+   az vm show --ids <vm-id> --query hardwareProfile.vmSize -o tsv
    ```
 
-   Expected: `4`.
+   Expected: `4`, and `Standard_B4as_v2`. If Azure shows another size, stop here: this check would not bring that size back.
 3. Open a second terminal on your computer. This writes every 10 seconds if the page answers. Let it run until the end of step 7. If you have only
    Hermes, write `https://<host-dns-name>:9443/`:
 

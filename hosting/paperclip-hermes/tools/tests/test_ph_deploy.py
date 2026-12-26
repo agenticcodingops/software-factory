@@ -3067,6 +3067,44 @@ class ResizeTests(DeployTestCase):
                 self.ok(self.run_deploy())
                 self.assertEqual((self.power, self.vm["vm_size"]), (power, B4))  # so the alert must name ph-power
 
+    def test_a_stop_after_the_new_size_ran_needs_its_own_backup(self):
+        self.world()
+        starts = []
+
+        def start():
+            starts.append(self.vm["vm_size"])
+            if len(starts) > 1:
+                raise context.WorkflowError("azure-error", "CLI request failed")
+        self.hooks["start"] = start
+        with mock.patch.object(deploy, "settled_health", side_effect=lambda t, booting=False: not booting):
+            self.refused(self.run_deploy(), "resize-failed")
+        self.assertEqual((starts, self.power), ([B4, B2], "deallocated"))
+        self.assertIn("THE HOST IS OFF", self.alert_text())
+        self.assertIs(self.records["stop-200-1.json"]["initialized"], True)
+        self.assertIn("VM size: start-failed: the VM does not run", self.stdout)  # the log names the error behind the cause
+
+    def test_a_cancelled_start_retry_says_how_to_go_on(self):
+        for when, size in (("during the retry", B4), ("after the retry", B4)):
+            with self.subTest(when):
+                self.world()
+                self.power, retry = "deallocated", when == "during the retry"
+
+                def start():
+                    if self.vm["vm_size"] != B4:
+                        raise context.WorkflowError("azure-error", "CLI request failed")
+                    if retry:
+                        self.hooks.clear()
+                        raise KeyboardInterrupt()
+                self.hooks["start"] = start
+                if not retry:
+                    self.patch(mock.patch.object(deploy, "host_guard", side_effect=KeyboardInterrupt()))
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+                self.assertEqual(self.vm["vm_size"], size)
+                text = self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"]
+                (self.assertIn if retry else self.assertNotIn)("The run was changing the VM size", text)
+                self.assertNotIn("stop-200-1.json", self.records)
+
     def test_a_vm_that_does_not_start_gets_the_wanted_size_once(self):
         def start_only_on(size):
             def action():
@@ -3092,6 +3130,13 @@ class ResizeTests(DeployTestCase):
             self.assertEqual((self.names().count("start"), self.vm["vm_size"], self.power), (2, B2, "deallocated"))
             self.assertIn("THE HOST IS OFF. Azure shows the size " + B2, self.alert_text())
             self.assertFalse([n for n in self.records if n.startswith("stop-")])  # nothing ran, so no backup is missing
+        with self.subTest("a stopped VM that fails too"):
+            self.world()
+            self.power = "stopped"
+            self.fails("start")
+            self.refused(self.run_deploy(), "resize-failed")
+            self.assertEqual(self.power, "deallocated")
+            self.assertFalse([n for n in self.records if n.startswith("stop-")])
         with self.subTest("the same size"):
             self.world(wanted=B2)
             self.power = "deallocated"
@@ -3172,7 +3217,8 @@ class ResolveSizeTests(DeployTestCase):
 
     def setUp(self):
         super().setUp()
-        self.host_values.update(vm_size=B2, allowed_vm_sizes=[B2, B4], location="uksouth", daily_run_hours=10)
+        self.host_values.update(vm_size=B2, allowed_vm_sizes=[B2, B4], location="uksouth", daily_run_hours=10,
+                                headroom=100, monthly_credit=1000, pilot_monthly_cap=100)
         self.values.update(pilot_monthly_cap=100)
         self.prices = {B2: .1, B4: .2}
         self.patch(mock.patch.object(plan.cost, "retail_prices", self.retail))
@@ -3206,11 +3252,20 @@ class ResolveSizeTests(DeployTestCase):
                 self.values.update(pilot_monthly_cap=100, monthly_credit=1000)
                 self.values.update(values)
                 self.assertIn("WARNING: " + B4 + " costs more than " + expected, self.check(B4))
+        self.values.update(pilot_monthly_cap=100, monthly_credit=1000)
+        for change, budget in ((dict(pilot_monthly_cap=70), "70.00"), (dict(headroom=70), "70.00"), (dict(headroom=70, override_cost=True), "100.00"),
+                               (dict(pilot_monthly_cap=None), "35.00")):
+            with self.subTest("the Azure budget follows the host file", change=change), mock.patch.dict(self.host_values, change):
+                if self.host_values["pilot_monthly_cap"] is None:
+                    del self.host_values["pilot_monthly_cap"]
+                output = self.check(B4)
+                self.assertIn("budget of the host " + budget, output)
+                (self.assertNotIn if budget == "100.00" else self.assertIn)("WARNING: " + B4 + " costs more than 80 % of the budget", output)
         self.prices.clear()
         output = self.check(B4)
         self.assertIn("requested size " + B4 + ": price unavailable", output)
         self.assertNotIn("WARNING", output)
-        del self.values["monthly_credit"]
+        del self.values["monthly_credit"], self.host_values["monthly_credit"]
         self.assertIn("budget and monthly_credit unavailable", self.check(B4))
 
     def test_a_wrong_size_is_refused_before_the_approval(self):

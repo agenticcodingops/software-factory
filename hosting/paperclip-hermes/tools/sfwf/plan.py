@@ -480,11 +480,17 @@ def hourly_price(size, location):
     return min(rates)
 
 
-def size_costs(target, sizes, location, *, always_on, read=None):
+def size_costs(target, sizes, location, *, always_on, host, read=None):
     """What two VM sizes cost, beside the budget of the host and monthly_credit. sizes: (label, size) of the old and the new one.
 
+    Two limits stop the host: the Azure budget, from the values of the host file (host) alone, and ph-cost-guard, which reads
+    the instance file first (ops.setting). When they differ, the lower one is shown.
     Nothing here fails a run: a price or a setting that cannot be read is a line. read is as in ops.cost_settings.
     """
+    def azure_budget(name, key, *, default=None):
+        if key in ("monthly_credit", "headroom", "pilot_monthly_cap", "override_cost"):
+            return host.get(key, 35 if key == "pilot_monthly_cap" else default)  # 35: the default in stacks/host/variables.tf
+        return (read or ops.setting)(name, key, default=default)
     lines, monthly = [], None
     try:
         hours = 24 if always_on else min(14, positive((read or ops.setting)(target, "daily_run_hours", default=14)))
@@ -499,7 +505,7 @@ def size_costs(target, sizes, location, *, always_on, read=None):
         except Exception:
             lines.append(f"{target}: {label} {size}: price unavailable")
     try:
-        _, _, credit, budget = ops.cost_settings(target, now(), read)
+        credit, budget = map(min, zip(*(ops.cost_settings(target, now(), source)[2:] for source in (read, azure_budget))))
     except Exception:
         return lines + [target + ": budget and monthly_credit unavailable: check the cost settings"]
     lines.append(f"{target}: budget of the host {budget:.2f}, monthly_credit {credit:.2f}, both in the billing currency of the subscription. "
@@ -797,7 +803,7 @@ def main():
                 return inputs["config/instance.tfvars.json"].get(key, values.get(key, default))
             old = ("configured size", config.base_size(values)) if live.lower() == size.lower() else ("size now", live)
             lines.append(target + ": " + reason)
-            lines.extend(size_costs(target, [old, ("planned size", size)], values.get("location"), always_on=always_on, read=read))
+            lines.extend(size_costs(target, [old, ("planned size", size)], values.get("location"), always_on=always_on, host=values, read=read))
             values = config.sized_variables(values, {"vm_size": live})
         lines.extend(costs(target, values, always_on=always_on))
     summary("ph-plan.yml", lines)

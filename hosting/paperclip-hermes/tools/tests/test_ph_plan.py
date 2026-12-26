@@ -438,7 +438,7 @@ class PlanTests(ReadonlyTestCase):
 
     def sized(self, live="Standard_B2as_v2", **changes):
         """A host with a live VM; returns the environment with that VM."""
-        host = dict(self.value("config/host-a.tfvars.json"), **changes)
+        host = dict(self.value("config/host-a.tfvars.json"), **dict(dict(monthly_credit=100, headroom=50, pilot_monthly_cap=30), **changes))
         for ref in (BASE, HEAD):
             self.put(ref, "config/host-a.tfvars.json", host)
         vm = dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a",
@@ -471,6 +471,12 @@ class PlanTests(ReadonlyTestCase):
                     self.assertNotIn("WARNING: Standard", self.output)
 
     def test_the_size_warning_uses_the_budget_of_the_plan(self):
+        # The Azure budget follows the host file, ph-cost-guard the instance file: the lower limit counts.
+        with self.sized("Standard_B2as_v2", vm_size="Standard_B4as_v2", pilot_monthly_cap=7):
+            self.assertEqual(self.run_cli(), 0, self.output)
+        self.assertIn("a: budget of the host 7.00", self.output)
+        self.assertIn("a: WARNING: Standard_B4as_v2 costs more than 80 % of the budget", self.output)
+        self.reset()
         for ref in (BASE, HEAD):
             self.put(ref, "config/instance.tfvars.json", dict(self.value("config/instance.tfvars.json"), pilot_monthly_cap=7))
         with self.sized("Standard_B2as_v2", vm_size="Standard_B4as_v2"):

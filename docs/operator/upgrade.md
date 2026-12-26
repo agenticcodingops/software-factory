@@ -71,6 +71,8 @@ the issues `backup-failed` and `dead-man`. So do steps 4 to 7 on one day, while 
 7. If you come from v0.10.1 or earlier, look at `vm_size` in `config/host-<target>.tfvars.json`. The new release refuses every size that is not in the
    families Basv2, Dasv5 and Easv5 ([Change the size](first-deploy.md#change-the-size)). `null` and no `vm_size` are fine. If yours is another
    size, stop here and report it: nobody has tried an upgrade that also changes the family.
+   If somebody changed the size of the server in the Azure portal, set `vm_size` to that size first. Otherwise the run of the upgrade changes it back,
+   and the server is off for some minutes. `ph-plan` shows this in a line that begins with `VM size:`.
 
 ## 2. Let Azure and Tailscale trust the new release
 

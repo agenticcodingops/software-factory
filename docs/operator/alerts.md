@@ -65,7 +65,7 @@ public. Leave out your names, addresses, IDs and the content of your data.
 
 | Alert | Meaning | What to do | Closes by itself |
 | --- | --- | --- | --- |
-| `host-run-cancelled` | somebody or something cancelled a run while it used the server | look at the run. If you did not cancel it, find out who did. Dispatch it again if you still need it ([D3](alert-drills.md#d3-cancelled-run)). If the text says that the run was changing the VM size, the server can be off: [what to do](first-deploy.md#if-the-run-stops-with-resize-failed) | By hand. It can open again until the run is 48 hours old |
+| `host-run-cancelled` | somebody or something cancelled a run while it used the server | look at the run. If you did not cancel it, find out who did. Dispatch it again if you still need it ([D3](alert-drills.md#d3-cancelled-run)). **After a cancelled `ph-deploy`, always check in Azure whether the server is on**, also when the text says nothing about it. If the run was changing the VM size, the server can be off: [what to do](first-deploy.md#if-the-run-stops-with-resize-failed) | By hand. It can open again until the run is 48 hours old |
 | `approval-hold-cancelled` | a run waited too long for your approval and blocked a stop, so it was cancelled | dispatch it again, and approve it at once | By hand |
 | `queue-overflow` | too many runs wait for this server | cancel the runs that you do not need | Yes |
 

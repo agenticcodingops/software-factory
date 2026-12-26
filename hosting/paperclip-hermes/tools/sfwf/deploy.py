@@ -188,7 +188,7 @@ def resolve_size(target, value):
     values = config.load_host_variables(target)
     size, reason = host_size(values, None, value)
     lines = [reason] + plan.size_costs(target, [("configured size", config.base_size(values)), ("requested size", size)],
-                                       values.get("location"), always_on=config.always_on(target))
+                                       values.get("location"), always_on=config.always_on(target), host=values)
     print("\n".join(lines))
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
         stream.write("\n\n".join(lines) + "\n")
@@ -199,6 +199,7 @@ def resolve_size(target, value):
 class Job:
     wanted_size = None  # set by main when this run may change the size of the VM
     resizing, off_since, backed_up_before_resize = False, None, False  # the state of resize()
+    start_retry = False  # start_on_wanted_size is at work: nothing ran before, so its stop needs no backup and no receipt
     started_on_wanted_size = False  # start_on_wanted_size changed the size, because the VM did not start without that
 
     def __init__(self, target, workflow):
@@ -301,7 +302,7 @@ def cleanup(job):
                                       + later_stop(t) + "."))
         except Exception:
             job.line("host-run-cancelled notification failed")
-        if job.resizing and job.off_since is not None:
+        if job.resizing and not job.start_retry and job.off_since is not None:
             resize_stop_receipt(job)
         return
     if job.power in ("deallocated", "stopped") and job.vm is not None:
@@ -1412,6 +1413,7 @@ def power_on(job):
         failed = True
     if not runs(job.target, start_failed=failed):
         raise context.WorkflowError("start-failed", "the VM does not run")
+    job.backed_up_before_resize = False  # from now on the apps can write, so the backup of this run covers no later stop
 
 
 def runs(target, *, start_failed=False):
@@ -1429,6 +1431,10 @@ def runs(target, *, start_failed=False):
         if start_failed and attempt and state in ("deallocated", "stopped"):
             break
     return False
+
+
+def error_line(job, exc):
+    job.line("VM size: " + (str(exc) if isinstance(exc, context.WorkflowError) else type(exc).__name__))
 
 
 def start_command(target):
@@ -1465,8 +1471,8 @@ def resize(job, vm, *, upgrade):
             done = settled_health(t, booting=True)
         else:
             cause = "Azure does not offer the size " + wanted + " for this server now"
-    except Exception:
-        pass
+    except Exception as exc:
+        error_line(job, exc)
     if not done:
         go_back(job, old, written, cause)
     vm["vm_size"], job.resizing = wanted, False
@@ -1490,7 +1496,8 @@ def go_back(job, old, written, cause):
         power_on(job)
         on = True
         well = settled_health(t, booting=True)
-    except Exception:
+    except Exception as exc:
+        error_line(job, exc)
         well = False
     if not on:
         left_off(job, cause + ", and going back to the size " + old + " failed too")
@@ -1528,7 +1535,8 @@ def left_off(job, cause, *, receipt=True):
 
 def resize_stop_receipt(job):
     """Record the stop of a resize that ended with the host off. Without a receipt, ph-ops would report a stop without a
-    backup, although the pre-upgrade backup of this run ended just before. A resize that brings the host back writes none:
+    backup, although the pre-upgrade backup of this run ended just before. When the VM has run again since that backup,
+    the receipt asks for one, and ph-ops reports that it is missing. A resize that brings the host back writes none:
     the session of the last ph-power start goes on, with its deadline (ops.session_state, "restarted").
     """
     t = job.target
@@ -1544,11 +1552,13 @@ def start_on_wanted_size(job, vm):
     """The VM did not start on the size that it has. Try the size that this run wants, once. The data disk is not touched."""
     t, old, wanted = job.target, vm["vm_size"], job.wanted_size
     job.line("VM size: the server did not start with the size " + old + "; trying " + wanted + " once")
+    job.resizing = job.start_retry = True
     try:
         power_off(job)
         azure.set_size(t, wanted)
         power_on(job)
-    except Exception:
+    except Exception as exc:
+        error_line(job, exc)
         started = False
     else:
         started = True
@@ -1559,6 +1569,7 @@ def start_on_wanted_size(job, vm):
         except Exception:
             job.line("VM size: the old size " + old + " was not written again")
         left_off(job, "the server did not start with the size " + old + " and not with the size " + wanted, receipt=False)
+    job.resizing = job.start_retry = False
     vm["vm_size"], job.started_on_wanted_size = wanted, True
     job.line("VM size: " + wanted + "; the server started")
 
