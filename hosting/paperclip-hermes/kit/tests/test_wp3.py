@@ -40,6 +40,9 @@ def isolate_host_state(tmp_path, monkeypatch):
     monkeypatch.setattr(c, 'HOST', tmp_path / 'default-host')
     (tmp_path / 'apt.conf.d').mkdir()
     monkeypatch.setattr(c, 'APT_CONF', tmp_path / 'apt.conf.d')
+    (tmp_path / 'default-units').mkdir()
+    monkeypatch.setattr(c, 'UNITS', tmp_path / 'default-units')
+    monkeypatch.setattr(c, 'CGROUP', tmp_path / 'cgroup')
     # Upgrade fixtures model an installed immutable checkout, not this edit tree.
     monkeypatch.setattr(r, 'kit_modified', lambda: False)
 
@@ -759,9 +762,10 @@ def test_operation_status_durable_on_success_and_failure(tmp_path,command,failur
 @pytest.mark.parametrize('mode', ['on','off'])
 def test_sfctl_messaging_mutation_is_locked_and_recreates_services(tmp_path,mode):
     stack=MagicMock()
-    with patch.object(sys,'argv',['sfctl','messaging',mode]),patch.object(c.r,'locked',__import__('contextlib').nullcontext),patch.object(c,'update_settings') as update,patch.object(c.r,'Compose',return_value=stack),patch.object(c.r.signal,'signal'):
+    with patch.object(sys,'argv',['sfctl','messaging',mode]),patch.object(c.r,'locked',__import__('contextlib').nullcontext),patch.object(c,'update_settings') as update,patch.object(c.r,'Compose',return_value=stack),patch.object(c.r.signal,'signal'),patch.object(c,'install_slices') as slices:
         assert c.main()==0
     update.assert_called_once_with(KIT_MESSAGING_OFF='1' if mode=='off' else None)
+    slices.assert_called_once_with()
     stack.assert_called_once_with('up','-d','--wait')
 
 
@@ -2242,12 +2246,12 @@ HANDOFF = dict(previous_sha='a' * 40, candidate_sha='b' * 40, rollback_point='/d
 
 
 def complete_command(sha='b' * 40, operation_id='c' * 64, *, healthy=True, commit='b' * 40, modified=False,
-                     locked=None):
+                     locked=None, slices=None):
     lock = locked if locked is not None else __import__('contextlib').nullcontext
     with patch.object(sys, 'argv', ['sfctl', 'complete-upgrade', sha, '--operation-id', operation_id]), \
          patch.object(r, 'locked', lock), patch.object(r.signal, 'signal'), \
          patch.object(r, 'kit_commit', return_value=commit), patch.object(r, 'kit_modified', return_value=modified), \
-         patch.object(c, 'health', return_value=healthy) as health:
+         patch.object(c, 'install_slices', slices or MagicMock()), patch.object(c, 'health', return_value=healthy) as health:
         return c.main(), health
 
 
@@ -2415,7 +2419,7 @@ def test_complete_upgrade_keeps_health_output_off_stdout(capsys):
     c.journal('healthy-awaiting-handoff', **HANDOFF)
     with patch.object(sys, 'argv', ['sfctl', 'complete-upgrade', 'b' * 40, '--operation-id', 'c' * 64]), \
          patch.object(r, 'locked', __import__('contextlib').nullcontext), patch.object(r.signal, 'signal'), \
-         patch.object(r, 'kit_commit', return_value='b' * 40), \
+         patch.object(r, 'kit_commit', return_value='b' * 40), patch.object(c, 'install_slices'), \
          patch.object(c, 'health', side_effect=lambda: print('{"healthy":true}') or True):
         assert c.main() == 0
     captured = capsys.readouterr()
@@ -3362,9 +3366,9 @@ def test_fetch_staged_runs_under_the_operation_lock():
 def test_status_reports_docker_volumes(tmp_path, capsys, answer, expected):
     """Teardown destroys without a backup only at false: any volume is data, and null means that Docker did not answer."""
     with patch.object(c, 'STATE', tmp_path / 'state'), patch.object(r.signal, 'signal'), patch.object(sys, 'argv', ['sfctl', 'status']), \
-         patch.object(r, 'run', side_effect=[answer]) as run:
+         patch.object(r, 'run', side_effect=[answer, '']) as run:
         assert c.main() == 0
-    assert run.call_args.args[0] == ['timeout', '30', 'docker', 'volume', 'ls', '--quiet']
+    assert run.call_args_list[0].args[0] == ['timeout', '30', 'docker', 'volume', 'ls', '--quiet']
     assert json.loads(capsys.readouterr().out)['docker-volumes'] is expected
 
 
@@ -3403,10 +3407,144 @@ def test_status_reports_last_restore_key(tmp_path, capsys):
         assert c.main() == 0
         second = json.loads(capsys.readouterr().out)
     assert set(first) == {'last-op', 'last-backup', 'github-token', 'service-op', 'last-restore', 'join-started',
-                              'restore-activate', 'docker-volumes'}
+                              'restore-activate', 'docker-volumes', 'memory'}
     assert first['restore-activate'] is True
     assert first['last-restore'] is None
     assert second['last-restore'] == record
+
+
+# Issue 213: a memory limit for each application, only when both are installed.
+def slice_units():
+    return {path.name: re.findall(r'(?m)^(?:DefaultDependencies|MemoryMax)=.*$', path.read_text()) for path in c.UNITS.glob('*.slice')}
+
+
+def slices(limit):
+    keep = 'DefaultDependencies=no'
+    return {'sfkit.slice': [keep], 'sfkit-paperclip.slice': [keep, 'MemoryMax=' + limit], 'sfkit-hermes.slice': [keep, 'MemoryMax=' + limit]}
+
+
+# None: a host prepared for a restore. A file without the line means both applications, as in r.Compose and prepare_config.
+@pytest.mark.parametrize('settings, limit', [
+    ('COMPOSE_PROFILES=paperclip,hermes\n', '70%'), ('COMPOSE_PROFILES=hermes,paperclip\n', '70%'), ('HERMES_MODEL=example\n', '70%'),
+    ('COMPOSE_PROFILES=paperclip\n', 'infinity'), ('COMPOSE_PROFILES=hermes\n', 'infinity'), (None, 'infinity')])
+def test_configure_host_limits_memory_only_with_both_applications(tmp_path, settings, limit):
+    kit = tmp_path / 'kit'
+    shutil.copytree(KIT / 'systemd', kit / 'systemd')
+    if settings:
+        c.atomic_secret(kit / '.secrets/compose.env', settings.encode())
+    c.HOST.mkdir()
+    with patch.object(c, 'KIT', kit), patch.object(r, 'run') as run:
+        c.configure_host(prepare_only=settings is None)
+    assert slice_units() == slices(limit)
+    assert {path.stat().st_mode & 0o777 for path in c.UNITS.iterdir()} == {0o644}
+    assert [call.args[0] for call in run.call_args_list].count(['systemctl', 'daemon-reload']) == 1
+
+
+def test_the_memory_limit_follows_a_change_of_the_applications(fresh_host):
+    for apps, limit in (('paperclip', 'infinity'), ('paperclip,hermes', '70%'), ('hermes', 'infinity')):
+        _, commands = fresh_host(apps=apps)
+        assert slice_units() == slices(limit)
+        assert ['systemctl', 'daemon-reload'] in commands
+
+
+def test_complete_upgrade_installs_the_memory_limits_and_never_fails_for_them(capsys):
+    # The old kit runs the upgrade, so only this step of the new kit can write the files.
+    phases = []
+    for failure in (None, r.RecoveryError('no systemd'), OSError('read-only')):
+        c.journal('healthy-awaiting-handoff', **HANDOFF)
+
+        def install():
+            phases.append(json.loads((c.STATE / 'last-op.json').read_text())['phase'])
+            if failure:
+                raise failure
+        assert complete_command(slices=install)[0] == 0
+        assert json.loads((c.STATE / 'last-op.json').read_text())['phase'] == 'complete'
+        captured = capsys.readouterr()
+        assert captured.out.splitlines() == ['{"journal":"complete"}']
+        assert ('Warning: the memory limits were not installed: ' + type(failure).__name__ in captured.err) == bool(failure)
+    assert phases == ['healthy-awaiting-handoff'] * 3
+
+
+def test_a_signal_ends_the_command_also_while_it_handles_the_memory_limits():
+    stop = r.Interrupted('stopped')
+    with patch.object(c, 'install_slices', side_effect=stop), pytest.raises(r.Interrupted):
+        c.try_install_slices()
+    with patch.object(r, 'run', side_effect=stop), pytest.raises(r.Interrupted):
+        c.memory_status()
+
+
+def test_compose_puts_only_the_applications_into_the_slices_of_the_kit():
+    services = yaml.safe_load((KIT / 'compose.yaml').read_text())['services']
+    parents = {name: service['cgroup_parent'] for name, service in services.items() if 'cgroup_parent' in service}
+    assert parents == {'paperclip': 'sfkit-paperclip.slice', 'hermes': 'sfkit-hermes.slice', 'sandbox': 'sfkit-hermes.slice'}
+    # systemd puts sfkit-<name>.slice under sfkit.slice. All three need their file, or systemd stops them at shutdown.
+    assert {path.name for path in (KIT / 'systemd').glob('*.slice')} == {'sfkit.slice', *parents.values()}
+
+
+OOM = ('oom-kill:constraint=CONSTRAINT_{0},nodemask=(null),cpuset=docker-0a.scope,mems_allowed=0,{1},'
+       'task_memcg={2}/docker-0a.scope,task=node,pid=7,uid=1000\n')
+PAPERCLIP_KILL = OOM.format('MEMCG', 'oom_memcg=/sfkit.slice/sfkit-paperclip.slice', '/sfkit.slice/sfkit-paperclip.slice')
+HERMES_KILL = OOM.format('NONE', 'global_oom', '/sfkit.slice/sfkit-hermes.slice')
+OTHER_KILL = OOM.format('NONE', 'global_oom', '/system.slice')
+# The slice whose limit was reached is not the place of the process that was killed.
+FOREIGN_KILL = OOM.format('MEMCG', 'oom_memcg=/sfkit.slice/sfkit-hermes.slice', '/sfkit.slice/other.slice')
+NOISE = 'node invoked oom-killer: gfp_mask=0xcc0\nMemory cgroup out of memory: Killed process 7 (node) task_memcg=/sfkit.slice/sfkit-hermes.slice/\n'
+
+
+@pytest.mark.parametrize('journal, counts', [
+    ('', (0, 0, 0)), (NOISE, (0, 0, 0)), (NOISE + PAPERCLIP_KILL * 2 + HERMES_KILL + OTHER_KILL + FOREIGN_KILL + NOISE, (2, 1, 2)),
+    # The kernel prints the name of a process as it is, so a line need not be UTF-8.
+    (PAPERCLIP_KILL.replace('node', '\udcff'), (1, 0, 0)), (None, (None, None, None))])
+def test_status_counts_the_processes_stopped_for_memory(journal, counts):
+    def run(args, output=None, **kwargs):
+        assert args[:4] == ['timeout', '10', 'journalctl', '_TRANSPORT=kernel'] and '--since=-7d' in args
+        # -k and -b read only the current boot: a kill just before the nightly stop would never be seen.
+        assert not {'-k', '--dmesg', '-b', '--boot'} & set(args)
+        if journal is None:
+            raise r.RecoveryError('no journal')
+        output.write(journal.encode('utf-8', 'surrogateescape'))
+    for name, value in (('paperclip', '5822283776\n'), ('hermes', 'max\n')):
+        path = c.CGROUP / f'sfkit.slice/sfkit-{name}.slice/memory.max'
+        path.parent.mkdir(parents=True)
+        path.write_text(value)
+    with patch.object(r, 'run', side_effect=run):
+        status = c.memory_status()
+        shutil.rmtree(c.CGROUP)  # no container runs
+        assert c.memory_status()['paperclip']['limit_mib'] is None
+    assert status == {'paperclip': {'killed_7d': counts[0], 'limit_mib': 5552}, 'hermes': {'killed_7d': counts[1], 'limit_mib': None},
+                      'other': {'killed_7d': counts[2]}}
+
+
+def test_the_largest_status_fits_into_the_answer_of_azure(capsys):
+    # Azure returns the last 4096 bytes of the output (tools/sfwf/runcmd.py OUTPUT_LIMIT, which refuses from 4080).
+    # The longest names that Azure allows: 90 characters for a resource group and 64 for a Linux VM.
+    vm = '/subscriptions/' + str(uuid.UUID(int=1)) + '/resourceGroups/' + 'g' * 90 + '/providers/Microsoft.Compute/virtualMachines/' + 'v' * 64
+    run_id, now, services = '9' * 20 + '-' + '9' * 6, NOW.replace(microsecond=1).isoformat(), ['postgres', *r.SERVICES]
+    c.atomic_secret(c.STATE / 'archive', b'x')
+    args = SimpleNamespace(reason='pre-stop', stop_operation_id=run_id, target='t' * 31, vm_id=vm)
+    with patch.object(r, 'upload', return_value={'etag': '"0x' + 'F' * 16 + '"', 'service_encrypted': True}), patch.object(r, 'utc', return_value=now), \
+         patch.object(r, 'kit_commit', return_value='a' * 40), patch.object(r.tempfile, 'TemporaryDirectory', lambda dir: contextlib.nullcontext(str(dir))):
+        r.publish_backup(args, 'age1example', object(), c.STATE / 'archive', 'paperclip-hermes-20261130T100000Z-' + 'a' * 32 + '.tar.age',
+                         {'paperclip_schema': {'applied': ['x'] * 999}})
+        c.journal('healthy-awaiting-handoff', previous_sha='a' * 40, candidate_sha='b' * 40, rollback_point='/data/rollback/' + run_id,
+                  run_id=run_id, previous_running=services, operation_id='c' * 64, completed_at=now)
+    for name, record in {
+            'service-op': {'protocol': 1, 'operation': 'backup', 'phase': 'complete', 'run_id': 'a' * 32, 'kit_commit': 'a' * 40,
+                           'kit_path': '/opt/software-factory/kit-' + 'a' * 40 + '/hosting/paperclip-hermes/kit', 'project': 'paperclip-hermes',
+                           'previous_running': services, 'containers': dict.fromkeys(services, 'a' * 64),
+                           'stage': '/var/tmp/paperclip-hermes-recovery-abcdefgh'},
+            'github-token': {'expires_at': '2026-12-30 12:00:00 UTC', 'token_sha256': 'a' * 64},
+            'last-restore': {'protocol': 1, 'backup_id': 'a' * 32, 'blob': 'backups/migrated/' + 'a' * 64 + '.age', 'vm_id': vm,
+                             'activated': True, 'volumes_sha256': 'a' * 64, 'completed_at': now},
+            'join-started': {'protocol': 1, 'started_at': now}}.items():
+        r.atomic_json(c.STATE / (name + '.json'), record)
+    memory = {name: {'killed_7d': 9999999, 'limit_mib': 9999999} for name in ('paperclip', 'hermes', 'other')}
+    with patch.object(sys, 'argv', ['sfctl', 'status']), patch.object(r.signal, 'signal'), patch.object(r, 'run', return_value='volume'), \
+         patch.object(c, 'github_token_matches', return_value=True), patch.object(c, 'memory_status', return_value=memory):
+        assert c.main() == 0
+    output = capsys.readouterr().out
+    assert all(value is not None for value in json.loads(output).values())
+    assert len(output.encode()) < 4096 - 16
 
 
 # sfctl configure-install: the settings of a first install, written before bootstrap.sh.
