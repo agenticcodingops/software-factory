@@ -205,3 +205,8 @@ run "reject_vm_size_in_the_host_stack" {
   variables { vm_size = "Standard_B4als_v2" }
   expect_failures = [var.vm_size]
 }
+run "reject_the_webhook_without_its_application" {
+  command = plan
+  variables { alert_application = null }
+  expect_failures = [var.alert_application]
+}

@@ -1,8 +1,10 @@
+# guardrails-mail links to this file. It does not use the variables of the webhook, so TFLint must ignore those.
 variable "name" {
   type        = string
   description = "Target name."
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "location" {
   type        = string
   description = "Target region."
@@ -13,11 +15,13 @@ variable "resource_group_id" {
   description = "Target RG resource ID."
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "resource_group_name" {
   type        = string
   description = "Target RG name."
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "vm_resource_id" {
   type        = string
   description = "Only VM the Logic App may deallocate."
@@ -28,6 +32,7 @@ variable "subscription_resource_id" {
   description = "Target subscription resource ID."
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "deallocator_role_id" {
   type        = string
   description = "SF VM Deallocator role created by operator trust."
@@ -38,11 +43,13 @@ variable "operator_email" {
   description = "Private instance notification destination."
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "tenant_id" {
   type        = string
   description = "Target tenant from private config."
 }
 
+# tflint-ignore: terraform_unused_declarations
 variable "alert_application" {
   type        = object({ object_id = string, identifier_uri = string, monitor_application_id = string })
   description = "Operator-provisioned secure webhook Entra app and Azure Monitor sender; no URL credential."
