@@ -30,7 +30,6 @@ import sys
 import tempfile
 import time
 import uuid
-import xml.etree.ElementTree as ElementTree
 import zlib
 
 REPOSITORY = Path(__file__).resolve().parents[3]
@@ -45,38 +44,51 @@ MAX_RESULT = 120_000
 # The verdict comes from these files. A change of one of them is judged by its own version of the gate.
 SELF = ("hosting/paperclip-hermes/tools/red-green.py", ".github/workflows/sf-red-green.yml", "risk-map/risk_map.py")
 # Names that usually hold tests. When no adapter takes such a file, nothing is proved about it.
-TEST_NAME = re.compile(r"(test_[^/]*|[^/]*_test)\.(py|sh|cjs|mjs|js|ts|go|rb)|[^/]*\.(test|spec)\.[cm]?[jt]sx?"
-                       r"|[^/]*\.tftest\.(hcl|json)|[^/]*\.bats")
+TEST_NAME = re.compile(r"(test_[^/]*|[^/]*_test)\.(py|sh|cjs|mjs|js|ts|go|rb|rs|c|cc|cpp|exs|dart)|[^/]*_spec\.rb|(.*_)?tests?\.rs"
+                       r"|(Test[A-Z0-9_][^/]*|[^/]*(Tests?|TestCase|Spec|[a-z0-9]IT))\.(java|kt|scala|groovy|cs|fs|vb|php|swift)"
+                       r"|[^/]*\.(test|spec)\.[cm]?[jt]sx?|[^/]*\.Tests\.ps1|[^/]*\.tftest\.(hcl|json)|[^/]*\.bats")
 # These say that the test could not run, not that the code is wrong. ADR 0002 counts them as unproven.
 NOT_AN_ANSWER = {"ImportError", "ModuleNotFoundError", "SyntaxError", "IndentationError", "TabError", "TimeoutError",
                  "TimeoutExpired", "MemoryError", "SystemExit", "KeyboardInterrupt", "GeneratorExit"}
+# Bats says this when it, or the shell of a test file, cannot load or open a file.
+NOT_LOADED = re.compile(r"^# (bats_load_safe: Could not find|Could not find library|Error while sourcing library loader) "
+                        r"|^# (.*\.bats|bash): line \d+: .*: No such file or directory$"
+                        # The failed command: "source" or "." where a command can start.
+                        r"|^#   `(.*([;&|({!]|\b(if|then|elif|else|while|until|do|builtin|command)\s))?\s*(source|\.)\s", re.MULTILINE)
 # What a test process may see. No token, no secret, and no path of a GitHub command file.
 KEEP_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "CI", "LD_LIBRARY_PATH", "pythonLocation",
                     "RUNNER_OS", "RUNNER_ARCH", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY")
 
+# Both Python runners use this. Only a frame of the test function shows that the test itself had started. setUp, tearDown,
+# cleanups, fixtures and decorators such as patch are not the test.
+DESCRIBE = """
+import inspect, json, os, sys
+
+def describe(function, error):
+    # The error is (type, value, traceback). Return whether it comes from the test, and the names of its classes.
+    code, trace = getattr(inspect.unwrap(function), "__code__", None), error[2]
+    while trace and trace.tb_frame.f_code is not code:
+        trace = trace.tb_next
+    names = [item.__name__ for item in error[0].__mro__]
+    for member in getattr(error[1], "exceptions", ()):
+        names += describe(None, (type(member), member, None))[1]
+    return [trace is not None, names]
+"""
 # Runs one test file in a process of its own and writes what happened. The outcome is decided in grade().
-UNITTEST_DRIVER = """
-import json, os, sys, unittest
+UNITTEST_DRIVER = DESCRIBE + """
+import unittest
 report, top, start, name = sys.argv[1:]
 del sys.argv[1:]
 events, problems = {}, []
 
-def in_body(trace):
-    while trace:
-        code = trace.tb_frame.f_code
-        # case.py has it, and async_case.py too.
-        if code.co_name == "_callTestMethod" and os.path.dirname(code.co_filename) == os.path.dirname(unittest.__file__):
-            return True
-        trace = trace.tb_next
-    return False
-
 class Result(unittest.TextTestResult):
-    def note(self, test, kind, error=None, body=None):
-        names = [item.__name__ for item in error[0].__mro__] if error else []
+    def note(self, test, kind, error=None):
+        function = getattr(test, getattr(test, "_testMethodName", ""), None)
+        in_body, names = describe(function, error) if error else (True, [])
         if test.id() not in events and kind != "skipped":
             problems.append(test.id() + " failed: " + "".join(names[:1]))
         else:
-            events.setdefault(test.id(), []).append([kind, in_body(error[2]) if error and body is None else True, names])
+            events.setdefault(test.id(), []).append([kind, in_body, names])
 
     def startTest(self, test):
         super().startTest(test)
@@ -93,7 +105,7 @@ class Result(unittest.TextTestResult):
     def addSubTest(self, test, subtest, error):
         super().addSubTest(test, subtest, error)
         if error:
-            self.note(test, "failed" if issubclass(error[0], test.failureException) else "error", error, body=True)
+            self.note(test, "failed" if issubclass(error[0], test.failureException) else "error", error)
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
@@ -115,6 +127,47 @@ else:
     unittest.TextTestRunner(resultclass=Result, verbosity=2).run(suite)
 with open(report, "w", encoding="utf-8") as stream:
     json.dump({"events": events, "problems": problems}, stream)
+"""
+# "python -m pytest", but it also finds the plugin. A worker of pytest-xdist gets this sys.path, and loads the plugin too.
+PYTEST_DRIVER = """
+import os, sys
+sys.path[0] = os.getcwd()
+sys.path.append(sys.argv.pop(1))
+import pytest
+raise SystemExit(pytest.main())
+"""
+# A JUnit report has only the text of an exception. It does not say where it comes from, or what its parent classes are.
+PYTEST_PLUGIN = DESCRIBE + """
+import pytest
+tests, finished = {}, []
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = (yield).get_result()
+    if call.excinfo:
+        error, kind = call.excinfo, "error"
+        in_body, names = describe(getattr(item, "function", None), (error.type, error.value, error.tb))
+        if issubclass(error.type, pytest.fail.Exception) and str(error.value).startswith("Timeout"):
+            names = ["TimeoutError"]  # from pytest-timeout
+        elif issubclass(error.type, (AssertionError, pytest.fail.Exception)):
+            kind = "failed"
+        report.red_green = [kind, in_body, names]
+
+def pytest_runtest_logreport(report):
+    events = tests.setdefault(report.nodeid, [])
+    if report.outcome == "skipped":
+        events.append(["skipped", True, []])
+    elif report.outcome == "failed":
+        strict = str(report.longrepr).startswith("[XPASS(strict)]")
+        events.append(getattr(report, "red_green", None) or ["failed" if strict else "error", True, []])
+    if report.when == "teardown":
+        finished.append(report.nodeid)
+
+def pytest_sessionfinish(session):
+    # A worker of pytest-xdist sends its reports to the main process.
+    if not hasattr(session.config, "workerinput"):
+        with open(os.path.join(os.path.dirname(__file__), "report"), "w", encoding="utf-8") as stream:
+            json.dump({"events": tests, "missing": session.testscollected - len(finished)}, stream)
 """
 
 
@@ -265,7 +318,9 @@ def grade(events):
         detail = names[0] if names else ""
         if kind in RED and not in_body:
             kind, detail = "unproven", f"{detail} outside the test body"
-        elif kind == "error" and (NOT_AN_ANSWER & set(names) or not names):
+        elif kind == "error" and not names:
+            kind, detail = "unproven", "unknown error"
+        elif kind == "error" and NOT_AN_ANSWER & set(names):
             kind = "unproven"
         found.setdefault(kind, detail)
     for kind in ("failed", "error", "unproven", "skipped"):
@@ -292,39 +347,19 @@ def unittest_outcomes(item, status, output, report):
 
 
 def pytest_command(item, tree, report):
-    return [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--rootdir=.", f"--junitxml={report}",
-            *item.get("args", []), "./" + item["path"]]
-
-
-def pytest_event(case):
-    """Read one <testcase>. <failure> comes from the test body, <error> from a fixture."""
-    # https://docs.pytest.org/en/stable/how-to/output.html#creating-junitxml-format-files
-    if case.find("error") is not None:
-        return ["error", False, ["fixture error"]]
-    failure = case.find("failure")
-    if failure is not None:
-        message = failure.get("message") or ""
-        if re.match(r"assert\b|AssertionError\b|\[XPASS\(strict\)\]|Failed: (?!Timeout)", message):
-            return ["failed", True, ["AssertionError"]]
-        name = re.match(r"(?:\w+\.)*(\w+)(?=:|\s|$)", message)
-        # pytest-timeout reports "Failed: Timeout >1.0s".
-        return ["error", True, [name[1] if name and name[1] != "Failed" else "TimeoutError" if name else "unknown error"]]
-    return ["skipped", True, []] if case.find("skipped") is not None else None
+    # https://docs.pytest.org/en/stable/reference/reference.html#hooks
+    report.with_name("red_green_plugin.py").write_text(PYTEST_PLUGIN, encoding="utf-8")
+    return [sys.executable, "-c", PYTEST_DRIVER, str(report.parent), "-q", "-p", "red_green_plugin", "-p", "no:cacheprovider",
+            "--rootdir=.", *item.get("args", []), "./" + item["path"]]
 
 
 def pytest_outcomes(item, status, output, report):
     if status not in (0, 1) or not report.is_file():
         raise Problem(f"pytest exit status {status}")
-    prefix, events = item["path"].removesuffix(".py").replace("/", "."), {}
-    for case in ElementTree.parse(report).iter("testcase"):
-        # An interrupted run can leave a case without a name.
-        if not case.get("name"):
-            raise Problem("pytest reported a test without a name")
-        group = case.get("classname") or ""
-        inner = group[len(prefix):].replace(".", "::") if (group + ".").startswith(prefix + ".") else "::" + group
-        event = pytest_event(case)
-        events.setdefault(f"{item['path']}{inner}::{case.get('name')}", []).extend([event] if event else [])
-    return finished(status, {name: grade(found) for name, found in events.items()})
+    data = json.loads(report.read_text(encoding="utf-8"))
+    if data["missing"] > 0:
+        raise Problem(f"{data['missing']} of the collected tests did not finish")
+    return finished(status, {name: grade(events) for name, events in data["events"].items()})
 
 
 def bats_command(item, tree, report):
@@ -343,9 +378,12 @@ def bats_outcomes(item, status, output, report):
         elif line.startswith("#") and results:
             results[-1][4] += line + "\n"
     for verdict, _, name, _, _ in results:
-        # Bats also reports this name for a syntax error and for a failed load.
+        # Bats 1.10 also reports this name for a syntax error and for a failed load.
         if verdict == "not ok" and name == "setup_file failed":
             raise Problem("the file did not load, or its setup_file failed")
+    # Bats 1.11 writes nothing to stdout for them.
+    if status and not plans:
+        raise Problem("the file did not load")
     if len(plans) != 1 or [int(number) for _, number, *_ in results] != list(range(1, plans[0] + 1)):
         raise Problem("the TAP output does not have one result for each planned test")
     outcomes = {}
@@ -358,6 +396,8 @@ def bats_outcomes(item, status, output, report):
             outcome = ["unproven", "setup or teardown failed"]
         elif re.search(r"' failed with status (124|126|127)$", notes, re.MULTILINE):
             outcome = ["unproven", "a command timed out or could not start"]
+        elif NOT_LOADED.search(notes):
+            outcome = ["unproven", "a file could not be loaded"]
         else:
             outcome = ["failed", ""]
         outcomes[f"{item['path']}::{name}"] = outcome
@@ -421,7 +461,7 @@ def run_file(item, tree, seconds):
             raise Problem(f"the run was stopped by signal {-status}")
         try:
             found = outcomes(item, status, out, report)
-        except (ValueError, KeyError, TypeError, AttributeError, ElementTree.ParseError) as error:
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
             raise Problem(f"cannot read the report of {item['adapter']}: {type(error).__name__}") from None
         if not found:
             raise Problem("no test ran")
@@ -558,7 +598,7 @@ def report(plan, rows, problems, result, reason):
             "unproven": count(lambda row: {row["baseline_outcome"], row["head_outcome"]} & {"unproven", None}),
             "not_discriminating": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "passed"),
             "skipped": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "skipped")},
-        "tests": rows, "problems": problems, "notes": plan["notes"]}
+        "tests": rows, "problems": problems, "notes": plan["notes"], "support_files": plan["support"]}
 
 
 def markdown(document):
@@ -590,6 +630,8 @@ def markdown(document):
                                            and row["baseline_outcome"] != "skipped"], "head_outcome")
     if document["problems"]:
         lines += ["", f"### Unproven: {len(document['problems'])}", "", *(f"- {code(text)}" for text in document["problems"][:200])]
+    if support := document["support_files"]:
+        lines += ["", f"### Copied to the base, but not run as tests: {len(support)}", "", *(f"- {code(path)}" for path in support[:200])]
     quiet = [row for row in tests if row["baseline_outcome"] == row["head_outcome"] == "passed"]
     # GitHub drops a summary of more than 1 MiB. The JSON file always has the whole list.
     lines += section("Not discriminating (passed on both sides)", quiet[:200])
@@ -633,7 +675,7 @@ def main(argv=None):
         rows, problems, result, reason = [], [], plan["result"], plan["reason"]
     except Problem as error:
         sha = options.head_sha if re.fullmatch(r"[0-9a-f]{40}", options.head_sha or "") else None
-        plan = {"base": None, "head": sha, "mode": None, "tier": None, "self_modified": False, "notes": []}
+        plan = {"base": None, "head": sha, "mode": None, "tier": None, "self_modified": False, "notes": [], "support": []}
         rows, problems, result, reason = [], [str(error)], "unproven", str(error)
     if options.step == "plan":
         # The judge makes the same plan, and reports it. So a change that needs no run is no failure here.

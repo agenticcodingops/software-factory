@@ -5,6 +5,7 @@ time from a copy of the tool and shows that the verdict of a case is then wrong.
 reads the tool, so that these tests can fail on a commit that does not have it.
 """
 
+import ast
 import base64
 import gzip
 import json
@@ -60,6 +61,20 @@ def unit(*bodies, extra="", top="from src import calc"):
 GOOD = "self.assertEqual(calc.double(5), 10)"
 VACUOUS = "self.assertEqual(calc.double(1), 2)"
 CALC = "tests/test_calc.py"
+PYTEST = "pytests/test_calc.py"
+NEW = {"src/calc.py": "def double(x):\n    return x * 2\nNEW = 1\n"}
+# On a base without calc.NEW, these fail outside the test. The test itself says nothing.
+OUTSIDE = {
+    "setUp": "    def setUp(self):\n        calc.NEW\n",
+    "setUp with an assertion": "    def setUp(self):\n        self.assertEqual(calc.double(5), 10)\n",
+    "setUp with a subtest": "    def setUp(self):\n        with self.subTest(a=1):\n            calc.NEW\n",
+    "a patch in setUp": "    def setUp(self):\n        patcher = mock.patch.object(calc, 'NEW')\n        patcher.start()\n"
+                        "        self.addCleanup(patcher.stop)\n",
+    "tearDown": "    def tearDown(self):\n        calc.NEW\n",
+    "addCleanup": "    def setUp(self):\n        self.addCleanup(lambda: calc.NEW)\n",
+}
+MOCK = "from unittest import mock\nfrom src import calc"
+DECORATED = unit(VACUOUS, top=MOCK).replace("    def test_1(self)", "    @mock.patch.object(calc, 'NEW')\n    def test_1(self, new)")
 ADAPTERS = [{"adapter": "unittest", "globs": ["**/tests/test_*.py"]}, {"adapter": "pytest", "globs": ["pytests/test_*.py"]},
             {"adapter": "bats", "globs": ["**/*.bats"]}]
 
@@ -73,6 +88,14 @@ CASES = {
     "import in test": ({**FIXED, "src/new.py": "", CALC: unit("import src.new")},),
     "setup error": ({"src/new.py": "", "src/calc.py": "def double(x):\n    return x * 2\nNEW = 1\n",
                      CALC: unit(VACUOUS, extra="    def setUp(self):\n        calc.NEW\n")},),
+    "pytest setup error": ({**NEW, PYTEST: unit(VACUOUS, extra=OUTSIDE["setUp"])},),
+    "patch decorator": ({**NEW, CALC: DECORATED},),
+    "pytest patch decorator": ({**NEW, PYTEST: DECORATED},),
+    "subclass": ({**FIXED, CALC: unit("\n        class Unavailable(ImportError): pass\n        if calc.double(5) != 10: raise Unavailable")},),
+    "pytest stops": ({**FIXED, PYTEST: "import pytest\nfrom src import calc\n\n\ndef test_a():\n    assert calc.double(5) == 10\n\n\n"
+                                       "def test_b():\n    if calc.double(5) != 10: pytest.exit('stop', returncode=1)\n"},),
+    "source in test": ({"src/new.sh": "true\n", "tests/tool.bats": '@test "a" {\n  source src/new.sh\n}\n'},),
+    "java": ({**FIXED, CALC: unit(GOOD), "src/test/java/FooTest.java": "x\n"},),
     "one bad file": ({**FIXED, "src/new.py": "", CALC: unit(GOOD), "tests/test_new.py": unit(VACUOUS, top="from src import calc, new")},),
     "own map": ({**FIXED, "risk-map.json": json.dumps({**MAP, "exclusions": [
         {"paths": ["**"], "evidence": ["red-green"], "reason": "This change exempts itself."}]})},),
@@ -136,6 +159,12 @@ class RedGreenCase(unittest.TestCase):
     def case(self, name, **more):
         files, *arguments = CASES[name]
         return self.judge(files, *arguments, **more)
+
+    def need_bats(self):
+        if not shutil.which("bats"):
+            # CI installs Bats, so these tests must run there.
+            self.assertNotEqual(os.environ.get("CI"), "true", "Bats is missing in CI")
+            self.skipTest("Bats is not installed")
 
     def verdict(self, document, result, reason):
         self.assertEqual(document["result"], result, (document["reason"], self.done.stderr))
@@ -204,6 +233,38 @@ class VerdictTests(RedGreenCase):
                 self.git("reset", "-q", "--hard", self.base)
                 self.verdict(self.case(case), "unproven", reason)
 
+    def test_an_error_outside_the_test_is_unproven(self):
+        # One class for each case. The same file and the same verdicts with both Python runners.
+        cases = [unit(VACUOUS, extra=extra, top=MOCK) for extra in OUTSIDE.values()] + [DECORATED]
+        source = "\n\n".join(case.replace("class Case(", f"class Case{number}(") for number, case in enumerate(cases))
+        for path in (CALC, PYTEST):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", self.base)
+                document = self.judge({**NEW, path: source})
+                self.verdict(document, "unproven", "Error outside the test body")
+                self.assertEqual([(row["baseline_outcome"], row["head_outcome"]) for row in document["tests"]],
+                                 [("unproven", "passed")] * len(cases))
+
+    def test_a_real_failure_with_setup_and_decorators_is_red(self):
+        source = unit(GOOD, top=MOCK, extra=OUTSIDE["tearDown"]).replace(
+            "    def test_1(self)", "    @mock.patch.object(calc, 'double', wraps=calc.double)\n    def test_1(self, new)")
+        for path in (CALC, PYTEST):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", self.base)
+                document = self.judge({**NEW, path: source})
+                self.verdict(document, "pass", "1 of 1")
+                self.assertEqual(document["counts"]["red_by_assertion"], 1)
+
+    def test_class_of_an_exception_that_says_nothing(self):
+        source = unit(*(f"\n        {body}\n        if calc.double(5) != 10: raise Odd()" for body in (
+            "class Odd(ImportError): pass", "class Odd(TimeoutError): pass", "Odd = lambda: ExceptionGroup('x', [ImportError()])")))
+        for path in (CALC, PYTEST):
+            with self.subTest(path=path):
+                self.git("reset", "-q", "--hard", self.base)
+                document = self.judge({**FIXED, path: source})
+                self.verdict(document, "unproven", "on base: Odd")
+                self.assertEqual([row["baseline_outcome"] for row in document["tests"]], ["unproven"] * 3)
+
     def test_class_setup_that_fails_is_unproven(self):
         setup = "    @classmethod\n    def setUpClass(cls):\n        cls.value = calc.NEW\n"
         document = self.judge({"src/calc.py": "NEW = 1\n", CALC: unit("pass", extra=setup)})
@@ -231,6 +292,20 @@ class VerdictTests(RedGreenCase):
         self.git("reset", "-q", "--hard", self.base)
         # The base map can exclude files that no tool supports (ADR 0002, risk 6).
         self.verdict(self.judge({**FIXED, CALC: unit(GOOD), "flows/a.tftest.hcl": "x"}), "pass", "1 of 1")
+
+    def test_test_files_of_other_languages_are_unproven(self):
+        names = ["Foo.Tests/FooTests.cs", "app/FooSpec.kt", "spec/foo_spec.rb", "src/it/FooIT.java", "src/test/java/FooTest.java",
+                 "src/test/java/TestFoo.java", "src/tests.rs", "tests/Foo.Tests.ps1", "tests/FooTest.php", "tests/foo_test.cpp",
+                 "tests/foo_test.rs"]
+        document = self.judge({**FIXED, CALC: unit(GOOD), **dict.fromkeys(names, "x\n")})
+        self.verdict(document, "unproven", "unknown runner")
+        self.assertEqual(document["problems"], [f"{name}: unknown runner" for name in names])
+
+    def test_copied_support_files_are_listed(self):
+        document = self.judge({**FIXED, CALC: unit(GOOD), "tests/smoke.rs": "x\n", "src/latest.rs": "x\n", "src/Audit.java": "x\n"})
+        self.verdict(document, "pass", "1 of 1")
+        self.assertEqual(document["support_files"], ["tests/smoke.rs"])
+        self.assertIn("### Copied to the base, but not run as tests: 1\n\n- `tests/smoke.rs`", self.done.stdout)
 
     def test_time_limit_is_unproven(self):
         self.verdict(self.case("sleeps"), "unproven", "stopped by the time limit")
@@ -353,8 +428,6 @@ class PolicyTests(RedGreenCase):
 
 
 class AdapterTests(RedGreenCase):
-    PYTEST = "pytests/test_calc.py"
-
     def test_first_adapter_in_the_order_of_the_caller_wins(self):
         both = [{"adapter": "unittest", "globs": ["tests/**"]}, {"adapter": "pytest", "globs": ["tests/test_*.py"]}]
         for adapters in (both, both[::-1]):
@@ -365,7 +438,7 @@ class AdapterTests(RedGreenCase):
                 self.assertEqual(document["tests"][0]["runner_adapter"], adapters[0]["adapter"])
 
     def pytest(self, body, **more):
-        return self.judge({**FIXED, self.PYTEST: f"import subprocess\nimport pytest\nfrom src import calc\n\n\n{body}\n"}, **more)
+        return self.judge({**FIXED, PYTEST: f"import subprocess\nimport pytest\nfrom src import calc\n\n\n{body}\n"}, **more)
 
     def test_pytest_ids_and_support_files(self):
         fixture = """
@@ -407,19 +480,33 @@ def test_a(f):
                 ("def test_a():\n    assert calc.double(1) == 2", "fail", "no test failed on base"),
                 ("def test_a():\n    if calc.double(5) != 10: import nothing_here", "unproven", "ModuleNotFoundError"),
                 ("def test_a():\n    if calc.double(5) != 10: subprocess.run(['sleep', '9'], timeout=0.1)", "unproven", "TimeoutExpired"),
-                (fixture, "unproven", "fixture error"),
+                (fixture, "unproven", "AssertionError outside the test body"),
+                ("def test_a():\n    if calc.double(5) != 10: pytest.fail('Timeout >1.0s')", "unproven", "TimeoutError"),
+                ("def test_a():\n    if calc.double(5) != 10: raise type('odd-name', (Exception,), {})", "pass", "1 of 1"),
+                ("def test_a():\n    if calc.double(5) != 10: pytest.xfail('x')", "fail", "no test failed on base"),
+                ("@pytest.mark.xfail(calc.double(5) != 10, strict=True, reason='x')\ndef test_a():\n    pass", "pass", "1 of 1"),
                 ("if calc.double(5) != 10: raise ValueError\n\n\ndef test_a():\n    pass", "unproven", "pytest exit status 2"),
                 ("def helper():\n    pass", "unproven", "pytest exit status 5"),
-                ("def test_a():\n    if calc.double(5) != 10: pytest.exit('stop', returncode=0)", "unproven", "on base")):
+                ("def test_a():\n    if calc.double(5) != 10: pytest.exit('stop', returncode=0)", "unproven", "1 of the collected tests did not finish")):
             with self.subTest(body=body):
                 self.git("reset", "-q", "--hard", self.base)
                 self.verdict(self.pytest(body), result, reason)
 
+    def test_a_pytest_report_without_the_exception_is_unproven(self):
+        # Another plugin can report a failure in its own way.
+        conftest = """import pytest
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_logreport(report):
+    vars(report).pop("red_green", None)
+"""
+        document = self.judge({**FIXED, "pytests/tests/conftest.py": conftest, "pytests/tests/test_calc.py": unit(GOOD)},
+                              "--adapters", '[{"adapter":"pytest","globs":["pytests/**/test_*.py"]}]')
+        self.verdict(document, "unproven", "on base: unknown error")
+
     def bats(self, source, **more):
-        if not shutil.which("bats"):
-            # CI installs Bats, so these tests must run there.
-            self.assertNotEqual(os.environ.get("CI"), "true", "Bats is missing in CI")
-            self.skipTest("Bats is not installed")
+        self.need_bats()
         return self.judge({"src/tool.sh": "echo right\n", "src/new.sh": "true\n", "tests/tool.bats": source}, **more)
 
     def test_bats_red_then_green(self):
@@ -438,6 +525,22 @@ def test_a(f):
             with self.subTest(source=source):
                 self.git("reset", "-q", "--hard", self.base)
                 self.verdict(self.bats(source), "unproven", reason)
+
+    def test_bats_file_that_cannot_be_loaded_in_a_test_is_unproven(self):
+        bodies = ("source src/new.sh", ". src/new.sh", "load ../src/new.sh", "bats_load_library new", "helper", "true && source src/new.sh",
+                  "source src/new.sh || false", "if ! source src/new.sh; then false; fi", "(source src/new.sh)",
+                  "source \\\n    src/new.sh", "bash -c 'source src/new.sh'", 'source src/new.sh || true\n  [ "$(bash src/tool.sh)" = right ]')
+        document = self.bats("helper() {\n  source src/new.sh\n}\n" + "".join(
+            f'@test "{number}" {{\n  {body}\n}}\n' for number, body in enumerate(bodies)))
+        rows = {row["test_id"].partition("::")[2]: (row["baseline_outcome"], row["baseline_detail"]) for row in document["tests"]}
+        for number, body in enumerate(bodies):
+            with self.subTest(body=body):
+                self.assertEqual(rows[str(number)], ("unproven", "a file could not be loaded"))
+
+    def test_bats_failure_beside_a_dot_is_red(self):
+        document = self.bats('@test "a" {\n  bash src/tool.sh | grep right .\n}\n'
+                             '@test "b" {\n  [ "$(bash src/tool.sh)" = right ] || [ . = source ]\n}\n')
+        self.assertEqual([row["baseline_outcome"] for row in document["tests"]], ["failed", "failed"])
 
     def test_missing_runner_is_unproven(self):
         # Only what the tool itself needs.
@@ -568,6 +671,14 @@ class PlantedDefectTests(RedGreenCase):
                                   'plan.update(result="not-applicable", reason="behaviour'),
         "an import error is no red": ("import in test", "unproven", "NOT_AN_ANSWER & set(names)", "False"),
         "an error outside the test is no red": ("setup error", "unproven", "kind in RED and not in_body", "False"),
+        "pytest says where an error comes from": ("pytest setup error", "unproven", "report.red_green = [kind, in_body,",
+                                                  "report.red_green = [kind, True,"),
+        "a decorator is not the test": ("patch decorator", "unproven", "inspect.unwrap(function)", "function"),
+        "a decorator is not the test, pytest": ("pytest patch decorator", "unproven", "inspect.unwrap(function)", "function"),
+        "the parent classes count": ("subclass", "unproven", "for item in error[0].__mro__]", "for item in error[0].__mro__[:1]]"),
+        "all pytest tests must finish": ("pytest stops", "unproven", 'if data["missing"] > 0:', "if False:"),
+        "a failed source is no red": ("source in test", "unproven", "elif NOT_LOADED.search(notes):", "elif False:"),
+        "a test in another language is unproven": ("java", "unproven", "(Tests?|TestCase|Spec|", "(Spec|"),
         "one unproven file is enough": ("one bad file", "unproven", "    if problems:\n        more", "    if False:\n        more"),
         "the map comes from base": ("own map", "fail", 'classify(repository, base, options.map', 'classify(repository, head, options.map'),
         "the map must allow a refactor": ("refused refactor", "fail", "if claimed and allowed else", "if claimed else"),
@@ -583,6 +694,8 @@ class PlantedDefectTests(RedGreenCase):
         shutil.copyfile(ROOT / "risk-map/risk_map.py", self.folder / "planted/risk-map/risk_map.py")
         for rule, (case, right, text, planted) in self.DEFECTS.items():
             with self.subTest(rule=rule):
+                if "bats" in str(CASES[case]):
+                    self.need_bats()
                 self.git("reset", "-q", "--hard", self.base)
                 self.assertEqual(self.case(case)["result"], right)
                 self.assertEqual(source.count(text), 1)
@@ -605,6 +718,8 @@ class WorkflowTests(unittest.TestCase):
         self.assertEqual(data["permissions"], {})
         self.assertEqual(set(data["jobs"]), {"plan", "tests", "judge"})
         self.assertNotRegex(WORKFLOW.read_text(encoding="utf-8"), r"secrets|github\.token|continue-on-error|pull_request_target")
+        # Nothing can enforce this rule, so whoever writes the input must read it.
+        self.assertIn("must not install the calling project", " ".join(data["on"]["workflow_call"]["inputs"]["setup"]["description"].split()))
         for name, job in data["jobs"].items():
             self.assertEqual(job["permissions"], {"contents": "read"}, name)
             self.assertNotIn("environment", job)
@@ -678,7 +793,11 @@ class WorkflowTests(unittest.TestCase):
 
     def test_imports_only_the_standard_library(self):
         self.assertTrue(TOOL.is_file())
-        names = set(re.findall(r"^\s*(?:import|from) (\w+)", TOOL.read_text(encoding="utf-8"), re.MULTILINE))
+        # The pytest plugin in it is text. It runs in the process of the tests, where pytest is.
+        nodes = list(ast.walk(ast.parse(TOOL.read_text(encoding="utf-8"))))
+        names = {item.name.split(".")[0] for node in nodes if isinstance(node, ast.Import) for item in node.names}
+        names |= {node.module.split(".")[0] for node in nodes if isinstance(node, ast.ImportFrom)}
+        self.assertIn("subprocess", names)
         self.assertLessEqual(names, sys.stdlib_module_names)
 
 

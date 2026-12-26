@@ -26,7 +26,9 @@ on:
         type: number
         default: 15
       setup:
-        description: Bash commands that install what the tests need. They run in a checkout of the head commit
+        description: >-
+          Bash commands that install what the tests need. They run in a checkout of the head commit on both sides, so they
+          must not install the calling project itself. The base tests could then import the code of the head
         type: string
         default: ''
       python-version:
