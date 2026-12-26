@@ -481,7 +481,7 @@ class PlanTests(ReadonlyTestCase):
             self.put(ref, "config/instance.tfvars.json", dict(self.value("config/instance.tfvars.json"), pilot_monthly_cap=7))
         with self.sized("Standard_B2as_v2", vm_size="Standard_B4as_v2"):
             self.assertEqual(self.run_cli(), 0, self.output)
-        self.assertIn("a: WARNING: Standard_B4as_v2 costs more than 80 % of the budget of the host in 30 days", self.output)
+        self.assertIn("a: WARNING: Standard_B4as_v2 costs more than 80 % of the budget of the host in 35 days", self.output)
 
     def test_wrong_sizes_are_refused(self):
         original = self.value("config/host-a.tfvars.json")

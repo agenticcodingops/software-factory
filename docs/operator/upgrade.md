@@ -267,6 +267,10 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
    not, run `sudo /opt/software-factory/current/sfctl configure-host` on the server. To change them, read
    [Memory limits](../../hosting/paperclip-hermes/kit/README.md#memory-limits). With one application there is no limit.
 
+5. Only if the server was installed with v0.10.1 or earlier, and you have not done this before: run
+   `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host` once. It gives the server its
+   [reboot time for security updates](first-deploy.md#the-server-can-reboot-at-night), which an upgrade does not do.
+
 With more than one target, do steps 4 to 7 for each target before step 8.
 
 ## 8. Remove the old release

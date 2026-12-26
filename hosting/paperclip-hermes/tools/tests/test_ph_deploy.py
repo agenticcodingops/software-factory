@@ -3281,7 +3281,9 @@ class ResolveSizeTests(DeployTestCase):
         self.absent("vm_show")  # no Azure login in this job
 
     def test_the_warnings_and_an_unavailable_price(self):
-        for values, expected in ((dict(pilot_monthly_cap=70), "80 % of the budget"), (dict(monthly_credit=70), "85 % of monthly_credit")):
+        # 30 days cost 60. The cap of 85 stops at 68, about four days early, so a month of 31 days does not fit.
+        for values, expected in ((dict(pilot_monthly_cap=70), "80 % of the budget"), (dict(pilot_monthly_cap=85), "80 % of the budget"),
+                                 (dict(monthly_credit=70), "85 % of monthly_credit"), (dict(monthly_credit=80), "85 % of monthly_credit")):
             with self.subTest(values):
                 self.values.update(pilot_monthly_cap=100, monthly_credit=1000)
                 self.values.update(values)

@@ -516,11 +516,12 @@ def size_costs(target, sizes, location, *, always_on, host, read=None):
         return lines + [target + ": budget and monthly_credit unavailable: check the cost settings"]
     lines.append(f"{target}: budget of the host {budget:.2f}, monthly_credit {credit:.2f}, both in the billing currency of the subscription. "
                  "The prices above are in USD, for the server without its disks: if your currency is not USD, convert them first")
-    if monthly is not None and (monthly > .8 * budget or monthly > .85 * credit):
-        limits = [text for over, text in ((monthly > .8 * budget, "80 % of the budget of the host"),
-                                          (monthly > .85 * credit, "85 % of monthly_credit")) if over]
+    # A month of 31 days, and the four days that ph-cost-guard counts ahead (ops.thresholds).
+    limits = [] if monthly is None else [text for limit, text in ((.8 * budget, "80 % of the budget of the host"),
+                                                                  (.85 * credit, "85 % of monthly_credit")) if monthly * 35 / 30 > limit]
+    if limits:
         lines.append(f"{target}: WARNING: {sizes[-1][1]} costs more than " + " and more than ".join(limits)
-                     + " in 30 days. The workflows and the Azure budget stop the host at the cost limits: raise the limits first "
+                     + " in 35 days, also without the disks. ph-cost-guard stops the host about four days before a limit: raise the limits first "
                      "(docs/operator/cost.md), or use a smaller size")
     return lines
 
