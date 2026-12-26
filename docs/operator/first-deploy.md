@@ -847,12 +847,16 @@ setting with `always-on-too-early`. Do the steps in this order.
    Expected: `ph-plan` is green. The plan updates the daily shutdown schedule and the budgets, and it does not replace the VM.
    The cost line ends with `always_on: 24 hours a day`, or it says `unavailable` if the file has no `vm_size`. If the run
    is red with `always_on needs ...`, add the settings that it names. Then [review and merge](first-install.md#review-and-merge).
-5. **Deploy.** If the pull request changed only the host file, the merge starts a `ph-deploy` run: approve it. If it also changed
-   `config/instance.tfvars.json`, that run stops with `default-target-missing`: close its alert issue, and dispatch and approve a
-   run as in [B2](#b2-dispatch-and-approve). Approve more than 150 minutes before `shutdown_time`.
+5. **Deploy.** The merge starts a `ph-deploy` run. What you do with it depends on the pull request:
 
-   Until Azure has a cost forecast, reject the run that the merge starts, because it would stop with `cost-authz`. Dispatch one as in
-   [B2](#b2-dispatch-and-approve) with `-f override_cost=true`. The `override_cost` in the host file changes only the budget, not this check.
+   - **It changed only the host file, and Azure has a cost forecast:** approve the run.
+   - **It changed only the host file, and Azure has no cost forecast yet:** reject the run, because it would stop with `cost-authz`.
+     Dispatch and approve one as in [B2](#b2-dispatch-and-approve) with `-f override_cost=true`. The `override_cost` in the host file
+     changes only the budget, not this check.
+   - **It also changed `config/instance.tfvars.json`:** the run stops by itself with `default-target-missing`. Close its alert issue, and
+     dispatch and approve one as in [B2](#b2-dispatch-and-approve). Add `-f override_cost=true` if Azure has no cost forecast yet.
+
+   Approve more than 150 minutes before `shutdown_time`.
 
    Expected: the run is green, with `host applied`, `health: healthy` and `expires: renewed to <date>`. Do this on the day of the
    merge. The workflows follow the new setting as soon as it is on `main`, but until this run has the line `host applied`, Azure

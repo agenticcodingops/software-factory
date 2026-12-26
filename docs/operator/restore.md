@@ -231,8 +231,9 @@ You install the release that **made the backup**. A kit only restores a backup o
      `host-<new-target>.tfstate`. `trust` wrote it in step 6;
    - in item 2, copy `config/host-<target>.tfvars.json` to `config/host-<new-target>.tfvars.json`, and
      change `name` and `resource_group_name`. Keep the other values, above all `apps`. If the file has `"always_on": true`,
-     remove that line in the new file. Otherwise the install stops with `always-on-too-early`.
-     [Switch it on](first-deploy.md#switch-it-on) again when the restore is finished. Leave the old file as it is: an issue
+     write `false` there in the new file. Otherwise the install stops with `always-on-too-early`.
+     [Switch it on](first-deploy.md#switch-it-on) again when the restore is finished, with a new branch name in place of
+     `chore/always-on` if you used that name before. Leave the old file as it is: an issue
      `host-off` for the old server can stay open;
    - skip item 3;
    - do item 4 without its `git switch -c` line: you are already on the branch from step 3. In place of its last two
