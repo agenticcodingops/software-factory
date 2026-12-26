@@ -965,10 +965,12 @@ class MemoryTests(Fixture, unittest.TestCase):
                 "other": {"killed_7d": other}}
 
     def test_a_count_above_zero_opens_the_alert(self):
-        application, whole = "The other application kept running.", "the whole server ran out of memory."
+        application, whole = "The other application, if it is installed, kept running.", "the whole server ran out of memory."
         for counts, names, present, absent in (((2, 0, 0), "Paperclip 2.", application, whole), ((0, 1, 0), "Hermes 1.", application, whole),
+                                               ((2, 1, 0), "Paperclip 2, Hermes 1.", "a job of that application was stopped", application),
+                                               ((2, 0, 1), "Paperclip 2, outside the two applications 1.", whole, application),
                                                ((0, 0, 3), "outside the two applications 3.", whole, application),
-                                               ((2, 1, 3), "Paperclip 2, Hermes 1, outside the two applications 3.", whole, None)):
+                                               ((2, 1, 3), "Paperclip 2, Hermes 1, outside the two applications 3.", whole, application)):
             with self.subTest(counts=counts):
                 lines, alerted, closed = self.observe(self.report(*counts))
                 self.assertEqual(lines, ["memory: processes stopped in the last 7 days: paperclip {}, hermes {}, other {}; ".format(*counts)
@@ -977,14 +979,15 @@ class MemoryTests(Fixture, unittest.TestCase):
                 self.assertEqual((target, key, title, closed), ("primary", "ops", "memory-kill: primary", False))
                 self.assertIn(": " + names + "\n", text)
                 self.assertIn(present, text)
-                if absent:
-                    self.assertNotIn(absent, text)
+                self.assertNotIn(absent, text)
+                self.assertEqual("from before the upgrade" in text, counts[2] > 0)
                 for part in ('docs/operator/first-deploy.md, "Change the size"', "docs/operator/alerts.md, memory-kill"):
                     self.assertIn(part, text)
 
     def test_no_stopped_process_closes_the_alert(self):
         lines, alerted, closed = self.observe(self.report(limit=None))
-        self.assertEqual(lines, ["memory: processes stopped in the last 7 days: paperclip 0, hermes 0, other 0; limit: paperclip none, hermes none"])
+        self.assertEqual(lines, ["memory: processes stopped in the last 7 days: paperclip 0, hermes 0, other 0; limit: "
+                                 "paperclip none or not running, hermes none or not running"])
         self.assertEqual((alerted, closed), ([], True))
 
     def test_a_host_without_a_report_changes_no_alert(self):
@@ -1000,11 +1003,22 @@ class MemoryTests(Fixture, unittest.TestCase):
         self.log.clear(); self.run_ops()
         self.assertEqual(self.seen(), ([], [], False))
 
+    def test_a_vm_that_is_gone_closes_the_alert(self):
+        with mock.patch.object(azure, "vm_show", return_value=None):
+            self.log.clear(); self.run_ops()
+            self.assertEqual(self.seen(), ([], [], True))
+            with mock.patch.object(alerts, "resolve", side_effect=lambda kind, *args: self.assertNotEqual(kind, "memory-kill")):
+                self.assertIsNotNone(self.run_ops())  # GitHub refuses it: the run stays green
+            self.assertIn("memory alert: notification unavailable", self.status_text())
+        with mock.patch.object(azure, "vm_show", side_effect=RuntimeError):
+            self.log.clear(); self.run_ops()
+            self.assertEqual(self.seen(), ([], [], False))
+
     def test_wrong_values_from_the_host_change_nothing(self):
         for value in (None, True, -1, 10**7 + 1, 10**400, 1.0, float("inf"), float("nan"), "2 <!-- free text -->", ["free text"], {"free text": 1}):
             with self.subTest(value=repr(value)[:20]):
                 lines, alerted, closed = self.observe(self.report(value, value, value, value))
-                limit = "none" if value is None else "unknown"
+                limit = "none or not running" if value is None else "unknown"
                 self.assertEqual(lines, ["memory: processes stopped in the last 7 days: paperclip unknown, hermes unknown, other unknown; "
                                          f"limit: paperclip {limit}, hermes {limit}"])
                 self.assertEqual((alerted, closed), ([], False))
@@ -1012,6 +1026,7 @@ class MemoryTests(Fixture, unittest.TestCase):
                 # One wrong value hides no right one, and does not count as zero.
                 _, alerted, closed = self.observe(self.report(value, 1, 0))
                 self.assertIn(": Hermes 1.\n", alerted[0][4])
+                self.assertNotIn("kept running", alerted[0][4])
                 self.assertEqual(self.observe(self.report(0, value, 0))[1:], ([], False))
         for report in ("free text", 7, [], True, {}, {"paperclip": "free text", "hermes": 1, "other": None}, {"free text": {"killed_7d": 5}}):
             with self.subTest(report=report):
@@ -1364,6 +1379,7 @@ class ReceiptAlertAPITests(FakeAPITestCase):
         def writes(count):
             self.calls.clear()
             run=ops.Run("primary","ph-ops.yml",lambda:NOW)
+            run.vm={"id":RESOURCE}
             run.kit={"memory":{name:{"killed_7d":count if name=="hermes" else 0} for name in ("paperclip","hermes","other")}}
             ops.memory(run)
             self.assertFalse(run.failed)

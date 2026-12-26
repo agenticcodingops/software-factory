@@ -1469,8 +1469,12 @@ def memory(run):
     """Show the memory report of the kit, and alert while it counts processes that Linux stopped in the last 7 days.
 
     The host is not trusted: only whole numbers in range leave this function. A count that is null, missing or wrong neither
-    opens nor closes the alert. This is no duty, because it must not fail the run, also when GitHub refuses the alert.
+    opens nor closes the alert, and a VM that is gone closes it. This is no duty, because it must not fail the run, also when
+    GitHub refuses the alert.
     """
+    if run.vm is None:
+        memory_alert(run, dict.fromkeys(MEMORY_NAMES, 0))
+        return
     if run.kit is None:
         if run.power == "running":
             run.lines.append("memory: no status from the host")
@@ -1487,28 +1491,38 @@ def memory(run):
     killed = {name: number(name, "killed_7d") for name in MEMORY_NAMES}
     def limit(name):
         value = number(name, "limit_mib")
-        return f"{value} MiB" if value is not None else "none" if parts[name].get("limit_mib", "") is None else "unknown"
+        # The kit sends null when there is no limit, and also when no container of the application runs.
+        return f"{value} MiB" if value is not None else "none or not running" if parts[name].get("limit_mib", "") is None else "unknown"
     run.lines.append("memory: processes stopped in the last 7 days: "
                      + ", ".join(f"{name} {'unknown' if count is None else count}" for name, count in killed.items())
                      + "; limit: " + ", ".join(f"{name} {limit(name)}" for name in ("paperclip", "hermes")))
+    memory_alert(run, killed)
+
+
+def memory_alert(run, killed):
     try:
         if any(killed.values()):
-            run.finding("memory-kill", memory_text({name: count for name, count in killed.items() if count}))
+            run.finding("memory-kill", memory_text(killed))
         elif None not in killed.values():
             run.clear("memory-kill")
     except Exception:
         run.lines.append("memory alert: notification unavailable; the next run tries again")
 
 
-def memory_text(killed):
+def memory_text(counts):
+    killed = {name: count for name, count in counts.items() if count}
     text = ("Linux stopped processes on this server in the last 7 days, because they needed too much memory: "
             + ", ".join(f"{MEMORY_NAMES[name]} {count}" for name, count in killed.items()) + ".\n\n")
     if set(killed) & {"paperclip", "hermes"}:
-        text += ("In an application: a job of that application was stopped, for example a build. It needed more than the memory limit "
-                 "of the application, or the whole server was full. The other application kept running.\n\n")
+        text += ("In an application: a job of that application was stopped, for example a build. The application reached its memory "
+                 "limit, or the whole server was full. There is a limit only when both applications are installed.")
+        if list(counts.values()).count(0) == 2:  # An unknown count is no 0, and "other" can contain an application too (see below).
+            text += " The other application, if it is installed, kept running."
+        text += "\n\n"
     if "other" in killed:
         text += ("Outside the two applications: the whole server ran out of memory. Linux stopped something else on it, for example "
-                 "the database, so both applications can have had a problem.\n\n")
+                 "the database, so both applications can have had a problem. In the first 7 days after the upgrade that brought the memory "
+                 "limits, this number can also contain processes of the two applications from before the upgrade.\n\n")
     return text + ("NEXT: check that the applications open, and start the stopped job again. If it happens again, run fewer jobs at the "
                    "same time, or give the server more memory (docs/operator/first-deploy.md, \"Change the size\"). More about this "
                    "alert: docs/operator/alerts.md, memory-kill.\n\nYou do not have to close this issue. A ph-ops run closes it when "
@@ -1646,7 +1660,9 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                 recovery()
             run.lines.append("disk usage: not reported by the kit")
             memory(run)
-        elif not absent:
+        elif absent:
+            memory(run)
+        else:
             run.duty("dead-man", lambda: dead_man(run))
         if run.vm_observed:
             run.duty("host-off", lambda: host_off(run, stopped))

@@ -1025,10 +1025,10 @@ fixed text to avoid echoing possible host secrets. KINDS lists all 43 protocol
 notification kinds, including display-only merge-gate-missing.
 
 `memory-kill` comes from the key `memory` of `sfctl status`, which older kits do not have. `ph-ops` opens it while a count of
-the last 7 days is above 0, and closes it when all three are 0. Like every alert it is one issue without comments: a new count
-rewrites the text, the same count writes nothing, and an issue closed by hand opens again. The count alone cannot tell an old
-stop from a new one, so a closed issue is no answer to it. A count that is `null` or not a whole number in range changes nothing.
-The check is not a duty: it never fails the run, also when the issue cannot be written.
+the last 7 days is above 0, and closes it when all three are 0 or when the VM is gone. Like every alert it is one issue without
+comments: a new count rewrites the text, the same count writes nothing, and an issue closed by hand opens again. The count alone
+cannot tell an old stop from a new one, so a closed issue is no answer to it. A count that is `null` or not a whole number in
+range changes nothing. The check is not a duty: it never fails the run, also when the issue cannot be written.
 
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).
