@@ -90,7 +90,7 @@ steps after the test steps, so that no test runner finds the tests in that folde
 
 | Key | Content |
 | --- | --- |
-| `name` | Letters, digits, spaces and `. _ / -`. Each name is used once. |
+| `name` | Letters, digits, spaces and `. _ / -`. It starts with a letter or digit, and does not end with a space. Each name is used once. |
 | `format` | `junit` or `tap`. |
 | `reports` | Paths or globs, relative to the checkout. `**` matches folders at any depth, but no hidden ones. |
 | `min_tests` | The floor, at least 1. Take it from the counts in a CI log. |

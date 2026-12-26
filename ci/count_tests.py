@@ -244,6 +244,11 @@ def read_junit(path, totals=True):
     return tests, problems
 
 
+def follows_plan(numbers, plan):
+    """Return whether the tests are numbered from 1 to the plan. A plan can be any number, so it sizes no list."""
+    return len(numbers) == plan and numbers == list(range(1, len(numbers) + 1))
+
+
 def read_bats(path):
     """Return the (test id, outcome) pairs of a report of "bats --tap", and what is wrong with the report itself."""
     # https://bats-core.readthedocs.io/en/stable/writing-tests.html#skip-easily-skip-tests
@@ -252,7 +257,7 @@ def read_bats(path):
     passed = re.findall(r"^ok (\d+) (.*?)( # skip.*)?$", text, re.MULTILINE)
     # The plan is the number of tests that Bats found: https://testanything.org/tap-specification.html#the-plan
     plans = re.findall(r"^1\.\.(\d+)$", text, re.MULTILINE)
-    whole = len(plans) == 1 and [int(number) for number, _, _ in passed] == list(range(1, int(plans[0]) + 1))
+    whole = len(plans) == 1 and follows_plan([int(number) for number, _, _ in passed], int(plans[0]))
     problems = [] if whole else [f"{len(passed)} tests passed, but the plan is {' and '.join(plans) or 'missing'}"]
     # A failing teardown_file adds a "not ok" line to the planned tests, so the "ok" lines still match the plan.
     if whole and (failed := re.search(r"^not ok\b.*", text, re.MULTILINE)):
@@ -294,7 +299,7 @@ class TapLevel:
 
     def problems(self):
         # The plan is the number of tests that the runner found.
-        if len(self.plans) == 1 and self.numbers == list(range(1, self.plans[0] + 1)):
+        if len(self.plans) == 1 and follows_plan(self.numbers, self.plans[0]):
             return []
         return [f"{self.passed} tests passed, but the plan is {' and '.join(map(str, self.plans)) or 'missing'}"]
 
@@ -388,8 +393,11 @@ def read_config(path):
             raise ValueError(f"{where} lacks {', '.join(sorted(missing))}")
         if unknown := set(suite) - required - {"must_run", "repeated_tests", "ignore_totals"}:
             raise ValueError(f"{where} has unknown keys: {shown(', '.join(sorted(unknown)))}")
-        if not isinstance(suite["name"], str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._/-]*", suite["name"]):
-            raise ValueError(f'{where}: "name" must start with a letter or digit, and hold only those, spaces and . _ / -')
+        name = suite["name"]
+        # The action reads the names from lines, and a space at the end of a line is lost there.
+        if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._/-]*(?<! )", name):
+            raise ValueError(f'{where}: "name" must start with a letter or digit, hold only those, spaces and . _ / -, '
+                             "and not end with a space")
         if suite["name"] in names:
             raise ValueError(f"{where}: the name {suite['name']} is used twice")
         names.add(suite["name"])

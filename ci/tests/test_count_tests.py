@@ -68,6 +68,7 @@ class RuleTests(CountTestCase):
                               ("1..2\nok 1 a\nnot ok 2 b\n", "1 tests passed, but the plan is 2"),
                               ("1..2\nok 1 a\nok 1 a\n", "2 tests passed, but the plan is 2"),
                               ("1..1\nok 1 a\n1..1\nok 1 a\n", "2 tests passed, but the plan is 1 and 1"),
+                              (f"1..{10**18}\nok 1 a\n", f"1 tests passed, but the plan is {10**18}"),
                               ("ok 1 a\n", "1 tests passed, but the plan is missing")):
             with self.subTest(text=text):
                 status, output = self.count(self.report("run.tap", text))

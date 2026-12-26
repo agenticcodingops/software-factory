@@ -207,6 +207,7 @@ class ReportTests(GuardTestCase):
                 ("1..1\nok 1 - a\nok 2 - b\n", [plan.format(2, 1)]),
                 ("ok 1 - a\n", [plan.format(1, "missing")]),
                 ("1..2\nok 1 - a\nok 1 - a\n", [plan.format(2, 2)]),
+                (f"1..{10**18}\nok 1 - a\n", [plan.format(1, 10**18)]),
                 ("1..1\nok 1 - a\nBail out! no database\n", ["the run bailed out"]),
                 ("1..1\nok 1 - a\n  ---\nnot ok 2 - b\n", ["the details of the last test do not end"]),
                 ("    ok 1 - a\n    1..2\nok 1 - b\n1..1\n", [plan.format(1, 2)]),
@@ -293,7 +294,7 @@ class UsageTests(GuardTestCase):
                                 ({"must_run": "a"}, '"must_run" must be a list'), ({"must_run": [""]}, '"must_run" must be a list'),
                                 ({"repeated_tests": "no"}, '"repeated_tests" must be true or false'),
                                 ({"ignore_totals": 1}, '"ignore_totals" must be true or false'),
-                                ({"name": "a|b"}, '"name" must start with')):
+                                ({"name": "a|b"}, '"name" must start with'), ({"name": "a "}, "not end with a space")):
             with self.subTest(change=change):
                 self.assert_bad_config({"version": 1, "suites": [good | change]}, problem)
         for key in ("name", "format", "reports", "min_tests"):
