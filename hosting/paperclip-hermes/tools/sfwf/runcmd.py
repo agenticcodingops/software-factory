@@ -34,6 +34,10 @@ INSTALL_SETTINGS = {
     "--apps": r"paperclip|hermes|paperclip,hermes",
     "--fixture-repository": r"(?!owner/fixture-repository$)[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}",
     "--hermes-model": r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}"}
+# Only for another provider than OpenAI, after the flags above and in this order. --hermes-azure-resource goes with
+# azure-openai only.
+INSTALL_PROVIDER_SETTINGS = {"--hermes-provider": r"openai|azure-openai|anthropic",
+                             "--hermes-azure-resource": r"[a-z0-9][a-z0-9-]{0,61}[a-z0-9]"}
 # Azure can end the operation minutes after the script: one report shows 5 minutes for scripts of 3 seconds. The CLI waits
 # for the operation, so its calls get this much more time than the script. Nothing on the host runs longer for it.
 # https://learn.microsoft.com/en-us/answers/questions/6040878/linux-managed-run-command-approximately-five-minut
@@ -156,9 +160,12 @@ def validate(argv, mode="normal", *, canary=False):
             _flags(args[1:], {"--policy-sha256": r"[0-9a-f]{64}", "--applied-policy-sha256": r"[0-9a-f]{64}", "--run-id": OP_ID}, keys)
         elif command == "configure-install":
             # The settings of a first install: exact flag order, no secret. RunCommand.run also ties it to this VM.
-            if len(args) != 15 or tuple(args[1::2]) != tuple(INSTALL_SETTINGS):
+            patterns = INSTALL_SETTINGS | INSTALL_PROVIDER_SETTINGS
+            if len(args) not in (15, 17, 19) or tuple(args[1::2]) != tuple(patterns)[:len(args) // 2]:
                 raise ValueError("invalid configure-install argv")
-            _flags(args[1:], INSTALL_SETTINGS, INSTALL_SETTINGS)
+            flags = _flags(args[1:], patterns, INSTALL_SETTINGS)
+            if (flags.get("--hermes-provider") == "azure-openai") != ("--hermes-azure-resource" in flags):
+                raise ValueError("invalid configure-install argv")
         elif command in ("rollback", "recover"):
             if args != [command]:
                 _flags(args[1:], {"--point": SAFE_PATH}, ("--point",))

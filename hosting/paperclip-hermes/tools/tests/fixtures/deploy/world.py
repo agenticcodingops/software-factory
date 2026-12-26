@@ -683,8 +683,7 @@ class DeployWorld:
             self.install_settings = dict(zip(argv[2::2], argv[3::2]))
             if self.joined and self.tailnet_name:
                 self.install_hostname = self.tailnet_name
-            missing = [name for name in ("github-token", "openai-api-key") if name not in self.host_secrets
-                       and (name == "github-token" or "hermes" in self.install_settings["--apps"])]
+            missing = [name for name in self.needed_secrets() if name not in self.host_secrets]
             return self.result(0, json.dumps({"hostname": self.tailnet_name if self.joined else None, "missing": missing}) + "\n")
         if argv[:2] == ["sfctl", "join-tailnet"]:
             self.hook("join")
@@ -695,9 +694,14 @@ class DeployWorld:
         if head == "bash" and argv[1].endswith("/bootstrap.sh"):
             self.hook("bootstrap")
             # host-config.py validate_env refuses a host without its settings, its tailnet name or a secret.
-            needed = {"github-token"} | ({"openai-api-key"} if "hermes" in (self.install_settings or {}).get("--apps", "") else set())
-            return self.result(0 if self.install_settings and self.install_hostname and needed <= self.host_secrets else 1)
+            return self.result(0 if self.install_settings and self.install_hostname
+                               and self.host_secrets.issuperset(self.needed_secrets()) else 1)
         raise AssertionError("unexpected run command " + " ".join(argv))
+
+    def needed_secrets(self):
+        """The secrets that sfctl configure-install and bootstrap.sh ask for: only the key of the chosen provider."""
+        key = self.install_settings.get("--hermes-provider", "openai") + "-api-key"
+        return ["github-token", *([key] if "hermes" in self.install_settings["--apps"] else [])]
 
     def check_recipient(self, tag, vm_guid, recipient):
         self.log.append(("check_recipient", recipient))

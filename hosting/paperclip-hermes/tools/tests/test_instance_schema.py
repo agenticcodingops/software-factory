@@ -301,6 +301,8 @@ BAD = [("instance.tfvars", *case) for case in (
     ("timezone", "Europe/../UTC", "shutdown window"), ("not_before", "2027-01-01", "deploy not_before"),
     ("fixture_repository", "owner/fixture-repository", "deploy.install_settings"), ("fixture_repository", "fixture", "deploy.install_settings"),
     ("fixture_repository", "example/..", "deploy.install_settings"), ("hermes_model", "", "deploy.install_settings"),
+    ("hermes_provider", "azure-foundry", "deploy.install_settings"), ("hermes_provider", None, "deploy.install_settings"),
+    ("hermes_azure_resource", "example-ai", "deploy.install_settings"),  # without hermes_provider
     ("mode", "Baseline", "plan.tailnet_variables"), ("hardening_applied", "true", "plan.tailnet_variables"),
     ("tailnet_operator_login", "octocat", "plan.tailnet_variables"), ("isolation_destinations", [], "plan.tailnet_variables"),
     ("isolation_destinations", [22], "plan.tailnet_variables"), ("non_operator_login", 5, "plan.tailnet_variables"),
@@ -439,6 +441,20 @@ class SchemaAgainstReadersTests(unittest.TestCase):
                 with self.assertRaises(REFUSALS):
                     hostname(bad)
 
+    def test_the_providers_of_hermes(self):
+        azure = changed(changed(self.files, "instance.tfvars", "hermes_provider", "azure-openai"),
+                        "instance.tfvars", "hermes_azure_resource", "example-ai")
+        for files in (azure, *(changed(self.files, "instance.tfvars", "hermes_provider", name) for name in ("openai", "anthropic"))):
+            with self.subTest(provider=files["instance.tfvars"]["hermes_provider"]), reading(files):
+                self.assertEqual(self.errors(files), [])
+                READERS["deploy.install_settings"](files)
+        for value in ("https://example-ai.openai.azure.com", "example-ai.openai.azure.com", "Example", "example-", ""):
+            bad = changed(azure, "instance.tfvars", "hermes_azure_resource", value)
+            with self.subTest(resource=value), reading(bad):
+                self.assertTrue(self.errors(bad))
+                with self.assertRaises(REFUSALS):
+                    READERS["deploy.install_settings"](bad)
+
     def test_a_started_vault_move_needs_another_account(self):
         """A rule between two values: the schema takes both files, the reader takes one."""
         same = changed(self.files, "instance.tfvars", "vault_move/state", "switched")
@@ -533,6 +549,9 @@ class SchemaSourceTests(unittest.TestCase):
         self.assertLessEqual(plan.TRUST_REQUIRED - {"targets"}, set(schema["dependencies"]["targets"]))
         for key, flag in (("fixture_repository", "--fixture-repository"), ("hermes_model", "--hermes-model"), ("timezone", "--timezone")):
             self.assertEqual(keys[key]["pattern"], "^" + runcmd.INSTALL_SETTINGS[flag] + "$")
+        self.assertEqual("|".join(keys["hermes_provider"]["enum"]), runcmd.INSTALL_PROVIDER_SETTINGS["--hermes-provider"])
+        self.assertEqual(keys["hermes_azure_resource"]["pattern"],
+                         "^" + runcmd.INSTALL_PROVIDER_SETTINGS["--hermes-azure-resource"] + "$")
         allowed = json.loads((TERRAFORM / "modules/trust/federation-allowlist.json").read_text())["identities"]
         self.assertEqual(set(keys["workflow_refs"]["properties"]), set(allowed))
         for identity, files in allowed.items():

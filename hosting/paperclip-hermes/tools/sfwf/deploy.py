@@ -57,7 +57,8 @@ SCANS = ((("-Pn", "-sT", "--top-ports", "1000", "-oX", "-"), 1000),
 LAPSE = timedelta(seconds=60)
 FIRST_BACKUP_REASON = "nightly"  # kit/backup.sh: the scheduled full backup; pre-upgrade needs a previous release
 PIN_POLLS = 45  # one a minute: on the first boot cloud-init may check the whole data disk
-SECRETS = ("github-token", "openai-api-key")  # the names sfctl configure-install may report as missing
+# The names sfctl configure-install may report as missing.
+SECRETS = ("github-token", "openai-api-key", "azure-openai-api-key", "anthropic-api-key")
 HEALTH_POLLS = 10  # 30 seconds apart, as long as the kit waits for its services (backup-restore.py restart_services)
 SAS_MARGIN = timedelta(hours=72)  # a resumed first install delivers a new SAS when the last one ends sooner
 ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-failed", "public-ip-unavailable": "deploy-failed",
@@ -1734,7 +1735,7 @@ def install_settings(target, variables):
     """The configure-install flags that come from configuration, checked before anything changes in Azure.
 
     apps and the schedule are the host variables, with the defaults of terraform/stacks/host/variables.tf. The fixture
-    repository and the model are in the instance file only: Terraform does not know them.
+    repository, the model and the provider of Hermes are in the instance file only: Terraform does not know them.
     """
     instance = config.instance()
     apps, shutdown, zone = (variables.get(key, default) for key, default in
@@ -1747,6 +1748,16 @@ def install_settings(target, variables):
     for flag, value in values.items():
         if not isinstance(value, str) or not re.fullmatch(runcmd.INSTALL_SETTINGS[flag], value):
             raise context.WorkflowError("instance-setting-missing", flag[2:].replace("-", "_"))
+    provider, resource = instance.get("hermes_provider", "openai"), instance.get("hermes_azure_resource")
+    chosen = {"--hermes-provider": provider}
+    if provider == "azure-openai" or resource is not None:
+        chosen["--hermes-azure-resource"] = resource
+    for flag, value in chosen.items():
+        if (not isinstance(value, str) or not re.fullmatch(runcmd.INSTALL_PROVIDER_SETTINGS[flag], value)
+                or flag == "--hermes-azure-resource" and provider != "azure-openai"):
+            raise context.WorkflowError("instance-setting-missing", flag[2:].replace("-", "_"))
+    if provider != "openai":
+        values.update(chosen)
     # Azure and the host follow the host file; the guards and ph-ops read the instance file first.
     if (ops.setting(target, "shutdown_time", default="2200"), ops.setting(target, "timezone", default="UTC")) != (shutdown, zone):
         raise refused("schedule-mismatch", "shutdown_time and timezone must be the same in config/instance.tfvars.json and "

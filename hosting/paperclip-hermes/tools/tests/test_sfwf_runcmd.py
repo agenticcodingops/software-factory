@@ -491,6 +491,27 @@ else:
             with self.subTest(refused=args), self.assertRaises(ValueError):
                 runcmd.validate(["sfctl", *args])
 
+    def test_configure_install_provider_flags(self):
+        def argv(provider=None, resource=None):
+            return [*self.CONFIGURE, *(["--hermes-provider", provider] if provider else []),
+                    *(["--hermes-azure-resource", resource] if resource else [])]
+        for args in (argv("openai"), argv("anthropic"), argv("azure-openai", "example-ai"), argv("azure-openai", "a" * 63)):
+            with self.subTest(accepted=args[15:]):
+                self.assertEqual(runcmd.validate(["sfctl", *args]), ([runcmd.KIT + "/sfctl", *args], 7200, "kit"))
+        address = "https://example-ai.openai.azure.com"
+        refused = [argv("azure-openai"), argv("anthropic", "example-ai"), argv("openai", "example-ai"), argv(None, "example-ai"),
+                   *(argv(name) for name in ("azure", "azure-foundry", "Anthropic", "anthropic\n", "openai|anthropic")),
+                   *(argv("azure-openai", name) for name in (address, address[8:], "Example", "-example", "example-", "example\n", "a",
+                                                             "a" * 64, "example/x", "example ai")),
+                   [*self.CONFIGURE, "--hermes-provider"], [*argv("azure-openai"), "--hermes-azure-resource"],
+                   [*argv("anthropic"), "--hermes-provider", "anthropic"], [*argv("azure-openai", "example-ai"), "--apps", "hermes"],
+                   [*self.CONFIGURE, "--hermes-azure-resource", "example-ai", "--hermes-provider", "azure-openai"],
+                   [*self.CONFIGURE[:13], "--hermes-provider", "anthropic", *self.CONFIGURE[13:]],
+                   [*self.CONFIGURE[:13], "--hermes-provider", "anthropic"]]
+        for args in refused:
+            with self.subTest(refused=args[13:]), self.assertRaises(ValueError):
+                runcmd.validate(["sfctl", *args])
+
     def test_configure_install_only_for_this_target_and_vm(self):
         ciphertext = envelope.Ciphertext(b"age-encryption.org/v1\nfixture")
         command = runcmd.RunCommand("demo", "sf-fixture")
@@ -510,11 +531,13 @@ else:
 
     def test_configure_install_checks_equal_the_kits(self):
         tree = ast.parse((TOOLS.parent / "kit/kit-control.py").read_text())
-        kit = next(ast.literal_eval(node.value) for node in tree.body
-                   if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == "INSTALL_SETTINGS")
-        ours = {flag[2:].replace("-", "_"): pattern for flag, pattern in runcmd.INSTALL_SETTINGS.items()}
-        self.assertEqual(list(kit), list(ours))
-        self.assertEqual(kit, ours)
+        for name in ("INSTALL_PROVIDER_SETTINGS", "INSTALL_SETTINGS"):
+            with self.subTest(name):
+                kit = next(ast.literal_eval(node.value) for node in tree.body
+                           if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == name)
+                ours = {flag[2:].replace("-", "_"): pattern for flag, pattern in getattr(runcmd, name).items()}
+                self.assertEqual(list(kit), list(ours))
+                self.assertEqual(kit, ours)
         self.assertRegex(RESOURCE, "^" + kit["vm_id"] + "$")
 
     def test_issue83_fetch_staged_allowlist(self):
