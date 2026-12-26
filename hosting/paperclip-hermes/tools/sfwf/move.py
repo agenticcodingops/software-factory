@@ -576,6 +576,11 @@ def drill_headroom(job, target, variables):
     estimate = drill_estimate(variables)
     job.line(f"{target}: drill estimate USD {estimate:.2f} for {DRILL_HOURS} h")
     value, lines = deploy.costs(target)
+    if value is None:
+        try:
+            config.host(target)  # costs() reads this file too, and reports a wrong setting in it as a failed cost query
+        except config.ConfigError as exc:
+            raise context.WorkflowError("instance-setting-missing", str(exc)) from None
     for line in lines:
         job.line(line)
     if value is None:

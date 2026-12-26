@@ -47,7 +47,8 @@ the Azure budgets still work. With `always_on`, `shutdown_time` does not stop th
 ([what you lose](#when-github-actions-does-not-run)). So [set a GitHub usage alert](#set-a-github-usage-alert) now, and look
 at the Actions usage of `<org>` once a month.
 
-To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host).
+To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host). The vault then still costs a
+little, until you [remove everything](remove-everything.md).
 
 ## Check your budget before the first month
 
@@ -57,7 +58,8 @@ stops the VM when 80 % is spent, and again at 100 %.
 
 If you write `"override_cost": true` in that file, `headroom` does not count: a cap of 80 and a headroom of 50 then give a
 budget of 80, not 50. The input `override_cost` of a `ph-deploy` run does not change the budget. It only skips the
-`headroom` check of that run.
+`headroom` check of that run: when Azure has no forecast, and also when the forecast is too high. The log of the run says
+which of the two it was, with the numbers, or that the input was not needed.
 
 **The example values in A12 give a budget of 80 pounds.** That lasts a full month with both apps and 8 hours a day:
 
@@ -98,7 +100,7 @@ read on 2026-12-26. They are not bills:
 - **For a whole month** on `Standard_B8as_v2`, the example budget of 80 is too low. The calculation above gives a budget of at least £103: £73, and £9 for 4 more
   days, divided by 0.8. Raise `pilot_monthly_cap` and `headroom`, and check that `monthly_credit` is still high enough. Do this before you change the size.
 - The `ph-deploy` run shows the prices of both sizes before you approve it, and `ph-plan` shows them on a pull request that changes `vm_size`. They are in US dollars. The run
-  warns when 30 days of the new size cost more than 80 % of the budget or 85 % of `monthly_credit`. If your two files in `config/` have different limits, it uses the lower one. It compares the numbers without converting the currency, and the disks
+  warns when 35 days of the new size cost more than 80 % of the budget or 85 % of `monthly_credit`: a month of 31 days, and the four days that `ph-cost-guard` stops early. If your two files in `config/` have different limits, it uses the lower one. It compares the numbers without converting the currency, and the disks
   are not in them. It never refuses the size because of the cost.
 
 ### Budget for a server that runs 24 hours a day

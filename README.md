@@ -100,6 +100,7 @@ CI runs `bash ci/check.sh` on every pull request and push to `main`, with read-o
 no secrets. You can run the same entry point locally.
 The kit unit tests need Docker Compose v2.33.1 or later to render the profile matrix (no daemon needed). For prerequisites, the vulnerability scan, mutation
 testing and exceptions, see [CI, local checks and releases](docs/ci.md#local-checks).
+Other repositories can call the [diff mutation gate](ci/diff-mutation.md), which checks how well the tests of a pull request cover its changed code.
 
 ## Releases and protection
 
@@ -108,6 +109,9 @@ its SHA-256 checksum, attached while the release is a draft and before it is pub
 release; v0.7.1 is the one exception and has no kit asset. Releases after v0.9.0 also have a signed build
 provenance attestation: see [Verify a kit archive](docs/ci.md#verify-a-kit-archive). For the token, recovery and ruleset details, see
 [CI, local checks and releases](docs/ci.md#releases-and-protection).
+
+To report a problem or suggest a change, read [CONTRIBUTING.md](CONTRIBUTING.md) first: a pull request needs an agreed issue.
+The [code of conduct](CODE_OF_CONDUCT.md) applies to everyone who takes part.
 
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting and public-tree identifier rules,
 and [PROVENANCE.md](PROVENANCE.md) for where the code came from.

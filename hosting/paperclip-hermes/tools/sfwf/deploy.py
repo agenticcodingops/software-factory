@@ -762,22 +762,7 @@ def release_tag(sha, source):
 
 def _init(directory, backend_name, target, side):
     """plan.init with the deploy identity (plan.init hard-codes plan)."""
-    try:
-        backend = plan.instance_setting("backends")[backend_name]
-        required = {"storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"}
-        if (not isinstance(backend, dict) or set(backend) - required - {"container_name"}
-                or any(not isinstance(backend.get(k), str) or not backend[k] for k in required)
-                or backend.get("container_name", "tfstate") != "tfstate"):
-            raise ValueError()
-        if side == "vault":
-            vault = config.vault_for(target)
-            subscription, tenant = vault["vault_subscription_id"], vault["vault_tenant_id"]
-        else:
-            subscription, tenant = config.host(target)["subscription_id"], config.target(target)["tenant"]
-        if config.guid(backend["subscription_id"]) != config.guid(subscription) or config.guid(backend["tenant_id"]) != config.guid(tenant):
-            raise ValueError()
-    except (KeyError, TypeError, ValueError, context.WorkflowError):
-        raise context.WorkflowError("instance-setting-missing", "backends." + backend_name) from None
+    backend = plan.backend_settings(backend_name, target, side)
     # https://developer.hashicorp.com/terraform/language/backend/azurerm
     terraform.tf(directory, "init", "-input=false",
                  "-backend-config=storage_account_name=" + backend["storage_account_name"],
@@ -987,16 +972,28 @@ def guards(job, opts):
             timeguard.not_before(instance["not_before"], now=now())
         except (ValueError, TypeError):
             raise refused("not-before", "wait until the instance not_before time") from None
+    try:
+        config.host(t)  # costs() reads this file too, and would report a wrong setting in it as a failed cost query
+    except config.ConfigError as exc:
+        raise context.WorkflowError("instance-setting-missing", str(exc)) from None
     value, lines = costs(t)
-    if not opts["override_cost"]:
-        try:
-            threshold = _positive(ops.setting(t, "headroom"))
-        except (ValueError, TypeError):
-            raise refused("cost-authz", "headroom setting required") from None
+    refusal = None
+    try:
+        threshold = _positive(ops.setting(t, "headroom"))
+    except (ValueError, TypeError):
+        refusal, cause = refused("cost-authz", "headroom setting required"), "the setting headroom is missing or wrong"
+    else:
         if value is None:
-            raise refused("cost-authz", lines[-1] + "; see B4 of docs/operator/first-deploy.md; override_cost=true skips only this guard")
-        if value < threshold:
-            raise refused("headroom", "forecast headroom below the configured threshold")
+            refusal = refused("cost-authz", lines[-1] + "; see B4 of docs/operator/first-deploy.md; override_cost=true skips only this guard")
+            cause = "there is no usable cost forecast, see the line above"
+        elif value < threshold:
+            refusal = refused("headroom", "forecast headroom below the configured threshold")
+            cause = f"the forecast headroom {value:.2f} is below the setting headroom {threshold:.2f}"
+    if opts["override_cost"]:
+        lines.append(t + ": override_cost=true " + (f"skipped the refusal {refusal.reason}: {cause}" if refusal else
+                     f"was not needed: the forecast headroom {value:.2f} is not below the setting headroom {threshold:.2f}"))
+    elif refusal:
+        raise refusal
     try:
         timeguard.instance_window(ops.setting(t, "shutdown_time"), ops.setting(t, "timezone"), now=now())
     except timeguard.ShutdownTooClose:

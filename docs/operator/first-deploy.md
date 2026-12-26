@@ -68,6 +68,7 @@ this order:
 | `policy-lint: enforcing passed` | the committed policy passed enforcing lint |
 | `host plan: plan-guard passed` | a non-applying host plan passed the plan guard |
 | `<target>: headroom <n>` and `<target>: projected spending-limit date <date>` | the cost guard. While Azure has no cost forecast and you use `override_cost=true`, you see one line instead: `<target>: headroom/projected spending-limit date unavailable: ...`. That is expected |
+| `<target>: override_cost=true ...` | only with `override_cost=true`. `skipped the refusal cost-authz: ...`: there was no usable forecast, or the setting `headroom` is missing or wrong. `skipped the refusal headroom: ...`: there is a forecast, and without the input the run would have stopped, because the credit is too low. Read the two numbers and check your costs now. `was not needed: ...`: leave the input out next time. Releases up to v0.11.0 do not print this line. It has offline tests only |
 | `first install: fresh; VM absent` | the first-install path was chosen |
 | `tailnet applied` | the hardened tailnet policy was applied |
 | `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Live checks](live-checks.md#q-d-tailnet-policy-read-back)); a release that sets `ACL_READBACK = "noop-and-committed-hash"` prints `tailnet policy verified (noop-and-committed-hash)` instead |
@@ -279,7 +280,7 @@ six hours, write a larger number. The usual reasons:
 | `plan-refused` | the plan would delete or change something protected. If Azure shows the VM as `Failed`, follow the item "The VM exists and Azure shows it as Failed" above. Otherwise do not dispatch again: report it |
 | `azure-error`, `port-scan-incomplete`, `public-ip-unavailable`, `join-key-encrypt-failed` or `credential-delivery-failed` | Azure or the network did not answer in time, or not as expected. Dispatch again once. If it stops here again, report it. After `azure-error: CLI request timed out`, a host that has joined can still be on |
 | `headroom` | the forecast leaves less credit than your `headroom`: check `headroom`, `monthly_credit` and `billing_period_start_day` |
-| `cost-authz` | the workflow could not read the cost forecast, so it does not know if the credit is enough. If the message says that Azure has no cost forecast, the subscription has too little cost history: Azure needs one week after the first charges. A new subscription answers no cost question at all in its first 48 hours, and the message then says `cost read`. Wait and dispatch again, or look at the costs yourself in the Azure portal, under Cost Management, and dispatch with `-f override_cost=true` at the end of the command. This option skips only the check of the credit. The next dispatches need it too, until Azure has a forecast: also run 2, whose printed command does not contain it. If the subscription is older than that, check `monthly_credit` and `billing_period_start_day`; if both are right, report it |
+| `cost-authz` | the workflow could not read the cost forecast, so it does not know if the credit is enough. If the message says that Azure has no cost forecast, the subscription has too little cost history: Azure needs one week after the first charges. A new subscription answers no cost question at all in its first 48 hours, and the message then says `cost read`. Wait and dispatch again, or look at the costs yourself in the Azure portal, under Cost Management, and dispatch with `-f override_cost=true` at the end of the command. This option skips only the check of the credit, but all of it: if Azure has a forecast by then and it is too high, the run goes on too. [The log](#b3-read-the-log) says what was skipped. The next dispatches need it too, until Azure has a forecast: also run 2, whose printed command does not contain it. If the subscription is older than that, check `monthly_credit` and `billing_period_start_day`; if both are right, report it |
 | `run-command-transport` | Azure did not return the result of a command on the host, although the run waited 10 minutes longer than the command may take. Dispatch again once. If it stops here again, report it |
 | `source-mismatch` | the host was created to fetch its kit from another repository than the one in the callers: use the `<source-repo>` it was created with. To change it, the host must be created again |
 | `recovery-required` | the data disk is not mounted. If two disks carry the label `sf-data`, follow [Two disks labelled sf-data](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#two-disks-labelled-sf-data); otherwise report it |
@@ -293,7 +294,7 @@ six hours, write a larger number. The usual reasons:
 | `vm-size-settings` | `vm_size` or `allowed_vm_sizes` in `config/host-<target>.tfvars.json` is wrong. Only sizes of the families Basv2, Dasv5 and Easv5 are allowed ([Change the size](#change-the-size)), and `allowed_vm_sizes` must be a list with at least one size. `ph-plan` refuses the same values. Correct it in a pull request. Nothing in Azure changed |
 | `invalid-input` with `vm_size` | the input `vm_size` is not possible. The text says why: the size is not in `allowed_vm_sizes` on `main`, it is not a size that the server can use, the run has `finalize_handoff` or no `host` in `stacks`, or the install, an upgrade or a rollback is not finished. Correct it, or finish that first. The size did not change |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
-| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces, `hermes_provider` `openai`, `azure-openai` or `anthropic`. `hermes_azure_resource` is only for `azure-openai`, which needs it: the name before `.openai.azure.com`, not an address ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
+| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form. If the text names a file, look in that file: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces, `hermes_provider` `openai`, `azure-openai` or `anthropic`. `hermes_azure_resource` is only for `azure-openai`, which needs it: the name before `.openai.azure.com`, not an address ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
 | `install-sha-changed` | this host belongs to an install at another release: dispatch again at that release. Only if its applications were never started, you can instead [remove the host](teardown.md#remove-a-first-install-that-stopped) and install at this one. Once the host has a backup, do not remove it for this: the same target cannot be installed again |
 | `merge-gate-missing` | [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets) is not complete |
 | `restore-required` | the target has old data, records or a disk: a first install never runs over them; report it |
@@ -807,8 +808,8 @@ runs for more than 120 hours without a break, or that is used for production.
 For a server that is already installed, with [B6](#b6-hand-off-the-ops-callers-owner-trust-step) done. Before that, `ph-deploy` refuses the
 setting with `always-on-too-early`. Do the steps in this order.
 
-1. **Upgrade.** The server must run a release later than v0.10.1. Do all of [Install a later release](upgrade.md), also its
-   finalize.
+1. **Check the release.** The server must run a release later than v0.10.1. If you installed it with a later one, you need no upgrade:
+   go on with step 2. If you installed it with v0.10.1 or earlier, do all of [Install a later release](upgrade.md), also its finalize.
 2. **Prepare.** Choose the [budget](cost.md#budget-for-a-server-that-runs-24-hours-a-day), and
    [set a GitHub usage alert](cost.md#set-a-github-usage-alert). Check that `operator_email` in
    `config/host-<target>.tfvars.json` is an inbox that you read, and that `alert_application` has its three values
@@ -847,9 +848,17 @@ setting with `always-on-too-early`. Do the steps in this order.
    Expected: `ph-plan` is green. The plan updates the daily shutdown schedule and the budgets, and it does not replace the VM.
    The cost line ends with `always_on: 24 hours a day`, or it says `unavailable` if the file has no `vm_size`. If the run
    is red with `always_on needs ...`, add the settings that it names. Then [review and merge](first-install.md#review-and-merge).
-5. **Deploy.** If the pull request changed only the host file, the merge starts a `ph-deploy` run: approve it. If it also changed
-   `config/instance.tfvars.json`, that run stops with `default-target-missing`: close its alert issue, and dispatch and approve a
-   run as in [B2](#b2-dispatch-and-approve). Approve more than 150 minutes before `shutdown_time`.
+5. **Deploy.** The merge starts a `ph-deploy` run. What you do with it depends on the pull request:
+
+   - **It changed only the host file, and Azure has a cost forecast:** approve the run.
+   - **It changed only the host file, and Azure has no cost forecast yet:** reject the run, because it would stop with `cost-authz`.
+     Dispatch and approve one as in [B2](#b2-dispatch-and-approve) with `-f override_cost=true`. If Azure has a forecast by then,
+     the run also goes on when that forecast is too high. [The log](#b3-read-the-log) says what was skipped. The `override_cost` in
+     the host file changes only the budget, not this check.
+   - **It also changed `config/instance.tfvars.json`:** the run stops by itself with `default-target-missing`. Close its alert issue, and
+     dispatch and approve one as in [B2](#b2-dispatch-and-approve). Add `-f override_cost=true` if Azure has no cost forecast yet.
+
+   Approve more than 150 minutes before `shutdown_time`.
 
    Expected: the run is green, with `host applied`, `health: healthy` and `expires: renewed to <date>`. Do this on the day of the
    merge. The workflows follow the new setting as soon as it is on `main`, but until this run has the line `host applied`, Azure
@@ -861,10 +870,11 @@ setting with `always-on-too-early`. Do the steps in this order.
 
    ```sh
    tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host
-   tailscale ssh admin@<host-dns-name> -t cat /etc/apt/apt.conf.d/52paperclip-hermes-reboot
+   tailscale ssh admin@<host-dns-name> -t systemctl list-timers paperclip-hermes-reboot.timer
    ```
 
-   Expected: the first command ends without an error. The second shows `Automatic-Reboot "true"` and a time.
+   Expected: the first command ends without an error. The second shows one timer, and the time of its next run under `NEXT`. With
+   v0.11.0 it shows no timer: that release reboots without a check for a running backup.
 7. **Check.** In the Azure portal, open the VM and select **Auto-shutdown**. Expected: it is off. On the next morning, the server
    still runs, and the last `ph-ops` run has the line `stop: not due`.
 
@@ -887,11 +897,17 @@ and start again by themselves. Nobody has tested this on a real server yet.
 
 - A server that is off at 04:00 does not reboot. Its next start loads the update.
 - If the nightly backup starts between 01:01 and 04:15, the reboot comes 3 hours after the start of the backup.
-- To cancel a planned reboot, run `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
-- The reboot does not wait for a backup, a restore or an upgrade that you started by hand near that time. If it cuts one off, the apps
-  can stay off. Then run `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl recover`.
-- A server that was installed with v0.10.1 or earlier does this only after you upgrade it and then run step 6 of
-  [Switch it on](#switch-it-on) once. You can do that without `always_on`.
+- **While a backup, a restore or an upgrade runs at that time, the server does not reboot.** It tries again the next night. The same
+  is true for every other `sfctl` command that changes something. One that crashed does not stop the reboot.
+- To stop the reboots, run `tailscale ssh admin@<host-dns-name> -t sudo systemctl stop paperclip-hermes-reboot.timer`. They come back
+  with the next start of the server, which also loads the update.
+- A server that was installed with v0.11.0 or earlier does this only after you upgrade it to a later release and then run step 6 of
+  [Switch it on](#switch-it-on) once. You can do that without `always_on`. Until then, v0.11.0 can reboot in the middle of a backup, a
+  restore or an upgrade that you started by hand. If the apps stay off after that, run
+  `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl recover`.
+- A reboot that v0.11.0 already planned for the next night still comes, without the check. To cancel it, run
+  `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
+- If you go back to v0.11.0 or earlier, the check stays. It is gone if you then run `sfctl configure-host` of v0.11.0.
 
 ## Update Docker and Tailscale once a month
 

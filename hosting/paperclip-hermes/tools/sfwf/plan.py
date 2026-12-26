@@ -128,23 +128,48 @@ def stack_copy(stack):
         yield destination / "stacks" / stack
 
 
-def init(directory, backend_name, target, side):
+def backend_settings(backend_name, target, side):
+    """The checked backend for plan.init and deploy._init. A refusal names the file and the setting, never a value."""
+    def refuse(detail):
+        raise context.WorkflowError("instance-setting-missing", detail) from None
+
+    entry = "backends." + backend_name
     try:
         backend = instance_setting("backends")[backend_name]
-        required = {"storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"}
-        if (not isinstance(backend, dict) or set(backend) - required - {"container_name"}
-                or any(not isinstance(backend.get(k), str) or not backend[k] for k in required)
-                or backend.get("container_name", "tfstate") != "tfstate"):
-            raise ValueError()
+    except (KeyError, context.WorkflowError):
+        refuse(entry)
+    required = ("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key")
+    if not isinstance(backend, dict) or set(backend) - {*required, "container_name"}:
+        refuse(entry + " in bootstrap.json must have only the settings " + ", ".join(required) + " and container_name")
+    for key in required:
+        if not isinstance(backend.get(key), str) or not backend[key]:
+            refuse(f"{entry}.{key} in bootstrap.json")
+    if backend.get("container_name", "tfstate") != "tfstate":
+        refuse(entry + ".container_name in bootstrap.json must be tfstate")
+    try:
         if side == "vault":
+            path, names = "config/instance.tfvars.json", ("vault_subscription_id", "vault_tenant_id")
             vault = config.vault_for(target)
-            subscription, tenant = vault["vault_subscription_id"], vault["vault_tenant_id"]
+            values = vault["vault_subscription_id"], vault["vault_tenant_id"]
         else:
-            subscription, tenant = config.host(target)["subscription_id"], config.target(target)["tenant"]
-        if config.guid(backend["subscription_id"]) != config.guid(subscription) or config.guid(backend["tenant_id"]) != config.guid(tenant):
-            raise ValueError()
-    except (KeyError, TypeError, ValueError):
-        raise context.WorkflowError("instance-setting-missing", "backends." + backend_name) from None
+            path, names = "config/targets/" + target + ".json", ("subscription_resource_id", "tenant")
+            values = config.host(target)["subscription_id"], config.target(target).get("tenant")
+    except config.ConfigError as exc:
+        refuse(str(exc))  # config.py writes this text itself: it names the file and the setting, and holds no value
+    for key, name, value in zip(("subscription_id", "tenant_id"), names, values):
+        ids = []
+        for item, where in ((backend[key], f"{entry}.{key} in bootstrap.json"), (value, f"{name} in {path}")):
+            try:
+                ids.append(config.guid(item))
+            except config.ConfigError:
+                refuse(where + " must be a GUID")
+        if ids[0] != ids[1]:
+            refuse(f"{entry}.{key} in bootstrap.json and {name} in {path} are different")
+    return backend
+
+
+def init(directory, backend_name, target, side):
+    backend = backend_settings(backend_name, target, side)
     # Session subscription/tenant are forcibly appended by terraform.tf.
     # https://developer.hashicorp.com/terraform/language/backend/azurerm
     try:
@@ -516,11 +541,12 @@ def size_costs(target, sizes, location, *, always_on, host, read=None):
         return lines + [target + ": budget and monthly_credit unavailable: check the cost settings"]
     lines.append(f"{target}: budget of the host {budget:.2f}, monthly_credit {credit:.2f}, both in the billing currency of the subscription. "
                  "The prices above are in USD, for the server without its disks: if your currency is not USD, convert them first")
-    if monthly is not None and (monthly > .8 * budget or monthly > .85 * credit):
-        limits = [text for over, text in ((monthly > .8 * budget, "80 % of the budget of the host"),
-                                          (monthly > .85 * credit, "85 % of monthly_credit")) if over]
+    # A month of 31 days, and the four days that ph-cost-guard counts ahead (ops.thresholds).
+    limits = [] if monthly is None else [text for limit, text in ((.8 * budget, "80 % of the budget of the host"),
+                                                                  (.85 * credit, "85 % of monthly_credit")) if monthly * 35 / 30 > limit]
+    if limits:
         lines.append(f"{target}: WARNING: {sizes[-1][1]} costs more than " + " and more than ".join(limits)
-                     + " in 30 days. The workflows and the Azure budget stop the host at the cost limits: raise the limits first "
+                     + " in 35 days, also without the disks. ph-cost-guard stops the host about four days before a limit: raise the limits first "
                      "(docs/operator/cost.md), or use a smaller size")
     return lines
 
@@ -735,8 +761,9 @@ def main():
         sizes = {}
         for target in targets:
             try:
-                if config.target(target)["tenant"] != config.vault_for(target)["vault_tenant_id"]:
-                    raise context.WorkflowError("instance-setting-missing", "host plan unavailable: cross-tenant state read (owner: trust module)")
+                if config.target(target).get("tenant") != config.vault_for(target)["vault_tenant_id"]:
+                    raise context.WorkflowError("instance-setting-missing", f"host plan unavailable: tenant in config/targets/{target}.json and "
+                                                "vault_tenant_id in config/instance.tfvars.json must be the same (no cross-tenant state read)")
                 if (target, "target") not in sessions:
                     raise context.WorkflowError("login-failed", "host")
                 if not isinstance(inputs[f"config/host-{target}.tfvars.json"], dict):

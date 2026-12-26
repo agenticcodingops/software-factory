@@ -1,0 +1,9 @@
+version = 1
+test_files = ["tests/**"]
+
+[floors]
+T2 = 70
+T3 = 85
+
+[python]
+tests = ["tests"]

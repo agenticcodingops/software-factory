@@ -41,6 +41,8 @@
       "paths": [
         "README.md",
         "SECURITY.md",
+        "CODE_OF_CONDUCT.md",
+        "CONTRIBUTING.md",
         "PROVENANCE.md",
         "docs/**/*.md"
       ],

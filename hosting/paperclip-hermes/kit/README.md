@@ -208,9 +208,18 @@ used by unattended backup receipts. Keep this file root-owned 0600. Bootstrap se
 nightly timer 45 minutes before shutdown, without catch-up persistence. It also lets the
 host reboot at 04:00 local time, only on a day when an installed update needs it. If the nightly
 backup starts less than 3 hours before 04:00, or in the 15 minutes after it, the reboot comes 3 hours
-after the start of the backup. The applications start again after the reboot, and `sudo shutdown -c`
-cancels a planned one. Bootstrap enables the timer only when validated `backup.env` exists; prepare-only
-always leaves it disabled. On a first install `ph-deploy` writes this file, and the settings in `compose.env`, with
+after the start of the backup. The applications start again after the reboot.
+
+The timer `paperclip-hermes-reboot.timer` does this, and Ubuntu's own `Unattended-Upgrade::Automatic-Reboot` is off. Ubuntu
+plans its reboot with `shutdown` as root, and systemd 255 of Ubuntu 24.04 then ignores a block lock of `systemd-inhibit`. A delay lock
+holds a reboot for only 30 seconds there. So the service of the timer takes `op.lock` itself. If a backup, a restore, an upgrade or
+another `sfctl` mutation holds it, there is no reboot until the next night, and `journalctl -u paperclip-hermes-reboot.service` says so.
+The kernel frees the lock when its process ends, so a crash cannot block the reboots. The unit uses only system commands: after a
+rollback to an older release it still works. If you then run `sfctl configure-host` of v0.11.0, Ubuntu's own reboot is on again, without
+this check. The units ran on systemd 255 in a container. Nobody has tried them on a real server.
+
+Bootstrap enables the backup timer only when validated `backup.env` exists; prepare-only
+always leaves it disabled. On a first install `ph-deploy` writes `config.json`, and the settings in `compose.env`, with
 `sfctl configure-install`; nothing updates them later. The future workflow start path must renew credentials before explicitly running
 its catch-up backup; the systemd timer does not catch up at boot.
 
@@ -828,7 +837,7 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/docker/daemon.json`, `/etc/containerd/config.toml` | Host only | Data-root, image-store and logging settings |
 | `/etc/systemd/system/{docker,containerd}.service.d/paperclip-hermes.conf`, `/usr/local/sbin/paperclip-hermes-block-metadata` | Host only | Mount dependencies and persistent metadata block |
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.sources` | Host only | Docker package source |
-| `/etc/apt/apt.conf.d/52paperclip-hermes-reboot` | Host only | Reboot after updates that need it; `sfctl configure-host` writes it again, and no backup contains it |
+| `/etc/systemd/system/paperclip-hermes-reboot.{service,timer}`, `/etc/apt/apt.conf.d/52paperclip-hermes-reboot` | Host only | Reboot after updates that need it, and Ubuntu's own reboot off; `sfctl configure-host` writes them again, and no backup contains them |
 | `/etc/systemd/system/sfkit*.slice` | Host only | [Memory limits](#memory-limits); `sfctl configure-host` writes them again |
 | `/etc/fstab`, `/var/lib/tailscale` | Host only | Operator-managed mount and tailnet state; handle node re-enrolment deliberately on restore |
 | `/etc/paperclip-hermes/config.json` (0600 root) | Host only | Timezone, shutdown time, backup target and VM resource identity |
@@ -1252,7 +1261,7 @@ separate read credential, not the host's SAS.
 `sudo ./sfctl configure-host` installs the supplied units, renders the timer
 from `config.json` and enables it only with validated `backup.env`; prepare-only
 leaves it disabled. It also writes the reboot setting and the memory limits described above. An upgrade does not run it, so
-run it once after the first upgrade to a kit that has this setting. The service uses `/opt/software-factory/current` for both
+run it once after an upgrade from v0.11.0 or earlier. The service uses `/opt/software-factory/current` for both
 WorkingDirectory and ExecStart. If installing manually, set both in the
 **installed** service to the **absolute checkout path** and render the timer
 after installing the supplied default, before enabling it. Edit only the installed

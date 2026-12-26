@@ -17,8 +17,9 @@ A third mode, `probe-device`, deletes nothing. It is a check for
 
 Neither `park` nor `destroy` deletes the vault resource group `rg-<prefix>-vault` (state, backups, Key Vault).
 Backups are under a 30-day write-once retention and cannot be deleted early. No workflow removes
-the vault, and this guide does not cover deleting it by hand. Storage in the vault still costs a
-little each month.
+the vault. Storage in the vault still costs a little each month. If you want nothing left, also no vault, no backups
+and no access for the workflows, follow [Remove everything](remove-everything.md) instead of this page. It tells you
+when to come back here. Do not delete the vault first: a teardown needs it.
 
 The `ph-teardown` refs must be in `workflow_refs` (they are, if you followed
 [A5](first-install.md#a5-fill-in-the-instance-configuration)) and in
