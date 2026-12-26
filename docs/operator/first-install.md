@@ -202,8 +202,9 @@ command argument, an issue or a workflow input.
    - access to only `<fixture-repository>`;
    - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
      **Metadata**: read is added for you.
-4. **An OpenAI API key**, only if you install Hermes. Create an OpenAI API project with a hard spend
-   limit, and a key in that project. A ChatGPT subscription is not an API key.
+4. **An OpenAI API key**, only if you install Hermes. Create an OpenAI API project with a monthly
+   spend limit, and a key in that project. Turn on **Enforce a hard limit**: without it, the limit only
+   warns, and [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). A ChatGPT subscription is not an API key.
 5. **A model name**, `<hermes-model>`, that this project may use. The install needs a name even without
    Hermes. It checks only the form of the name, so a model that the project cannot use fails later, when
    Hermes answers.
@@ -514,7 +515,7 @@ the keys with this list:
   "state_account_name": "<state-account>",
   "pilot_end_date": "2027-06-30T00:00:00Z",
   "monthly_credit": 150,
-  "headroom": 20,
+  "headroom": 80,
   "billing_period_start_day": 1,
   "mode": "baseline",
   "hardening_applied": false,
@@ -1265,9 +1266,9 @@ pull request makes the new person a code owner, and you still need the bypass to
      "operator_email": "<an inbox you read>",
      "tenant_id": "<target-tenant-id>",
      "alert_application": {"object_id": "<app-object-id>", "identifier_uri": "api://<app-id>", "monitor_application_id": "<azns-app-id>"},
-     "headroom": 20,
+     "headroom": 80,
      "monthly_credit": 150,
-     "pilot_monthly_cap": 35,
+     "pilot_monthly_cap": 80,
      "timezone": "UTC",
      "shutdown_time": "2200",
      "backup_time": "2115"
@@ -1281,8 +1282,15 @@ pull request makes the new person a code owner, and you still need the bypass to
    - `pilot_monthly_cap`: the most that the host's resource group may cost in a month, in the currency of
      `monthly_credit`. The budget is this number or `headroom`, whichever is lower, but at least 5. Do not
      leave it out: Terraform would use 35, but `ph-cost-guard` has no default and every run of it would fail.
-     The example values give a budget of 20. With 8 hours of use a day, Azure then stops the server after about ten
-     days, without a mail. Read [Check your budget](cost.md#check-your-budget-before-the-first-month) before you choose.
+   - `headroom`: the credit that must stay free. `ph-deploy` refuses when the cost forecast of the whole
+     subscription leaves less than this. It also limits the budget, so give it the same value as
+     `pilot_monthly_cap`. Use the same `headroom` in `config/instance.tfvars.json`.
+   - `monthly_credit`: the most that the whole subscription may cost in a month, this server included. Use
+     the same value as in `config/instance.tfvars.json` ([A5](#a5-fill-in-the-instance-configuration)).
+   - The example values are in pounds. They give a budget of 80, which lasts a full month with both apps and 8 hours
+     of use a day. In another currency, or for more hours, choose your own values: read
+     [Check your budget](cost.md#check-your-budget-before-the-first-month) first. With a budget that is too low, Azure
+     stops the server before the end of the month, without a mail.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
      `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.

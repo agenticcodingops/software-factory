@@ -702,7 +702,7 @@ Acceptance (Open): copies succeed with exactly the temporary roles above in each
 
 ## Cost guardrails
 
-These are UK retail estimates for `Standard_B4as_v2`: about £0.142 an hour, plus about £15.2 a month for the disks and IPv4. Benefit credits are not reflected in the cost data [V].
+These are UK retail estimates for `Standard_B4as_v2`: about £0.142 an hour, plus about £15.2 a month for the disks and IPv4. Benefit credits are not reflected in the cost data [V]. [ADR 0003](0003-hosting-options.md#cost) has newer estimates, from prices read on 2026-12-25.
 
 | Usage | Approx. £/month |
 |---|---|

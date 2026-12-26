@@ -479,9 +479,11 @@ The operator completes these steps:
    The first login that claims becomes the administrator, so do it right after the install. Keep
    authenticated/private mode.
 2. Sign the unmodified Codex CLI in through **Paperclip's OpenAI connector** with
-   its subscription/device-code flow after enabling that flow in the account's
-   security settings. Signing in from `docker exec` does not sign in the agent. No model
-   login ships here. Then create one coding agent for this login:
+   its subscription/device-code flow. First
+   [allow device-code sign-in](https://learn.chatgpt.com/docs/auth): with a personal plan, in the
+   security settings of your ChatGPT account. In a ChatGPT Business workspace, a workspace admin
+   allows it in the workspace permissions. Signing in from `docker exec` does not sign in the
+   agent. No model login ships here. Then create one coding agent for this login:
 
    - adapter `codex_local`, with `runner: "legacy"` when you create the agent and adapter
      config `engine: "cli"`. This starts `codex exec`, which OpenAI
@@ -496,6 +498,12 @@ The operator completes these steps:
    plan moves, and the usage page of the OpenAI API does not. Nobody has recorded this on a
    real host yet. If the run stops with an error about a sandbox, a namespace or `bwrap`,
    stop and report it. Do not turn the sandbox off.
+
+   In a ChatGPT Business workspace, Codex can cost more than the seat. After the included
+   allowance, it can use the
+   [paid credits of the workspace](https://help.openai.com/en/articles/20001155-managing-credits-and-spend-controls-in-chatgpt-business),
+   if there are any. By default no monthly limit applies to them. A workspace owner or admin can
+   set one in the billing settings of the workspace.
 
    This login is in the Paperclip database and in every backup. Paperclip Runner is a second
    way. It uses the Codex app-server, and OpenAI says that this sign-in
@@ -600,12 +608,17 @@ The operator completes these steps:
    Never move a credential from the backed-up home to the new volume.
 4. Sign in to the Hermes dashboard as `operator` with its separate password.
    Hermes is explicitly configured for the OpenAI **API key** provider. Do not
-   use subscription OAuth or device-code sign-in in Hermes. Keep the key's hard
-   spend limit enforced.
+   use subscription OAuth or device-code sign-in in Hermes.
+   Set a monthly spend limit for the OpenAI project of this key, and turn on
+   **Enforce a hard limit**. Without it, the limit only warns, and
+   [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform).
+   OpenAI can still charge a little more than the limit, because it does not stop requests at once.
    A ChatGPT Pro or Business plan includes
    [monthly API credit](https://developers.openai.com/api/docs/guides/chatgpt-api-credits)
-   that can pay for this key. Claim it in ChatGPT under Settings, Billing, and use a key of
-   the API organization that you link there. Leave automatic top-up off, and check that the
+   that can pay for this key. With Pro, claim it in ChatGPT under **Settings**, **Billing**. With
+   Business, claim it in the billing settings of the workspace. Only an owner of the workspace who
+   is also an owner of the API organization can do that. Use a key of the API organization that
+   you link there. Leave automatic top-up off, and check that the
    organization has no purchased credit: it would be spent after the plan credit.
 5. Configure a Paperclip `hermes_gateway` agent with base URL `https://caddy`
    and the separate `HERMES_GATEWAY_KEY` as its bearer secret, stored through

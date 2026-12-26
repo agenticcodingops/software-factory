@@ -72,7 +72,7 @@ Calculated from the [Azure Retail Prices API](https://prices.azure.com/api/retai
 - **C, Consumption** = hours × £0.4612 − £5.76 free amount + the same network, files and database. The idle row uses the lower idle price. Real use lies between the two rows, and nobody has measured where.
 - **Is this fair to C?** C pays for a managed database and a private network, and A runs its database on the VM. Without both, the cheapest C at 8 hours would still cost about £110. But C could run all day, and A cannot.
 - [ADR 0001](0001-azure-deployment.md#cost-guardrails) still shows £50 and £67 for A. It uses £0.142 an hour and £15.2 of fixed cost. It should be corrected after the first real bill.
-- **Set the budget first.** The example settings give a budget of 20. At 8 hours a day, Azure then stops the VM in the second week. See [Check your budget](../operator/cost.md#check-your-budget-before-the-first-month).
+- **Set the budget first.** The example settings give a budget of £80, which lasts a month at 8 hours a day. The examples in release v0.10.1 gave 20: Azure then stops the VM in the second week. See [Check your budget](../operator/cost.md#check-your-budget-before-the-first-month).
 - **Reservations:** a one-year reservation pays only above 430 hours a month, and a three-year one above 277. Measure first.
 - **On AWS** the order is the same. In London, a VM with 4 vCPU and 16 GiB ([EC2](https://aws.amazon.com/ec2/pricing/on-demand/) t3a.xlarge) costs about $73 at 12 hours a day. [Fargate](https://aws.amazon.com/fargate/pricing/) with 4 vCPU, 8 GiB, a database and files costs about $116.
 
