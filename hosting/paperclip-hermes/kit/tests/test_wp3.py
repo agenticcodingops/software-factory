@@ -415,6 +415,35 @@ def test_non_tty_refused_without_stdin_and_atomic_secret_with_stdin(tmp_path):
     assert not (tmp_path/'.secrets/compose.env').exists()
 
 
+def anthropic_key(kind='api03-'):
+    return 'sk-ant-' + kind + secrets.token_hex(8)
+
+
+def set_secret(name, value):
+    with patch.object(sys, 'stdin', io.TextIOWrapper(io.BytesIO(value.encode() + b'\n'))):
+        c.secret_set(name, True)
+
+
+def test_provider_keys_are_stored_also_during_an_open_upgrade(tmp_path):
+    c.journal('healthy-awaiting-handoff')
+    with patch.object(c, 'KIT', tmp_path):
+        for name, value in (('openai-api-key', 'sk-proj-' + secrets.token_hex(8)), ('azure-openai-api-key', secrets.token_hex(32)),
+                            ('anthropic-api-key', anthropic_key())):
+            set_secret(name, value)
+            assert (tmp_path / '.secrets' / name).read_text() == value + '\n'
+            assert (tmp_path / '.secrets' / name).stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize('name,value', [
+    ('openai-api-key', anthropic_key('oat01-')), ('azure-openai-api-key', anthropic_key()), ('anthropic-api-key', anthropic_key('oat01-')),
+    ('anthropic-api-key', anthropic_key('admin01-')), ('anthropic-api-key', secrets.token_hex(32))], ids=['openai', 'azure', 'plan', 'admin', 'other'])
+def test_a_key_for_the_wrong_provider_is_not_stored(tmp_path, name, value):
+    with patch.object(c, 'KIT', tmp_path), pytest.raises(r.RecoveryError, match='^' + name + ': this is ') as error:
+        set_secret(name, value)
+    assert value not in str(error.value)
+    assert not (tmp_path / '.secrets').exists()
+
+
 def test_secret_cli_rejects_non_tty(tmp_path):
     copied = tmp_path / 'kit'
     shutil.copytree(KIT, copied)
@@ -581,6 +610,24 @@ def test_prepare_config_generates_once_and_removes_legacy_env_secrets(tmp_path):
     assert 'BETTER_AUTH_SECRET' not in (directory/'compose.env').read_text()
     assert (directory/'openai-api-key').read_bytes()==b''
     assert len({(directory/name).read_text() for name in r.SECRET_NAMES if name!='openai-api-key'})==len(r.SECRET_NAMES)-1
+
+
+@pytest.mark.parametrize('settings,extra', [
+    ({}, set()), ({'HERMES_PROVIDER': 'openai'}, set()), ({'HERMES_PROVIDER': 'anthropic'}, {'anthropic-api-key'}),
+    ({'HERMES_PROVIDER': 'azure-openai', 'HERMES_AZURE_RESOURCE': 'demo'}, {'azure-openai-api-key'}), ({'HERMES_PROVIDER': '../x'}, set())])
+def test_prepare_config_writes_a_provider_only_when_it_is_not_openai(tmp_path, settings, extra):
+    with patch.object(c, 'KIT', tmp_path):
+        c.update_settings(HERMES_MODEL='example-model', **settings)
+        c.prepare_config()
+        expected = {name: value for name, value in settings.items() if value != 'openai'}
+        assert {name: value for name, value in c.settings().items() if name.startswith('HERMES_')} == {'HERMES_MODEL': 'example-model', **expected}
+        assert {path.name for path in (tmp_path / '.secrets').iterdir()} == {'compose.env', *r.SECRET_NAMES, *extra}
+        for name in extra:
+            path = tmp_path / '.secrets' / name
+            assert (path.read_bytes(), path.stat().st_mode & 0o777) == (b'', 0o600)
+            c.atomic_secret(path, b'kept')
+            c.prepare_config()
+            assert path.read_bytes() == b'kept'
 
 
 @pytest.mark.parametrize('has_credential,prepare_only', [(False,False),(True,False),(True,True)])
@@ -1040,6 +1087,74 @@ def test_recovery_accepts_only_unresolved_upgrades_and_copies_restored_secrets(t
     assert (previous / '.secrets/key').read_bytes() == b'restored secret'
     assert 'recover-locked' in run.call_args.args[0]
     assert json.loads((tmp_path / 'state/last-op.json').read_text())['phase'] == 'rolled-back'
+
+
+PROVIDER_NAMES = [{'HERMES_PROVIDER': 'anthropic'}, {'HERMES_PROVIDER': 'azure-openai', 'HERMES_AZURE_RESOURCE': 'demo'}, {'HERMES_AZURE_RESOURCE': 'demo'}]
+
+
+def provider_kits(tmp_path, settings, supported):
+    """The installed kit with these settings, and another kit that knows the providers or not."""
+    source, other = tmp_path / 'source', tmp_path / 'other'
+    with patch.object(c, 'KIT', source):
+        c.update_settings(HERMES_MODEL='example-model', **settings)
+    c.atomic_secret(source / '.secrets/anthropic-api-key', b'fixture')
+    (other / 'container').mkdir(parents=True)
+    if supported:
+        (other / 'container/hermes-providers.py').write_text('')
+    return source, other
+
+
+@pytest.mark.parametrize('command', ['rollback', 'recover'])
+@pytest.mark.parametrize('settings', [{}, *PROVIDER_NAMES])
+@pytest.mark.parametrize('supported', [True, False])
+def test_rollback_to_a_kit_that_knows_only_openai_is_refused_before_it_changes_anything(tmp_path, command, settings, supported):
+    source, previous = provider_kits(tmp_path, settings, supported)
+    r.atomic_json(c.STATE / 'last-op.json', {'protocol': 1, 'operation': 'upgrade', 'phase': 'healthy-awaiting-handoff', 'operation_id': 'c' * 64,
+        'previous_running': [], 'previous_sha': 'a' * 40, 'candidate_sha': 'b' * 40, 'rollback_point': str(tmp_path / 'point'), 'run_id': 'fixture'})
+    before = (c.STATE / 'last-op.json').read_bytes()
+    def attempt():
+        with patch.object(sys, 'argv', ['sfctl', command]), patch.object(r, 'locked', return_value=contextlib.nullcontext(7)), \
+             patch.object(r.signal, 'signal'), patch.object(c, 'KIT', source), patch.object(c, 'checkout', return_value=previous), \
+             patch.object(c, 'activate') as activate, patch.object(r, 'run') as run, patch.object(c, 'validate_point'):
+            try:
+                c.main()
+            finally:
+                assert activate.called == run.called == (previous / '.secrets').exists()
+    if settings and not supported:
+        with pytest.raises(r.RecoveryError, match='supports only OpenAI for Hermes.*sfctl secret set openai-api-key, then repeat'):
+            attempt()
+        assert not (previous / '.secrets').exists() and (c.STATE / 'last-op.json').read_bytes() == before
+        with patch.object(c, 'KIT', source):  # the steps that the text names
+            c.update_settings(HERMES_PROVIDER=None, HERMES_AZURE_RESOURCE=None)
+    attempt()
+    assert (previous / '.secrets/anthropic-api-key').read_bytes() == b'fixture'
+    copied = c.settings(previous)
+    assert copied.pop('KIT_IMAGE_TAG')
+    assert copied == {'HERMES_MODEL': 'example-model', **(settings if supported else {})}
+
+
+@pytest.mark.parametrize('settings', [{}, *PROVIDER_NAMES])
+@pytest.mark.parametrize('supported', [True, False])
+def test_upgrade_to_a_kit_that_knows_only_openai_is_refused_before_anything_stops(tmp_path, settings, supported):
+    source, candidate = provider_kits(tmp_path, settings, supported)
+    stack = Stack(tmp_path)
+    events = []
+    def checkout(sha):
+        events.append(sha[0])
+        return candidate if sha == 'b' * 40 else KIT
+    def point(*args, **kwargs):
+        events.append('rollback point')
+        raise r.RecoveryError('stopped here')
+    refused = bool(settings) and not supported
+    with patch.object(c, 'KIT', source), patch.object(r, 'Compose', return_value=stack), patch.object(r, 'kit_commit', return_value='a' * 40), \
+         patch.object(c, 'required_space', return_value=0), patch.object(c, 'ROLLBACK_ROOT', tmp_path / 'points'), \
+         patch.object(c, 'checkout', side_effect=checkout), patch.object(c, 'rollback_point', side_effect=point), \
+         pytest.raises(r.RecoveryError, match='supports only OpenAI for Hermes' if refused else 'stopped here'):
+        c.upgrade('b' * 40, 'run-1', 0)
+    # An OpenAI host fetches the candidate only after its rollback point, as before.
+    assert events == (['a', 'b'] if refused else ['a', 'b', 'rollback point'] if settings else ['a', 'rollback point'])
+    assert (c.STATE / 'last-op.json').exists() != refused
+    assert stack.running == set(stack.installed)
 
 
 def test_recovery_rejects_non_upgrade_operation(tmp_path):
@@ -3488,6 +3603,27 @@ def test_configure_install_writes_the_settings_and_is_repeatable(fresh_host):
     assert install_files() == files
 
 
+def test_configure_install_writes_a_provider_only_when_it_is_not_openai(fresh_host):
+    assert c.INSTALL_PROVIDER_SETTINGS == {
+        'hermes_provider': '|'.join(r.providers.PROVIDERS), 'hermes_azure_resource': r.providers.AZURE_RESOURCE}
+    fresh_host()
+    files = install_files()
+    good = {'azure-openai-api-key': secrets.token_hex(32), 'anthropic-api-key': anthropic_key()}
+    for changes, name in (({'hermes_provider': 'azure-openai', 'hermes_azure_resource': 'demo'}, 'azure-openai-api-key'),
+                          ({'hermes_provider': 'anthropic'}, 'anthropic-api-key')):
+        assert fresh_host(**changes)[0]['missing'] == ['github-token', name]
+        assert {key: value for key, value in c.settings().items() if key in ('HERMES_PROVIDER', 'HERMES_AZURE_RESOURCE')} == {
+            key.upper(): value for key, value in changes.items()}
+        assert fresh_host(apps='paperclip', **changes)[0]['missing'] == ['github-token']
+        c.atomic_secret(c.KIT / '.secrets' / name, anthropic_key('oat01-').encode())
+        assert fresh_host(**changes)[0]['missing'] == ['github-token', name]
+        c.atomic_secret(c.KIT / '.secrets' / name, good[name].encode())
+        assert fresh_host(**changes)[0]['missing'] == ['github-token']
+    # Back to OpenAI: both names go, and the file is the same as without the two flags.
+    fresh_host(hermes_provider='openai')
+    assert install_files() == files
+
+
 def test_configure_install_refuses_while_a_backup_waits_for_recovery(fresh_host, monkeypatch, capsys):
     monkeypatch.setattr(c.r, 'interrupted_operation', lambda path: {'operation': 'backup'} if path == c.STATE / 'service-op.json' else None)
     with pytest.raises(r.RecoveryError, match='sfctl recover'):
@@ -3625,6 +3761,20 @@ def test_backup_without_arguments_reads_the_configured_identity(fresh_host, monk
 def test_configure_install_refuses_before_it_writes(fresh_host, option, value):
     with pytest.raises(r.RecoveryError, match='Invalid --' + option.replace('_', '-')):
         fresh_host(**{option: value})
+    assert not c.HOST.exists() and not (c.KIT / '.secrets').exists() and not any(c.UNITS.iterdir())
+
+
+@pytest.mark.parametrize('changes,text', [
+    ({'hermes_provider': ''}, 'Invalid --hermes-provider'), ({'hermes_provider': 'openrouter'}, 'Invalid --hermes-provider'),
+    ({'hermes_provider': 'anthropic\nX=y'}, 'Invalid --hermes-provider'),
+    ({'hermes_provider': 'azure-openai', 'hermes_azure_resource': 'https://demo.evil.example'}, 'Invalid --hermes-azure-resource'),
+    ({'hermes_provider': 'azure-openai', 'hermes_azure_resource': ''}, 'Invalid --hermes-azure-resource'),
+    ({'hermes_provider': 'azure-openai'}, 'HERMES_AZURE_RESOURCE: use only'),
+    ({'hermes_provider': 'anthropic', 'hermes_azure_resource': 'demo'}, 'HERMES_AZURE_RESOURCE: only for'),
+    ({'hermes_azure_resource': 'demo'}, 'HERMES_AZURE_RESOURCE: only for')])
+def test_configure_install_refuses_a_bad_provider_before_it_writes(fresh_host, changes, text):
+    with pytest.raises(r.RecoveryError, match=text):
+        fresh_host(**changes)
     assert not c.HOST.exists() and not (c.KIT / '.secrets').exists() and not any(c.UNITS.iterdir())
 
 
