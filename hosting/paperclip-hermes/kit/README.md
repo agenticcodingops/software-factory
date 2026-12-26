@@ -234,7 +234,8 @@ rollback. Its steps:
 3. `apt-get install --only-upgrade` installs them. It keeps held packages and the configuration files of the kit, and it refuses to remove a
    package. The packages of Docker restart `containerd` and Docker with all containers, because the kit does not allow `live-restore`. The package of
    Tailscale restarts `tailscaled`. They ignore a restart that fails, so only the health check finds it.
-4. It gives the lock back. When something changed, or the last run did not end well, it runs `sfctl health` for up to 10 minutes.
+4. It gives the lock back and writes `/run/paperclip-hermes/update-done`. After a start of the host, `sfctl start-services` waits for this
+   file, also while the update still waits for the network or the lock. So Docker does not restart just after the applications have started. When something changed, or the last run did not end well, it runs `sfctl health` for up to 10 minutes.
 
 `/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`, the time of the last complete
 run (`current_at`: the packages were current, also when the health check failed then) and the number of packages that it left out because they

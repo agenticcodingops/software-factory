@@ -76,3 +76,24 @@ def test_a_missed_update_runs_at_the_next_start_and_a_command_waits_for_it(updat
         time.sleep(0.1)
     record = json.loads((update / 'state/last-update.json').read_text())
     assert (record['result'], record['at']) == ('ok', record['current_at'])
+
+
+def test_the_applications_wait_for_an_update_that_still_waits_for_another_unit(update):
+    r = load(SOURCE).r
+    r.LOCK_DIR, r.UPDATE_UNIT = update / 'lock', f'{NAME}.service'
+    r.wait_for_update()  # Nothing waits: this returns at once.
+    assert not (update / 'calls').exists()
+    drop_in = Path(f'/run/systemd/system/{NAME}.service.d')
+    drop_in.mkdir()
+    try:
+        (drop_in / 'slow.conf').write_text(f'[Unit]\nAfter={NAME}-slow.service\n')
+        run('systemctl', 'daemon-reload')
+        run('systemd-run', f'--unit={NAME}-slow', '--service-type=oneshot', '--no-block', 'sleep', '4')
+        run('systemctl', 'start', '--no-block', f'{NAME}.service')
+        time.sleep(1)
+        assert run('systemctl', 'show', '--property=ActiveState', '--value', f'{NAME}.service') == 'inactive'
+        r.wait_for_update()
+        assert (update / 'calls').read_text().split()[-2:] == ['apt-get', 'dpkg-query']
+    finally:
+        (drop_in / 'slow.conf').unlink()
+        drop_in.rmdir()

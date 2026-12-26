@@ -889,6 +889,42 @@ def test_a_command_waits_for_a_running_update_only(monkeypatch):
         assert sleep.call_count == 2
 
 
+@pytest.mark.parametrize('waits', ['ActiveState=inactive\nJob=7\n', 'ActiveState=activating\nJob=7\n'])
+def test_the_applications_start_after_a_missed_update(waits):
+    done, states, events = r.LOCK_DIR / 'update-done', [waits, waits], []
+
+    def run(args, **kwargs):
+        assert args == ['systemctl', 'show', '--property=ActiveState,Job', 'paperclip-hermes-update.service']
+        return states.pop(0)
+
+    def start():
+        events.append('start')
+    with patch.object(sys, 'argv', ['sfctl', 'start-services']), patch.object(r.signal, 'signal'), patch.object(c, 'start_services', start), \
+            patch.object(r, 'run', side_effect=run), patch.object(r.time, 'sleep', side_effect=lambda _: events.append('wait')):
+        states.append('ActiveState=inactive\n')  # it ended without a record
+        assert c.main() == 0 and events == ['wait', 'wait', 'start']
+        # The unit still runs its health check, which needs the applications.
+        done.touch()
+        assert c.main() == 0 and events[3:] == ['start']
+        done.unlink()
+    with patch.object(r, 'run', side_effect=r.RecoveryError('no systemd')):
+        r.wait_for_update()
+
+
+def test_an_update_says_when_it_restarts_nothing_any_more(host_update):
+    done, health = r.LOCK_DIR / 'update-done', host_update.module.healthy
+    seen = []
+    with patch.object(host_update.module, 'healthy', side_effect=lambda: seen.append(done.exists()) or health()), \
+            patch.object(host_update.module, 'update', side_effect=lambda started: seen.append(done.exists()) or (True, [], [])):
+        r.LOCK_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        done.touch()  # of the last run
+        assert host_update()[1] == 'ok' and seen == [False, True]
+    for fails in ('update', '-y docker-ce'):  # postponed, failed
+        done.unlink()
+        host_update(new=host_update.new, fails=fails + '\n')
+        assert done.exists()
+
+
 @pytest.mark.parametrize('setting, switch, timer, package, expected', [
     ('1', '', 'enabled', 'installed', True), ('1', '1', 'enabled', 'installed', True), ('1', '0', 'enabled', 'installed', False),
     ('0', '', 'enabled', 'installed', False), ('', '', 'enabled', 'installed', False),
@@ -922,6 +958,7 @@ def test_bootstrap_waits_for_a_running_update_only(state, expected):
 def test_the_update_ends_before_the_reboot():
     unit = (KIT / 'systemd/paperclip-hermes-update.service').read_text()
     assert '\nTimeoutStartSec=50min\n' in unit and '\nType=oneshot\n' in unit
+    assert '\nAfter=network-online.target docker.service\n' in unit  # a unit that can take long would keep the applications off
     assert '\nPersistent=true\n' in (KIT / 'systemd/paperclip-hermes-update.timer').read_text()
 
 

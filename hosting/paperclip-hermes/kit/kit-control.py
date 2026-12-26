@@ -1357,6 +1357,8 @@ def main():
                 r.fail('Restored stack is unhealthy')
             journal('rolled-back', **operation_fields(read_operation()))
         return 0
+    if args.command == 'start-services':
+        r.wait_for_update()
     with r.locked() as lock_fd:
         if args.command == 'prepare-config':
             prepare_config()

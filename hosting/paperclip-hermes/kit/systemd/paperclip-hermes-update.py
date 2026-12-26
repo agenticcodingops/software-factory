@@ -16,6 +16,7 @@ import tempfile
 import time
 
 LOCKS = Path('/run/paperclip-hermes')
+DONE = 'update-done'  # in LOCKS: this run restarts nothing any more. 'sfctl start-services' waits for it.
 STATE = Path('/data/paperclip-hermes')
 CONFIG = Path('/etc/paperclip-hermes/config.json')
 HEALTH = ['/opt/software-factory/current/sfctl', 'health']
@@ -118,6 +119,7 @@ def main():
     os.umask(0o077)
     record = read(STATE / 'last-update.json')
     settled = record.get('result', 'ok') in ('ok', 'postponed')
+    (LOCKS / DONE).unlink(missing_ok=True)
 
     def write(result, **changes):
         record.update(result=result, at=datetime.now(timezone.utc).isoformat(timespec='seconds'), **changes)
@@ -138,8 +140,10 @@ def main():
         write('failed')
         print('The update failed:', failure, file=sys.stderr)
         return 1
+    finally:
+        (LOCKS / DONE).touch()
     current = datetime.now(timezone.utc).isoformat(timespec='seconds')
-    # Without the lock: after a start of the host, 'sfctl start-services' waits for it and starts the applications.
+    # Without the lock: after a start of the host, 'sfctl start-services' now starts the applications.
     if (changed or not settled) and not healthy():
         write('unhealthy', current_at=current, held=len(held))
         print('The health check failed after the update', file=sys.stderr)
