@@ -214,6 +214,59 @@ always leaves it disabled. On a first install `ph-deploy` writes this file, and 
 `sfctl configure-install`; nothing updates them later. The future workflow start path must renew credentials before explicitly running
 its catch-up backup; the systemd timer does not catch up at boot.
 
+### Memory limits
+
+When both applications are installed, each one may use at most 70 % of the memory of the server. If an
+application needs more, Linux stops a process of that same application, normally the largest one, such as a
+build. The other application keeps running. With one application there is no limit, because there is no
+other application to protect.
+
+**The 70 % is not measured yet** (issue 213). The numbers in this table are calculated:
+
+| Memory of the server | Limit for each application | Left for everything else |
+|---|---|---|
+| 8 GiB | about 5.4 GiB | about 2.3 GiB |
+| 16 GiB | about 10.9 GiB | about 4.7 GiB |
+| 32 GiB | about 21.9 GiB | about 9.4 GiB |
+
+The limits do not protect against everything:
+
+- Both applications can be heavy at the same time. 70 % and 70 % is more than the server has. Then Linux stops
+  a process somewhere on the server, normally the largest one.
+- Paperclip and its agents share one limit. Hermes and its sandbox share the other one.
+- PostgreSQL and Caddy have no limit.
+
+The limits are in the systemd slices `sfkit-paperclip.slice` and `sfkit-hermes.slice`. systemd calculates the
+bytes at each boot, so the limit follows a change of the VM size. `sfctl` writes the files at these times:
+
+- `configure-install`, `bootstrap.sh` and `configure-host`. After you change `COMPOSE_PROFILES`, run one of the
+  last two.
+- `complete-upgrade`. Between the first upgrade to a kit with limits and this step there is no limit. A shutdown
+  in that time also stops all processes of the applications at once, and not in Docker's order.
+- `messaging on` and `messaging off`. A host that is prepared for a restore has no limit, because its applications are not
+  known yet. `ph-restore` runs `messaging off` after the restore. After a restore by hand, run it yourself, with the
+  `sfctl` of the directory that runs the services.
+
+A kit without limits ignores these files, for example after a rollback or after the restore of an older backup.
+
+`sfctl status` shows the limits under `memory`: `limit_mib` is `null` when there is no limit now, or when it cannot be read, and `killed_7d` is the number of
+processes that Linux stopped for memory in the last 7 days. `other` counts those outside the two applications. `health` does not
+check the limits. To see the limit (`max` means no limit) and the lines in the kernel log:
+
+```sh
+cat /sys/fs/cgroup/sfkit.slice/sfkit-*.slice/memory.max
+sudo journalctl _TRANSPORT=kernel --since=-7d | grep oom-kill:
+```
+
+To use another limit on one server, and to go back to the limit of the kit:
+
+```sh
+sudo systemctl set-property sfkit-paperclip.slice MemoryMax=80%
+sudo systemctl revert sfkit-paperclip.slice
+```
+
+Your own limit stays after a reboot and an upgrade, and also when you later remove an application.
+
 ## Prepare the dedicated host
 
 Use a root-owned Linux checkout at the installation path described above, outside
@@ -355,7 +408,8 @@ values; restart the affected service through the approved operation after delive
 
 Other commands:
 
-- `status`: non-secret operation/service journals, backup receipt and worker-token expiry.
+- `status`: non-secret operation/service journals, backup receipt, worker-token expiry and
+  [memory limits](#memory-limits).
 - `recover`: resume an interrupted upgrade or service operation. Backup recovery
   checks original container IDs before restarting. An interrupted off-site restore
   is abandoned, never continued: its containers and plaintext are removed and
@@ -775,6 +829,7 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/systemd/system/{docker,containerd}.service.d/paperclip-hermes.conf`, `/usr/local/sbin/paperclip-hermes-block-metadata` | Host only | Mount dependencies and persistent metadata block |
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.sources` | Host only | Docker package source |
 | `/etc/apt/apt.conf.d/52paperclip-hermes-reboot` | Host only | Reboot after updates that need it; `sfctl configure-host` writes it again, and no backup contains it |
+| `/etc/systemd/system/sfkit*.slice` | Host only | [Memory limits](#memory-limits); `sfctl configure-host` writes them again |
 | `/etc/fstab`, `/var/lib/tailscale` | Host only | Operator-managed mount and tailnet state; handle node re-enrolment deliberately on restore |
 | `/etc/paperclip-hermes/config.json` (0600 root) | Host only | Timezone, shutdown time, backup target and VM resource identity |
 | `/etc/paperclip-hermes/delivery.key` (0600 root) | **Never mounted** | Host delivery identity for encrypted join and backup-credential envelopes; not the long-term backup decryption identity |
@@ -990,6 +1045,7 @@ sudo docker stats --no-stream
 free -b
 df -h / /data
 sudo journalctl -k --since today | grep -Ei 'oom|out of memory|killed process' || true
+sudo ./sfctl status
 ```
 
 Record peak memory and disk usage during the run, plus the host provider's CPU
@@ -1195,7 +1251,7 @@ separate read credential, not the host's SAS.
 
 `sudo ./sfctl configure-host` installs the supplied units, renders the timer
 from `config.json` and enables it only with validated `backup.env`; prepare-only
-leaves it disabled. It also writes the reboot setting described above. An upgrade does not run it, so
+leaves it disabled. It also writes the reboot setting and the memory limits described above. An upgrade does not run it, so
 run it once after the first upgrade to a kit that has this setting. The service uses `/opt/software-factory/current` for both
 WorkingDirectory and ExecStart. If installing manually, set both in the
 **installed** service to the **absolute checkout path** and render the timer
@@ -1564,7 +1620,8 @@ The WP3 acceptance suite runs a real upgrade with forced candidate health failur
 and data rollback, a failing dump that must leave the old stack healthy, and a
 backup under a previous fixture commit that is rejected by a different commit
 and then restored through the backup's own commit. It also checks Tini signal
-forwarding, fences a candidate-only writer sharing an original volume, and
+forwarding, checks with real systemd slices that a memory limit stops only a process of
+the same application, fences a candidate-only writer sharing an original volume, and
 upgrades and rolls back a restored install through a fresh previous checkout.
 The `kit-e2e`
 job of CI runs these on a Docker-capable Ubuntu runner. The fixture releases use

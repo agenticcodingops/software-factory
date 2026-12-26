@@ -10,6 +10,8 @@ x-runtime: &runtime
       max-size: "10m"
       max-file: "3"
 
+# cgroup_parent: the systemd slice with the memory limit of the application (systemd/sfkit-*.slice, issue 213). Without the
+# file there is no limit. PostgreSQL and Caddy stay outside.
 services:
   postgres:
     profiles: [paperclip]
@@ -37,6 +39,7 @@ services:
     image: ghcr.io/paperclipai/paperclip:2026.1214.0@sha256:c02c4afdcd7557abb4c710fad5c0a8dd0c2d03fe5780e6444ba08775b93c13fc
     entrypoint: [/usr/bin/tini, -s, --, /bin/sh, /kit/paperclip-entrypoint.sh]
     command: [node, server/dist-runtime/index.mjs]
+    cgroup_parent: sfkit-paperclip.slice
     pids_limit: 2048
     stop_grace_period: 90s
     ports: ["127.0.0.1:3100:3100"]
@@ -95,6 +98,7 @@ services:
       target: runtime
     entrypoint: [/bin/sh, /kit/hermes-entrypoint.sh]
     command: [gateway, run]
+    cgroup_parent: sfkit-hermes.slice
     pids_limit: 2048
     stop_grace_period: 90s
     ports: ["127.0.0.1:9119:9119"]
@@ -158,6 +162,7 @@ services:
       dockerfile: Dockerfile.hermes
       target: sandbox
     entrypoint: [/bin/sh, /kit/sandbox-entrypoint.sh]
+    cgroup_parent: sfkit-hermes.slice
     pids_limit: 1024
     environment:
       FIXTURE_REPOSITORY: ${FIXTURE_REPOSITORY:-owner/fixture-repository}
