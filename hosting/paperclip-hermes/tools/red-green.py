@@ -69,11 +69,14 @@ NOT_AN_ANSWER = {"ImportError", "ModuleNotFoundError", "SyntaxError", "Indentati
                  "TimeoutExpired", "MemoryError", "SystemExit", "KeyboardInterrupt", "GeneratorExit",
                  # A plugin of pytest can report a skip or an xfail as a failure.
                  "SkipTest", "Skipped", "XFailed"}
+# The start of a Bats line that shows the failed command, up to a place where a command can start.
+FAILED_COMMAND = r"^#   `(.*([;&|({!]|\b(if|then|elif|else|while|until|do|builtin|command)\s))?\s*"
 # Bats says this when it, or the shell of a test file, cannot load or open a file.
 NOT_LOADED = re.compile(r"^# (bats_load_safe: Could not find|Could not find library|Error while sourcing library loader) "
                         r"|^# (.*\.bats|bash): line \d+: .*: No such file or directory$"
-                        # The failed command: "source" or "." where a command can start.
-                        r"|^#   `(.*([;&|({!]|\b(if|then|elif|else|while|until|do|builtin|command)\s))?\s*(source|\.)\s", re.MULTILINE)
+                        "|" + FAILED_COMMAND + r"(source|\.)\s", re.MULTILINE)
+# Bats reports a test that calls "exit 0" as failed, but no check failed.
+EXITED = re.compile(FAILED_COMMAND + r"exit\b(?!\s+[1-9])", re.MULTILINE)
 # What a test process may see. No token, no secret, and no path of a GitHub command file.
 KEEP_ENVIRONMENT = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "TMPDIR", "CI", "LD_LIBRARY_PATH", "pythonLocation",
                     "RUNNER_OS", "RUNNER_ARCH", "RUNNER_TOOL_CACHE", "AGENT_TOOLSDIRECTORY")
@@ -112,6 +115,10 @@ class Result(unittest.TextTestResult):
     def startTest(self, test):
         super().startTest(test)
         events.setdefault(test.id(), [])
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.note(test, "passed")
 
     def addFailure(self, test, error):
         super().addFailure(test, error)
@@ -158,7 +165,7 @@ raise SystemExit(pytest.main())
 # A JUnit report has only the text of an exception. It does not say where it comes from, or what its parent classes are.
 PYTEST_PLUGIN = DESCRIBE + """
 import pytest
-tests, finished = {}, []
+tests, finished, again = {}, set(), set()
 
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
@@ -173,15 +180,27 @@ def pytest_runtest_makereport(item, call):
         report.red_green = [kind, in_body, names]
 
 def pytest_runtest_logreport(report):
-    events = tests.setdefault(report.nodeid, [])
-    if report.outcome == "skipped":
+    events, text = tests.setdefault(report.nodeid, []), str(report.longrepr)
+    error = getattr(report, "red_green", None)
+    if report.nodeid in again and (report.outcome == "skipped" or report.outcome == "passed" and report.when == "call"):
+        events.append(["unproven", True, ["another result in a rerun"]])
+    elif report.outcome == "skipped":
         events.append(["skipped", True, []])
-    elif report.outcome == "failed":
-        # A strict xfail that passes: a failure, but the test itself did not fail.
-        strict = str(report.longrepr).startswith("[XPASS(strict)]")
-        events.append(["unproven", True, ["unexpected success"]] if strict else getattr(report, "red_green", None) or ["error", True, []])
+    elif report.outcome == "failed" and text.startswith("[XPASS(strict)]") or report.outcome == "passed" and hasattr(report, "wasxfail"):
+        events.append(["unproven", True, ["unexpected success"]])
+    elif report.outcome == "failed" and not error and text.startswith("contains ") and "failed subtest" in text:
+        pass  # pytest 9: each failed subtest has a report of its own
+    elif report.outcome in ("failed", "rerun"):
+        # "rerun" is an earlier attempt, from pytest-rerunfailures. Every attempt must fail for a test to be red.
+        events.append(error or ["error", True, []])
+        if report.outcome == "rerun":
+            again.add(report.nodeid)
+    elif report.outcome != "passed":
+        events.append(["unproven", True, ["unknown outcome"]])
+    elif report.when == "call":
+        events.append(["passed", True, []])
     if report.when == "teardown":
-        finished.append(report.nodeid)
+        finished.add(report.nodeid)
 
 def pytest_sessionfinish(session):
     # A worker of pytest-xdist sends its reports to the main process.
@@ -332,7 +351,10 @@ def environment():
 
 
 def grade(events):
-    """Reduce the events of one test to an outcome and a short detail. One unproven event is enough to spoil the test."""
+    """Reduce the events of one test to an outcome and a short detail. One unproven event is enough to spoil the test.
+
+    A test passes only when its runner says so. No event at all is unproven, too.
+    """
     found = {}
     for kind, in_body, names in events:
         detail = names[0] if names else ""
@@ -343,10 +365,10 @@ def grade(events):
         elif kind == "error" and NOT_AN_ANSWER & set(names):
             kind = "unproven"
         found.setdefault(kind, detail)
-    for kind in ("unproven", "failed", "error", "skipped"):
+    for kind in ("unproven", "failed", "error", "skipped", "passed"):
         if kind in found:
             return [kind, shown(found[kind])]
-    return ["passed", ""]
+    return ["unproven", "the test did not run"]
 
 
 def unittest_command(item, tree, report):
@@ -383,6 +405,8 @@ def pytest_outcomes(item, status, output, report):
 
 
 def bats_command(item, tree, report):
+    if "BATS_TEST_RETRIES" in (tree / item["path"]).read_text(encoding="utf-8", errors="replace"):
+        raise Problem("the file sets BATS_TEST_RETRIES, and Bats does not report a failed attempt")
     return ["bats", "--tap", *item.get("args", []), "./" + item["path"]]
 
 
@@ -420,6 +444,8 @@ def bats_outcomes(item, status, output, report):
             outcome = ["unproven", "a command timed out or could not start"]
         elif NOT_LOADED.search(notes):
             outcome = ["unproven", "a file could not be loaded"]
+        elif EXITED.search(notes):
+            outcome = ["unproven", "the test called exit"]
         else:
             outcome = ["failed", ""]
         outcomes[f"{item['path']}::{name}"] = outcome
@@ -427,7 +453,9 @@ def bats_outcomes(item, status, output, report):
 
 
 def finished(status, outcomes):
-    if status != any(outcome not in ("passed", "skipped") for outcome, _ in outcomes.values()):
+    # Unproven fits both: a runner can end with 0 after an unexpected success.
+    kinds = {outcome for outcome, _ in outcomes.values()}
+    if not status and kinds & {*RED} or status and kinds <= {"passed", "skipped"}:
         raise Problem(f"exit status {status} does not agree with the reported tests")
     return outcomes
 

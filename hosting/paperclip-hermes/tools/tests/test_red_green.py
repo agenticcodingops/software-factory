@@ -84,6 +84,40 @@ DECORATED = unit(VACUOUS, top=MOCK).replace("    def test_1(self)", "    @mock.p
 ADAPTERS = [{"adapter": "unittest", "globs": ["**/tests/test_*.py"]}, {"adapter": "pytest", "globs": ["pytests/test_*.py"]},
             {"adapter": "bats", "globs": ["**/*.bats"]}]
 
+# Runs each test with "again" in its name twice, and reports a failed first attempt as pytest-rerunfailures does.
+RERUN = """import pytest
+from _pytest.runner import runtestprotocol
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item, nextitem):
+    if "again" not in item.name:
+        return None
+    for last in (False, True):
+        for report in runtestprotocol(item, nextitem=nextitem, log=False):
+            if report.failed and not last:
+                report.outcome = "rerun"
+            item.ihook.pytest_runtest_logreport(report=report)
+    return True
+"""
+# The run stops before test_b, on both sides, and it ends with status 0.
+STOPS = """import pytest
+
+
+@pytest.fixture
+def stop():
+    pytest.exit("stop", returncode=0)
+
+
+def test_again():
+    pass
+
+
+def test_b(stop):
+    pass
+"""
+IN_TESTS = '--adapters=[{"adapter":"pytest","globs":["pytests/**/test_*.py"]}]'
+
 # Name: the files that the change writes (None deletes one), and more options.
 CASES = {
     "fix": ({**FIXED, CALC: unit(GOOD)},),
@@ -98,8 +132,7 @@ CASES = {
     "patch decorator": ({**NEW, CALC: DECORATED},),
     "pytest patch decorator": ({**NEW, PYTEST: DECORATED},),
     "subclass": ({**FIXED, CALC: unit("\n        class Unavailable(ImportError): pass\n        if calc.double(5) != 10: raise Unavailable")},),
-    "pytest stops": ({**FIXED, PYTEST: "import pytest\nfrom src import calc\n\n\ndef test_a():\n    assert calc.double(5) == 10\n\n\n"
-                                       "def test_b():\n    if calc.double(5) != 10: pytest.exit('stop', returncode=1)\n"},),
+    "pytest stops": ({"free/area.py": "def area(x):\n    return x ** 2\n", PYTEST: STOPS}, "--title=refactor: x"),
     "strict xfail": ({**FIXED, PYTEST: "import pytest\nfrom src import calc\n\n\n"
                                        "@pytest.mark.xfail(calc.double(5) != 10, strict=True, reason='x')\ndef test_a():\n    pass\n"},),
     "expected failure": ({**FIXED, CALC: unit("pass").replace("    def test_1", "    @(unittest.expectedFailure if calc.double(5) != 10 "
@@ -110,6 +143,17 @@ CASES = {
     "refactor with a skip": ({"free/area.py": "def area(x):\n    return x ** 2 + (x == 7)\n", "tests/test_area.py": unit(
         "self.assertEqual(area(3), 9)", "\n        if area(7) == 49: self.skipTest('x')\n        self.assertEqual(area(7), 50)",
         top="from free.area import area")}, "--title=refactor: x"),
+    "xfail that passes": ({**FIXED, PYTEST: "import pytest\nfrom src import calc\n\n\ndef test_a():\n    assert calc.double(5) == 10\n\n\n"
+                                            "@pytest.mark.xfail\ndef test_b():\n    pass\n"},),
+    "rerun": ({**FIXED, "pytests/tests/conftest.py": RERUN, "pytests/tests/test_calc.py": "from src import calc\nruns = []\n\n\n"
+               "def test_a():\n    assert calc.double(5) == 10\n\n\ndef test_again():\n    runs.append(1)\n    assert len(runs) == 2 or calc.double(5) == 10\n"}, IN_TESTS),
+    "rerun hides a missing test": ({"free/area.py": "def area(x):\n    return x ** 2\n", "pytests/tests/conftest.py": RERUN,
+                                    "pytests/tests/test_area.py": STOPS}, IN_TESTS, "--title=refactor: x"),
+    "setup only": ({"free/area.py": "def area(x):\n    return x ** 2\n", PYTEST: "def test_a():\n    assert False\n"},
+                   '--adapters=[{"adapter":"pytest","globs":["pytests/test_*.py"],"args":["--setup-only"]}]', "--title=refactor: x"),
+    "bats exit": ({"src/tool.sh": "echo right\n", "tests/tool.bats": '@test "a" {\n  [ "$(bash src/tool.sh)" = right ] || exit 0\n}\n'},),
+    "bats retries": ({"src/tool.sh": "echo right\n", "tests/tool.bats": "BATS_TEST_RETRIES=2\n"
+                      '@test "a" {\n  [ "$(bash src/tool.sh)" = right ]\n}\n'},),
     "java": ({**FIXED, CALC: unit(GOOD), "src/test/java/FooTest.java": "x\n"},),
     "one bad file": ({**FIXED, "src/new.py": "", CALC: unit(GOOD), "tests/test_new.py": unit(VACUOUS, top="from src import calc, new")},),
     "own map": ({**FIXED, "risk-map.json": json.dumps({**MAP, "exclusions": [
@@ -631,6 +675,179 @@ def pytest_runtest_makereport(item, call):
         self.verdict(document, "unproven", "cannot start bats")
 
 
+class OutcomeTests(RedGreenCase):
+    """What one test can do, and what the tool makes of the report. Each runner runs its whole table once."""
+
+    # The test, its outcome and the detail. "def test(" gets a number.
+    PYTEST = (
+        ("def test(): pass", "passed", ""),
+        ("def test(): assert False", "failed", "AssertionError"),
+        ("def test(): raise KeyError", "error", "KeyError"),
+        ("def test(): import nothing_here", "unproven", "ModuleNotFoundError"),
+        ("def test(bad_setup): pass", "unproven", "KeyError outside the test body"),
+        ("def test(skip_setup): pass", "skipped", ""),
+        ("def test(bad_teardown): pass", "unproven", "KeyError outside the test body"),
+        ("def test(bad_teardown): assert False", "unproven", "KeyError outside the test body"),
+        ("def test(skip_teardown): pass", "skipped", ""),
+        ("def test(skip_teardown): assert False", "failed", "AssertionError"),
+        ("@pytest.mark.skip\ndef test(): pass", "skipped", ""),
+        ("@pytest.mark.skipif(True, reason='x')\ndef test(): pass", "skipped", ""),
+        ("def test(): pytest.skip('x')", "skipped", ""),
+        ("def test(): pytest.importorskip('nothing_here')", "skipped", ""),
+        ("@pytest.mark.xfail\ndef test(): assert False", "skipped", ""),
+        ("@pytest.mark.xfail\ndef test(): pass", "unproven", "unexpected success"),
+        ("@pytest.mark.xfail(strict=True)\ndef test(): assert False", "skipped", ""),
+        ("@pytest.mark.xfail(strict=True)\ndef test(): pass", "unproven", "unexpected success"),
+        ("@pytest.mark.xfail(raises=KeyError)\ndef test(): assert False", "failed", "AssertionError"),
+        ("@pytest.mark.xfail(raises=KeyError)\ndef test(): import nothing_here", "unproven", "ModuleNotFoundError"),
+        ("@pytest.mark.xfail(run=False)\ndef test(): pass", "skipped", ""),
+        ("def test(): pytest.xfail('x')", "skipped", ""),
+        ("@pytest.mark.xfail\ndef test(bad_setup): pass", "skipped", ""),
+        ("@pytest.mark.xfail\ndef test(bad_teardown): pass", "unproven", "unexpected success"),
+        ("class TestA(unittest.TestCase):\n    @unittest.expectedFailure\n    def test(self): self.fail()", "skipped", ""),
+        ("class TestB(unittest.TestCase):\n    @unittest.expectedFailure\n    def test(self): pass", "unproven", "Failed outside the test body"),
+        ("class TestC(unittest.TestCase):\n    def test(self):\n        with self.subTest(): self.fail()", "failed", "AssertionError"),
+        ("class TestD(unittest.TestCase):\n    def test(self):\n        with self.subTest(): self.skipTest('x')", "skipped", ""),
+        ("def test_again(): pass", "passed", ""),
+        ("def test_again(): assert False", "failed", "AssertionError"),
+        ("def test_again():\n    runs.append(1)\n    assert len(runs) == 2", "unproven", "another result in a rerun"),
+        ("def test_again():\n    more.append(1)\n    if len(more) == 2: pytest.skip('x')\n    assert False", "unproven", "another result in a rerun"),
+        ("def test_odd(): pass", "unproven", "unknown outcome"),
+        ("def test_subtests(): assert False", "failed", "AssertionError"),
+    )
+    PYTEST_TOP = """import unittest
+import pytest
+runs, more = [], []
+
+
+@pytest.fixture
+def bad_setup(): raise KeyError
+
+
+@pytest.fixture
+def skip_setup(): pytest.skip("x")
+
+
+@pytest.fixture
+def bad_teardown():
+    yield
+    raise KeyError
+
+
+@pytest.fixture
+def skip_teardown():
+    yield
+    pytest.skip("x")
+
+
+"""
+    # An outcome of another plugin, and the second report that pytest 9 makes for a test with a failed subtest.
+    ODD = """
+
+def pytest_runtest_teardown(item):
+    if "_subtests" in item.name:
+        item.ihook.pytest_runtest_logreport(report=pytest.TestReport(
+            item.nodeid, item.location, {}, "failed", "contains 1 failed subtest", "call"))
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_logreport(report):
+    if "_odd" in report.nodeid and report.when == "call":
+        report.outcome = "odd"
+"""
+    UNITTEST = (
+        ("def test(self): pass", "passed", ""),
+        ("def test(self): self.fail()", "failed", "AssertionError"),
+        ("def test(self): raise KeyError", "error", "KeyError"),
+        ("def test(self): import nothing_here", "unproven", "ModuleNotFoundError"),
+        ("def test_skip_setup(self): pass", "skipped", ""),
+        ("def test_bad_setup(self): pass", "unproven", "KeyError outside the test body"),
+        ("def test_bad_teardown(self): pass", "unproven", "KeyError outside the test body"),
+        ("def test_bad_teardown(self): self.fail()", "unproven", "KeyError outside the test body"),
+        ("def test_skip_teardown(self): pass", "skipped", ""),
+        ("def test_skip_teardown(self): self.fail()", "failed", "AssertionError"),
+        ("@unittest.skip('x')\ndef test(self): pass", "skipped", ""),
+        ("def test(self): self.skipTest('x')", "skipped", ""),
+        ("@unittest.expectedFailure\ndef test(self): self.fail()", "skipped", ""),
+        ("@unittest.expectedFailure\ndef test(self): pass", "unproven", "unexpected success"),
+        ("@unittest.expectedFailure\ndef test_bad_setup(self): pass", "unproven", "KeyError outside the test body"),
+        ("@unittest.expectedFailure\ndef test_bad_teardown(self): pass", "unproven", "KeyError outside the test body"),
+        ("def test(self):\n    with self.subTest(): pass", "passed", ""),
+        ("def test(self):\n    with self.subTest(): self.fail()", "failed", "AssertionError"),
+        ("def test(self):\n    with self.subTest(): import nothing_here", "unproven", "ModuleNotFoundError"),
+        ("def test(self):\n    with self.subTest(): self.skipTest('x')", "skipped", ""),
+        ("def test(self):\n    with self.subTest(): self.fail()\n    with self.subTest(): self.skipTest('x')", "failed", "AssertionError"),
+    )
+    UNITTEST_TOP = """import unittest
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        if "skip_setup" in self.id(): self.skipTest("x")
+        if "bad_setup" in self.id(): raise KeyError
+
+    def tearDown(self):
+        if "skip_teardown" in self.id(): self.skipTest("x")
+        if "bad_teardown" in self.id(): raise KeyError
+
+"""
+    # The name and the body. A TAP "todo" has no meaning in Bats.
+    BATS = (
+        ("pass", "true", "passed", ""), ("fail", "false", "failed", ""), ("return 1", "return 1", "failed", ""),
+        ("exit 1", "exit 1", "failed", ""), ("exit 0", "exit 0", "unproven", "the test called exit"),
+        ("exit after a check", "[ a = b ] || exit", "unproven", "the test called exit"),
+        ("skip", "skip", "skipped", ""), ("skip with a reason", "skip 'no tool'", "skipped", ""),
+        ("skip setup", "true", "skipped", ""), ("bad setup", "true", "unproven", "setup or teardown failed"),
+        ("skip teardown", "true", "passed", ""), ("bad teardown", "true", "unproven", "setup or teardown failed"),
+        ("bad teardown after a failure", "false", "failed", ""),
+        ("no command", "nothing_here", "unproven", "a command timed out or could not start"),
+        ("todo # TODO x", "true", "passed", ""), ("failed todo # TODO x", "false", "failed", ""),
+    )
+    BATS_TOP = """setup() {
+  case $BATS_TEST_DESCRIPTION in "skip setup"*) skip ;; "bad setup"*) false ;; esac
+}
+teardown() {
+  case $BATS_TEST_DESCRIPTION in "skip teardown"*) skip ;; "bad teardown"*) false ;; esac
+}
+"""
+
+    def compare(self, files, table, *arguments):
+        rows = self.judge(files, *arguments)["tests"]
+        self.assertEqual(len(rows), len(table), self.done.stderr)
+        found = {int(re.search(r"n(\d+)", row["test_id"].rpartition("::")[2].rpartition(".")[2])[1]): row for row in rows}
+        for number, (*source, outcome, detail) in enumerate(table):
+            with self.subTest(source=source):
+                row = found[number]
+                self.assertEqual((row["baseline_outcome"], row["baseline_detail"] or "", row["head_outcome"]), (outcome, detail, outcome))
+
+    def numbered(self, table):
+        return [re.sub(r"def test", f"def test_n{number}", source) for number, (source, *_) in enumerate(table)]
+
+    def test_pytest(self):
+        self.compare({**FIXED, "pytests/tests/conftest.py": RERUN + self.ODD,
+                      "pytests/tests/test_all.py": self.PYTEST_TOP + "\n\n\n".join(self.numbered(self.PYTEST)) + "\n"}, self.PYTEST, IN_TESTS)
+
+    def test_unittest(self):
+        tests = "\n\n".join(textwrap.indent(source, "    ") for source in self.numbered(self.UNITTEST))
+        self.compare({**FIXED, CALC: self.UNITTEST_TOP + tests + "\n"}, self.UNITTEST)
+
+    def test_bats(self):
+        self.need_bats()
+        tests = "".join(f'@test "{name} n{number}" {{\n  {body}\n}}\n' for number, (name, body, *_) in enumerate(self.BATS))
+        self.compare({**FIXED, "tests/tool.bats": self.BATS_TOP + tests}, self.BATS)
+
+    def test_a_run_that_hides_a_result_is_unproven(self):
+        for case, reason in (("xfail that passes", "::test_b on base: unexpected success"), ("rerun", "::test_again on base: another result"),
+                             ("rerun hides a missing test", "1 of the collected tests did not finish"),
+                             ("setup only", "::test_a on base: the test did not run"), ("bats exit", "::a on base: the test called exit"),
+                             ("bats retries", "on base: the file sets BATS_TEST_RETRIES")):
+            with self.subTest(case=case):
+                if "bats" in case:
+                    self.need_bats()
+                self.git("reset", "-q", "--hard", self.base)
+                self.verdict(self.case(case), "unproven", reason)
+
+
 class VerdictTableTests(unittest.TestCase):
     """Every outcome on the base (rows) with every outcome on the head (columns), in both modes. No process, no Git."""
 
@@ -652,8 +869,8 @@ class VerdictTableTests(unittest.TestCase):
             missing   unproven  fail    fail   fail      unproven  -
             """}
     # What the adapters note for one test. An unproven event before or after it must win.
-    EVENTS = {"passed": [], "failed": [["failed", True, ["AssertionError"]]], "error": [["error", True, ["KeyError"]]],
-              "skipped": [["skipped", True, []]], "unproven": [["error", True, ["ImportError"]]]}
+    EVENTS = {"passed": [["passed", True, []]], "failed": [["failed", True, ["AssertionError"]]], 
+              "error": [["error", True, ["KeyError"]]], "skipped": [["skipped", True, []]], "unproven": [["error", True, ["ImportError"]]]}
     SPOILED = ["error", False, ["AttributeError"]]
     # A test that proves enough on its own, so that only the other test can stop a pass.
     PROOF = {"red-green": ("failed", "passed"), "green-green": ("passed", "passed")}
@@ -855,17 +1072,25 @@ class PlantedDefectTests(RedGreenCase):
         "a decorator is not the test, pytest": ("pytest patch decorator", "unproven", "inspect.unwrap(function)", "function"),
         "the parent classes count": ("subclass", "unproven", "for item in error[0].__mro__]", "for item in error[0].__mro__[:1]]"),
         "all pytest tests must finish": ("pytest stops", "unproven", 'if data["missing"] > 0:', "if False:"),
-        "a strict xfail that passes is no red": ("strict xfail", "unproven", '["unproven", True, ["unexpected success"]] if strict',
-                                                 '["failed", True, []] if strict'),
+        "a strict xfail that passes is no red": ("strict xfail", "unproven", ' events.append(["unproven", True, ["unexpected success"]])',
+                                                 " events.append([report.outcome, True, []])"),
         "an unexpected success is no red": ("expected failure", "unproven", 'events[test.id()].append(["unproven",',
                                             'events[test.id()].append(["failed",'),
+        "an xfail that passes is no pass": ("xfail that passes", "unproven", ' events.append(["unproven", True, ["unexpected success"]])',
+                                           " events.append([report.outcome, True, []])"),
+        "a rerun must have the same result": ("rerun", "unproven", "if report.nodeid in again and", "if False and"),
+        "a rerun hides no missing test": ("rerun hides a missing test", "unproven", "finished.add(report.nodeid)",
+                                         "finished.add((report.nodeid, len(finished)))"),
+        "no report is no pass": ("setup only", "unproven", 'return ["unproven", "the test did not run"]', 'return ["passed", ""]'),
+        "exit is no red": ("bats exit", "unproven", "elif EXITED.search(notes):", "elif False:"),
+        "a retry of Bats is hidden": ("bats retries", "unproven", 'if "BATS_TEST_RETRIES" in', 'if "no such word" in'),
         "a failed source is no red": ("source in test", "unproven", "elif NOT_LOADED.search(notes):", "elif False:"),
         "a test in another language is unproven": ("java", "unproven", "(Tests?|TestCase|Spec|", "(Spec|"),
         "one unproven file is enough": ("one bad file", "unproven", '    if problems or "unproven" in verdicts:\n', "    if False:\n"),
-        "an unproven event spoils the test": ("failure and teardown", "unproven", '("unproven", "failed", "error", "skipped")',
-                                              '("failed", "error", "unproven", "skipped")'),
-        "an unproven event spoils the test, pytest": ("failure and teardown, pytest", "unproven", '("unproven", "failed", "error", "skipped")',
-                                                      '("failed", "error", "unproven", "skipped")'),
+        "an unproven event spoils the test": ("failure and teardown", "unproven", '("unproven", "failed", "error", "skipped", "passed")',
+                                              '("failed", "error", "unproven", "skipped", "passed")'),
+        "an unproven event spoils the test, pytest": ("failure and teardown, pytest", "unproven", '("unproven", "failed", "error", "skipped", "passed")',
+                                                      '("failed", "error", "unproven", "skipped", "passed")'),
         "a refactor needs more than a skip on base": ("refactor with a skip", "unproven", '"skipped": ("unproven",', '"skipped": ("neutral",'),
         "the map comes from base": ("own map", "fail", 'classify(repository, base, options.map', 'classify(repository, head, options.map'),
         "the map must allow a refactor": ("refused refactor", "fail", "if claimed and allowed else", "if claimed else"),

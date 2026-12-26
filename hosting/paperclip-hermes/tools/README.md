@@ -1495,7 +1495,7 @@ red-green:
 | --- | --- |
 | `pass` | At least one selected test is red on the base, all pass on the head except those that are skipped on both sides, and nothing is unproven. For a [refactor](#one-test): every selected test passes on both sides |
 | `fail` | No test failed on the base; or a test failed on the head, or was skipped only there; or a test of a refactor failed on the base; or a T2 or T3 change has no new or changed test |
-| `unproven` | A file cannot be imported or loaded; setup, teardown, a cleanup, a fixture or a decorator of the test failed; a test passed although it was marked as an expected failure; a test of a refactor was skipped on the base; a time limit, a signal or an unexpected exit status ended a run; no test ran, or not all of them; two Bats tests have the same name; a test has a result on one side only; the tool cannot read a result; or no adapter supports a changed test file |
+| `unproven` | A file cannot be imported or loaded; setup, teardown, a cleanup, a fixture or a decorator of the test failed; a test passed although it was marked as an expected failure; an attempt failed and a rerun of the same test did not; the runner has no result for a test, for example with `--setup-only`; a test of a refactor was skipped on the base; a time limit, a signal or an unexpected exit status ended a run; no test ran, or not all of them; two Bats tests have the same name; a test has a result on one side only; the tool cannot read a result; or no adapter supports a changed test file |
 | `not-applicable` | The change is T0 or T1; or the risk map of the base excludes `red-green` for its paths; or the event is not `pull_request` |
 
 The job succeeds only for `pass` and `not-applicable`.
@@ -1540,6 +1540,13 @@ one "proof", and `fail` when there is none. The details:
   `source` or `.`, and a file that the shell of the test file cannot open. The tool reads this from the line of the failed
   command and from the messages. So a line such as `source lib.sh; [ "$x" = 1 ]` is unproven whichever part fails:
   put the two commands on two lines.
+- **A test passes only when its runner reports that it passed.** An unknown report, or none, is unproven.
+- **An expected failure (xfail) that fails counts as skipped.** One that passes is unproven, strict or not. One that fails with
+  an exception that `raises` does not name is a normal failure.
+- **Reruns.** With pytest-rerunfailures, a test is red only when every attempt fails. A test that fails once and then passes
+  is unproven, on the base and on the head. Bats does not report its retries, so a file with `BATS_TEST_RETRIES` is unproven.
+  The tool does not see that setting in a helper file.
+- **A Bats test that calls `exit 0`** is unproven. Bats reports it as failed, but no check failed.
 - **One unproven event spoils the test.** A test that fails on the base and then has an `ImportError` in `tearDown` is unproven,
   not red. Bats does not report a `teardown` that fails after the test itself has failed, so there the test stays red.
 - **A skipped test did not pass,** unless it is skipped on both sides. Then it counts for nothing: it is no proof, and the
