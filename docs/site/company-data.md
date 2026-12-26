@@ -28,6 +28,8 @@ Read this page before you install, if a company's data or personal data will rea
 
 "Not by default" has exceptions, for example when somebody sends feedback to the vendor or turns sharing on.
 
+**OpenAI API:** for some customers, OpenAI [may use API content](https://help.openai.com/en/articles/5722486) to train the classifiers that detect abuse, **without asking first**. The page names customers without a contact in OpenAI's sales team and without changed storage rules ("modified retention"). A key that you buy yourself on the website can be in this group. OpenAI says that this is separate from the training of its models.
+
 **ChatGPT Free, Plus and Pro:** OpenAI may use your content for training until you turn that off, and this includes the tasks of Codex. Turn off **Improve the model for everyone** in the data controls of ChatGPT before the first task. It counts only for new conversations.
 
 ### What works in this kit, and without a person
