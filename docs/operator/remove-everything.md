@@ -71,7 +71,9 @@ After part 1 the applications are gone. Part 2 deletes the backups too, and nobo
 
 If you want to keep the data, [download the last backup](restore.md#find-and-download-the-backup) after step 1.
 Keep the [backup key](first-install.md#a9-create-the-backup-key-age-key), the key file and its passphrase, as long
-as you keep any backup. Without the key, a backup is of no use.
+as you keep any backup. Without the key, a backup is of no use. Before you delete anything, check that your copy of the key
+[opens a real backup](live-checks.md#restore-drill-can-you-open-a-real-backup). With `custody` = `vault`, the key vault has a
+second copy, and part 3 deletes it.
 
 ## Part 1: day 0
 
@@ -262,7 +264,8 @@ identities. In the other order, Azure keeps the roles as
    az resource list --resource-group rg-<prefix>-drill --subscription <vault-subscription-id> --query "[].id" -o tsv
    ```
 
-   Expected: both print nothing. If a line appears, do not delete that group. Go back to
+   Expected: both print nothing. `ResourceGroupNotFound` is also right for `<target-rg>` if the host file has
+   `"rg_managed_by": "host"`: then the destroy deleted the group too. If a line appears, do not delete that group. Go back to
    [step 1](#1-destroy-every-server), or keep the group if you use it for something else.
 2. Delete each group that is empty. **Cannot be undone.**
 
@@ -470,9 +473,9 @@ Do not give yourself this role before they have decided.
    jq -r .custody config/instance.tfvars.json
    ```
 
-   Expected: `kv-<prefix>`, `true` and `90`, then `operator`: you have the backup key, and the key vault is empty. If the
-   last line is `vault`, the key vault holds the only copy of the backup key. A backup that you downloaded cannot be opened
-   without it: stop if you still need one.
+   Expected: `kv-<prefix>`, `true` and `90`, then `operator`: only you have the backup key, and the key vault is empty. If the
+   last line is `vault`, the key vault has a second copy of the key. The first one is the key file from A9. If you keep a
+   downloaded backup and do not have that file and its passphrase, stop: nobody can open the backup without the key.
 2. Delete it:
 
    ```sh
@@ -523,10 +526,11 @@ Do not give yourself this role before they have decided.
 
    ```sh
    az resource list --resource-group rg-<prefix>-vault --subscription <vault-subscription-id> --query "[].id" -o tsv
+   az lock list --resource-group rg-<prefix>-vault --subscription <vault-subscription-id> --query "[].id" -o tsv
    ```
 
-   Expected: nothing. If a line appears, do not delete the group: do the missing step above, or find out who made that
-   resource.
+   Expected: both print nothing. If the first one prints a line, do not delete the group: do the missing step above, or find
+   out who made that resource. If the second one prints a line, somebody else locked the group: ask them first.
 2. Delete it. **Cannot be undone.**
 
    ```sh
