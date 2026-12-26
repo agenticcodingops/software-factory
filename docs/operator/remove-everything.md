@@ -22,6 +22,10 @@ you use two tenants, stop and report.
 installation, and it needs the Terraform state and the approvals in GitHub. If you remove one of them first, no
 workflow can destroy the server any more.
 
+**Part 2 may not work.** It uses a rule of Azure to delete the backups, and Microsoft's documentation says that such a rule
+does not delete files in a protected container. Read [the open question](#open-question-will-the-rule-delete-the-files)
+before you plan the dates. In the worst case the vault stays, and costs a little, until the question is answered.
+
 No step on this page removes the protection of the backups. Do not try to do that to save time: the vault costs only
 a little. The delete locks of the storage accounts go only in part 3, when no backup is left.
 
@@ -29,7 +33,7 @@ a little. The delete locks of the storage accounts go only in part 3, when no ba
 
 | What stays | How long | Cost |
 | --- | --- | --- |
-| Backups and records in `<prefix>backups` | 30 days after the last one was written. Nobody should delete them earlier. Then 7 to 10 days until Azure has really deleted them | about £0.03 for each GB a month ([below](#how-much-the-backups-cost)) |
+| Backups and records in `<prefix>backups` | 30 days after the last one was written. Nobody should delete them earlier. Then 7 to 10 days until Azure has really deleted them, if the rule of part 2 works ([open question](#open-question-will-the-rule-delete-the-files)) | about £0.03 for each GB a month ([below](#how-much-the-backups-cost)) |
 | Terraform state, `<prefix>staging`, key vault | until part 3 | almost nothing. The whole vault is under £3 a month ([Cost](cost.md#what-still-costs-money-while-the-vm-is-off)) |
 | The deleted key vault, and its name `kv-<prefix>` | 90 days after you delete it. Purge protection is on, so [nobody can shorten this, also not Microsoft](https://learn.microsoft.com/en-us/azure/key-vault/general/key-vault-recovery#what-are-soft-delete-and-purge-protection). Until then you cannot use this name again | [no bill](https://learn.microsoft.com/en-us/azure/key-vault/general/soft-delete-overview#billing-implications) |
 | The deleted app registration | [30 days](https://learn.microsoft.com/en-us/entra/identity-platform/howto-restore-app). You can restore it in this time | nothing |
@@ -63,7 +67,7 @@ For example, 45 backups of 1 GB each cost about £1.30 a month.
 
 ## Before you begin: keep what you want
 
-After part 1 the applications are gone. After part 2 the backups are gone too, and nobody can bring them back.
+After part 1 the applications are gone. Part 2 deletes the backups too, and nobody can bring them back.
 
 If you want to keep the data, [download the last backup](restore.md#find-and-download-the-backup) after step 1.
 Keep the [backup key](first-install.md#a9-create-the-backup-key-age-key), the key file and its passphrase, as long
@@ -94,16 +98,37 @@ as you keep any backup. Without the key, a backup is of no use.
    - Nothing: this server is gone already. Go to the next one.
    - A line with `Microsoft.Compute/virtualMachines`: do [Destroy the host](teardown.md#destroy-the-host), steps 1 to 4.
      For a first install that never finished, do
-     [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). For an old server that you
+     [Remove a first install that stopped](teardown.md#remove-a-first-install-that-stopped). If Azure shows the server as
+     `Failed`, do the item "The VM exists and Azure shows it as Failed" in
+     [When the run stops](first-deploy.md#b4-when-the-run-stops), without its last point, and then
+     [A first install without a server](#a-first-install-without-a-server). For an old server that you
      replaced after a [restore](restore.md), stop and report.
-   - No such line, but a disk `<target>-data`: the server is parked. Read
-     [Park instead of destroy](teardown.md#park-instead-of-destroy). If the workflow refuses the destroy, see
-     [A parked server that no workflow can destroy](#a-parked-server-that-no-workflow-can-destroy).
+   - No such line, but a disk `<target>-data`: ask Azure if a server ever used this disk:
+
+     ```sh
+     az disk show --name <target>-data --resource-group <target-rg> --subscription <target-subscription-id> \
+       --query "[diskState, lastOwnershipUpdateTime, LastOwnershipUpdateTime]"
+     ```
+
+     - `Unattached` and no time (`null`): Azure refused the server of your first install, for example because of a quota.
+       Do [A first install without a server](#a-first-install-without-a-server).
+     - `Unattached` and a time: a server used the disk. If a run of `ph-teardown` ended with `parked: <target>`, read
+       [Park instead of destroy](teardown.md#park-instead-of-destroy). If the workflow then refuses the destroy, see
+       [A parked server that no workflow can destroy](#a-parked-server-that-no-workflow-can-destroy). If no run printed that
+       line, a park or a destroy was interrupted: look for its last lines in the table of
+       [Park instead of destroy](teardown.md#park-instead-of-destroy) or in
+       [After an unprotected-disk notice](teardown.md#after-an-unprotected-disk-notice).
+     - Any other word: stop and report.
+   - Neither a server nor this disk, but other lines: if this is a first install that never got a server, do
+     [A first install without a server](#a-first-install-without-a-server). Otherwise stop and report.
+
+   With more than one server, do the last two sections of this page last: they turn off the workflows that the other servers need.
 
    **Cannot be undone:** the destroy deletes the server and its data disk. Only the final backup is left.
 
    You do not need to commit the destroy line or run `trust ... --remove-target`, because nothing will be installed again.
-3. [Delete the tailnet device by hand](teardown.md#delete-the-tailnet-device-by-hand), once for each server.
+3. [Delete the tailnet device by hand](teardown.md#delete-the-tailnet-device-by-hand), once for each server. A server that
+   never joined the tailnet has no device.
 4. Run the command of item 2 again for each group. Expected: it prints nothing.
 
 **Do not go on while a server exists.** From step 2 on, the workflows cannot remove it, back it up or stop it.
@@ -199,6 +224,8 @@ identities. In the other order, Azure keeps the roles as
    `Cost Management Reader`, `Cost Management Contributor`, or a name that starts with `<prefix> SF`. If you see `Owner`
    or the group of another product, stop: do not run item 2, and report it.
 
+   With `custody` = `vault` in `config/instance.tfvars.json` there is one line more: `Key Vault Secrets User` on `kv-<prefix>`.
+
    The roles on the storage accounts are left out on purpose. The accounts have a delete lock, which also protects their
    roles. They go away in part 3, with the accounts.
 2. Delete the roles in the file. **Cannot be undone:** from now on no workflow can work in Azure.
@@ -288,10 +315,22 @@ The fixture repository is yours: this page does not touch it.
 
 ## Part 2: after 31 days, let Azure delete the backups
 
-Azure deletes each backup by itself, 45 days after it was made. But the same container also holds small records of the
-workflows (`receipts/`), and no rule deletes those. An account with this protection can be deleted
+This product gave Azure a rule to delete each backup 45 days after it was made. But the same container also holds small
+records of the workflows (`receipts/`), and no rule deletes those. An account with this protection can be deleted
 [only when it is empty](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-version-level-worm-policies#deletion).
-So you give Azure one new rule that empties the whole account.
+So you give Azure one new rule for the whole account.
+
+### Open question: will the rule delete the files?
+
+Microsoft writes about these rules: "The delete action of a lifecycle management policy won't work with any blob in an
+immutable container" ([known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/lifecycle-management-overview#known-issues-and-limitations)).
+The container `backups` is such a container. Microsoft does not say if this is still true for a file whose 30 days are over,
+and nobody has tried it here. The rule of 45 days has the same question.
+
+Try it when you no longer need the backups. If the rule does not work, nothing is deleted, and part 3 tells you
+[what to do then](#if-the-number-does-not-fall).
+
+### Give Azure the rule
 
 1. Find out when the last file was written. Every file is protected for 30 days from its own time:
 
@@ -316,7 +355,7 @@ So you give Azure one new rule that empties the whole account.
    ```
 
    Expected: `expire-backups` and `expire-staging`. Both are from this product.
-3. Write the new rule to a file, and give it to the account. **Cannot be undone:** some days later all backups are gone.
+3. Write the new rule to a file, and give it to the account. **Cannot be undone:** if the rule works, all backups are gone some days later.
 
    ```sh
    cat > "$HOME/sf-remove-rule.json" <<'JSON'
@@ -346,8 +385,27 @@ az storage blob list --account-name <prefix>backups --container-name backups --i
   --auth-mode login --subscription <vault-subscription-id> --query "length(@)" -o tsv
 ```
 
-Expected: `0`. With another number, wait some days and run it again. If the number has not changed 14 days after part 2,
-stop and report. **Do not go on before it is `0`.** The next step removes the lock that protects the account.
+Expected: `0`. With another number, wait some days and run it again. **Do not go on before it is `0`.** The next step
+removes the lock that protects the account.
+
+#### If the number does not fall
+
+If the number is still the same 14 days after part 2, the rule does not work for these files
+([open question](#open-question-will-the-rule-delete-the-files)). Stop here and report it. Nothing is broken: the vault
+stays as it is and costs under £3 a month.
+
+Microsoft documents another way: when the 30 days of a file are over, its version
+[can be deleted](https://learn.microsoft.com/en-us/azure/storage/blobs/immutable-version-level-worm-policies#scenarios) by hand.
+This page gives no commands for it, because the maintainers of this product have not decided two things yet:
+
+- **The role.** You have only `Storage Blob Data Reader`. To delete an old version you need
+  [`Storage Blob Data Owner`](https://learn.microsoft.com/en-us/azure/storage/blobs/versioning-overview#azure-rbac-action-to-delete-a-blob-version),
+  or a new custom role. `Storage Blob Data Owner` can also
+  [remove the protection](https://learn.microsoft.com/en-us/rest/api/storageservices/delete-blob-immutability-policy) of files
+  whose protection is not locked.
+- **The tool.** `az storage blob delete` cannot delete one version, at least in version 2.81.0.
+
+Do not give yourself this role before they have decided.
 
 ### 2. Remove the locks of the three storage accounts
 
@@ -552,6 +610,57 @@ These things cost nothing, and other products can use them:
 - the enterprise application `AzNS AAD Webhook`;
 - your organization, your tailnet, the fixture repository and the accounts of `<machine-user>`.
 
+## A first install without a server
+
+Azure refused the server, so `ph-deploy` stopped early. The other resources exist and cost money: at least the disk
+and the public IP address. `ph-teardown` cannot remove them: without a server and without a backup it refuses
+`backup-receipt-required`. For this case only, and only because you will not install this product here again, you can
+delete the rest by hand. After that, no workflow can work with this target again.
+
+No data can be lost: no server ever used the disk.
+
+1. If you have other servers, [destroy them](#1-destroy-every-server) first. Then do
+   [step 2 of part 1](#2-turn-the-workflows-off), so that no run works with this target.
+2. Look at what is there:
+
+   ```sh
+   az vm list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].id" -o tsv
+   az resource list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].id" -o tsv
+   az disk show --name <target>-data --resource-group <target-rg> --subscription <target-subscription-id> \
+     --query "[diskState, lastOwnershipUpdateTime, LastOwnershipUpdateTime]"
+   az consumption budget list --resource-group <target-rg> --subscription <target-subscription-id> --query "[].name" -o tsv
+   az consumption budget list --subscription <target-subscription-id> --query "[].name" -o tsv
+   ```
+
+   Expected: no VM. The disk is `Unattached` and has no time, or it does not exist. The budgets of this product are
+   `<target>-rg` for the group and `<target>-subscription` for the subscription. The resources are some or all of these.
+   How many depends on where the run stopped:
+
+   | Order | Name | What it is |
+   | --- | --- | --- |
+   | 1 | `<target>-data` | the disk |
+   | 2 | `<target>-nic` | the network card |
+   | 3 | `<target>-egress` | the public IP address |
+   | 4 | `<target>-vnet` | the network |
+   | 5 | `<target>-nsg` | the network security group |
+   | 6 | `<target>-deallocator` | the Logic App |
+   | 7 | `<target>-email`, `<target>-deallocate` | the two action groups |
+
+   If there is a VM, a disk with a time, or a resource with another name, stop and report.
+3. Delete the budgets that exist, then the disk, then each other resource in the order of the table, because Azure refuses to
+   delete a network that is in use. `<resource-id>` is its line from item 2. **Cannot be undone.**
+
+   ```sh
+   az consumption budget delete --budget-name <target>-rg --resource-group <target-rg> --subscription <target-subscription-id>
+   az consumption budget delete --budget-name <target>-subscription --subscription <target-subscription-id>
+   az disk delete --name <target>-data --resource-group <target-rg> --subscription <target-subscription-id>
+   az resource delete --ids "<resource-id>"
+   ```
+
+4. If there was a Logic App, delete its role as in item 5 of
+   [the next section](#a-parked-server-that-no-workflow-can-destroy).
+5. Go on with [part 1, step 1](#1-destroy-every-server), item 4.
+
 ## A parked server that no workflow can destroy
 
 After a park, `ph-teardown mode=destroy` can refuse for good
@@ -561,7 +670,8 @@ workflow can work with this target again.
 
 1. **Your data.** The disk holds the only copy of everything that is newer than the last backup. Go on only if you do not need
    it, or if you have [downloaded and opened](live-checks.md#restore-drill-can-you-open-a-real-backup) the final backup.
-2. Do [step 2 of part 1](#2-turn-the-workflows-off) first, so that no run works with this target.
+2. If you have other servers, [destroy them](#1-destroy-every-server) first: the next command turns off all workflows, and
+   they need them. Then do [step 2 of part 1](#2-turn-the-workflows-off), so that no run works with this target.
 3. Look at what is there:
 
    ```sh
