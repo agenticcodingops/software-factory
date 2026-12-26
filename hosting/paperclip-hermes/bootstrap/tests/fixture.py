@@ -681,7 +681,7 @@ if exe == 'az':
         if 'page=2' not in option('--url'):
             out({'value': [{'resourceType': 'disks', 'name': 'Standard_LRS'}], 'nextLink': option('--url') + '&page=2'})
         out({'value': [{'resourceType': 'virtualMachines', 'name': name, 'family': 'standardBasv2Family', 'capabilities': [{'name': 'vCPUs', 'value': '4'}],
-                        'restrictions': [{'type': 'Location', 'reasonCode': 'NotAvailableForSubscription'}] if os.environ.get('SKU_RESTRICTED') else []}
+                        'restrictions': [{'type': kind, 'reasonCode': 'NotAvailableForSubscription'} for kind in os.environ.get('SKU_RESTRICTED', '').split()]}
                        for name in os.environ.get('SKUS', 'Standard_B4as_v2').split()]})
     if args[:3] == ['rest', '--method', 'get'] and arm.endswith('/usages'):
         # https://learn.microsoft.com/en-us/rest/api/compute/usage/list

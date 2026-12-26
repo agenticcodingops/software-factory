@@ -5523,8 +5523,11 @@ PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"nam
 @test 'check fails for a VM size that Azure or the product does not offer' {
   SKUS=Standard_B2as_v2 checked 11 1 1
   [[ "$output" == *'FAILED: VM size: Azure does not offer Standard_B4as_v2 in exampleregion'*'NOT KNOWN: vCPU quota: the vCPUs of the size are not known'* ]]
-  SKU_RESTRICTED=1 checked 12 1 0
+  SKU_RESTRICTED='Zone Location' checked 12 1 0
   [[ "$output" == *'FAILED: VM size: Azure restricts Standard_B4as_v2'* ]]
+  # The host uses no availability zone.
+  SKU_RESTRICTED=Zone checked 13 0 0
+  [[ "$output" == *'OK: VM size: Standard_B4as_v2 is offered in exampleregion. Azure restricts only its zones'* ]]
   checked 11 1 1 --vm-size Standard_A1
   [[ "$output" == *'FAILED: VM size: this product cannot use Standard_A1: allowed are the families'* ]]
 }
@@ -5539,12 +5542,12 @@ PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"nam
 
 @test 'check fails for a region without a paired region' {
   REGIONS='{"value": [{"name": "exampleregion", "metadata": {}}]}' checked 12 1 0
-  [[ "$output" == *'FAILED: Paired region: The region exampleregion has no paired region'* ]]
+  [[ "$output" == *'FAILED: Paired region: The region exampleregion has no paired region'*'If you have no config/instance.tfvars.json yet, change --location and your list of values'* ]]
 }
 
 @test 'check fails for a name that is taken in Azure or has a wrong form' {
   VAULT_GROUP_MISSING=1 NAMES_TAKEN='examplebackups kv-example' checked 12 1 0
-  [[ "$output" == *'FAILED: Names of the storage accounts and the key vault: Azure cannot give you the name examplebackups and the name kv-example'* ]]
+  [[ "$output" == *'FAILED: Names of the storage accounts and the key vault: Azure cannot give you the name examplebackups and the name kv-example'*'If you have no config/instance.tfvars.json yet, change --prefix or --state-account and your list of values'* ]]
   checked 12 1 0 --prefix Example-1
   [[ "$output" == *'FAILED: Names of the storage accounts and the key vault: Supply a 1-17 lowercase'* ]]
 }
@@ -5553,8 +5556,11 @@ PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"nam
   # 14 hours at 0.2 are 84 for 30 days and 98 for 35 days: above 80 % of the budget of 80. 150 - 84 is below the headroom of 80.
   checked 12 1 0 --hours 14
   [[ "$output" == *'FAILED: Budget: Standard_B4as_v2 costs GBP 84.00 for 30 days with 14 hours a day'*'35 days cost more than 80 % of the budget of the host, and less than headroom is left of monthly_credit. Change these numbers or plan fewer hours'* ]]
-  checked 13 0 0 --hours 24 --monthly-credit 400 --headroom 250 --pilot-monthly-cap 300 --currency usd
-  [[ "$output" == *'costs USD 144.00'* ]]
+  # The two examples for always_on in docs/operator/cost.md, and a cap that is too low.
+  PRICE=0.1296 checked 13 0 0 --hours 24 --monthly-credit 160 --headroom 20 --pilot-monthly-cap 160 --currency gbp
+  [[ "$output" == *'OK: Budget: Standard_B4as_v2 costs GBP 93.31'*'needs override_cost true in its host file'* ]]
+  PRICE=0.0648 SKUS=Standard_B2as_v2 checked 13 0 0 --hours 24 --monthly-credit 100 --headroom 20 --pilot-monthly-cap 90 --vm-size Standard_B2as_v2
+  PRICE=0.1296 checked 12 1 0 --hours 24 --monthly-credit 160 --headroom 20 --pilot-monthly-cap 90
 }
 
 @test 'check never reports a point that it could not read as OK' {
@@ -5563,6 +5569,8 @@ PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"nam
   for case in '8 2 --only-show-errors' '1 0 user/memberships' '2 0 /skus' '1 0 /usages' '1 0 /locations?' '1 0 checkNameAvailability'; do
     read -r unknown failed fail <<<"$case"
     FAIL="$fail" checked "$((13 - unknown - failed))" "$failed" "$unknown"
+    # The region cannot change after step A8, so the line says how to get the answer before it.
+    [ "$fail" != /skus ] || [[ "$output" == *"NOT KNOWN: VM size: "*"before step A8"*"run az vm list-skus --location exampleregion --size Standard_B4as_v2 --subscription $TARGET_SUB -o table"* ]]
   done
   GH_SCOPES=workflow NO_COST=new NO_PRICE=1 checked 9 0 4
   [[ "$output" == *'NOT KNOWN: GitHub plan: GitHub did not show the plan'*'--scopes admin:org'* ]]

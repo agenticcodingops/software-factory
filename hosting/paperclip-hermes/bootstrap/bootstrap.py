@@ -1989,18 +1989,22 @@ class Bootstrap:
         require(all(0 < value < float("inf") for value in numbers.values()), "The numbers for check must be greater than 0")
         require(numbers["hours"] <= 14 or numbers["hours"] == 24,
                 "--hours: a server runs at most 14 hours a day, or 24 with always_on")
-        settings = {**numbers, "billing_period_start_day": 1}  # Any day does: only the answer counts here, not the amount.
+        # Any day does: only the answer counts here, not the amount. docs/operator/cost.md sets override_cost for a server with always_on.
+        always_on = numbers["hours"] == 24
+        settings = {**numbers, "billing_period_start_day": 1, "override_cost": always_on}
         start, end, credit, budget = ops.cost_settings(None, _utcnow(), lambda _target, name, default=None: settings.get(name, default))
         results, sku = [], {}
 
-        def point(label, read, unknown):
+        def point(label, read, unknown, options=None):
+            """options: what to change here, for a check whose text names the configuration file."""
             try:
                 results.append(("OK", label, read()))
             except Exception as error:
                 if self.interrupted:
                     raise
                 failed = isinstance(error, Refusal) and not isinstance(error, Unread)
-                results.append(("FAILED", label, str(error)) if failed else ("NOT KNOWN", label, unknown))
+                hint = f". If you have no config/instance.tfvars.json yet, change {options} and your list of values" if options else ""
+                results.append(("FAILED", label, str(error) + hint) if failed else ("NOT KNOWN", label, unknown))
 
         def enterprise():
             self.check_plan(org)
@@ -2060,9 +2064,12 @@ class Bootstrap:
                      if item["resourceType"] == "virtualMachines" and item["name"].lower() == size.lower()]
             require(found, f"Azure does not offer {size} in {location}. Choose another size or another region")
             sku.update(family=found[0]["family"], vcpus=next(int(c["value"]) for c in found[0]["capabilities"] if c["name"] == "vCPUs"))
-            require(not found[0].get("restrictions"), f"Azure restricts {size} in {location} for this subscription. Choose another size or "
-                    "another region, or ask Azure support for access")
-            return f"{size} is offered in {location}"
+            # The host uses no availability zone, so a restriction of zones does not stop it. az vm list-skus decides in the same way:
+            # https://github.com/Azure/azure-cli/blob/dev/src/azure-cli/azure/cli/command_modules/vm/_vm_utils.py (is_sku_available)
+            restrictions = found[0].get("restrictions") or []
+            require(all(item["type"] == "Zone" for item in restrictions), f"Azure restricts {size} in {location} for this subscription. "
+                    "Choose another size or another region, or ask Azure support for access")
+            return f"{size} is offered in {location}" + (". Azure restricts only its zones, and this product uses none" if restrictions else "")
 
         def quota():
             # https://learn.microsoft.com/en-us/rest/api/compute/usage/list
@@ -2092,14 +2099,14 @@ class Bootstrap:
             progress(f"READ HTTPS GET {plan.PRICES_ENDPOINT}", flush=True)
             monthly = plan.hourly_price(size, location, currency) * numbers["hours"] * 30
             text = f"{size} costs {currency} {monthly:.2f} for 30 days with {numbers['hours']:g} hours a day, without its disks and its IP address"
+            if always_on:
+                text += ". A server with always_on needs override_cost true in its host file, and this line counts with it"
             limits = ["35 days cost more than " + limit for limit in plan.limits_passed(monthly, credit, budget)]
             if cost.headroom(credit, 0, monthly) < numbers["headroom"]:
                 limits.append("less than headroom is left of monthly_credit")
             require(not limits, f"{text}. But {', and '.join(limits)}. Change these numbers or plan fewer hours: docs/operator/cost.md")
             return text
 
-        later = "Azure did not answer. This is normal in a subscription that has never used {0}. "
-        compute = later.format("a VM") + "Step A8 registers it: check this point then, as in docs/operator/first-deploy.md step B1"
         point("GitHub plan", enterprise, "GitHub did not show the plan of the organization: " + ORG_SCOPE)
         point("GitHub organization owner", organization_owner, "GitHub did not show your role in the organization: " + ORG_SCOPE)
         names = {vault: "vault subscription", target: "target subscription"}
@@ -2110,11 +2117,14 @@ class Bootstrap:
         point("Azure cost data", cost_data, "Azure has none yet. This is normal in the first 48 hours of a subscription. Run check again later")
         point("Azure cost forecast", forecast, "Azure has none yet. This is normal until about a week after the first charges. "
               "docs/operator/first-install.md step A8 says how to go on without one")
-        point("VM size", vm_size, compute)
-        point("vCPU quota", quota, compute if sku else "the vCPUs of the size are not known. Do first what the line VM size says")
-        point("Paired region", region, "Azure did not give its list of regions. Run check again")
-        point("Names of the storage accounts and the key vault", account_names, later.format("storage or Key Vault") +
-              "Step A8 checks the names before it creates anything")
+        point("VM size", vm_size, "Azure did not answer. This is normal in a subscription that has never used a VM. Clear this line before "
+              f"step A8, because you cannot change the region after it: run az vm list-skus --location {location} --size {size} "
+              f"--subscription {target} -o table, which registers Microsoft.Compute or says what is wrong. Then run check again")
+        point("vCPU quota", quota, "Azure did not answer. Run check again" if sku else
+              "the vCPUs of the size are not known. Do first what the line VM size says")
+        point("Paired region", region, "Azure did not give its list of regions. Run check again", "--location")
+        point("Names of the storage accounts and the key vault", account_names, "Azure did not answer. This is normal in a subscription "
+              "that has never used storage or Key Vault. Step A8 checks the names before it creates anything", "--prefix or --state-account")
         point("Budget", budget_fits, f"no price for {size} in {location}. Compare --location and --currency with Azure's price list, or run check again")
         for status, label, text in results:
             progress(f"{status}: {label}: {text}")

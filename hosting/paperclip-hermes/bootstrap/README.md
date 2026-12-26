@@ -386,9 +386,9 @@ role. A failed point does not stop the other points. The exit code is 1 if a poi
 | Azure Owner role | `az role assignment list`, as in `trust` | everybody with a role on the subscription |
 | Subscription type | [subscription](https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/get). Some types have [no cost data](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data#supported-microsoft-azure-offers) | Owner |
 | Cost data, cost forecast | [query](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage) and [forecast](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage). Both are a `POST` that only reads | Owner. In an Enterprise Agreement, also the setting [Account owners can view charges](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/assign-access-acm-data) |
-| VM size, vCPU quota | [SKUs](https://learn.microsoft.com/en-us/rest/api/compute/resource-skus/list) and [usage](https://learn.microsoft.com/en-us/rest/api/compute/usage/list) | Owner |
+| VM size, vCPU quota | [SKUs](https://learn.microsoft.com/en-us/rest/api/compute/resource-skus/list) (a restriction of zones only is `OK`, because the host uses no zone) and [usage](https://learn.microsoft.com/en-us/rest/api/compute/usage/list) | Owner |
 | Paired region, names | as in `trust` | Owner |
-| Budget | [Azure Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices), with the limits that `ph-plan` uses | everybody, no login |
+| Budget | [Azure Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices), with the limits that `ph-plan` uses. With 24 hours it counts with `override_cost` true, as [the cost page](../../../docs/operator/cost.md#budget-for-a-server-that-runs-24-hours-a-day) says | everybody, no login |
 
 Most `az` commands [register a missing provider](https://github.com/Azure/azure-sdk-for-python/blob/main/sdk/core/azure-mgmt-core/azure/mgmt/core/policies/_base.py)
 by themselves, also when they only read; `az rest` does not. So `check` uses `az rest` for every provider that Azure does not
