@@ -23,7 +23,7 @@ installation, and it needs the Terraform state and the approvals in GitHub. If y
 workflow can destroy the server any more.
 
 No step on this page removes the protection of the backups. Do not try to do that to save time: the vault costs only
-a little.
+a little. The delete locks of the storage accounts go only in part 3, when no backup is left.
 
 ## What stays, for how long, and what it costs
 
@@ -243,6 +243,7 @@ identities. In the other order, Azure keeps the roles as
    az group delete --name <target-rg> --subscription <target-subscription-id>
    az group delete --name rg-<prefix>-drill --subscription <vault-subscription-id>
    ```
+
 3. Check that the budgets are gone too. The destroy deletes them:
 
    ```sh
@@ -473,6 +474,7 @@ stop and report. **Do not go on before it is `0`.** The next step removes the lo
    ```sh
    az group delete --name rg-<prefix>-vault --subscription <vault-subscription-id>
    ```
+
 3. Check all three groups:
 
    ```sh
@@ -583,6 +585,7 @@ workflow can work with this target again.
    az disk delete --name <target>-data --resource-group <target-rg> --subscription <target-subscription-id>
    az resource delete --ids "<resource-id>"
    ```
+
 5. The Logic App had the role `<prefix> SF VM Deallocator` on the group. Find it, and delete the line whose scope is
    `<target-rg>`:
 
@@ -591,6 +594,7 @@ workflow can work with this target again.
      --query "[].[id, scope]" -o tsv
    az role assignment delete --ids "<id>" --subscription <target-subscription-id>
    ```
+
 6. Go on with [part 1, step 1](#1-destroy-every-server), item 3.
 
 > **Report back:** the step where something was different, the command and its message. Remove your IDs first
