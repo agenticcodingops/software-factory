@@ -1,4 +1,4 @@
-"""Find the changed lines of Python code that a mutant should touch.
+"""Find the changed lines of Python code that a mutant should touch, and the lines that a test run proves.
 
 A line counts when it holds code that does something. These do not: a comment, a blank line, a docstring, a type hint, a line
 with only brackets or a keyword such as "return (", "else:", "try:" and "finally:", and the name and the parameter names of a
@@ -16,6 +16,7 @@ import tokenize
 
 DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 VALUES = {"True", "False", "None"}  # keywords for Python, but a value for a reader
+BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.match_case)  # the block below may not run
 EMPTY = {"else", "try", "finally"}  # the lines below them hold the code
 SKIPPED = {tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.NEWLINE, tokenize.ENDMARKER}
 
@@ -117,4 +118,31 @@ def changed(before, after):
                     fresh.add(line)
             # A part that went, or a new bracket, shows on no line of its own. The whole statement is then the change.
             result |= fresh & new.counted or new.counted
+    return result
+
+
+def run(text, recorded, traced):
+    """Return the lines of a file that surely ran.
+
+    recorded holds the lines that ran, and traced all lines that Python can report. In doubt, a line did not run.
+    """
+    tree, result = ast.parse(text), set()
+    for statement in statements(text, tree):
+        if recorded & statement.lines.keys():
+            # Python reports no event for some lines of a longer statement, such as one with only a string.
+            result |= {line for line in statement.lines if line in recorded or line not in traced}
+    source = io.StringIO(text).readlines()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Global, ast.Nonlocal)):
+            result.update(range(node.lineno, node.end_lineno + 1))  # Python never runs it, it only reads it
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, *BRANCHES)):
+            continue
+        first, last = node.body[0], node.body[-1].end_lineno
+        # "if a: b()" and "def f(): b()" are one line. It runs without b(), so its record proves nothing about b().
+        joined = source[first.lineno - 1].encode("utf-8")[:first.col_offset].strip()
+        if joined:
+            result.difference_update(range(first.lineno, last + 1))
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (joined or recorded.isdisjoint(range(first.lineno, last + 1))):
+            # An import runs the first lines of a function, with its defaults. Only a call runs the function.
+            result.difference_update(range(node.lineno, first.lineno))
     return result

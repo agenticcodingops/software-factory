@@ -4520,6 +4520,31 @@
      }
     ]
    }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ]
+   }
   }
  },
  "isinstance-swapped": {
@@ -4677,6 +4702,33 @@
      }
     ]
    }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10
+    ]
+   }
   }
  },
  "isinstance-accepted": {
@@ -4782,24 +4834,10 @@
     ]
    }
   },
-  "mutmut run": {
-   "duration_by_test": {
-    "tests/test_delete.py::test_any_old_account_may_go": 0,
-    "tests/test_price.py::test_no_discount": 0
-   },
-   "tests_by_mangled_function_name": {
-    "access.delete.x_may_delete": [
-     "tests/test_delete.py::test_any_old_account_may_go"
-    ]
-   }
-  },
-  "mutants": {
-   "access.delete.x_may_delete__mutmut_1": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if isinstance(user, Account):\n        return False\n    return age > 30\n",
-   "access.delete.x_may_delete__mutmut_2": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return True\n    return age > 30\n",
-   "access.delete.x_may_delete__mutmut_3": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return False\n    return age >= 30\n",
-   "access.delete.x_may_delete__mutmut_4": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return False\n    return age > 31\n"
-  },
   "runs": {
+   "tests for the record of lines": [
+    0
+   ],
    "tests of access.delete.x_may_delete without a mutant": [
     0,
     0,
@@ -4819,6 +4857,890 @@
    "tests with access.delete.x_may_delete__mutmut_4": [
     1
    ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_delete.py::test_any_old_account_may_go": 0,
+    "tests/test_price.py::test_no_discount": 0
+   },
+   "tests_by_mangled_function_name": {
+    "access.delete.x_may_delete": [
+     "tests/test_delete.py::test_any_old_account_may_go"
+    ]
+   }
+  },
+  "mutants": {
+   "access.delete.x_may_delete__mutmut_1": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if isinstance(user, Account):\n        return False\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_2": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return True\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_3": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return False\n    return age >= 30\n",
+   "access.delete.x_may_delete__mutmut_4": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return False\n    return age > 31\n"
+  }
+ },
+ "isinstance-alone": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6,
+     10
+    ],
+    "touched": [
+     11
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    return is_limited(user) or age > 60"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    return is_limited(None) and age > 60"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    return is_limited(user) and age >= 60"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    return is_limited(user) and age > 61"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     10,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     10,
+     11
+    ]
+   }
+  }
+ },
+ "isinstance-later": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ]
+   }
+  }
+ },
+ "default": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     9
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 6,
+      "end": 6,
+      "name": null
+     }
+    ],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(None) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) in kinds:",
+       "        return False",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return True",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_5",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_5(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ]
+   }
+  }
+ },
+ "line-tested": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ],
+   "tests of access.delete.x_may_delete without a mutant": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with access.delete.x_may_delete__mutmut_1": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_2": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_3": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_4": [
+    1
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_delete.py::test_an_old_limited_account_may_go": 0,
+    "tests/test_price.py::test_no_discount": 0
+   },
+   "tests_by_mangled_function_name": {
+    "access.delete.x_may_delete": [
+     "tests/test_delete.py::test_an_old_limited_account_may_go"
+    ]
+   }
+  },
+  "mutants": {
+   "access.delete.x_may_delete__mutmut_1": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if isinstance(user, LimitedAccount):\n        return False\n    if user.locked:\n        raise PermissionError\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_2": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, LimitedAccount):\n        return True\n    if user.locked:\n        raise PermissionError\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_3": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, LimitedAccount):\n        return False\n    if user.locked:\n        raise PermissionError\n    return age >= 30\n",
+   "access.delete.x_may_delete__mutmut_4": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, LimitedAccount):\n        return False\n    if user.locked:\n        raise PermissionError\n    return age > 31\n"
+  }
+ },
+ "line-untested": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ]
+   }
+  }
+ },
+ "line-unrecorded": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "unreadable": "it is missing or empty"
   }
  },
  "untouched-lines": {
@@ -4930,6 +5852,34 @@
        "    return age > 31"
       ]
      }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
     ]
    }
   }

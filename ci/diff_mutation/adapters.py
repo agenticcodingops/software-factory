@@ -21,6 +21,9 @@ class Gap:
     code: str  # the same for a reader
     fails: tuple = NO_TIER  # the tiers in which it fails, unless the base commit accepts it
     removed: bool = False
+    # For changed lines of a function: (line, the code of its statement). At T3, Adapter.settle() must still judge them.
+    lines: tuple = ()
+    skipped: frozenset = frozenset()  # those of the lines where the tool skips the code that changed
 
 
 @dataclass(frozen=True)
@@ -31,6 +34,7 @@ class Inspection:
     units: frozenset = frozenset()  # every unit of the head file
     lines: dict = field(default_factory=dict)  # the first line of each definition of a unit
     fresh: dict = field(default_factory=dict)  # for each changed unit, the changed lines that a mutant should touch
+    code: dict = field(default_factory=dict)  # for each changed unit, the code of the statement on each of its lines
     before: str = ""  # the text of the file before the change, or nothing when it cannot be read
     gaps: tuple = ()
     unchanged: str | None = None  # why there is nothing to judge; None when there is
@@ -81,7 +85,15 @@ class Adapter:
     def plan(self, context, inspections):
         """Return every Mutant of the changed units, and a Gap for each changed part without one. Run no test.
 
-        A part is a unit, a function inside a unit that the tool skips, or a changed line that no mutant touches.
+        A part is a unit, a function inside a unit that the tool skips, or the changed lines that no mutant touches.
+        """
+        raise NotImplementedError
+
+    def settle(self, context, gaps):
+        """Return the final gaps for these gaps with lines, all of T3 files.
+
+        A line fails when no test runs it, or when the tool skips the code that changed on it. Only listed: any other line.
+        A line that this cannot decide counts as not run, and the code of its gap says so.
         """
         raise NotImplementedError
 

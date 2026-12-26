@@ -4,6 +4,7 @@ from fractions import Fraction
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import unittest
 
 CI = Path(__file__).resolve().parents[1]
@@ -11,7 +12,7 @@ spec = importlib.util.spec_from_file_location("diff_mutation_entry", CI / "diff-
 entry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(entry)  # it also puts ci/ on sys.path
 
-from diff_mutation import GateError, changes, config, mutmut_adapter, report, rules  # noqa: E402
+from diff_mutation import GateError, changes, config, mutmut_adapter, python_lines, report, rules  # noqa: E402
 from diff_mutation.adapters import MODULE, Mutant  # noqa: E402
 
 KEY = "shop.price.x_discount__mutmut_2#c52a4d96"
@@ -407,6 +408,64 @@ class ChangedLineTests(unittest.TestCase):
 
     def test_the_body_of_an_overload_never_runs(self):
         self.assertEqual(self.fresh("@overload\ndef f(a): ...\ndef f(a):\n    return a.b\n", ""), [4])
+
+
+class LinesThatRanTests(unittest.TestCase):
+    """What a real run records about a file, and what the gate makes of it."""
+
+    def ran(self, text, call=""):
+        """Run a file as an import does, then call something in it. Return the lines that count as run."""
+        recorded, scope = set(), {}
+
+        def trace(frame, event, _):
+            if frame.f_code.co_filename != "planted.py":
+                return None
+            if event == "line":
+                recorded.add(frame.f_lineno)
+            return trace
+
+        def lines(code):
+            return {line for _, _, line in code.co_lines() if line}.union(*(lines(part) for part in code.co_consts if hasattr(part, "co_lines")))
+
+        code, before = compile(text, "planted.py", "exec"), sys.gettrace()
+        sys.settrace(trace)
+        try:
+            exec(code, scope)
+            exec(call, scope)
+        finally:
+            sys.settrace(before)
+        return python_lines.run(text, recorded, lines(code))
+
+    def test_a_line_runs_only_when_a_test_gets_there(self):
+        text = "def f(a):\n    if a:\n        return 1\n    return 2\n"
+        self.assertEqual(self.ran(text, "f(0)"), {1, 2, 4})
+        self.assertEqual(self.ran(text, "f(1)"), {1, 2, 3})
+
+    def test_an_import_does_not_run_a_function(self):
+        text = "def f(a,\n      b=None):\n    return a\n"
+        self.assertEqual(self.ran(text), set())
+        self.assertEqual(self.ran(text, "f(1)"), {1, 2, 3})
+        self.assertEqual(self.ran("def f(a=None): return a\n", "f()"), set())  # one line: nobody can tell
+
+    def test_a_block_on_the_line_of_its_condition_is_not_proven(self):
+        for text in ("for a in b: c()\n", "while a: c()\n", "if a: c()\n", "if (a or\n    a): c()\n"):
+            with self.subTest(text=text):
+                lines = self.ran(f"a, b, c = 0, [], print\n{text}")
+                self.assertNotIn(1 + text.count("\n"), lines)
+        self.assertEqual(self.ran("try:\n    a\nexcept NameError: b = 1\n"), {1, 2})
+        self.assertEqual(self.ran("if 0:\n    a\nelse: b = 1\n") & {3}, {3})
+
+    def test_a_line_that_python_never_reports_goes_with_its_statement(self):
+        text = "def f(a):\n    global b\n    b = g(\n        'one',\n        'two'\n        'three',\n        a\n    )\n    pass\n\ndef g(*a): pass\n"
+        self.assertLessEqual({2, 3, 4, 5, 6, 7, 9}, self.ran(text, "f(1)"))
+        self.assertEqual(self.ran(text) & set(range(1, 10)), {2})  # "global" is no code that runs
+
+    def test_a_part_of_a_statement_that_did_not_run_is_not_proven(self):
+        text = "def f(a):\n    return (a.one\n            if a else\n            None.two)\n"
+        self.assertEqual(self.ran(text.replace("a.one", "a"), "f(1)") & {2, 4}, {2})
+
+    def test_code_that_python_drops_did_not_run(self):
+        self.assertNotIn(3, self.ran("def f():\n    if False:\n        raise PermissionError\n    return 1\n", "f()"))
 
 
 class MutmutTests(unittest.TestCase):

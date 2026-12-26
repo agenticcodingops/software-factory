@@ -23,7 +23,7 @@ import tokenize
 import tomllib
 
 from . import GATE, GateError, python_lines, risk_map
-from .adapters import BOTH_TIERS, MODULE, ONLY_T3, Adapter, Gap, Inspection, Mutant
+from .adapters import BOTH_TIERS, MODULE, NO_TIER, ONLY_T3, Adapter, Gap, Inspection, Mutant
 
 REQUIREMENTS = GATE / "ci/requirements-mutation.txt"
 SEPARATOR = "ǁ"  # mutmut writes x_function, and xǁClassǁmethod
@@ -228,6 +228,7 @@ def inspect(path, base, head):
     unchanged = None if changed or gaps else "only comments, docstrings or layout changed"
     return Inspection(path=path, changed=frozenset(changed), units=frozenset(after.units), lines=after.lines, gaps=tuple(gaps),
                       fresh={unit: frozenset(python_lines.changed(before.code.get(unit, []), after.code[unit])) for unit in changed},
+                      code={unit: {line: repr(part.key) for part in after.code[unit] for line in part.lines} for unit in changed},
                       before=before.text, unchanged=unchanged)
 
 
@@ -274,10 +275,14 @@ def describe(original, mutated):
     return "; ".join(f"{' '.join(old)} → {' '.join(new)}" for old, new in parts)
 
 
-def _skipped(found, unit, answer, mutated):
-    """Return a Gap for each function that mutmut skips inside this one, and one for the changed lines that it leaves alone."""
+def _line_code(name, lines):
+    return f"line {_numbers(lines)} of function {name}"
+
+
+def _gaps(found, unit, answer, mutated):
+    """Return a Gap for each function that mutmut skips inside this one, and one for the changed lines that no mutant checks."""
     name, gaps, inside = display(unit), [], set()
-    lines = set(found.fresh[unit]) - set(answer["touched"])
+    lines, skipped = set(found.fresh[unit]) - set(answer["touched"]), set()
     for part in answer["skipped"]:
         if part["function"] not in found.lines[unit]:
             continue
@@ -286,10 +291,12 @@ def _skipped(found, unit, answer, mutated):
             inside.update(range(part["start"], part["end"] + 1))
         else:
             # Also when a mutant touches the line: "not isinstance(a, B)" loses its "not", but B stays.
-            lines.add(part["start"])
-    # A function with no mutant at all has a Gap of its own.
-    if mutated and lines - inside:
-        gaps.append(Gap(found.path, name, f"line {_numbers(lines - inside)} of function {name}", ONLY_T3))
+            skipped.add(part["start"])
+    skipped -= inside
+    lines = tuple((line, found.code[unit][line]) for line in sorted((lines | skipped) - inside))
+    if lines or not mutated:
+        code = _line_code(name, dict(lines)) if mutated else f"function {name}, which has nothing to mutate"
+        gaps.append(Gap(found.path, name, code, ONLY_T3 if lines else NO_TIER, lines=lines, skipped=frozenset(skipped)))
     return gaps
 
 
@@ -322,8 +329,9 @@ class Mutmut(Adapter):
             wanted = [part for file in (REQUIREMENTS, *context.config.requirements) for part in ("-r", str(file))]
             context.execute([str(environment / "bin/python"), "-I", "-m", "pip", "install", "--no-input",
                              "--disable-pip-version-check", "--quiet", *wanted], context.workspace, "pip install")
-        context.python, context.mutmut, context.pytest = (str(Path(environment).resolve() / "bin" / name)
-                                                          for name in ("python", "mutmut", "pytest"))
+        # mutmut brings coverage with it.
+        context.python, context.mutmut, context.pytest, context.coverage = (
+            str(Path(environment).resolve() / "bin" / name) for name in ("python", "mutmut", "pytest", "coverage"))
         code = "import importlib.metadata as m, platform; print(platform.python_version(), m.version('mutmut'), m.version('pytest'))"
         versions = context.execute([context.python, "-I", "-c", code], context.folder, "version check").split()
         context.versions.update(zip(("python", "mutmut", "pytest"), versions, strict=True))
@@ -366,10 +374,45 @@ class Mutmut(Adapter):
                 if not found.lines[unit] or not set(found.lines[unit]) <= set(answer["mutable"]):
                     gaps.append(Gap(found.path, name, f"function {name}, which mutmut cannot mutate", BOTH_TIERS))
                     continue
-                if unit not in mutated:
-                    gaps.append(Gap(found.path, name, f"function {name}, which has nothing to mutate"))
-                gaps += _skipped(found, unit, answer, unit in mutated)
+                gaps += _gaps(found, unit, answer, unit in mutated)
+        # No test ran yet: these are the files of the commit, what pip built from them, and the settings of the gate.
+        shutil.copytree(context.workspace, context.folder / "exported", symlinks=True)
         return mutants, gaps
+
+    def settle(self, context, gaps):
+        ran, problem = self._lines_run(context, sorted({gap.path for gap in gaps}))
+        unrun_text = "which no test runs" if problem is None else f"which counts as not run: {problem}"
+        result = []
+        for gap in gaps:
+            code = dict(gap.lines)
+            unrun = code.keys() - gap.skipped - ran.get(gap.path, set())
+            for lines, why in ((gap.skipped, "where mutmut skips the code that changed"), (unrun, unrun_text)):
+                if lines:
+                    # The digest stops an old reason from covering another line of the function.
+                    digest = hashlib.sha256("\n".join(code[line] for line in sorted(lines)).encode("utf-8")).hexdigest()[:8]
+                    result.append(Gap(gap.path, f"{gap.name}#{digest}", f"{_line_code(gap.name, lines)}, {why}", ONLY_T3))
+            if rest := code.keys() - gap.skipped - unrun:
+                whole = gap.code != _line_code(gap.name, code)
+                result.append(Gap(gap.path, gap.name, gap.code if whole else f"{_line_code(gap.name, rest)}, which the tests run"))
+        return result
+
+    def _lines_run(self, context, paths):
+        """Run the selected tests once without a mutant. Return the lines of each file that ran, or why nobody knows."""
+        file, name = context.folder / "lines.coverage", "tests for the record of lines"
+        sources = {path: (context.workspace / path).read_bytes() for path in paths}
+        # Not the settings of the repository: they could leave a file out.
+        record = [context.coverage, "run", f"--rcfile={os.devnull}", f"--data-file={file}"]
+        outcome, text = self._test(context, sources, context.config.tests, name, None, record)
+        if outcome != "survived":
+            context.execute.show(name, text)
+            return {}, "the tests did not pass while the gate recorded the lines that they run"
+        self._renew(context)
+        answer = self._ask(context, "record of lines", record=str(file), paths=paths)
+        if "unreadable" in answer:
+            context.execute.show(name, text)
+            return {}, f"the record of the lines that the tests run cannot be read ({answer['unreadable']})"
+        return {path: python_lines.run(sources[path].decode("utf-8"), set(rows["ran"]), set(rows["traced"]))
+                for path, rows in answer.items()}, None
 
     def _ask(self, context, name, **request):
         return json.loads(context.execute([context.python, "-I", str(Path(__file__).with_name("mutmut_plan.py"))],
@@ -379,8 +422,7 @@ class Mutmut(Adapter):
         if not mutants:
             return {}
         names = {mutant.key: mutant.key.rpartition("#")[0] for mutant in mutants}
-        # No test ran yet: these are the files of the commit, what pip built from them, and the settings of the gate.
-        shutil.copytree(context.workspace, context.folder / "exported", symlinks=True)
+        self._renew(context)  # settle() may have run the tests
         # For the tests of each function. This also runs all tests without a mutant, and once with a function that always
         # raises, so mutmut stops here when the tests fail or do not reach the code. Its result for the one mutant is not used.
         context.execute([context.mutmut, "run", "--max-children", "1", names[mutants[0].key]], context.workspace, "mutmut run")
@@ -432,7 +474,7 @@ class Mutmut(Adapter):
                             "unstable")
         return time.monotonic() - started
 
-    def _test(self, context, files, tests, name, limit):
+    def _test(self, context, files, tests, name, limit, starter=()):
         self._renew(context)
         for path, content in files.items():
             file = context.workspace / path
@@ -442,7 +484,7 @@ class Mutmut(Adapter):
                 compiled.unlink()
         folders = [context.workspace / name for name in ("source", "src", ".")]  # mutmut's order
         status, text = context.execute.attempt(
-            [context.pytest, *PYTEST, *context.config.pytest_args, *tests], context.workspace, name, limit, environment={
+            [*starter, context.pytest, *PYTEST, *context.config.pytest_args, *tests], context.workspace, name, limit, environment={
                 "PYTHONPATH": os.pathsep.join(str(folder.resolve()) for folder in folders if folder.is_dir()),
                 "PYTHONDONTWRITEBYTECODE": "1"})
         return OUTCOMES.get(status, "runtime_error"), text

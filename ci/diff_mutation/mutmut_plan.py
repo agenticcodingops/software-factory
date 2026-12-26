@@ -4,6 +4,8 @@
                                    a mutant touches, and what mutmut skips inside a function. BASE is the text of the file
                                    before the change: what it skipped there too is left out
   {"apply": {PATH: [NAME, ...]}}   the whole file with one mutant in it, for each name
+  {"record": FILE, "paths": [PATH, ...]}   what the coverage data in FILE says about these files: the lines that ran, and all
+                                   lines that Python can report. Or why it cannot be read
 
 mutmut has no command for the first: "mutmut run" always starts the tests. The second is what "mutmut apply" does, for
 many mutants at once. Check the imported functions when the version in ci/requirements-mutation.txt changes.
@@ -14,7 +16,10 @@ import difflib
 import json
 from pathlib import Path
 import sys
+import warnings
 
+from coverage import CoverageData
+from coverage.exceptions import CoverageException
 import libcst as cst
 from libcst.metadata import MetadataWrapper, ParentNodeProvider, PositionProvider
 from mutmut.mutation.diff_apply import read_mutant_function, read_original_function
@@ -181,9 +186,31 @@ def applied(path, names):
     return result
 
 
+def traced(code):
+    """Return the lines of a code object, and of those in it, that Python can report."""
+    return {line for _, _, line in code.co_lines() if line}.union(
+        *(traced(part) for part in code.co_consts if isinstance(part, type(code))))
+
+
+def recorded(file, paths):
+    data = CoverageData(basename=file)
+    try:
+        data.read()  # no error for a missing file
+        if not data.measured_files():
+            return {"unreadable": "it is missing or empty"}
+        # A file that no test imports has no lines.
+        return {path: {"ran": sorted(data.lines(str(Path(path).resolve())) or ()),
+                       "traced": sorted(traced(compile(Path(path).read_bytes(), path, "exec", dont_inherit=True)))} for path in paths}
+    except (CoverageException, OSError) as error:
+        return {"unreadable": f"{type(error).__name__}"}
+
+
 if __name__ == "__main__":
+    warnings.simplefilter("ignore")  # the gate reads stderr too, and a warning about the code of the change is no answer
     request = json.load(sys.stdin)
     answer = {path: listing(path, base) for path, base in request.get("list", {}).items()}
     for path, names in request.get("apply", {}).items():
         answer.update(applied(path, names))
+    if "record" in request:
+        answer = recorded(request["record"], request["paths"])
     json.dump(answer, sys.stdout)

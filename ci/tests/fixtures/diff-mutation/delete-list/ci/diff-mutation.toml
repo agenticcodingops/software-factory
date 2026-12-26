@@ -9,4 +9,4 @@ T3 = 85
 tests = ["tests"]
 
 [accepted_unmutated]
-"src/access/delete.py::may_delete" = "mutmut does not change isinstance(). The delete tests try both kinds of account."
+"src/access/delete.py::may_delete#42c73f9f" = "mutmut does not change isinstance(). The delete tests try both kinds of account."
