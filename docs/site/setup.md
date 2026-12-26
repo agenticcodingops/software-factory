@@ -98,4 +98,4 @@ Follow [First deploy](../operator/first-deploy.md) after the bootstrap. A first 
 
 You need a release later than v0.9.0. v0.9.0 and earlier cannot complete a first install ([Values you will use](../operator/first-install.md#values-you-will-use)).
 
-**Not verified:** the whole deployment. The workflows are tested offline only, and nobody has installed a real host yet. Read [Limits](limits.md) first, and see [Teardown](../operator/teardown.md) for how to remove the host.
+**Not verified:** the whole deployment. The workflows are tested offline only, and nobody has installed a real host yet. Read [Limits](limits.md) first, and see [Teardown](../operator/teardown.md) for how to remove the host, and [Remove everything](../operator/remove-everything.md) for the rest.

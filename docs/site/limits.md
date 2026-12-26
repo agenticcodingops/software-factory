@@ -29,7 +29,7 @@ What this means for you:
 
 Also missing:
 
-- No workflow removes the vault, and no guide covers it. Its backups are protected against deletion for 30 days, and its storage keeps costing a little ([Teardown](../operator/teardown.md)).
+- No workflow removes the vault. You remove it by hand, and nobody has tried the [steps](../operator/remove-everything.md) yet. Its backups are protected against deletion for 30 days, and its storage keeps costing a little until then.
 - There is no SBOM. Releases after v0.9.0 have a build provenance attestation; earlier ones have none ([Verify a kit archive](../ci.md#verify-a-kit-archive)).
 - No tool checks that two different bots reviewed a pull request. A numeric review count cannot do it ([rulesets README](../../hosting/paperclip-hermes/rulesets/README.md)).
 - Committing the ruleset payloads changes no GitHub setting. For an instance, bootstrap `rulesets --apply` sends them ([first install, A11](../operator/first-install.md#a11-rulesets-and-the-merge-gate-rulesets)).

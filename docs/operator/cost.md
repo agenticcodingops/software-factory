@@ -47,7 +47,8 @@ the Azure budgets still work. With `always_on`, `shutdown_time` does not stop th
 ([what you lose](#when-github-actions-does-not-run)). So [set a GitHub usage alert](#set-a-github-usage-alert) now, and look
 at the Actions usage of `<org>` once a month.
 
-To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host).
+To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host). The vault then still costs a
+little, until you [remove everything](remove-everything.md).
 
 ## Check your budget before the first month
 
