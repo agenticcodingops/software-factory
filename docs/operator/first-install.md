@@ -140,6 +140,9 @@ step A8. You can make it after `az login` ([Local tools](#local-tools)).
 
 ## Prerequisites
 
+**For a company, or with personal data:** first read [Company data and AI providers](../site/company-data.md). It says which
+contract, plan and region you need.
+
 ### Accounts and permissions
 
 1. **GitHub.** An organization on **GitHub Enterprise**. `init` refuses Free, Pro and Team plans.
@@ -154,6 +157,13 @@ step A8. You can make it after `az login` ([Local tools](#local-tools)).
    vault subscription and on the target subscription. `trust` checks this with
    `az role assignment list` and refuses otherwise. A subscription with a monthly credit and a
    pay-as-you-go subscription both work: see `monthly_credit` in [A5](#a5-fill-in-the-instance-configuration).
+   - **Some types of target subscription cannot pass the cost checks**, for example Azure for Students, Azure
+     Sponsorship and classic CSP subscriptions: Microsoft's
+     [list](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data#supported-microsoft-azure-offers)
+     names all that have no cost data. `trust` (step A8) then always ends with a refusal, and no option skips it.
+   - **Only the public Azure cloud works**, not [Azure Government](https://learn.microsoft.com/en-us/azure/azure-government/compare-azure-government-global-azure)
+     or [Azure in China](https://learn.microsoft.com/en-us/azure/china/resources-developer-guide). They use other
+     addresses, and the addresses of the public cloud are fixed in the code.
 3. **Microsoft Entra ID**, in the target subscription's tenant: the **Application
    Administrator** role, to create the app registration for the budget alert webhook and give
    Azure Monitor's service principal a role on it (step A12 item 2). Microsoft's secure webhook
@@ -161,6 +171,10 @@ step A8. You can make it after `az login` ([Local tools](#local-tools)).
 4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
    turned on (admin console, DNS page). You need the right to create API access tokens and to
    edit the policy file.
+   - **Do you use Tailscale already? Consider a separate tailnet for this server**, because the setup changes the
+     policy file for all your devices and then locks its editor ([A13](#a13-tailnet-baseline-and-hardening), item 2).
+     A computer can [switch between tailnets](https://tailscale.com/docs/features/client/fast-user-switching), but it
+     is connected to only one at a time.
 5. **A computer in that tailnet**, signed in as `<tailnet-login>`. Only this login may reach the host,
    and you need it halfway through the first install and for every sign-in. It can be the machine that
    you use for the bootstrap. Install the Tailscale client on it and run `sudo tailscale up`.
@@ -186,7 +200,8 @@ command argument, an issue or a workflow input.
    this must not be your own account. With your own token, the agents could do in the fixture repository
    what you may do, including any ruleset bypass that you have, and GitHub would not let you approve
    their pull requests, because they would be yours. There is no safe way to install with one account,
-   also not if you work alone.
+   also not if you work alone. This account can cost a second paid seat: GitHub bills
+   [each member](https://docs.github.com/en/billing/reference/github-license-users) of an organization with a paid plan.
 2. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
    Use one that holds nothing you cannot lose.
    - Create it in an organization, and make `<machine-user>` a member of that organization. A
