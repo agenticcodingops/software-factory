@@ -398,6 +398,20 @@ class GuardTests(DeployTestCase):
                     self.assertIn(text, str(refusal))
                 self.assert_untouched()
 
+    def test_a_wrong_target_file_is_not_reported_as_a_cost_problem(self):
+        text = "resource_group_name required in config/targets/" + w.TARGET + ".json"
+        for override in (False, True):
+            with self.subTest(override_cost=override):
+                self.fresh()
+                self.cost_error = "read"  # the cost query needs the same file
+                self.inputs["override_cost"] = override
+                with mock.patch.object(config, "host", side_effect=config.ConfigError(text)):
+                    refusal = self.run_deploy()
+                self.refused(refusal, "instance-setting-missing")
+                self.assertIn(text, str(refusal))
+                self.assertNotIn("cost", self.stdout)
+                self.assert_untouched()
+
     def test_a_billing_period_without_cost_yet_is_not_unreadable(self):
         self.spent = 0
         self.ok(self.run_deploy())

@@ -1006,6 +1006,10 @@ def guards(job, opts):
             timeguard.not_before(instance["not_before"], now=now())
         except (ValueError, TypeError):
             raise refused("not-before", "wait until the instance not_before time") from None
+    try:
+        config.host(t)  # costs() reads this file too, and would report a wrong setting in it as a failed cost query
+    except config.ConfigError as exc:
+        raise context.WorkflowError("instance-setting-missing", str(exc)) from None
     value, lines = costs(t)
     refusal = None
     try:
