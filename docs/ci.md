@@ -162,8 +162,10 @@ tests, the `kit-e2e` job, the archive test of the release workflow or `ci/renova
 
 On a pull request, the `red-green` job runs the changed tests against the base commit and against the head. It fails when none
 of them fails on the base, because such a test does not show that the change does anything. The job is advice: `checks` does
-not need it, and a red result blocks no merge. To make it required, add `red-green` to `needs` of the `checks` job and test its
-result there, as for `bootstrap-tests`. The operator decides that. See
+not need it, and a red result blocks no merge. The operator decides whether it becomes required. That takes three changes in
+[ci.yml](../.github/workflows/ci.yml): remove the `if:` of the `red-green` job, add the job to `needs` of `checks`, and test its
+result there, as for `bootstrap-tests`. With the `if:`, the job is skipped on other events, and `checks` would then fail on
+`main`. Without it, the job reports `not-applicable` there and succeeds. See
 [Red, then green](../hosting/paperclip-hermes/tools/README.md#red-then-green) for the verdicts and the limits.
 
 ### Coverage floors

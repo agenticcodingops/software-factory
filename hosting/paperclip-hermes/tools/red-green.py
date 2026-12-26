@@ -49,7 +49,9 @@ TEST_NAME = re.compile(r"(test_[^/]*|[^/]*_test)\.(py|sh|cjs|mjs|js|ts|go|rb|rs|
                        r"|[^/]*\.(test|spec)\.[cm]?[jt]sx?|[^/]*\.Tests\.ps1|[^/]*\.tftest\.(hcl|json)|[^/]*\.bats")
 # These say that the test could not run, not that the code is wrong. ADR 0002 counts them as unproven.
 NOT_AN_ANSWER = {"ImportError", "ModuleNotFoundError", "SyntaxError", "IndentationError", "TabError", "TimeoutError",
-                 "TimeoutExpired", "MemoryError", "SystemExit", "KeyboardInterrupt", "GeneratorExit"}
+                 "TimeoutExpired", "MemoryError", "SystemExit", "KeyboardInterrupt", "GeneratorExit",
+                 # A plugin of pytest can report a skip or an xfail as a failure.
+                 "SkipTest", "Skipped", "XFailed"}
 # Bats says this when it, or the shell of a test file, cannot load or open a file.
 NOT_LOADED = re.compile(r"^# (bats_load_safe: Could not find|Could not find library|Error while sourcing library loader) "
                         r"|^# (.*\.bats|bash): line \d+: .*: No such file or directory$"
@@ -117,7 +119,7 @@ class Result(unittest.TextTestResult):
 
     def addUnexpectedSuccess(self, test):
         super().addUnexpectedSuccess(test)
-        self.note(test, "failed")
+        events[test.id()].append(["unproven", True, ["unexpected success"]])
 
 loader = unittest.TestLoader()
 suite = loader.discover(start, pattern=name, top_level_dir=top)
@@ -149,7 +151,7 @@ def pytest_runtest_makereport(item, call):
         in_body, names = describe(getattr(item, "function", None), (error.type, error.value, error.tb))
         if issubclass(error.type, pytest.fail.Exception) and str(error.value).startswith("Timeout"):
             names = ["TimeoutError"]  # from pytest-timeout
-        elif issubclass(error.type, (AssertionError, pytest.fail.Exception)):
+        elif issubclass(error.type, (AssertionError, pytest.fail.Exception)) and not issubclass(error.type, pytest.xfail.Exception):
             kind = "failed"
         report.red_green = [kind, in_body, names]
 
@@ -158,8 +160,9 @@ def pytest_runtest_logreport(report):
     if report.outcome == "skipped":
         events.append(["skipped", True, []])
     elif report.outcome == "failed":
+        # A strict xfail that passes: a failure, but the test itself did not fail.
         strict = str(report.longrepr).startswith("[XPASS(strict)]")
-        events.append(getattr(report, "red_green", None) or ["failed" if strict else "error", True, []])
+        events.append(["unproven", True, ["unexpected success"]] if strict else getattr(report, "red_green", None) or ["error", True, []])
     if report.when == "teardown":
         finished.append(report.nodeid)
 
@@ -498,11 +501,12 @@ def run_side(plan, side, options):
 
 
 def pack(result):
-    text = base64.b64encode(gzip.compress(json.dumps(result).encode(), mtime=0)).decode()
-    if len(text) > MAX_RESULT:
-        for entry in result["files"].values():
-            entry.update(problem="the result is too large", tests={})
-        return pack(result)
+    too_large = {path: {"problem": "the result is too large", "tests": {}} for path in result["files"]}
+    # The paths alone can be too much. A file without an entry is unproven, too.
+    for files in (result["files"], too_large, {}):
+        text = base64.b64encode(gzip.compress(json.dumps({**result, "files": files}).encode(), mtime=0)).decode()
+        if len(text) <= MAX_RESULT:
+            break
     return text
 
 

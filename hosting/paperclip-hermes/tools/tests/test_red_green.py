@@ -8,6 +8,7 @@ reads the tool, so that these tests can fail on a commit that does not have it.
 import ast
 import base64
 import gzip
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import uuid
 
 import yaml
 
@@ -94,6 +97,10 @@ CASES = {
     "subclass": ({**FIXED, CALC: unit("\n        class Unavailable(ImportError): pass\n        if calc.double(5) != 10: raise Unavailable")},),
     "pytest stops": ({**FIXED, PYTEST: "import pytest\nfrom src import calc\n\n\ndef test_a():\n    assert calc.double(5) == 10\n\n\n"
                                        "def test_b():\n    if calc.double(5) != 10: pytest.exit('stop', returncode=1)\n"},),
+    "strict xfail": ({**FIXED, PYTEST: "import pytest\nfrom src import calc\n\n\n"
+                                       "@pytest.mark.xfail(calc.double(5) != 10, strict=True, reason='x')\ndef test_a():\n    pass\n"},),
+    "expected failure": ({**FIXED, CALC: unit("pass").replace("    def test_1", "    @(unittest.expectedFailure if calc.double(5) != 10 "
+                                                              "else lambda test: test)\n    def test_1")},),
     "source in test": ({"src/new.sh": "true\n", "tests/tool.bats": '@test "a" {\n  source src/new.sh\n}\n'},),
     "java": ({**FIXED, CALC: unit(GOOD), "src/test/java/FooTest.java": "x\n"},),
     "one bad file": ({**FIXED, "src/new.py": "", CALC: unit(GOOD), "tests/test_new.py": unit(VACUOUS, top="from src import calc, new")},),
@@ -159,6 +166,12 @@ class RedGreenCase(unittest.TestCase):
     def case(self, name, **more):
         files, *arguments = CASES[name]
         return self.judge(files, *arguments, **more)
+
+    def need_root(self):
+        if os.geteuid() and (not shutil.which("sudo")
+                             or subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode):
+            self.assertNotEqual(os.environ.get("CI"), "true", "sudo is missing in CI")
+            self.skipTest("needs root, or sudo without a password")
 
     def need_bats(self):
         if not shutil.which("bats"):
@@ -264,6 +277,10 @@ class VerdictTests(RedGreenCase):
                 document = self.judge({**FIXED, path: source})
                 self.verdict(document, "unproven", "on base: Odd")
                 self.assertEqual([row["baseline_outcome"] for row in document["tests"]], ["unproven"] * 3)
+
+    def test_unexpected_success_is_unproven(self):
+        # The runner reports a failure, but the test passed on both sides.
+        self.verdict(self.case("expected failure"), "unproven", "test_calc.Case.test_1 on base: unexpected success")
 
     def test_class_setup_that_fails_is_unproven(self):
         setup = "    @classmethod\n    def setUpClass(cls):\n        cls.value = calc.NEW\n"
@@ -484,7 +501,10 @@ def test_a(f):
                 ("def test_a():\n    if calc.double(5) != 10: pytest.fail('Timeout >1.0s')", "unproven", "TimeoutError"),
                 ("def test_a():\n    if calc.double(5) != 10: raise type('odd-name', (Exception,), {})", "pass", "1 of 1"),
                 ("def test_a():\n    if calc.double(5) != 10: pytest.xfail('x')", "fail", "no test failed on base"),
-                ("@pytest.mark.xfail(calc.double(5) != 10, strict=True, reason='x')\ndef test_a():\n    pass", "pass", "1 of 1"),
+                ("@pytest.mark.xfail(calc.double(5) != 10, strict=True, reason='x')\ndef test_a():\n    pass", "unproven", "test_a on base: unexpected success"),
+                ("@pytest.mark.xfail(calc.double(5) != 10, strict=True, raises=KeyError, reason='x')\ndef test_a():\n"
+                 "    assert calc.double(5) == 10", "pass", "1 of 1"),
+                ("async def test_a():\n    pass", "unproven", "outside the test body"),
                 ("if calc.double(5) != 10: raise ValueError\n\n\ndef test_a():\n    pass", "unproven", "pytest exit status 2"),
                 ("def helper():\n    pass", "unproven", "pytest exit status 5"),
                 ("def test_a():\n    if calc.double(5) != 10: pytest.exit('stop', returncode=0)", "unproven", "1 of the collected tests did not finish")):
@@ -504,6 +524,24 @@ def pytest_runtest_logreport(report):
         document = self.judge({**FIXED, "pytests/tests/conftest.py": conftest, "pytests/tests/test_calc.py": unit(GOOD)},
                               "--adapters", '[{"adapter":"pytest","globs":["pytests/**/test_*.py"]}]')
         self.verdict(document, "unproven", "on base: unknown error")
+
+    def test_a_skip_that_a_plugin_reports_as_a_failure_is_unproven(self):
+        conftest = """import pytest
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    report = (yield).get_result()
+    if report.skipped:
+        report.outcome = "failed"
+"""
+        source = "import pytest\nfrom src import calc\n" + "".join(
+            f"\n\ndef test_{name}():\n    if calc.double(5) != 10: pytest.{name}('x')\n" for name in ("skip", "xfail"))
+        document = self.judge({**FIXED, "pytests/tests/conftest.py": conftest, "pytests/tests/test_calc.py": source},
+                              "--adapters", '[{"adapter":"pytest","globs":["pytests/**/test_*.py"]}]')
+        self.verdict(document, "unproven", "on base: ")
+        self.assertEqual([(row["baseline_outcome"], row["baseline_detail"]) for row in document["tests"]],
+                         [("unproven", "Skipped"), ("unproven", "XFailed")])
 
     def bats(self, source, **more):
         self.need_bats()
@@ -557,10 +595,15 @@ class RootTests(RedGreenCase):
     ADAPTERS = '[{"adapter":"unittest","globs":["tests/test_*.py"],"root":true}]'
 
     def as_root(self, body, *arguments, **environment):
-        if os.geteuid() and subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode:
-            self.assertNotEqual(os.environ.get("CI"), "true", "sudo is missing in CI")
-            self.skipTest("needs root, or sudo without a password")
+        self.need_root()
         return self.judge({**FIXED, CALC: unit(body)}, "--adapters", self.ADAPTERS, *arguments, **environment)
+
+    def test_missing_sudo_skips_these_tests_but_not_in_ci(self):
+        for ci, expected in (("", unittest.SkipTest), ("true", AssertionError)):
+            with self.subTest(ci=ci), mock.patch.object(os, "geteuid", return_value=1000), \
+                    mock.patch.object(shutil, "which", return_value=None), mock.patch.dict(os.environ, {"CI": ci}), \
+                    mock.patch.object(subprocess, "run", side_effect=FileNotFoundError("sudo")), self.assertRaises(expected):
+                self.need_root()
 
     def test_runs_as_root_without_tokens(self):
         body = f"{GOOD}\n        self.assertEqual((os.geteuid(), os.environ.get('MY_TOKEN')), (0, None))"
@@ -647,6 +690,33 @@ class TrustTests(RedGreenCase):
                 self.assertIn("\nunproven\n", outputs)
         self.assertEqual(self.judged(packed(), good["head"])[0]["result"], "pass")
 
+    def test_a_result_that_is_too_large_is_unproven(self):
+        self.assertTrue(TOOL.is_file())
+        spec = importlib.util.spec_from_file_location("red_green", TOOL)
+        tool = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, "dont_write_bytecode", True):
+            spec.loader.exec_module(tool)
+
+        def judged(paths, tests):
+            plan = {"base": "a" * 40, "head": "b" * 40, "mode": "red-green", "unknown": [],
+                    "files": [{"adapter": "unittest", "path": path} for path in paths]}
+            results = {}
+            for side, outcome in (("base", "failed"), ("head", "passed")):
+                text = tool.pack({"schema_version": 1, "side": side, "baseline_sha": plan["base"], "subject_sha": plan["head"],
+                                  "files": {path: {"problem": None, "tests": {name: [outcome, ""] for name in tests}} for path in paths}})
+                self.assertLessEqual(len(text), tool.MAX_RESULT)
+                results[side] = tool.unpack(text)
+            return tool.judge(plan, results)[2:]
+        # Random names, because the result is compressed.
+        many = [uuid.uuid4().hex * 2 for _ in range(6000)]
+        self.assertEqual(judged(["a"], ["test"])[0], "pass")
+        for case, paths, tests, reason in (("tests", ["a"], many, "the result is too large"),
+                                           ("paths", many, ["test"], "no usable result for this file")):
+            with self.subTest(case=case):
+                result, text = judged(paths, tests)
+                self.assertEqual(result, "unproven")
+                self.assertIn(reason, text)
+
     def test_plan_starts_no_machine_when_nothing_can_run(self):
         for files in ({"docs/a.md": "b\n"}, {"src/other.py": "VALUE = 2\n"}):
             output = self.folder / "output"
@@ -677,6 +747,10 @@ class PlantedDefectTests(RedGreenCase):
         "a decorator is not the test, pytest": ("pytest patch decorator", "unproven", "inspect.unwrap(function)", "function"),
         "the parent classes count": ("subclass", "unproven", "for item in error[0].__mro__]", "for item in error[0].__mro__[:1]]"),
         "all pytest tests must finish": ("pytest stops", "unproven", 'if data["missing"] > 0:', "if False:"),
+        "a strict xfail that passes is no red": ("strict xfail", "unproven", '["unproven", True, ["unexpected success"]] if strict',
+                                                 '["failed", True, []] if strict'),
+        "an unexpected success is no red": ("expected failure", "unproven", 'events[test.id()].append(["unproven",',
+                                            'events[test.id()].append(["failed",'),
         "a failed source is no red": ("source in test", "unproven", "elif NOT_LOADED.search(notes):", "elif False:"),
         "a test in another language is unproven": ("java", "unproven", "(Tests?|TestCase|Spec|", "(Spec|"),
         "one unproven file is enough": ("one bad file", "unproven", "    if problems:\n        more", "    if False:\n        more"),
