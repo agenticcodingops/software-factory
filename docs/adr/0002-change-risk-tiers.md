@@ -138,10 +138,12 @@ The ids below are fixed. The risk map, the gate result and the checks use exactl
 
 - **A kill needs a control.** A mutant counts as killed only if the same tests, in the same order, pass without a mutant just before and just after it. If they do not, the check fails.
 - **The reviewed list comes from the base commit,** like every other exemption (Decision 1, rule 5). An entry that the change adds takes effect later. A T3 change with a true equivalent therefore needs two pull requests.
-- **"Changed code that produces no mutants" is judged for each function, not for each file.** A changed function that the tool cannot mutate fails at T2 and T3. So does a change that produces no mutants at all.
+- **"Changed code that produces no mutants" is judged for each function, not for each file.** A changed function that the tool cannot mutate fails at T2 and T3, also when it stands inside another function. So does a change that produces no mutants at all.
+- **Each changed line of a mutated function is judged too** (added with issue #255). A line that no mutant touches, or whose changed code the tool skips, such as the arguments of `isinstance()`, is listed at T2 and fails at T3. The guide names the lines that do not count and what still cannot be seen.
+- **Every run starts from the files of the head commit** (added with issue #255). A test cannot detect a mutant with a file that an earlier run wrote in the repository.
 - **Removed code is named.** A method removed from a class that still exists fails at T3, because the class then behaves like its parent.
 - **What is only listed.** Next to code with mutants, these do not fail: code outside functions at T2, and at both tiers imports, the first line of a new class, a function with nothing to mutate, and other removed code. At T3, code outside functions fails.
-- **The way out** of the last three points is an entry with a reason in the base commit's gate config. It is an exclusion for one function instead of a whole path.
+- **The way out** for changed or removed code without mutants is an entry with a reason in the base commit's gate config. It is an exclusion for one function instead of a whole path.
 
 **e) `property-tests`.** Code that handles money, quotas, state machines or untrusted input has tests over generated inputs. The inputs include zero, negative, fractional, maximum and out-of-range values. The seed is printed, and running again with it repeats the run.
 
