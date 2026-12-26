@@ -3387,7 +3387,7 @@ class ResolveSizeTests(DeployTestCase):
         self.prices = {B2: .1, B4: .2}
         self.patch(mock.patch.object(plan.cost, "retail_prices", self.retail))
 
-    def retail(self, filter_text, *, endpoint):
+    def retail(self, filter_text, *, endpoint, currency="USD"):
         size = re.search("armSkuName eq '([^']+)'", filter_text)[1]
         if size not in self.prices:
             raise RuntimeError("fixture")

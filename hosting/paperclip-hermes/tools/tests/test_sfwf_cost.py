@@ -96,6 +96,18 @@ class CostTests(FakeAPITestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 cost.headroom(value, 0)
 
+    def test_a_price_is_only_taken_in_the_requested_currency(self):
+        from sfwf import plan
+        items = [{"retailPrice": .1, "unitOfMeasure": "1 Hour", "currencyCode": "USD"}, {"retailPrice": .2, "unitOfMeasure": "1 Hour", "currencyCode": "GBP"}]
+        with mock.patch.object(cost, "_request", return_value={"Items": items}) as request:
+            self.assertEqual(plan.hourly_price("Standard_B4as_v2", "uksouth"), .1)
+            self.assertNotIn("currencyCode", request.call_args.args[0])
+            self.assertEqual(plan.hourly_price("Standard_B4as_v2", "uksouth", "GBP"), .2)
+            self.assertIn("&currencyCode=GBP", request.call_args.args[0])
+            for wrong in ("EUR", "GBP&x=1"):
+                with self.subTest(wrong), self.assertRaises(ValueError):
+                    plan.hourly_price("Standard_B4as_v2", "uksouth", wrong)
+
     def test_query_and_forecast_use_target_subscription(self):
         from sfwf import azure, config
         with mock.patch.object(config, "host", return_value={"subscription_id": "fixture-subscription"}), mock.patch.object(azure, "az", return_value={"accessToken": "fixture"}), mock.patch.object(cost, "_request", return_value={}) as request:
