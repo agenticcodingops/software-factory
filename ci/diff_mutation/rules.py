@@ -77,7 +77,7 @@ def judge(tier, counts, floor, max_timeout_share):
     result = score(counts).score
     if result is None:
         problems.append(f"{tier}: no mutant is left to score ({counts['total']} in total)")
-    elif not result >= floor:
+    elif not result > floor:
         problems.append(f"{tier}: score {percent(result)}% is below the floor of {percent(floor)}%")
     detected = counts["killed"] + counts["timeout"]
     if counts["timeout"] > max_timeout_share * detected:
