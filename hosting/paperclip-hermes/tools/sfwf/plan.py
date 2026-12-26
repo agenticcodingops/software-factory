@@ -480,17 +480,22 @@ def hourly_price(size, location):
     return min(rates)
 
 
+HOST_CAP = 35  # the default of pilot_monthly_cap in stacks/host/variables.tf
+
+
+def azure_budget(host):
+    """The amount of the Azure budget of the host, as modules/guardrails/main.tf (rg_budget) sets it from the host file."""
+    cap, headroom = ops.number(host.get("pilot_monthly_cap", HOST_CAP)), ops.number(host["headroom"])
+    return max(5, math.floor(cap if host.get("override_cost", False) else min(cap, headroom)))
+
+
 def size_costs(target, sizes, location, *, always_on, host, read=None):
     """What two VM sizes cost, beside the budget of the host and monthly_credit. sizes: (label, size) of the old and the new one.
 
-    Two limits stop the host: the Azure budget, from the values of the host file (host) alone, and ph-cost-guard, which reads
-    the instance file first (ops.setting). When they differ, the lower one is shown.
+    Two limits stop the host: the Azure budget, which follows the host file (host) alone, and ph-cost-guard, which reads the
+    instance file first (ops.setting). When they differ, the lower one is shown.
     Nothing here fails a run: a price or a setting that cannot be read is a line. read is as in ops.cost_settings.
     """
-    def azure_budget(name, key, *, default=None):
-        if key in ("monthly_credit", "headroom", "pilot_monthly_cap", "override_cost"):
-            return host.get(key, 35 if key == "pilot_monthly_cap" else default)  # 35: the default in stacks/host/variables.tf
-        return (read or ops.setting)(name, key, default=default)
     lines, monthly = [], None
     try:
         hours = 24 if always_on else min(14, positive((read or ops.setting)(target, "daily_run_hours", default=14)))
@@ -505,7 +510,8 @@ def size_costs(target, sizes, location, *, always_on, host, read=None):
         except Exception:
             lines.append(f"{target}: {label} {size}: price unavailable")
     try:
-        credit, budget = map(min, zip(*(ops.cost_settings(target, now(), source)[2:] for source in (read, azure_budget))))
+        _, _, credit, budget = ops.cost_settings(target, now(), read)
+        credit, budget = min(credit, ops.number(host["monthly_credit"])), min(budget, azure_budget(host))
     except Exception:
         return lines + [target + ": budget and monthly_credit unavailable: check the cost settings"]
     lines.append(f"{target}: budget of the host {budget:.2f}, monthly_credit {credit:.2f}, both in the billing currency of the subscription. "

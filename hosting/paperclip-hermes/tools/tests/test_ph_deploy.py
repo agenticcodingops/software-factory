@@ -3254,7 +3254,7 @@ class ResolveSizeTests(DeployTestCase):
                 self.assertIn("WARNING: " + B4 + " costs more than " + expected, self.check(B4))
         self.values.update(pilot_monthly_cap=100, monthly_credit=1000)
         for change, budget in ((dict(pilot_monthly_cap=70), "70.00"), (dict(headroom=70), "70.00"), (dict(headroom=70, override_cost=True), "100.00"),
-                               (dict(pilot_monthly_cap=None), "35.00")):
+                               (dict(pilot_monthly_cap=70.9, override_cost=True), "70.00"), (dict(pilot_monthly_cap=None), "35.00")):
             with self.subTest("the Azure budget follows the host file", change=change), mock.patch.dict(self.host_values, change):
                 if self.host_values["pilot_monthly_cap"] is None:
                     del self.host_values["pilot_monthly_cap"]
