@@ -116,6 +116,11 @@
       "pattern": "^(?:[01][0-9]|2[0-3])[0-5][0-9]$",
       "default": "2200"
     },
+    "always_on": {
+      "description": "Set to true to run this host 24 hours a day. The daily stop, the 14-hour limit and daily_run_hours then no longer stop it. It still stops when it expires, at the cost limits and when you stop it. It still makes its nightly backup 45 minutes before shutdown_time. It needs operator_email and alert_application in this file. A drill target ignores it.",
+      "type": "boolean",
+      "default": false
+    },
     "backup_time": {
       "description": "Local backup time as HHMM, at least 45 minutes before shutdown_time.",
       "type": "string",

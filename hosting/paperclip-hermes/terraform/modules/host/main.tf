@@ -150,7 +150,9 @@ module "vm" {
       }
     }
   }
-  shutdown_schedules = { daily = { daily_recurrence_time = var.shutdown_time, timezone = local.shutdown_timezone } }
+  # A disabled schedule stays in Azure, so turning always_on on or off is one update in place. Only another VM replaces it.
+  # https://github.com/Azure/terraform-azurerm-avm-res-compute-virtualmachine/blob/v0.22.1/main.shutdownschedule.tf
+  shutdown_schedules = { daily = { daily_recurrence_time = var.shutdown_time, timezone = local.shutdown_timezone, enabled = !var.always_on } }
   tags               = local.vm_tags
   enable_telemetry   = false
   depends_on         = [module.network]

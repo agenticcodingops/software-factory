@@ -52,7 +52,7 @@ run "first_host_plan" {
 run "initialize_host_for_park" {
   command = apply
 }
-# check-mock-plans.py reads the changes of the next two plans.
+# check-mock-plans.py reads the changes of the next three plans.
 run "unchanged_host_plans_no_change" {
   command = plan
   variables { protocol_tags = { expires = run.initialize_host_for_park.invariants.tags.expires } }
@@ -60,6 +60,13 @@ run "unchanged_host_plans_no_change" {
 run "tool_tag_writes_change_only_the_vm" {
   command = plan
   variables { protocol_tags = { expires = "2099-01-01T00:00:00+00:00", sf-approved-sha = "d87a252bc1f8b4dc7622b53b5f98816e24eb6cba", sf-maintenance-until = "2026-11-26T14:00:00Z" } }
+}
+run "always_on_only_disables_the_daily_shutdown" {
+  command = plan
+  variables {
+    protocol_tags = { expires = run.initialize_host_for_park.invariants.tags.expires }
+    always_on     = true
+  }
 }
 run "park_guard_accepts_vm_and_state_only_patch_delete" {
   command = plan

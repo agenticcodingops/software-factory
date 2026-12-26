@@ -68,6 +68,35 @@ def running_days(starts, stops, now):
     return result
 
 
+def backup_around(day, stamps, now, hours):
+    """True when a backup is dated on this UTC day, or the two around it are at most hours apart.
+
+    An always_on host has only its nightly backup, at a local time. When the clock goes back, two of them are 25 hours
+    apart, and close to midnight UTC a day between them has none.
+    """
+    begin = datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
+    before = max((stamp for stamp in stamps if stamp < begin), default=None)
+    after = min((stamp for stamp in stamps if stamp >= begin), default=now)
+    return after.date() == day or before is not None and after - before <= timedelta(hours=hours)
+
+
+# ops.catch_up needs at most this much longer than the dead-man limit: ph-ops runs every two hours from 07:00 to 23:00 UTC
+# and takes a backup from 07:00 to 23:00 local time, so east of UTC the two leave up to 16 hours a day without a try.
+CATCH_UP = timedelta(hours=18)
+# Without a catch-up, two nightly backups around a missed one are 48 hours apart, and 47 when the clock goes forward.
+UNREPAIRED = timedelta(hours=46)
+
+
+def caught_up(day, stamps, hours):
+    """The hours between the backups around a missed one, when ph-ops took the second as its catch-up; else None."""
+    begin = datetime.combine(day, datetime.min.time(), tzinfo=timezone.utc)
+    before = max((stamp for stamp in stamps if stamp < begin), default=None)
+    after = min((stamp for stamp in stamps if stamp >= begin), default=None)
+    if before is None or after is None or after - before > min(timedelta(hours=hours) + CATCH_UP, UNREPAIRED):
+        return None
+    return round((after - before) / timedelta(hours=1))
+
+
 def verify(target=None, *, clock=None):
     probing = preflight()
     target = target or os.environ["SF_TARGET"]
@@ -146,12 +175,23 @@ def verify(target=None, *, clock=None):
         # The current UTC day is unfinished and its backup may still arrive, so
         # only completed days are required; the next weekly run covers today.
         expected = {day for day in running_days(starts, stops, run.now()) if day < run.now().date()}
+        missing = expected - days
+        if missing and run.always_on:
+            # From the receipts: the lifecycle can have deleted the blob of the first day of the window already.
+            stamps, hours = [timeguard.instant(v["completed_at"]) for v in history], ops.runtime_threshold(run)
+            missing = {day for day in missing if not backup_around(day, stamps, run.now(), hours)}
+            for day in sorted(missing):
+                gap = caught_up(day, stamps, hours)
+                if gap is not None:
+                    # ph-ops has repaired it. A finding would open again every week until the day is 45 days old.
+                    missing.discard(day)
+                    run.lines.append(f"missed backup: none is dated {day.isoformat()}; the next one came {gap} hours after the last one")
         for day in sorted(expected | days):
             key = "day-"+day.isoformat()
             if day < oldest_day:
                 continue
             passed.add(key)
-            if day in expected-days:
+            if day in missing:
                 finding("No data backup for a day the VM ran: "+day.isoformat(), key)
         window = ops.configured(target, "pre_stop_backup_window_minutes", 15)
         for stopped in stops:

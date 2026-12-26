@@ -128,6 +128,19 @@ class RebuildTests(RestoreTestCase):
         self.assertNotIn("encrypt", self.names())
         self.assertIn("recipient-mismatch", self.alert_kinds())
 
+    def test_a_rebuilt_vm_keeps_the_daily_stop_of_azure(self):
+        # The operator pauses ph-ops during a restore, so an always_on host has no other stop then (issue 211).
+        for value in (True, False):
+            with self.subTest(always_on=value):
+                self.fresh()
+                self.rebuild_ready()
+                self.host_values["always_on"] = value
+                with mock.patch.object(self, "plan_for", wraps=self.plan_for) as plans:
+                    self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
+                given = [call.args[1]["always_on"] for call in plans.call_args_list if call.args[0] == "host"]
+                self.assertEqual(set(given), {False})
+                self.assertEqual("always_on: not for this VM yet" in self.stdout, value)
+
     def test_rebuild_runs_on_vm_without_kit(self):
         self.rebuild_ready()
         self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)

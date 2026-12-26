@@ -603,6 +603,14 @@ class PhaseSweepTests(MoveTestCase):
 # ---------------------------------------------------------------- B. prepare
 
 class PrepareTests(MoveTestCase):
+    def test_a_moved_vm_keeps_the_daily_stop_of_azure(self):
+        self.ready_prepare()
+        self.commit("config/host-demo.tfvars.json", {"vm_size": "Standard_B2as_v2", "location": "eastus", "always_on": True})
+        with mock.patch.object(self, "plan_for", wraps=self.plan_for) as plans:
+            self.assertIsNone(self.run_phase("prepare"), self.stdout)
+        self.assertEqual({call.args[1]["always_on"] for call in plans.call_args_list if call.args[0] == "host"}, {False})
+        self.assertIn("always_on: not for this VM yet", self.stdout)
+
     def test_prepare_order(self):
         self.ready_prepare()
         error = self.run_phase("prepare")

@@ -7,7 +7,9 @@ Placeholders are the ones in [Values you will use](first-install.md#values-you-w
 [Live checks](live-checks.md).
 
 **You have time.** The workflows reach the server through Azure, not through your tailnet. So the backups, the
-daily stop and `ph-power` go on while you are locked out.
+daily stop and `ph-power` go on while you are locked out. A server with
+[`always_on`](first-deploy.md#run-the-server-24-hours-a-day) has no daily stop: it runs on until you stop it with `ph-power`, or until its
+expiry date or a cost limit.
 
 ## First, look for a simple cause
 
@@ -116,8 +118,9 @@ GitHub Support does not turn off two-factor authentication for you. Without a re
 1. Sign in with a recovery code, a passkey or a security key. If you have none, start the recovery on that GitHub
    page. It can take three business days.
 2. While you wait, nobody can approve a `production` or `restore` run if you are the only reviewer. So there is no
-   deploy, no upgrade and no teardown. The scheduled backup and the daily stop need no approval and go on. To save money you
-   can stop the VM with `az vm deallocate --ids <vm-id>`. This takes no backup first.
+   deploy, no upgrade and no teardown. The scheduled backup and the daily stop need no approval and go on. A server
+   with `always_on` has no daily stop: `ph-ops` stops it at its expiry date, because nobody can approve the renewal.
+   To save money you can stop the VM with `az vm deallocate --ids <vm-id>`. This takes no backup first.
 3. If the account is lost, another owner of the GitHub organization can still manage the repository. But the lost
    login is the operator and the reviewer in the configuration, and this release has no tested way to replace it. Stop and
    report. Your data is safe: the backups are in your own Azure subscription, and `az` and the

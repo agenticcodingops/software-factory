@@ -17,7 +17,8 @@ another path: it tests the rollback too, on a server without real data.
 no longer possible and `ph-ops` may only stop the server. The run of step 4 and the run of step 7 must each
 be approved more than 150 minutes before `shutdown_time`.
 
-**Until step 6 is merged, `ph-power` cannot start the server**, and the server still goes off each day.
+**Until step 6 is merged, `ph-power` cannot start the server**, and the server still goes off each day (not
+with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day)).
 
 **From step 4 until step 7 is done, the server makes no backup.** The last one is from just before the upgrade. A stop in that time opens
 the issues `backup-failed` and `dead-man`. So do steps 4 to 7 on one day, while the server is on, and do no important work before step 7 is done.

@@ -373,7 +373,7 @@ Do this after [B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)
 
 **Until the handoff in C5, `ph-power` cannot start the server.** It ends red, and `Status` says
 `start: refused: command outside the authorized mode; the handoff after an upgrade is not complete: finish it (docs/operator/upgrade.md, step 6), then start again`.
-The server still goes off each day. A `ph-deploy` run starts it for its own work and turns it off again at the end.
+The server still goes off each day (not with `always_on`). A `ph-deploy` run starts it for its own work and turns it off again at the end.
 After a complete rollback in C3, `ph-power` works again. In this test, the handoff is C5, not step 6 of the upgrade page.
 
 **From this run until the rollback in C3, and from the upgrade in C4 until the finalize in C5, the server makes no backup.** Each

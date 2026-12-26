@@ -49,7 +49,7 @@ RETRY = (6, 5)
 ROLE_WAIT = (49, 15)
 # A new feature needs "a few minutes": https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disks-enable-host-based-encryption-cli
 FEATURE_WAIT = (61, 15)
-HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
+HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "always_on", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
 OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
                           'id-token': 'write',
@@ -1836,6 +1836,11 @@ class Bootstrap:
     def trust_vars(self, variables):
         return {k: v for k, v in variables.items() if k in TRUST_VARIABLES}
 
+    def host_stack_vars(self, values, target, instance):
+        """Host inputs for Terraform, with always_on as the workflows decide it. The private file keeps what the operator wrote."""
+        from sfwf import config as sfconfig
+        return sfconfig.host_variables(values, target, instance, self.load(f"config/targets/{target}.json", {}))
+
     def deallocator_role(self, role, targets):
         """A host's deallocator_role_id, once Azure shows it is an SF VM Deallocator custom role in a target subscription."""
         match = re.fullmatch(r"/subscriptions/([0-9a-fA-F-]{36})/providers/Microsoft\.Authorization/roleDefinitions/([0-9a-fA-F-]{36})", role)
@@ -2077,7 +2082,7 @@ class Bootstrap:
                     progress("DRY-RUN: record trust deallocator_role_id in private host inputs before host RG initialization")
                 self.backend("host", host_backend)
                 self.tf("host", "apply", "-input=false", "-auto-approve", "-target=module.host.module.workload_rg[0]",
-                        variables=host_vars, change=True)
+                        variables=self.host_stack_vars(host_vars, target, private), change=True)
                 if self.a.apply:
                     require(self.az("group", "show", "--name", self.cfg("resource_group"), "--subscription", sub).get("name") == self.cfg("resource_group"),
                             "Host RG creation readback failed")

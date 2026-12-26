@@ -282,7 +282,9 @@ six hours, write a larger number. The usual reasons:
 | `agent-unavailable` | the setup of the new VM failed, or the host did not answer. Dispatch again once. If it stops here again, report the run URL first. If a run has already printed `recipient pin:` for this host, stop there. If not, [remove the host](teardown.md#remove-a-first-install-that-stopped) and dispatch `ph-deploy` for a new one. Do not run a command on the VM and do not open its serial console before that: the removal would then refuse with `backup-receipt-required`. If a second new host stops here too, leave it as it is and report again: the cause is in `/var/log/cloud-init-output.log` on the VM |
 | `prepare-failed` or `verification-failed` | the host could not install Docker, or could not download or check the kit. Often a download failed. Dispatch again once: the run repeats this step. If it fails again, report it, and run no command on the VM, for the same reason as for `agent-unavailable`. The people who fix it can find the cause as in [the notes on exit 7](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#machine-contract) |
 | `unsafe-host` | a system file on the host has the wrong owner or permissions. Do not dispatch again: report it |
-| `shutdown-window` | wait until more than 150 minutes before shutdown |
+| `shutdown-window` | wait until more than 150 minutes before `shutdown_time`. This also holds with `always_on`: the server does not stop then, but its nightly backup starts 45 minutes before that time |
+| `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
+| `always-on-too-early` | `always_on` is `true`, but this server is not completely installed, or its ops callers are not on `main` ([B6](#b6-hand-off-the-ops-callers-owner-trust-step)). Until then no workflow can stop it, so it needs Azure's daily stop. Remove `always_on` in a pull request, finish the install and B6, then [switch it on](#switch-it-on). Nothing in Azure changed |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
 | `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
 | `install-sha-changed` | this host belongs to an install at another release: dispatch again at that release. Only if its applications were never started, you can instead [remove the host](teardown.md#remove-a-first-install-that-stopped) and install at this one. Once the host has a backup, do not remove it for this: the same target cannot be installed again |
@@ -347,7 +349,7 @@ Note the day on which the GitHub token expires, and [renew it](#renew-the-github
 
 **If you see** no page at all, check `tailscale status` on your computer, then check that the VM is on.
 On Windows, Tailscale must run on Windows itself, not only in WSL.
-Azure turns it off every day at `shutdown_time`. `ph-power`, which starts and stops it, works only
+Azure turns it off every day at `shutdown_time`, unless you use [`always_on`](#run-the-server-24-hours-a-day). `ph-power`, which starts and stops it, works only
 after [B6](#b6-hand-off-the-ops-callers-owner-trust-step). Before B6, start it yourself. After B6, never
 do this: use the `ph-power` command at the end of B6.
 
@@ -442,7 +444,8 @@ your GitHub notification settings now. Within 24 hours:
    work: the monitor stays `report-only` and its runs are red from now on
    ([Forks](../../templates/instance/README.md#forks)).
 
-From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day.
+From now on `ph-ops` runs on schedule for this target, and the workflows stop the host every day (not with
+[`always_on`](#run-the-server-24-hours-a-day)).
 [Alert issues](alerts.md) says what each issue means that they can open.
 
 **When the host stops.** The workflows stop it soon after it has run for `daily_run_hours`, by day at
@@ -510,6 +513,174 @@ After that, no workflow changes these settings on the host: `timezone`, `shutdow
 
    Expected: the last line starts with `Stack started.`
 
+## Run the server 24 hours a day
+
+Normally the server stops every day. With `"always_on": true` it does not, for example for a chat bot.
+
+**This is not supported yet.** The setting is in the releases after v0.10.1. It has offline tests, but it **has never run on a
+real Azure server**. Use it only with data that you can lose. Before we call it supported, somebody must run it for at least
+8 days on a real server and record:
+
+- a backup every night, and how long the apps are away for it;
+- one reboot for an update;
+- one renewal of the backup credential, which lasts 7 days;
+- one backup that is missed on purpose, and the new one that `ph-ops` then takes.
+
+**Do not use it on a subscription with Visual Studio credit.** Microsoft
+[can suspend a VM there](https://azure.microsoft.com/en-us/pricing/member-offers/credit-for-visual-studio-subscribers/) that
+runs for more than 120 hours without a break, or that is used for production.
+
+### What changes, and what stays
+
+| | With `always_on` |
+| --- | --- |
+| Daily stop | none. `daily_run_hours`, the limit of 14 hours and `shutdown_time` do not stop the server |
+| **The apps pause every night** | the nightly backup starts 45 minutes before `shutdown_time`. It stops the apps, copies the data and starts them again. Expect some minutes. Nobody has measured it |
+| **The server stops after 30 days without a renewal** | somebody must approve a `ph-deploy` run at least every 30 days ([how](#renew-the-servers-expiry-date)). Otherwise `ph-ops` stops the server, and it stays off |
+| Cost stops | all stay: the forecast, `ph-cost-guard` and the Azure budgets. After such a stop the server stays off |
+| When it is off | `ph-ops` opens the issue `host-off: <target>`. No workflow starts the server: [you do](cost.md#the-issue-host-off-target) |
+| A missed nightly backup | after more than 26 hours without a backup, `ph-ops` takes one by day. This is one more pause. It opens an issue if that backup fails |
+| **GitHub Actions does not run** | no check of the backups, no stop at the expiry date, no alerts. `shutdown_time` does not protect you any more: **only the Azure budgets still act** ([details](cost.md#when-github-actions-does-not-run)) |
+| Reboots | about 04:00, only when an update needs it, as on every server ([details](#the-server-can-reboot-at-night)) |
+| Deploys | still not in the 150 minutes before `shutdown_time`, because of the nightly backup |
+
+### Switch it on
+
+For a server that is already installed, with [B6](#b6-hand-off-the-ops-callers-owner-trust-step) done. Before that, `ph-deploy` refuses the
+setting with `always-on-too-early`. Do the steps in this order.
+
+1. **Upgrade.** The server must run a release later than v0.10.1. Do all of [Install a later release](upgrade.md), also its
+   finalize.
+2. **Prepare.** Choose the [budget](cost.md#budget-for-a-server-that-runs-24-hours-a-day), and
+   [set a GitHub usage alert](cost.md#set-a-github-usage-alert). Check that `operator_email` in
+   `config/host-<target>.tfvars.json` is an inbox that you read, and that `alert_application` has its three values
+   ([A12](first-install.md#a12-commit-the-instance-configuration)). `ph-plan` and `ph-deploy` refuse `always_on` without them.
+3. **Start the server** with [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step) if it is off. Otherwise the deploy in step
+   5 turns it off again at its end.
+4. **Change the setting by pull request.** In `<instance-dir>`:
+
+   ```sh
+   git switch main && git pull
+   git switch -c chore/always-on
+   ```
+
+   Add these lines to `config/host-<target>.tfvars.json`. The numbers are for one app: take yours from step 2. If a key is there
+   already, change its value: each key may be in the file only once.
+
+   ```json
+   "always_on": true,
+   "override_cost": true,
+   "pilot_monthly_cap": 90,
+   "headroom": 20,
+   "monthly_credit": 100,
+   ```
+
+   Write `true` without quotes. With `"true"`, or in `config/instance.tfvars.json`, the setting does nothing and the daily stop
+   stays. `monthly_credit` and `headroom` must be the same in `config/instance.tfvars.json`: if you change one, change it
+   there too. If your `monthly_credit` is already higher, keep it.
+
+   ```sh
+   git add config
+   git commit -m "chore: run <target> 24 hours a day"
+   git push origin chore/always-on
+   gh pr create --repo <org>/<instance-repo> --base main --head chore/always-on --fill
+   ```
+
+   Expected: `ph-plan` is green. The plan updates the daily shutdown schedule and the budgets, and it does not replace the VM.
+   The cost line ends with `always_on: 24 hours a day`, or it says `unavailable` if the file has no `vm_size`. If the run
+   is red with `always_on needs ...`, add the settings that it names. Then [review and merge](first-install.md#review-and-merge).
+5. **Deploy.** If the pull request changed only the host file, the merge starts a `ph-deploy` run: approve it. If it also changed
+   `config/instance.tfvars.json`, that run stops with `default-target-missing`: close its alert issue, and dispatch and approve a
+   run as in [B2](#b2-dispatch-and-approve). Approve more than 150 minutes before `shutdown_time`.
+
+   Expected: the run is green, with `host applied`, `health: healthy` and `expires: renewed to <date>`. Do this on the day of the
+   merge. The workflows follow the new setting as soon as it is on `main`, but until this run is green, Azure still turns the
+   server off at `shutdown_time`.
+6. **Run this once.** It gives the server its [reboot time](#the-server-can-reboot-at-night), which an upgrade does not do:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host
+   tailscale ssh admin@<host-dns-name> -t cat /etc/apt/apt.conf.d/52paperclip-hermes-reboot
+   ```
+
+   Expected: the first command ends without an error. The second shows `Automatic-Reboot "true"` and a time.
+7. **Check.** In the Azure portal, open the VM and select **Auto-shutdown**. Expected: it is off. On the next morning, the server
+   still runs, and the last `ph-ops` run has the line `stop: not due`.
+
+Write the date from `expires: renewed to <date>` in your calendar. Also do the
+[monthly update of Docker and Tailscale](#update-docker-and-tailscale-once-a-month).
+
+### Switch it off
+
+1. In a pull request, delete the line `"always_on": true` from `config/host-<target>.tfvars.json`, or write `false`. Set the
+   budget values back too. Merge it.
+2. **The daily stop is back at once.** The next `ph-ops` run stops a server that has run for more than `daily_run_hours`. It takes
+   a backup first. An open issue `host-off` closes.
+3. Approve the `ph-deploy` run, as in step 5 above. Only this run turns Azure's own stop at `shutdown_time` on again.
+
+## The server can reboot at night
+
+This is true for every server, with or without `always_on`. Ubuntu installs security updates by itself. Some of them work only after
+a reboot. Then the server reboots at **04:00** in its `timezone`, only on a day when an update needs it. The apps are away for some minutes
+and start again by themselves. Nobody has tested this on a real server yet.
+
+- A server that is off at 04:00 does not reboot. Its next start loads the update.
+- If the nightly backup starts between 01:01 and 04:15, the reboot comes 3 hours after the start of the backup.
+- To cancel a planned reboot, run `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
+- A server that was installed with v0.10.1 or earlier does this only after you upgrade it and then run step 6 of
+  [Switch it on](#switch-it-on) once. You can do that without `always_on`.
+
+## Update Docker and Tailscale once a month
+
+Ubuntu's automatic updates
+[do not include other package sources](https://documentation.ubuntu.com/server/how-to/software/automatic-updates/#where-to-pick-updates-from),
+and Docker and Tailscale come from their own. No workflow updates them yet. So do it by hand, on every server, for example on the day of
+the renewal. **Nobody has done these steps on a real server yet**, and a new Docker version can be newer than the one that we tested.
+
+1. Choose a time by day, more than 150 minutes before `shutdown_time`. No upgrade may wait for its finalize, and no workflow
+   may be working on this server. The apps stop for some minutes.
+2. Take a backup: run [`ph-power` with `action=start`](#b6-hand-off-the-ops-callers-owner-trust-step), also if the server is on.
+   Wait until it is green.
+3. Open a shell on the server and update Docker:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name>
+   sudo apt-get update
+   sudo env DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold install --only-upgrade -y \
+     docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+   ```
+
+   These are the [packages that Docker names](https://docs.docker.com/engine/install/ubuntu/#upgrade-docker-engine).
+   `--force-confold` keeps the settings of this product. Without it, the update can ask you about them.
+4. Wait five minutes, then check the apps:
+
+   ```sh
+   sudo /opt/software-factory/current/sfctl health
+   ```
+
+   Expected: the line starts with `{"healthy":true`. If not, wait five more minutes. If it is still `false`, run
+   `ph-power` with `action=start` again, and report it if that run is red.
+5. Update Tailscale, as the last step:
+
+   ```sh
+   sudo systemd-run --collect --unit=tailscale-update --setenv=DEBIAN_FRONTEND=noninteractive \
+     apt-get install --only-upgrade -y tailscale
+   ```
+
+   Tailscale's page names [the same package](https://tailscale.com/docs/features/client/update#manual-updates). The update restarts
+   Tailscale, so **your connection can stop**. `systemd-run` lets the update go on without you.
+6. After one minute, connect again and look at the result:
+
+   ```sh
+   tailscale ssh admin@<host-dns-name>
+   sudo journalctl -u tailscale-update --no-pager
+   sudo /opt/software-factory/current/sfctl health
+   ```
+
+   Expected: `Setting up tailscale`, or `tailscale is already the newest version`: in a newer tailnet, Tailscale
+   [can update itself](https://tailscale.com/docs/features/client/update#auto-updates). Then `{"healthy":true` again. If you
+   cannot connect, see [Break glass](break-glass.md#first-look-for-a-simple-cause).
+
 ## Renew the GitHub token
 
 The [server's expiry date](#renew-the-servers-expiry-date) is also due every 30 days. Do both on the same day.
@@ -541,7 +712,8 @@ the host and in Paperclip, and you must replace both before you delete the old o
 
 The server has an expiry date, so that a server you forget does not cost money for ever. It is 30 days after
 the last `ph-deploy` run that ended well. From 3 days before it, `ph-ops` keeps an issue `expires: <target>`
-open. After the date, every `ph-ops` run stops the server. Nothing is deleted, and you can still renew.
+open. After the date, every `ph-ops` run stops the server, also one with [`always_on`](#run-the-server-24-hours-a-day).
+Nothing is deleted, and you can still renew.
 
 To renew, deploy the same release again, even if nothing else has to change:
 
@@ -554,7 +726,10 @@ To renew, deploy the same release again, even if nothing else has to change:
    ```
 
    Expected: the run is green, its log has the line `expires: renewed to <date>`, and the issue closes.
-3. [Renew the GitHub token](#renew-the-github-token) on the same day.
+3. [Renew the GitHub token](#renew-the-github-token) and
+   [update Docker and Tailscale](#update-docker-and-tailscale-once-a-month) on the same day.
+4. If the server has `always_on` and was off before the run, it is off again now. Start it with
+   [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step).
 
 An upgrade, a finalize and a completed rollback also set a new date. `ph-power`, `ph-ops` and
 `ph-rotate-age` do not.

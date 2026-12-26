@@ -75,7 +75,7 @@ class Transport:
         with deploy.host_stack(self.target) as directory:
             state = json.loads(terraform.tf(directory, "show", "-json", target=self.target, identity="deploy", side="target"))
             vm = [r for r in terraform.state_resources(state) if terraform._vm_resource(r)]
-            variables = dict(config.load("config/host-" + self.target + ".tfvars.json"), billing_month_verified=True, allow_disk_destroy=False,
+            variables = dict(config.load_host_variables(self.target), billing_month_verified=True, allow_disk_destroy=False,
                              source_repository=selfref.verify()["workflow_repository"])
             if vm:
                 tags = vm[0].get("values", {}).get("tags") or {}

@@ -1290,7 +1290,8 @@ pull request makes the new person a code owner, and you still need the bypass to
    - The example values are in pounds. They give a budget of 80, which lasts a full month with both apps and 8 hours
      of use a day. In another currency, or for more hours, choose your own values: read
      [Check your budget](cost.md#check-your-budget-before-the-first-month) first. With a budget that is too low, Azure
-     stops the server before the end of the month, without a mail.
+     stops the server before the end of the month, and sends a mail to
+     `operator_email`.
    - `timezone`: the IANA name of your time zone, for example `"Europe/London"`, or `"UTC"`. Give
      `shutdown_time` and `backup_time` in that zone; they follow its daylight saving time.
      `ph-deploy` refuses `shutdown-window` within 150 minutes of `shutdown_time`.
@@ -1307,6 +1308,11 @@ pull request makes the new person a code owner, and you still need the bypass to
      writes the schedule to the host. If you change it later, Azure follows your change, but the
      host's backup timer does not. Then also edit `/etc/paperclip-hermes/config.json` on the host and
      run `sudo /opt/software-factory/current/sfctl configure-host` there.
+   - `always_on` is optional, and this example leaves it out. With `"always_on": true` the server runs 24 hours a day.
+     This is not supported yet, because nobody has run it on a real server. Finish the install with the normal daily stop first:
+     `ph-deploy` refuses a first install with this setting. Then
+     read [Run the server 24 hours a day](first-deploy.md#run-the-server-24-hours-a-day). The setting works only in this
+     file, not in `config/instance.tfvars.json`.
    - `apps` is optional. Without it you get both apps. For one app, add `"apps": ["paperclip"]` or
      `"apps": ["hermes"]` to this file. The `apps` key in `config/instance.tfvars.json` does not
      change what is installed.

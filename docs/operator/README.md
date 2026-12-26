@@ -22,6 +22,9 @@ behaves differently, stop and report it.
 | An issue with the label `ops-alert` opens | [Alert issues](alerts.md): the meaning of each one, and whether it closes by itself |
 | A mail or an issue about cost arrives | [Cost](cost.md#what-each-alert-means-and-what-to-do) |
 | The issue `expires: <target>` opens, about 27 days after the last deploy | [Renew the server's expiry date](first-deploy.md#renew-the-servers-expiry-date) |
+| The issue `host-off: <target>` opens | [What to do](cost.md#the-issue-host-off-target) |
+| Once a month | [Update Docker and Tailscale](first-deploy.md#update-docker-and-tailscale-once-a-month) |
+| You want the server on 24 hours a day (not supported yet) | [Run the server 24 hours a day](first-deploy.md#run-the-server-24-hours-a-day) |
 | The GitHub token expires soon | [Renew the GitHub token](first-deploy.md#renew-the-github-token) |
 | You want another time zone, stop time or model | [Change a host setting later](first-deploy.md#change-a-host-setting-later) |
 | You install a newer release | [Install a later release](upgrade.md) |

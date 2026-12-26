@@ -62,6 +62,10 @@ run "new_host_invariants" {
     condition     = output.invariants.shutdown == "2200" && output.invariants.shutdown_timezone == "UTC" && output.invariants.backup == "2115"
     error_message = "Shutdown follows backup by 45 minutes."
   }
+  assert {
+    condition     = output.invariants.shutdown_enabled
+    error_message = "The daily shutdown is on by default."
+  }
   # plantimestamp() has another value here than in the module, because each run of a test plans for itself.
   assert {
     condition     = timecmp(output.invariants.tags.expires, timeadd(plantimestamp(), "719h")) > 0 && timecmp(output.invariants.tags.expires, timeadd(plantimestamp(), "721h")) < 0 && output.invariants.vm.tags.expires == output.invariants.tags.expires
@@ -99,6 +103,22 @@ run "a_live_expires_tag_in_another_spelling_is_kept" {
   assert {
     condition     = join(",", [for key, val in output.invariants.tags : "${key}=${val}" if lower(key) == "expires"]) == "Expires=2026-12-20T14:00:00+00:00"
     error_message = "A plan must pass the live date through and add no second one."
+  }
+}
+run "always_on_turns_the_daily_shutdown_off" {
+  command = plan
+  variables { always_on = true }
+  assert {
+    condition     = !output.invariants.shutdown_enabled && output.invariants.shutdown == "2200"
+    error_message = "always_on disables the daily shutdown and keeps its time, which also sets the backup."
+  }
+}
+run "no_always_on_value_keeps_the_daily_shutdown" {
+  command = plan
+  variables { always_on = null }
+  assert {
+    condition     = output.invariants.shutdown_enabled
+    error_message = "A null value means the daily shutdown."
   }
 }
 run "park_preserves_disk" {
@@ -149,8 +169,8 @@ override_resource {
 run "billing_month_and_override_budget" {
   command = plan
   assert {
-    condition     = alltrue([for budget in [output.guardrails.rg_budget, output.guardrails.subscription_budget] : toset(one([for n in budget.notification : n if n.threshold_type == "Actual" && n.threshold == 100]).contact_groups) == toset([output.guardrails.action_groups.deallocate])])
-    error_message = "Actual 100 percent must reach the deallocator in both verified budgets."
+    condition     = alltrue([for n in concat(tolist(output.guardrails.rg_budget.notification), tolist(output.guardrails.subscription_budget.notification)) : toset(n.contact_groups) == toset(n.threshold_type == "Actual" && n.threshold >= 80 ? [output.guardrails.action_groups.deallocate, output.guardrails.action_groups.email] : [output.guardrails.action_groups.email])])
+    error_message = "In both verified budgets, every stop must reach the deallocator and the operator, and every other threshold only the operator."
   }
   variables {
     billing_month_verified = true
@@ -180,8 +200,8 @@ override_resource {
 run "actual100_subscription_email_only_fallback" {
   command = plan
   assert {
-    condition     = toset(one([for n in output.guardrails.subscription_budget.notification : n if n.threshold_type == "Actual" && n.threshold == 100]).contact_groups) == toset([output.guardrails.action_groups.email]) && toset(one([for n in output.guardrails.rg_budget.notification : n if n.threshold_type == "Actual" && n.threshold == 100]).contact_groups) == toset([output.guardrails.action_groups.deallocate])
-    error_message = "Unverified billing months must keep actual100 email-only for the subscription; RG actual100 deallocates."
+    condition     = toset(one([for n in output.guardrails.subscription_budget.notification : n if n.threshold_type == "Actual" && n.threshold == 100]).contact_groups) == toset([output.guardrails.action_groups.email]) && toset(one([for n in output.guardrails.rg_budget.notification : n if n.threshold_type == "Actual" && n.threshold == 100]).contact_groups) == toset([output.guardrails.action_groups.deallocate, output.guardrails.action_groups.email])
+    error_message = "Unverified billing months must keep actual100 email-only for the subscription; RG actual100 deallocates and mails."
   }
 }
 

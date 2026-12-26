@@ -213,6 +213,63 @@ def is_drill(name=None):
     return (name or value.get("default_target")) == value.get("drill_target", "drill")
 
 
+ALWAYS_ON_IGNORED = "always_on in config/instance.tfvars.json is ignored; set it in config/host-<target>.tfvars.json"
+
+
+def always_on_value(host, name, instance, entry):
+    """True only for a JSON true in the host file of a target that is not a drill. Everything else keeps the daily stop.
+
+    The one decision for the tools and for Terraform. entry is config/targets/<name>.json, which holds is_drill.
+    """
+    return (all(isinstance(value, dict) for value in (host, instance, entry)) and host.get("always_on") is True
+            and name != instance.get("drill_target", "drill") and entry.get("is_drill", False) is False)
+
+
+def always_on(name):
+    """always_on_value at the trusted SHA; False when a file cannot be read."""
+    try:
+        host = load("config/host-" + name + ".tfvars.json")
+        return host.get("always_on") is True and always_on_value(host, name, instance(), target(name))
+    except ConfigError:
+        return False
+
+
+def host_variables(values, name, instance, entry):
+    """The values of a host file as input of the host stack: a present always_on becomes the decision above.
+
+    Terraform converts the string "true" to a bool, so the raw value could switch Azure's daily shutdown off on a host
+    that the tools still treat as a daily-stop host.
+    https://developer.hashicorp.com/terraform/language/expressions/types#type-conversion
+    """
+    return dict(values, always_on=always_on_value(values, name, instance, entry)) if "always_on" in values else dict(values)
+
+
+def load_host_variables(name):
+    """host_variables at the trusted SHA. Every workflow that plans or applies the host stack starts here."""
+    values = load("config/host-" + name + ".tfvars.json")
+    return host_variables(values, name, instance(), target(name)) if "always_on" in values else values
+
+
+PLACEHOLDER = re.compile(r"[<>]|0{8}-0{4}-0{4}-0{4}-0{12}|example|placeholder|change-?me|replace|todo", re.I)
+
+
+def always_on_refusal(values, name):
+    """Why an always_on host may not be planned or deployed, or None. values are the variables from host_variables.
+
+    Without the daily shutdown, the Azure budget mails and the budget webhook are the only checks outside GitHub Actions.
+    """
+    if values.get("always_on") is not True:
+        return None
+    email, application = values.get("operator_email"), values.get("alert_application")
+    missing = [] if isinstance(email, str) and re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", email) else ["operator_email"]
+    for key in ("object_id", "identifier_uri", "monitor_application_id"):
+        value = application.get(key) if isinstance(application, dict) else None
+        if not isinstance(value, str) or not value.strip() or PLACEHOLDER.search(value):
+            missing.append("alert_application." + key)
+    return ("always_on needs " + ", ".join(missing) + " in config/host-" + name + ".tfvars.json: the Azure budget mails and the "
+            "budget webhook still work when GitHub Actions does not run") if missing else None
+
+
 def guid(value):
     if not isinstance(value, str):
         raise ConfigError("GUID required")

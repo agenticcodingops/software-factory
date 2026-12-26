@@ -530,6 +530,20 @@ class MockPlanTests(unittest.TestCase):
                             contextlib.redirect_stdout(io.StringIO()) as out:
                         self.assertEqual(inspector.main(), 0 if good else 1, out.getvalue())
 
+    def test_always_on_changes_only_the_status_of_the_daily_shutdown(self):
+        schedule = 'module.host.module.vm[0].azapi_resource.this_shutdown_schedule["daily"]'
+
+        def change(address, before, after, actions=("update",)):
+            return {"address": address, "type": "terraform_data", "change": {
+                "actions": list(actions), "before": {"body": {"properties": before}}, "after": {"body": {"properties": after}}, "after_unknown": {}}}
+        on, off = {"status": "Enabled", "timeZoneId": "UTC"}, {"status": "Disabled", "timeZoneId": "UTC"}
+        good = change(schedule, on, off)
+        self.assertEqual(inspector.host_tag_findings(inspector.ALWAYS_ON_RUN, {"resource_changes": [good]}), [])
+        for changes in ([], [change(schedule, on, on)], [change(schedule, off, off)], [change(schedule, on, off | {"timeZoneId": "x"})],
+                        [change(schedule, on, off, actions=("delete", "create"))], [good, change("vm", on, off)]):
+            with self.subTest(changes=changes):
+                self.assertEqual(len(inspector.host_tag_findings(inspector.ALWAYS_ON_RUN, {"resource_changes": changes})), 1)
+
     def test_a_public_ip_that_names_zones_is_rejected(self):
         for body, count in (({}, 0), ({"zones": ["1", "2", "3"]}, 1)):
             plan = {"resource_changes": [{"type": "azapi_resource", "change": {"after": {

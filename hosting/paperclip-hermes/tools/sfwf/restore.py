@@ -375,7 +375,7 @@ def _rebuild(job):
     deploy.policy_lint(job)
     job.line("policy-lint: enforcing passed")
     rg = resource_group(t)
-    variables = config.load("config/host-" + t + ".tfvars.json")
+    variables = deploy.keep_daily_stop(job, config.load_host_variables(t))
     if variables.get("parked", False) is not False:
         raise context.WorkflowError("invalid-state", "parked configuration")
     # Step 2: a CURRENT tag decides "no rebuild needed" before maintenance, any apply, fetch or join key.

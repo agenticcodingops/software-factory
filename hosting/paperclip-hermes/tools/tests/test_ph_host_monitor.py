@@ -325,6 +325,27 @@ class HostMonitorTests(ReadonlyTestCase):
         self.assertEqual(monitor.run_name(self.runs[-1]), ("ph-power", "a", "stop", "1"))
         self.assertIn("a: dispatched ph-power.yml stop session-1", self.status_text)
 
+    def test_always_on_gets_no_session_stop(self):
+        path = "config/host-a.tfvars.json"
+        host = self.value(path)
+        self.start_run(1, "2026-12-01T08:00:00Z")
+        monitor.alerts.open_or_update("stop-outstanding", "a", "session-1", "stop-outstanding: a", "older")
+        monitor.alerts.open_or_update("stop-outstanding", "a", "ph-ops.yml", "stop-outstanding: a", "about another run")
+        self.put(BASE, path, dict(host, always_on=True))
+        self.assertEqual(self.run_monitor(), 0, self.error)
+        self.assertEqual(self.stop_inputs(), [])
+        self.assertIn("a: always-on: no session stop", self.status_text)
+        states = {"session-1" if "key=session-1 " in issue["body"] else "other": issue["state"] for issue in self.alerts_of("stop-outstanding")}
+        self.assertEqual(states, {"session-1": "closed", "other": "open"})
+        for value in ("true", 1, None, False):
+            with self.subTest(value=value):
+                self.reset()
+                self.runs.clear()
+                self.start_run(1, "2026-12-01T08:00:00Z")
+                self.put(BASE, path, dict(host, always_on=value))
+                self.assertEqual(self.run_monitor(), 0, self.error)
+                self.assertEqual(self.stop_inputs(), [dict(target="a", action="stop", session="1")])
+
     def test_start_racing_queued_stop(self):
         # Issue 107 item 1: the stop queued for session 1 runs after start 3
         # (ph-power skips it as superseded). It must not count for session 3.

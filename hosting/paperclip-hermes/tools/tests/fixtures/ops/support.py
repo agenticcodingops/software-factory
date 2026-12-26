@@ -54,6 +54,7 @@ class Fixture:
         self.fail_command = None
         self.backup_age = timedelta(0)
         self.sequence = 10
+        self.host_values = {}
         self.event = Path(self.directory.name) / "event.json"
         self.event.write_text(json.dumps({"inputs": {"action": "start"}, "repository": {"default_branch": "main"}}))
         self.patch(mock.patch.dict(os.environ, SF_JOB_KIND="host", SF_TARGET="primary", SF_IDENTITIES="ops",
@@ -112,7 +113,9 @@ class Fixture:
 
     def config_load(self, path):
         if path.startswith("config/host-"):
-            return {}
+            if isinstance(self.host_values, Exception):
+                raise self.host_values
+            return copy.deepcopy(self.host_values)
         raise config.ConfigError("missing fixture")
 
     def record(self, name, value):

@@ -467,20 +467,20 @@ def saved(directory, variables, target, side):
     return terraform._saved_plan(directory, variables, target=target, identity="plan", side=side, env="plan")
 
 
-def costs(target, values):
+def costs(target, values, *, always_on=False):
     lines = []
     try:
         size, location = values["vm_size"], values["location"]
         if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location)):
             raise ValueError()
-        hours = min(14, positive(setting(target, "daily_run_hours", 14)))
+        hours = 24 if always_on else min(14, positive(setting(target, "daily_run_hours", 14)))
         filter_text = f"serviceName eq 'Virtual Machines' and armRegionName eq '{location}' and armSkuName eq '{size}' and priceType eq 'Consumption'"
         # https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
         prices = cost.retail_prices(filter_text, endpoint=PRICES_ENDPOINT)
         rates = [positive(p["retailPrice"]) for p in prices if p.get("unitOfMeasure") == "1 Hour" and p.get("currencyCode") == "USD" and "Windows" not in p.get("productName", "") and not any(x in p.get("meterName", "") for x in ("Spot", "Low Priority"))]
         if not rates:
             raise ValueError()
-        lines.append(f"{target}: Retail Prices estimate USD {min(rates) * hours * 30:.2f}/30 days")
+        lines.append(f"{target}: Retail Prices estimate USD {min(rates) * hours * 30:.2f}/30 days" + (", always_on: 24 hours a day" if always_on else ""))
     except Exception:
         lines.append(target + ": Retail Prices estimate unavailable: vm_size/location/prices")
     missing = [key for key in ("billing_period_start_day", "monthly_credit", "pilot_monthly_cap", "headroom") if setting(target, key) is None]
@@ -614,6 +614,8 @@ def main():
     try:
         inputs = head_inputs(base, head, targets)
         lines.extend(release_lines(base, head, files, inputs, targets))
+        if "always_on" in inputs["config/instance.tfvars.json"]:
+            lines.append(config.ALWAYS_ON_IGNORED)
     except Exception as exc:
         failure("head configuration refused", exc)
         summary("ph-plan.yml", lines)
@@ -684,13 +686,18 @@ def main():
                     raise context.WorkflowError("login-failed", "host")
                 if not isinstance(inputs[f"config/host-{target}.tfvars.json"], dict):
                     raise context.WorkflowError("instance-setting-missing", f"config/host-{target}.tfvars.json")
+                values = config.host_variables(inputs[f"config/host-{target}.tfvars.json"], target, inputs["config/instance.tfvars.json"],
+                                               inputs[f"config/targets/{target}.json"])
+                problem = config.always_on_refusal(values, target)
+                if problem is not None:
+                    raise context.WorkflowError("instance-setting-missing", problem)
                 tags = vm_listing(target)
                 with stack_copy("host") as directory:
                     init(directory, "host-" + target, target, "target")
                     # The plan identity reads the state, not the receipts. Without proven bytes, the host is not planned.
                     # https://developer.hashicorp.com/terraform/cli/commands/show
                     raw = None if tags is None else terraform.stored_custom_data(json.loads(terraform.tf(directory, "show", "-json", target=target, identity="plan", side="target")))
-                    variables = dict(inputs[f"config/host-{target}.tfvars.json"], protocol_tags=tags or {}, bootstrap_custom_data=raw,
+                    variables = dict(values, protocol_tags=tags or {}, bootstrap_custom_data=raw,
                                      bootstrap_render_for_new_vm=tags is None, allow_disk_destroy=False,
                                      source_repository=selfref.verify()["workflow_repository"])
                     result = saved(directory, variables, target, "target")
@@ -733,7 +740,9 @@ def main():
         except Exception as exc:
             failure("trust", exc)
     for target in targets:
-        lines.extend(costs(target, inputs[f"config/host-{target}.tfvars.json"]))
+        values = inputs[f"config/host-{target}.tfvars.json"]
+        lines.extend(costs(target, values, always_on=config.always_on_value(
+            values, target, inputs["config/instance.tfvars.json"], inputs[f"config/targets/{target}.json"])))
     summary("ph-plan.yml", lines)
     if failures:
         raise context.WorkflowError("plan-refused", ", ".join(failures))

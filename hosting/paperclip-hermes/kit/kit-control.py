@@ -28,6 +28,9 @@ HOST = Path('/etc/paperclip-hermes')
 STATE = r.STATE_DIR
 ROLLBACK_ROOT = Path('/data/rollback')
 UNITS = Path('/etc/systemd/system')
+# apt reads this directory in the order of the names, and a later value wins: https://manpages.ubuntu.com/manpages/noble/en/man5/apt.conf.5.html
+APT_CONF = Path('/etc/apt/apt.conf.d')
+REBOOT_CONF = '52paperclip-hermes-reboot'
 DOCKER_DAEMON = Path('/etc/docker/daemon.json')
 # The host agent reads the same file with the same checks (terraform/modules/host/bootstrap/sf-host-agent).
 SOURCE_FILE = Path('/etc/software-factory-source')
@@ -67,7 +70,12 @@ def settings(kit=None):
 
 def atomic_secret(path, data, mode=0o600):
     r.durable_private_directory(path.parent)
-    descriptor, temporary = tempfile.mkstemp(dir=path.parent)
+    atomic_write(path, data, mode)
+
+
+def atomic_write(path, data, mode):
+    # The dot hides the temporary file from apt, which reads every other file name in its directory.
+    descriptor, temporary = tempfile.mkstemp(prefix='.tmp', dir=path.parent)
     try:
         os.fchmod(descriptor, mode)
         with os.fdopen(descriptor, 'wb') as stream:
@@ -1020,6 +1028,20 @@ def prepare_config():
     atomic_secret(KIT / '.secrets/compose.env', ''.join(f'{k}={v}\n' for k, v in values.items()).encode())
 
 
+def reboot_settings(backup_minute):
+    # Security updates install by themselves, but by default Ubuntu does not reboot for them:
+    # https://documentation.ubuntu.com/server/how-to/software/automatic-updates/#reboots
+    # The time is local. unattended-upgrades passes it to shutdown(8), only when an update asks for a reboot. A backup may
+    # run for 2 hours and 15 minutes (its service unit), and its timer does not catch up when the host is just starting.
+    # So a reboot at most 15 minutes before or 3 hours after the start of the backup moves to 3 hours after that start.
+    minute = 4 * 60
+    if (minute + 15 - backup_minute) % 1440 < 195:
+        minute = (backup_minute + 180) % 1440
+    return ('// Written by sfctl configure-host.\n'
+            'Unattended-Upgrade::Automatic-Reboot "true";\n'
+            f'Unattended-Upgrade::Automatic-Reboot-Time "{minute//60:02}:{minute%60:02}";\n')
+
+
 def configure_host(prepare_only=False, keep_timer=False):
     config = json.loads((HOST / 'config.json').read_text()) if (HOST / 'config.json').exists() else {}
     zone = config.get('timezone', 'Etc/UTC')
@@ -1038,6 +1060,7 @@ def configure_host(prepare_only=False, keep_timer=False):
         destination = UNITS / name
         destination.write_text(text)
         destination.chmod(0o644)
+    atomic_write(APT_CONF / REBOOT_CONF, reboot_settings(backup_minute).encode(), 0o644)
     r.run(['systemctl', 'daemon-reload'])
     if keep_timer:
         return
