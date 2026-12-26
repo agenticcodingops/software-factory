@@ -65,6 +65,15 @@ apt_get() {
     return "$status"
 }
 
+# The backup timer and the documented commands use this link. On Azure the host agent sets it, and an upgrade or a rollback
+# moves it. So create it only when it is missing, and never touch a link to another checkout.
+link_current() {
+    local link=/opt/software-factory/current
+    if [[ -e $link || -L $link ]]; then return; fi
+    if [[ ! -d ${link%/*} ]]; then install -d -m 0755 -o root -g root "${link%/*}"; fi
+    ln -sT -- "$kit" "$link"
+}
+
 # Install the firewall hook BEFORE the package can auto-start the daemon.
 if ! command -v iptables >/dev/null || ! command -v rsync >/dev/null || ! command -v curl >/dev/null || ! command -v ssh-keygen >/dev/null || ! command -v gpg >/dev/null; then
     apt_get update
@@ -186,9 +195,12 @@ if [[ $prepare_only == yes ]]; then
     fi
     install -d -m 0700 -o root -g root .secrets
     if [[ ! -f .secrets/bootstrap-mount ]]; then printf '%s\n' "$mount" > .secrets/bootstrap-mount; fi
+    # Last: for the host agent, this link means that the preparation succeeded.
+    link_current
     printf '%s\n' 'Host prepared. No stack started; use restore.sh --fenced into an empty directory.'
     exit 0
 fi
+link_current
 
 # This SSH identity authorizes only the tool sandbox; it is not a GitHub or
 # model credential. Preserve it on repeat runs and in encrypted configuration backups.
