@@ -1,0 +1,62 @@
+name: Bug report
+description: Something in the kit, a workflow, the Terraform code or a guide does not do what it should.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Never post credentials, subscription or tenant IDs, personal e-mail addresses or real tailnet names. Check logs before you paste them.
+        For a vulnerability, stop here and [report it privately](https://github.com/agenticcodingops/software-factory/security/advisories/new).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Which part?
+      options:
+        - Compose kit
+        - Azure bootstrap or Terraform
+        - GitHub Actions workflows
+        - Checks, gates or risk map
+        - Documentation
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Include the exact error message, with private values removed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect instead?
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How can it be reproduced?
+      description: The commands or steps, in order, and whether it happened more than once.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: The release, or the commit if you use main.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system, and the Docker Compose or Terraform version if it matters.
+      placeholder: Ubuntu 24.04, Docker Compose v2.33.1
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you submit
+      options:
+        - label: I removed credentials, IDs, personal e-mail addresses and tailnet names.
+          required: true

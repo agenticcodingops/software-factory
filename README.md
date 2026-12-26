@@ -110,6 +110,9 @@ release; v0.7.1 is the one exception and has no kit asset. Releases after v0.9.0
 provenance attestation: see [Verify a kit archive](docs/ci.md#verify-a-kit-archive). For the token, recovery and ruleset details, see
 [CI, local checks and releases](docs/ci.md#releases-and-protection).
 
+To report a problem or suggest a change, read [CONTRIBUTING.md](CONTRIBUTING.md) first: a pull request needs an agreed issue.
+The [code of conduct](CODE_OF_CONDUCT.md) applies to everyone who takes part.
+
 See [SECURITY.md](SECURITY.md) for private vulnerability reporting and public-tree identifier rules,
 and [PROVENANCE.md](PROVENANCE.md) for where the code came from.
 
