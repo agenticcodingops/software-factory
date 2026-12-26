@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.0](https://github.com/agenticcodingops/software-factory/compare/v0.11.0...v0.12.0) (2026-12-26)
+
+
+### Features
+
+* **ci:** add a diff-only mutation gate with a mutmut adapter ([#245](https://github.com/agenticcodingops/software-factory/issues/245)) ([ec42911](https://github.com/agenticcodingops/software-factory/commit/ec429116837a101c7e0cd2f961be1ad987d30ff9)), closes [#72](https://github.com/agenticcodingops/software-factory/issues/72)
+* **kit:** skip the nightly reboot while a host operation runs ([#251](https://github.com/agenticcodingops/software-factory/issues/251)) ([4c33f6c](https://github.com/agenticcodingops/software-factory/commit/4c33f6c735d9120b09e9d98c675985a74db0be03))
+
+
+### Bug Fixes
+
+* **deploy:** name the setting that is really wrong, and say what override_cost skipped ([#250](https://github.com/agenticcodingops/software-factory/issues/250)) ([cddd4da](https://github.com/agenticcodingops/software-factory/commit/cddd4daae8b1d8488020f1471c2921c140b1a977))
+
 ## [0.11.0](https://github.com/agenticcodingops/software-factory/compare/v0.10.1...v0.11.0) (2026-12-26)
 
 
