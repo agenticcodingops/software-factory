@@ -950,7 +950,7 @@ class UpdateTests(Fixture, unittest.TestCase):
         def date(hours):
             return None if hours is None else (self.now - timedelta(hours=hours)).isoformat()
         self.log.clear()
-        self.kit["updates"] = {"result": result, "at": date(age), "current_at": date(current), "docker": True,
+        self.kit["updates"] = {"result": result, "at": date(age), "current_at": date(current), "held": 0, "docker": True,
                                "security_updates": True, "reboot_waits": False} | changes
         self.assertIsNotNone(self.run_ops())
         return self.seen()
@@ -961,19 +961,20 @@ class UpdateTests(Fixture, unittest.TestCase):
         return lines, alerted, ("resolve", ("host-update", "primary", "ops")) in self.log
 
     def test_the_line_shows_the_age_and_a_waiting_restart(self):
-        (line,), alerted, closed = self.observe(docker=False, security_updates=False, reboot_waits=True)
+        (line,), alerted, closed = self.observe(docker=False, held=2, security_updates=False, reboot_waits=True)
         day = self.now.strftime("%Y-%m-%d %H:%M UTC")
-        self.assertEqual(line, f"updates: Docker and Tailscale last up to date: {day}; last run: ok at {day}; Docker updates: off; "
-                               "security updates of Ubuntu: OFF; restart: waiting")
+        self.assertEqual(line, f"updates: last complete run for Docker and Tailscale: {day}; last run: ok at {day}; Docker updates: off; "
+                               "held packages: 2; security updates of Ubuntu: OFF; restart: waiting")
         self.assertEqual((alerted, closed), ([], True))
 
     def test_only_a_real_problem_opens_the_alert(self):
-        ill, long = {"healthy": False, "checks": {}}, 15 * 24
+        ill, long, old = {"healthy": False, "checks": {}}, 15 * 24, "No update worked in the last 14 days"
+        self.started = self.now - timedelta(hours=2)
         for result, age, current, health, problem in (
                 ("failed", 0, 0, self.health, "did not end well"), ("unhealthy", 0, 0, ill, "still not healthy"), ("unhealthy", 0, 0, self.health, ""),
                 ("running", 0, 0, ill, None), ("running", 2, 0, self.health, "was cut off"), ("postponed", 0, 24, self.health, ""),
-                ("postponed", 0, long, self.health, "postponed each time"), ("postponed", 0, None, self.health, "postponed each time"),
-                ("ok", long, long, self.health, "")):
+                ("postponed", 0, long, self.health, old), ("postponed", 0, None, self.health, old), ("postponed", long, long, self.health, old),
+                ("ok", 13 * 24, 13 * 24, self.health, ""), ("ok", long, long, self.health, old), ("unhealthy", long, long, self.health, old)):
             with self.subTest(result=result, age=age, current=current, problem=problem):
                 self.health = health
                 _, alerted, closed = self.observe(result, age, current)
@@ -981,8 +982,15 @@ class UpdateTests(Fixture, unittest.TestCase):
                 if problem:
                     self.assertIn(problem, alerted[0])
 
+    def test_an_old_run_changes_no_alert_just_after_a_start(self):
+        # The server was off for long, or nobody knows since when it runs.
+        self.started = self.now - timedelta(minutes=119)
+        self.assertEqual(self.observe("ok", 15 * 24, 15 * 24)[1:], ([], False))
+        with mock.patch.object(ops, "known_start", side_effect=RuntimeError):
+            self.assertEqual(self.observe("ok", 15 * 24, 15 * 24)[1:], ([], False))
+
     def test_wrong_values_or_no_report_change_no_alert(self):
-        for changes in ({"result": "free text"}, {"result": ["ok"]}, {"at": "free text"}, {"at": 7}, {"result": None, "at": None, "current_at": None}):
+        for changes in ({"result": "free text"}, {"result": ["ok"]}, {"at": "free text"}, {"at": 7}, {"at": 7, "held": "free text"}, {"result": None, "at": None, "current_at": None}):
             with self.subTest(changes=changes):
                 lines, alerted, closed = self.observe(**{"docker": "free text", **changes})
                 self.assertEqual((len(lines), alerted, closed), (1, [], False))

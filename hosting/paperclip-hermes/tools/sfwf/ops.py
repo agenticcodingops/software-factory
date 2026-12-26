@@ -1033,7 +1033,8 @@ def duty_window(run):
         return False
 
 
-def running_start(run, starts=None, stops=None):
+def known_start(run, starts=None, stops=None):
+    """The start of the running VM from ARM, else from its receipts, else None."""
     try:
         return azure.start_time(run.target)
     except Exception:
@@ -1043,9 +1044,15 @@ def running_start(run, starts=None, stops=None):
         if record is not None:
             run.lines.append("uptime: using newest current-VM start receipt")
             return timeguard.instant(record["started_at"])
+        return None
+
+
+def running_start(run, starts=None, stops=None):
+    started = known_start(run, starts, stops)
+    if started is None:
         run.failed = True
         run.lines.append("uptime unavailable: no ARM time or current start receipt; unmatched stops still checked")
-        return None
+    return started
 
 
 def open_starts(run, starts, stops):
@@ -1530,6 +1537,7 @@ def memory_text(counts):
 
 
 UPDATE_AGE = timedelta(days=14)
+UPDATE_START = timedelta(hours=2)  # after a start of the server, its update has ended by then
 
 
 def updates(run):
@@ -1552,14 +1560,15 @@ def updates(run):
             return None
     def word(key, yes, no):
         return yes if report.get(key) is True else no if report.get(key) is False else "unknown"
-    last, current = date("at"), date("current_at")
+    last, current, held = date("at"), date("current_at"), report.get("held")
     result = report.get("result")
     if result not in ("ok", "postponed", "running", "failed", "unhealthy") or last is None:
         result = None
     def day(value):
         return "never" if value is None else value.strftime("%Y-%m-%d %H:%M UTC")
-    run.lines.append(f"updates: Docker and Tailscale last up to date: {day(current)}; last run: {result or 'none'}"
-                     + (f" at {day(last)}" if result else "") + f"; Docker updates: {word('docker', 'on', 'off')}; security updates of Ubuntu: "
+    run.lines.append(f"updates: last complete run for Docker and Tailscale: {day(current)}; last run: {result or 'none'}"
+                     + (f" at {day(last)}" if result else "") + f"; Docker updates: {word('docker', 'on', 'off')}; held packages: "
+                     + (str(held) if type(held) is int and 0 <= held <= 99 else "unknown") + "; security updates of Ubuntu: "
                      + word("security_updates", "on", "OFF") + "; restart: " + word("reboot_waits", "waiting", "not needed"))
     if result == "failed":
         problem = "The update did not end well."
@@ -1569,10 +1578,17 @@ def updates(run):
         problem = "The update was cut off, for example because the server stopped."
     elif result == "unhealthy" and run.state == "unhealthy":
         problem = "The health check failed after the update, and the server is still not healthy."
-    elif result == "postponed" and (current is None or last - current > UPDATE_AGE):
-        problem = "The update was postponed each time in the last 14 days or longer, or it never worked."
     elif result is None:
         return
+    elif current is None or run.now() - current > UPDATE_AGE:
+        # Also after "ok": then the update does not run any more. A server that was off for long first gets time for it.
+        try:
+            started = known_start(run)
+        except Exception:
+            started = None
+        if started is None or run.now() - started < UPDATE_START:
+            return
+        problem = "No update worked in the last 14 days or longer."
     else:
         problem = ""
     update_alert(run, problem and f"Docker and Tailscale on this server update by themselves. The last run was at {day(last)}. " + problem)
