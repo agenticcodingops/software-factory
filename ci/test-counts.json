@@ -2,7 +2,7 @@
   "ci-tests": {"floor": 83, "must_run": []},
   "risk-map": {"floor": 27, "must_run": []},
   "sf-required": {"floor": 30, "must_run": []},
-  "tools": {"floor": 1554, "must_run": []},
+  "tools": {"floor": 1559, "must_run": []},
   "journal-compat": {
     "floor": 6,
     "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]
@@ -17,6 +17,6 @@
     ]
   },
   "bats-ci": {"floor": 20, "must_run": []},
-  "bats-bootstrap": {"floor": 194, "must_run": []},
+  "bats-bootstrap": {"floor": 196, "must_run": []},
   "renovate": {"floor": 106, "must_run": []}
 }
