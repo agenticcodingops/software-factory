@@ -1,0 +1,576 @@
+{
+ "tool": "mutmut 3.9.0, pytest 8.4.2",
+ "strong": {
+  "plan": {
+   "src/shop/price.py": [
+    {
+     "name": "shop.price.x_discount__mutmut_1",
+     "line": 7,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_1(total, member):",
+      "    if member or total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_2",
+     "line": 7,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_2(total, member):",
+      "    if member and total > MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_3",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_3(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 / 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_4",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_4(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total / 9 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_5",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_5(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 10 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_6",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_6(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 11",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_1",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_1(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" - name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_2",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_2(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"XXItem: XX\" + name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_3",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_3(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"item: \" + name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_4",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_4(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"ITEM: \" + name"
+     ]
+    }
+   ]
+  },
+  "statuses": {
+   "src/shop/price.py": {
+    "shop.price.x_discount__mutmut_1": 1,
+    "shop.price.x_discount__mutmut_2": 1,
+    "shop.price.x_discount__mutmut_3": 1,
+    "shop.price.x_discount__mutmut_4": 1,
+    "shop.price.x_discount__mutmut_5": 1,
+    "shop.price.x_discount__mutmut_6": 1,
+    "shop.price.x_label__mutmut_1": null,
+    "shop.price.x_label__mutmut_2": null,
+    "shop.price.x_label__mutmut_3": null,
+    "shop.price.x_label__mutmut_4": null
+   }
+  }
+ },
+ "weak": {
+  "plan": {
+   "src/shop/price.py": [
+    {
+     "name": "shop.price.x_discount__mutmut_1",
+     "line": 7,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_1(total, member):",
+      "    if member or total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_2",
+     "line": 7,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_2(total, member):",
+      "    if member and total > MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_3",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_3(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 / 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_4",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_4(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total / 9 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_5",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_5(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 10 // 10",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_discount__mutmut_6",
+     "line": 8,
+     "original": [
+      "",
+      "",
+      "def x_discount__mutmut_orig(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 10",
+      "    return total"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_discount__mutmut_6(total, member):",
+      "    if member and total >= MEMBER_LIMIT:",
+      "        return total * 9 // 11",
+      "    return total"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_1",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_1(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" - name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_2",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_2(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"XXItem: XX\" + name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_3",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_3(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"item: \" + name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_4",
+     "line": 14,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_4(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"ITEM: \" + name"
+     ]
+    }
+   ]
+  },
+  "statuses": {
+   "src/shop/price.py": {
+    "shop.price.x_discount__mutmut_1": 0,
+    "shop.price.x_discount__mutmut_2": 0,
+    "shop.price.x_discount__mutmut_3": 0,
+    "shop.price.x_discount__mutmut_4": 0,
+    "shop.price.x_discount__mutmut_5": 0,
+    "shop.price.x_discount__mutmut_6": 0,
+    "shop.price.x_label__mutmut_1": null,
+    "shop.price.x_label__mutmut_2": null,
+    "shop.price.x_label__mutmut_3": null,
+    "shop.price.x_label__mutmut_4": null
+   }
+  }
+ },
+ "accepted": {
+  "plan": {
+   "src/shop/price.py": [
+    {
+     "name": "shop.price.x_label__mutmut_1",
+     "line": 12,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_1(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" - name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_2",
+     "line": 12,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_2(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"XXItem: XX\" + name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_3",
+     "line": 12,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_3(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"item: \" + name"
+     ]
+    },
+    {
+     "name": "shop.price.x_label__mutmut_4",
+     "line": 12,
+     "original": [
+      "",
+      "",
+      "def x_label__mutmut_orig(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"Item: \" + name"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_label__mutmut_4(name):",
+      "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+      "    return \"ITEM: \" + name"
+     ]
+    },
+    {
+     "name": "shop.price.x_refund__mutmut_1",
+     "line": 16,
+     "original": [
+      "",
+      "",
+      "def x_refund__mutmut_orig(amount):",
+      "    if amount < 0:",
+      "        return 0",
+      "    return amount"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_refund__mutmut_1(amount):",
+      "    if amount <= 0:",
+      "        return 0",
+      "    return amount"
+     ]
+    },
+    {
+     "name": "shop.price.x_refund__mutmut_2",
+     "line": 16,
+     "original": [
+      "",
+      "",
+      "def x_refund__mutmut_orig(amount):",
+      "    if amount < 0:",
+      "        return 0",
+      "    return amount"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_refund__mutmut_2(amount):",
+      "    if amount < 1:",
+      "        return 0",
+      "    return amount"
+     ]
+    },
+    {
+     "name": "shop.price.x_refund__mutmut_3",
+     "line": 17,
+     "original": [
+      "",
+      "",
+      "def x_refund__mutmut_orig(amount):",
+      "    if amount < 0:",
+      "        return 0",
+      "    return amount"
+     ],
+     "mutated": [
+      "",
+      "",
+      "def x_refund__mutmut_3(amount):",
+      "    if amount < 0:",
+      "        return 1",
+      "    return amount"
+     ]
+    }
+   ]
+  },
+  "statuses": {
+   "src/shop/price.py": {
+    "shop.price.x_label__mutmut_1": null,
+    "shop.price.x_label__mutmut_2": null,
+    "shop.price.x_label__mutmut_3": null,
+    "shop.price.x_label__mutmut_4": null,
+    "shop.price.x_refund__mutmut_1": 0,
+    "shop.price.x_refund__mutmut_2": 1,
+    "shop.price.x_refund__mutmut_3": 1
+   }
+  }
+ }
+}
