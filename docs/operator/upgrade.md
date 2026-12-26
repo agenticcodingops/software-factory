@@ -257,7 +257,8 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
    closes after the next time a workflow stops the server.
 4. If your server has both applications, this step also switches on the memory limits of the new release: each application may use at
    most 70 % of the memory of the server. If one needs more, Linux stops a process of that application, for example a build. This
-   number is not measured yet. To see or change the limit, read [Memory limits](../../hosting/paperclip-hermes/kit/README.md#memory-limits).
+   number is not measured yet. If the limits cannot be written, the upgrade still completes. To check or change them, read
+   [Memory limits](../../hosting/paperclip-hermes/kit/README.md#memory-limits).
    With one application there is no limit.
 
 With more than one target, do steps 4 to 7 for each target before step 8.

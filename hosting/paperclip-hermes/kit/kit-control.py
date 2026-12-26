@@ -1064,23 +1064,27 @@ def try_install_slices():
     # For commands whose own result must not depend on the limits. 'sfctl configure-host' tries again.
     try:
         install_slices()
+    except r.Interrupted:
+        raise
     except Exception as failure:
         print('Warning: the memory limits were not installed: ' + type(failure).__name__, file=sys.stderr)
 
 
 def memory_status():
-    # limit_mib is null while a slice has no limit or no container. The counts are null when the journal cannot be read.
+    # limit_mib is null while a slice has no limit or no container, and when the file cannot be read. The counts are null when the journal cannot be read.
     # 'journalctl -k' reads only the current boot, and most hosts are off at night. The kernel prints at most 10 of these
     # lines in 5 seconds, so a count can be too low.
     kills = {'paperclip': 0, 'hermes': 0, 'other': 0}
     try:
         with tempfile.TemporaryFile() as lines:
-            r.run(['timeout', '30', 'journalctl', '_TRANSPORT=kernel', '--since=-7d', '--output=cat', '--no-pager'], output=lines)
+            r.run(['timeout', '10', 'journalctl', '_TRANSPORT=kernel', '--since=-7d', '--output=cat', '--no-pager'], output=lines)
             lines.seek(0)
             for line in lines:
                 if line.startswith(b'oom-kill:'):
                     found = re.search(rb'task_memcg=/sfkit\.slice/sfkit-(paperclip|hermes)\.slice/', line)
                     kills[found.group(1).decode() if found else 'other'] += 1
+    except r.Interrupted:
+        raise
     except (r.RecoveryError, OSError):
         kills = dict.fromkeys(kills)
     result = {name: {'killed_7d': count} for name, count in kills.items()}

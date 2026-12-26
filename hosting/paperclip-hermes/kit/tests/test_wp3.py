@@ -3465,6 +3465,14 @@ def test_complete_upgrade_installs_the_memory_limits_and_never_fails_for_them(ca
     assert phases == ['healthy-awaiting-handoff'] * 3
 
 
+def test_a_signal_ends_the_command_also_while_it_handles_the_memory_limits():
+    stop = r.Interrupted('stopped')
+    with patch.object(c, 'install_slices', side_effect=stop), pytest.raises(r.Interrupted):
+        c.try_install_slices()
+    with patch.object(r, 'run', side_effect=stop), pytest.raises(r.Interrupted):
+        c.memory_status()
+
+
 def test_compose_puts_only_the_applications_into_the_slices_of_the_kit():
     services = yaml.safe_load((KIT / 'compose.yaml').read_text())['services']
     parents = {name: service['cgroup_parent'] for name, service in services.items() if 'cgroup_parent' in service}
@@ -3489,7 +3497,7 @@ NOISE = 'node invoked oom-killer: gfp_mask=0xcc0\nMemory cgroup out of memory: K
     (PAPERCLIP_KILL.replace('node', '\udcff'), (1, 0, 0)), (None, (None, None, None))])
 def test_status_counts_the_processes_stopped_for_memory(journal, counts):
     def run(args, output=None, **kwargs):
-        assert args[:4] == ['timeout', '30', 'journalctl', '_TRANSPORT=kernel'] and '--since=-7d' in args
+        assert args[:4] == ['timeout', '10', 'journalctl', '_TRANSPORT=kernel'] and '--since=-7d' in args
         # -k and -b read only the current boot: a kill just before the nightly stop would never be seen.
         assert not {'-k', '--dmesg', '-b', '--boot'} & set(args)
         if journal is None:

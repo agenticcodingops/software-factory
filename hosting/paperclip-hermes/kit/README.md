@@ -249,9 +249,9 @@ bytes at each boot, so the limit follows a change of the VM size. `sfctl` writes
 
 A kit without limits ignores these files, for example after a rollback or after the restore of an older backup.
 
-`sfctl status` shows the limits under `memory`: `limit_mib` is `null` when there is no limit now, and `killed_7d` is the number of
+`sfctl status` shows the limits under `memory`: `limit_mib` is `null` when there is no limit now, or when it cannot be read, and `killed_7d` is the number of
 processes that Linux stopped for memory in the last 7 days. `other` counts those outside the two applications. `health` does not
-check the limits. To see the limit and the lines in the kernel log:
+check the limits. To see the limit (`max` means no limit) and the lines in the kernel log:
 
 ```sh
 cat /sys/fs/cgroup/sfkit.slice/sfkit-*.slice/memory.max

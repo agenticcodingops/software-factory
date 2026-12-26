@@ -381,6 +381,10 @@ def test_memory_limit_stops_a_process_of_the_same_application_only(installation)
         with pytest.raises(c.r.RecoveryError, match=r'exit 137\)'):
             compose('exec', '-T', 'paperclip', 'sh', '-c', 'echo 1000 > /proc/self/oom_score_adj && exec node -e '
                     + "'const kept = []; for (let i = 0; i < 32; i++) kept.push(Buffer.alloc(64 * 1024 * 1024, 1));'")
+        for _ in range(20):  # The kernel line can reach the journal a moment later.
+            if kills() != counted:
+                break
+            time.sleep(0.5)
         assert kills() == {**counted, 'paperclip': counted['paperclip'] + 1}
         assert sentinel(compose) == 'previous'
         assert started() == before
