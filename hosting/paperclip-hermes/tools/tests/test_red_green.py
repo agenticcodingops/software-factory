@@ -9,6 +9,7 @@ import ast
 import base64
 import gzip
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 import uuid
@@ -76,6 +78,7 @@ OUTSIDE = {
     "tearDown": "    def tearDown(self):\n        calc.NEW\n",
     "addCleanup": "    def setUp(self):\n        self.addCleanup(lambda: calc.NEW)\n",
 }
+BAD_TEARDOWN = "    def tearDown(self):\n        if calc.double(5) != 10: import nothing_here\n"
 MOCK = "from unittest import mock\nfrom src import calc"
 DECORATED = unit(VACUOUS, top=MOCK).replace("    def test_1(self)", "    @mock.patch.object(calc, 'NEW')\n    def test_1(self, new)")
 ADAPTERS = [{"adapter": "unittest", "globs": ["**/tests/test_*.py"]}, {"adapter": "pytest", "globs": ["pytests/test_*.py"]},
@@ -102,6 +105,11 @@ CASES = {
     "expected failure": ({**FIXED, CALC: unit("pass").replace("    def test_1", "    @(unittest.expectedFailure if calc.double(5) != 10 "
                                                               "else lambda test: test)\n    def test_1")},),
     "source in test": ({"src/new.sh": "true\n", "tests/tool.bats": '@test "a" {\n  source src/new.sh\n}\n'},),
+    "failure and teardown": ({**FIXED, CALC: unit(GOOD, extra=BAD_TEARDOWN)},),
+    "failure and teardown, pytest": ({**FIXED, PYTEST: unit(GOOD, extra=BAD_TEARDOWN)},),
+    "refactor with a skip": ({"free/area.py": "def area(x):\n    return x ** 2 + (x == 7)\n", "tests/test_area.py": unit(
+        "self.assertEqual(area(3), 9)", "\n        if area(7) == 49: self.skipTest('x')\n        self.assertEqual(area(7), 50)",
+        top="from free.area import area")}, "--title=refactor: x"),
     "java": ({**FIXED, CALC: unit(GOOD), "src/test/java/FooTest.java": "x\n"},),
     "one bad file": ({**FIXED, "src/new.py": "", CALC: unit(GOOD), "tests/test_new.py": unit(VACUOUS, top="from src import calc, new")},),
     "own map": ({**FIXED, "risk-map.json": json.dumps({**MAP, "exclusions": [
@@ -117,6 +125,14 @@ CASES = {
     "sleeps": ({**FIXED, CALC: unit("import time; time.sleep(60)")}, "--timeout=0.03"),
     "privileged event": ({**FIXED, CALC: unit(GOOD)}, "--event=pull_request_target"),
 }
+
+
+def load_tool():
+    spec = importlib.util.spec_from_file_location("red_green", TOOL)
+    tool = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, "dont_write_bytecode", True):
+        spec.loader.exec_module(tool)
+    return tool
 
 
 class RedGreenCase(unittest.TestCase):
@@ -193,7 +209,7 @@ class VerdictTests(RedGreenCase):
                           "tier": "T2", "self_modified": False})
         self.assertEqual(document["tests"], [{
             "test_id": "test_calc.Case.test_1", "file": CALC, "runner_adapter": "unittest", "baseline_outcome": "failed",
-            "baseline_detail": "AssertionError", "head_outcome": "passed", "baseline_assertion_failed": True,
+            "baseline_detail": "AssertionError", "head_outcome": "passed", "verdict": "proof", "baseline_assertion_failed": True,
             "fixed_assertion_passed": True}])
         self.assertEqual(document["counts"], {"selected": 1, "red": 1, "red_by_assertion": 1, "green": 1, "unproven": 0,
                                               "not_discriminating": 0, "skipped": 0})
@@ -221,8 +237,10 @@ class VerdictTests(RedGreenCase):
     def test_skip_on_head_is_not_a_pass_unless_base_skips_too(self):
         self.verdict(self.case("skipped on head"), "fail", "1 of 2 selected tests did not pass on head")
         document = self.judge({CALC: unit(GOOD, "self.skipTest('x')")})
-        self.verdict(document, "pass", "1 of 2")
+        # Issue 73, step 2f, allows this. The test is no proof, and the summary says so.
+        self.verdict(document, "pass", "1 of 2 selected tests failed on base, and all pass on head, except 1 skipped on both sides")
         self.assertEqual(document["counts"]["skipped"], 1)
+        self.assertIn("### Skipped on both sides: 1\n\n- `test_calc.Case.test_2`", self.done.stdout)
         self.assertIsNone(document["tests"][1]["fixed_assertion_passed"])
 
     def test_new_symbol_is_red_and_labelled_error(self):
@@ -259,7 +277,8 @@ class VerdictTests(RedGreenCase):
                                  [("unproven", "passed")] * len(cases))
 
     def test_a_real_failure_with_setup_and_decorators_is_red(self):
-        source = unit(GOOD, top=MOCK, extra=OUTSIDE["tearDown"]).replace(
+        extra = "    def setUp(self):\n        calc.double(1)\n\n    def tearDown(self):\n        calc.double(1)\n"
+        source = unit(GOOD, top=MOCK, extra=extra).replace(
             "    def test_1(self)", "    @mock.patch.object(calc, 'double', wraps=calc.double)\n    def test_1(self, new)")
         for path in (CALC, PYTEST):
             with self.subTest(path=path):
@@ -267,6 +286,14 @@ class VerdictTests(RedGreenCase):
                 document = self.judge({**NEW, path: source})
                 self.verdict(document, "pass", "1 of 1")
                 self.assertEqual(document["counts"]["red_by_assertion"], 1)
+
+    def test_a_failure_beside_an_unproven_event_is_unproven(self):
+        for case in ("failure and teardown", "failure and teardown, pytest"):
+            with self.subTest(case=case):
+                self.git("reset", "-q", "--hard", self.base)
+                document = self.case(case)
+                self.verdict(document, "unproven", "on base: ModuleNotFoundError outside the test body")
+                self.assertEqual((document["counts"]["red"], document["counts"]["unproven"]), (0, 1))
 
     def test_class_of_an_exception_that_says_nothing(self):
         source = unit(*(f"\n        {body}\n        if calc.double(5) != 10: raise Odd()" for body in (
@@ -400,6 +427,12 @@ class PolicyTests(RedGreenCase):
         self.assertEqual(document["mode"], "green-green")
         self.git("reset", "-q", "--hard", self.base)
         self.verdict(self.case("false refactor"), "fail", "claims to be a refactor, but 1 of 2 selected tests failed on base")
+
+    def test_refactor_needs_a_pass_of_every_test_on_base(self):
+        document = self.case("refactor with a skip")
+        self.verdict(document, "unproven", "test_area.Case.test_2 was skipped on base")
+        self.assertEqual([row["verdict"] for row in document["tests"]], ["proof", "unproven"])
+        self.assertEqual(document["counts"]["unproven"], 1)
 
     def test_refactor_without_permission_is_ignored(self):
         document = self.case("refused refactor")
@@ -555,6 +588,15 @@ def pytest_runtest_makereport(item, call):
                          {"tests/tool.bats::says right": ("failed", "passed"), "tests/tool.bats::always": ("passed", "passed"),
                           "tests/tool.bats::not here": ("skipped", "skipped")})
 
+    def test_two_bats_tests_with_one_name_are_unproven(self):
+        # Bats allows this for tests that a file registers itself. The result of the second one must not hide the first.
+        tool = load_tool()
+        output = "1..3\nnot ok 1 a\n#   `source x' failed\nok 2 {}\nnot ok 3 c\n#   `false' failed\n"
+        self.assertEqual([outcome for outcome, _ in tool.bats_outcomes({"path": "t"}, 1, output.format("b"), None).values()],
+                         ["unproven", "passed", "failed"])
+        with self.assertRaisesRegex(tool.Problem, "two tests have the same name"):
+            tool.bats_outcomes({"path": "t"}, 1, output.format("a"), None)
+
     def test_bats_file_that_cannot_run_on_base_is_unproven(self):
         for source, reason in (('@test "new" {\n  bash src/new.sh\n}\n', "a command timed out or could not start"),
                                ('setup() {\n  [ "$(bash src/tool.sh)" = right ]\n}\n@test "a" {\n  true\n}\n', "setup or teardown failed"),
@@ -587,6 +629,76 @@ def pytest_runtest_makereport(item, call):
         (folder / "git").symlink_to(shutil.which("git"))
         document = self.judge({**FIXED, "tests/tool.bats": '@test "a" {\n  true\n}\n'}, PATH=str(folder))
         self.verdict(document, "unproven", "cannot start bats")
+
+
+class VerdictTableTests(unittest.TestCase):
+    """Every outcome on the base (rows) with every outcome on the head (columns), in both modes. No process, no Git."""
+
+    TABLE = {"red-green": """
+                      passed    failed  error  skipped   unproven  missing
+            passed    neutral   fail    fail   fail      unproven  unproven
+            failed    proof     fail    fail   fail      unproven  unproven
+            error     proof     fail    fail   fail      unproven  unproven
+            skipped   neutral   fail    fail   neutral   unproven  unproven
+            unproven  unproven  fail    fail   fail      unproven  unproven
+            missing   unproven  fail    fail   fail      unproven  -
+            """, "green-green": """
+                      passed    failed  error  skipped   unproven  missing
+            passed    proof     fail    fail   fail      unproven  unproven
+            failed    fail      fail    fail   fail      fail      fail
+            error     fail      fail    fail   fail      fail      fail
+            skipped   unproven  fail    fail   unproven  unproven  unproven
+            unproven  unproven  fail    fail   fail      unproven  unproven
+            missing   unproven  fail    fail   fail      unproven  -
+            """}
+    # What the adapters note for one test. An unproven event before or after it must win.
+    EVENTS = {"passed": [], "failed": [["failed", True, ["AssertionError"]]], "error": [["error", True, ["KeyError"]]],
+              "skipped": [["skipped", True, []]], "unproven": [["error", True, ["ImportError"]]]}
+    SPOILED = ["error", False, ["AttributeError"]]
+    # A test that proves enough on its own, so that only the other test can stop a pass.
+    PROOF = {"red-green": ("failed", "passed"), "green-green": ("passed", "passed")}
+
+    def sides(self):
+        yield "missing", None
+        for outcome, events in self.EVENTS.items():
+            yield outcome, events
+            yield "unproven", [self.SPOILED, *events]
+            yield "unproven", [*events, self.SPOILED]
+
+    def test_every_combination(self):
+        tool = load_tool()
+        walked = 0
+        for mode, text in self.TABLE.items():
+            header, *lines = [line.split() for line in textwrap.dedent(text).strip().splitlines()]
+            table = {(base, head): cell for base, *cells in lines for head, cell in zip(header, cells, strict=True)}
+            self.assertEqual(len(table), 36)
+            plan = {"base": "a" * 40, "head": "b" * 40, "mode": mode, "unknown": [], "files": [{"adapter": "unittest", "path": "t"}]}
+            for (old, before), (new, after), beside in itertools.product(self.sides(), self.sides(), (False, True)):
+                if before is after is None or not beside and None in (before, after):
+                    continue  # no test at all, or a file without a test: see TrustTests
+                cell = table[old, new]
+                with self.subTest(mode=mode, base=(old, before), head=(new, after), beside=beside):
+                    results = {}
+                    for side, proof, events in zip(("base", "head"), self.PROOF[mode], (before, after)):
+                        tests = {"proof": [proof, ""]} if beside else {}
+                        if events is not None:
+                            tests["test"] = tool.grade(events)
+                        results[side] = {"schema_version": 1, "side": side, "baseline_sha": plan["base"], "subject_sha": plan["head"],
+                                         "files": {"t": {"problem": None, "tests": tests}}}
+                    rows, problems, result, reason = tool.judge(plan, results)
+                    expected = {"proof": "pass", "neutral": "pass" if beside else "fail"}.get(cell, cell)
+                    self.assertEqual(result, expected, reason)
+                    self.assertEqual(rows[-1]["verdict"], cell)
+                    self.assertEqual(bool(problems), "unproven" in (cell, old, new) or "missing" in (old, new))
+                walked += 1
+        self.assertEqual(walked, 2 * (15 * 15 + 16 * 16 - 1))
+
+    def test_the_readme_has_the_same_table(self):
+        lines = (TOOL.parent / "README.md").read_text(encoding="utf-8").splitlines()
+        for mode, rows in load_tool().VERDICTS.items():
+            for base, cells in rows.items():
+                line = f"| {base} | " + " | ".join(cells).replace("proof", "**proof**") + " |"
+                self.assertIn(line, lines, mode)
 
 
 class RootTests(RedGreenCase):
@@ -691,11 +803,7 @@ class TrustTests(RedGreenCase):
         self.assertEqual(self.judged(packed(), good["head"])[0]["result"], "pass")
 
     def test_a_result_that_is_too_large_is_unproven(self):
-        self.assertTrue(TOOL.is_file())
-        spec = importlib.util.spec_from_file_location("red_green", TOOL)
-        tool = importlib.util.module_from_spec(spec)
-        with mock.patch.object(sys, "dont_write_bytecode", True):
-            spec.loader.exec_module(tool)
+        tool = load_tool()
 
         def judged(paths, tests):
             plan = {"base": "a" * 40, "head": "b" * 40, "mode": "red-green", "unknown": [],
@@ -732,10 +840,10 @@ class PlantedDefectTests(RedGreenCase):
 
     # Rule: the case, its right verdict, the text of the rule in the tool, and what stands there in the broken copy.
     DEFECTS = {
-        "a test must fail on base": ("vacuous", "fail", "    if not red:\n", "    if False:\n"),
-        "the base run counts": ("vacuous", "fail", '"baseline_outcome": old,', '"baseline_outcome": "failed",'),
-        "every test must pass on head": ("broken head", "fail", "    if not_green:\n", "    if False:\n"),
-        "a skip on head is no pass": ("skipped on head", "fail", 'row["head_outcome"] == "skipped" and', "False and"),
+        "a test must fail on base": ("vacuous", "fail", '    if "proof" not in verdicts:\n', "    if False:\n"),
+        "the base run counts": ("vacuous", "fail", 'judge_test(plan["mode"], old, new)', 'judge_test(plan["mode"], "failed", new)'),
+        "every test must pass on head": ("broken head", "fail", '"red": ("proof", "fail",', '"red": ("proof", "proof",'),
+        "a skip on head is no pass": ("skipped on head", "fail", '"passed": ("neutral", "fail", "fail",', '"passed": ("neutral", "fail", "neutral",'),
         "an unknown runner is unproven": ("unknown runner", "unproven", '[], list(plan["unknown"])', "[], []"),
         "a change needs a test": ("no test", "fail", 'plan.update(result="fail", reason="behaviour',
                                   'plan.update(result="not-applicable", reason="behaviour'),
@@ -753,10 +861,15 @@ class PlantedDefectTests(RedGreenCase):
                                             'events[test.id()].append(["failed",'),
         "a failed source is no red": ("source in test", "unproven", "elif NOT_LOADED.search(notes):", "elif False:"),
         "a test in another language is unproven": ("java", "unproven", "(Tests?|TestCase|Spec|", "(Spec|"),
-        "one unproven file is enough": ("one bad file", "unproven", "    if problems:\n        more", "    if False:\n        more"),
+        "one unproven file is enough": ("one bad file", "unproven", '    if problems or "unproven" in verdicts:\n', "    if False:\n"),
+        "an unproven event spoils the test": ("failure and teardown", "unproven", '("unproven", "failed", "error", "skipped")',
+                                              '("failed", "error", "unproven", "skipped")'),
+        "an unproven event spoils the test, pytest": ("failure and teardown, pytest", "unproven", '("unproven", "failed", "error", "skipped")',
+                                                      '("failed", "error", "unproven", "skipped")'),
+        "a refactor needs more than a skip on base": ("refactor with a skip", "unproven", '"skipped": ("unproven",', '"skipped": ("neutral",'),
         "the map comes from base": ("own map", "fail", 'classify(repository, base, options.map', 'classify(repository, head, options.map'),
         "the map must allow a refactor": ("refused refactor", "fail", "if claimed and allowed else", "if claimed else"),
-        "a refactor must pass on base": ("false refactor", "fail", 'plan["mode"] == "green-green" and red', "False"),
+        "a refactor must pass on base": ("false refactor", "fail", '"red": ("fail", "fail",', '"red": ("neutral", "fail",'),
         "no run with more rights": ("privileged event", "unproven", 'if options.event == "pull_request_target":', "if False:"),
     }
 

@@ -1458,7 +1458,7 @@ service was fetched during implementation.
 
 A test that passes whatever the code does proves nothing. [red-green.py](red-green.py) runs the test files that a pull
 request adds or edits twice: against the source of the base commit, and against the head. At least one test must fail
-on the base ("red"), and every one must pass on the head ("green"). This is item c of
+on the base ("red"), and every one must pass on the head ("green"), unless it is skipped on both sides. This is item c of
 [ADR 0002](../../../docs/adr/0002-change-risk-tiers.md#decision-3-evidence-items). Only a CI run counts as proof.
 
 [sf-red-green.yml](../../../.github/workflows/sf-red-green.yml) is the reusable workflow:
@@ -1493,12 +1493,36 @@ red-green:
 
 | Result | When |
 | --- | --- |
-| `pass` | At least one selected test is red on the base, all pass on the head, and nothing is unproven |
-| `fail` | No test failed on the base; or a test did not pass on the head; or a T2 or T3 change has no new or changed test |
-| `unproven` | A file cannot be imported or loaded; setup, teardown, a cleanup, a fixture or a decorator of the test failed; a test passed although it was marked as an expected failure; a time limit, a signal or an unexpected exit status ended a run; no test ran, or not all of them; a test has a result on one side only; the tool cannot read a result; or no adapter supports a changed test file |
+| `pass` | At least one selected test is red on the base, all pass on the head except those that are skipped on both sides, and nothing is unproven. For a [refactor](#one-test): every selected test passes on both sides |
+| `fail` | No test failed on the base; or a test failed on the head, or was skipped only there; or a test of a refactor failed on the base; or a T2 or T3 change has no new or changed test |
+| `unproven` | A file cannot be imported or loaded; setup, teardown, a cleanup, a fixture or a decorator of the test failed; a test passed although it was marked as an expected failure; a test of a refactor was skipped on the base; a time limit, a signal or an unexpected exit status ended a run; no test ran, or not all of them; two Bats tests have the same name; a test has a result on one side only; the tool cannot read a result; or no adapter supports a changed test file |
 | `not-applicable` | The change is T0 or T1; or the risk map of the base excludes `red-green` for its paths; or the event is not `pull_request` |
 
-The job succeeds only for `pass` and `not-applicable`. The details:
+The job succeeds only for `pass` and `not-applicable`.
+
+#### One test
+
+The judge looks up each selected test in this table, which is `VERDICTS` in the tool. "Red" is a failure or an exception in the
+test body. "Unproven" includes a test with no result on that side.
+
+| On the base | On the head: passed | red | skipped | unproven |
+| --- | --- | --- | --- | --- |
+| red | **proof** | fail | fail | unproven |
+| passed | neutral | fail | fail | unproven |
+| skipped | neutral | fail | neutral | unproven |
+| unproven | unproven | fail | fail | unproven |
+
+For a refactor:
+
+| On the base | On the head: passed | red | skipped | unproven |
+| --- | --- | --- | --- | --- |
+| red | fail | fail | fail | fail |
+| passed | **proof** | fail | fail | unproven |
+| skipped | unproven | fail | unproven | unproven |
+| unproven | unproven | fail | fail | unproven |
+
+One "fail" makes the result `fail`. Otherwise one "unproven" makes it `unproven`. Otherwise it is `pass` when there is at least
+one "proof", and `fail` when there is none. The details:
 
 - **The tool selects files, not single tests.** All tests of a changed file run. Those that pass on both sides are listed as
   "not discriminating", which is allowed. Changed helpers and fixtures under a `test` or `tests` folder also go to the base.
@@ -1516,7 +1540,10 @@ The job succeeds only for `pass` and `not-applicable`. The details:
   `source` or `.`, and a file that the shell of the test file cannot open. The tool reads this from the line of the failed
   command and from the messages. So a line such as `source lib.sh; [ "$x" = 1 ]` is unproven whichever part fails:
   put the two commands on two lines.
-- **A skipped test did not pass,** unless it is skipped on both sides. Then it counts for nothing.
+- **One unproven event spoils the test.** A test that fails on the base and then has an `ImportError` in `tearDown` is unproven,
+  not red. Bats does not report a `teardown` that fails after the test itself has failed, so there the test stays red.
+- **A skipped test did not pass,** unless it is skipped on both sides. Then it counts for nothing: it is no proof, and the
+  summary lists it. In a refactor, a test that is skipped on the base is always unproven.
 - **A path with no rule is T3.** Without a usable risk map on the base, every path is T3.
 - **Refactor.** When the pull request title starts with `refactor:` or `refactor(scope):`, and the base map has
   `refactor_allowed` for every changed path, the tests must pass on both sides. A title that GitHub changes later counts from
@@ -1525,7 +1552,7 @@ The job succeeds only for `pass` and `not-applicable`. The details:
   prove what they are. Until then they fail without a test.
 
 The JSON result has `schema_version` 1, `subject_sha`, `baseline_sha`, `mode`, `tier`, `result`, `reason`, `self_modified`,
-`counts`, `problems`, `notes`, `support_files`, and one entry in `tests` for each test: `test_id`, `file`, `runner_adapter`,
+`counts`, `problems`, `notes`, `support_files`, and one entry in `tests` for each test: `test_id`, `file`, `runner_adapter`, `verdict`,
 `baseline_outcome`, `baseline_detail`, `head_outcome`, `baseline_assertion_failed` and `fixed_assertion_passed`. Null means
 unknown, never success.
 

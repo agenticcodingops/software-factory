@@ -37,6 +37,23 @@ EVIDENCE = "red-green"
 SIDES = ("base", "head")
 RED = ("failed", "error")
 OUTCOMES = ("passed", *RED, "skipped", "unproven")
+# The verdict for one selected test, by its outcome on the base (rows) and on the head (columns). "red" is failed or error.
+# A test without a result counts as unproven. "proof": the test shows what the mode asks for. "neutral": allowed, but
+# it shows nothing. A run passes with one proof or more, and with no "fail" and no "unproven" (see judge).
+COLUMNS = ("passed", "red", "skipped", "unproven")
+VERDICTS = {
+    "red-green": {
+        "red": ("proof", "fail", "fail", "unproven"),
+        "passed": ("neutral", "fail", "fail", "unproven"),
+        "skipped": ("neutral", "fail", "neutral", "unproven"),
+        "unproven": ("unproven", "fail", "fail", "unproven")},
+    # A refactor: every test must pass on both sides. A failure on the base disproves the claim.
+    "green-green": {
+        "red": ("fail", "fail", "fail", "fail"),
+        "passed": ("proof", "fail", "fail", "unproven"),
+        "skipped": ("unproven", "fail", "unproven", "unproven"),
+        "unproven": ("unproven", "fail", "fail", "unproven")},
+}
 DEFAULT_ADAPTERS = '[{"adapter":"unittest","globs":["**/tests/test_*.py"]},{"adapter":"bats","globs":["**/*.bats"]}]'
 MAX_MINUTES = 45  # the jobs that run the tests stop after 60
 # Linux refuses an environment variable of 128 KiB or more, and the judge gets each result in one.
@@ -315,7 +332,7 @@ def environment():
 
 
 def grade(events):
-    """Reduce the events of one test to an outcome and a short detail."""
+    """Reduce the events of one test to an outcome and a short detail. One unproven event is enough to spoil the test."""
     found = {}
     for kind, in_body, names in events:
         detail = names[0] if names else ""
@@ -326,7 +343,7 @@ def grade(events):
         elif kind == "error" and NOT_AN_ANSWER & set(names):
             kind = "unproven"
         found.setdefault(kind, detail)
-    for kind in ("failed", "error", "unproven", "skipped"):
+    for kind in ("unproven", "failed", "error", "skipped"):
         if kind in found:
             return [kind, shown(found[kind])]
     return ["passed", ""]
@@ -390,6 +407,8 @@ def bats_outcomes(item, status, output, report):
     if len(plans) != 1 or [int(number) for _, number, *_ in results] != list(range(1, plans[0] + 1)):
         raise Problem("the TAP output does not have one result for each planned test")
     outcomes = {}
+    if len({name for _, _, name, *_ in results}) < len(results):
+        raise Problem("two tests have the same name")
     for verdict, _, name, mark, notes in results:
         if verdict == "ok":
             outcome = ["skipped", ""] if mark == "skip" else ["passed", ""]
@@ -545,6 +564,11 @@ def read_side(result, plan, side):
     return sides
 
 
+def judge_test(mode, old, new):
+    old, new = ("red" if outcome in RED else outcome or "unproven" for outcome in (old, new))
+    return VERDICTS[mode][old][COLUMNS.index(new)]
+
+
 def judge(plan, results):
     """Return the test rows, the problems, the result and its reason."""
     base, head = (read_side(results.get(side), plan, side) for side in SIDES)
@@ -563,30 +587,30 @@ def judge(plan, results):
                     problems.append(f"{shown(name)} has no result on {side}")
                 elif outcome == "unproven" and not known:
                     problems.append(f"{shown(name)} on {side}: {shown(detail)}")
-            rows.append({"test_id": name, "file": path, "runner_adapter": item["adapter"],
+            verdict = judge_test(plan["mode"], old, new)
+            if verdict == "unproven" and not {old, new} & {"unproven", None}:
+                problems.append(f"{shown(name)} was {old} on base, so nothing shows that the refactor keeps what it tests")
+            rows.append({"test_id": name, "file": path, "runner_adapter": item["adapter"], "verdict": verdict,
                          "baseline_outcome": old, "baseline_detail": old_detail or None, "head_outcome": new,
                          "baseline_assertion_failed": {"failed": True, "error": False, "passed": False}.get(old),
                          "fixed_assertion_passed": {"passed": True, "failed": False, "error": False}.get(new)})
     selected = len(rows)
-    # A test that is skipped on both sides says nothing. One that is skipped only on the head did not pass.
-    not_green = [row for row in rows if row["head_outcome"] in RED
-                 or row["head_outcome"] == "skipped" and row["baseline_outcome"] != "skipped"]
-    red = [row for row in rows if row["baseline_outcome"] in RED]
-    if not_green:
-        return rows, problems, "fail", f"{len(not_green)} of {selected} selected tests did not pass on head"
-    if plan["mode"] == "green-green" and red:
-        return rows, problems, "fail", (f"the change claims to be a refactor, but {len(red)} of {selected} selected tests "
-                                        "failed on base")
-    if problems:
+    verdicts = [row["verdict"] for row in rows]
+    red = sum(row["baseline_outcome"] in RED for row in rows)
+    skipped = sum(row["baseline_outcome"] == row["head_outcome"] == "skipped" for row in rows)
+    if "fail" in verdicts:
+        if plan["mode"] == "green-green" and red:
+            return rows, problems, "fail", f"the change claims to be a refactor, but {red} of {selected} selected tests failed on base"
+        return rows, problems, "fail", f"{verdicts.count('fail')} of {selected} selected tests did not pass on head"
+    if problems or "unproven" in verdicts:
         more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
-        return rows, problems, "unproven", problems[0] + more
-    if plan["mode"] == "green-green":
-        if not any(row["baseline_outcome"] == row["head_outcome"] == "passed" for row in rows):
-            return rows, problems, "unproven", "every selected test was skipped"
-        return rows, problems, "pass", f"refactor: the {selected} selected tests hold on base and on head"
-    if not red:
+        return rows, problems, "unproven", (problems or ["a test has no usable result"])[0] + more
+    if "proof" not in verdicts:
         return rows, problems, "fail", "no test failed on base: the selected tests also pass without the change"
-    return rows, problems, "pass", f"{len(red)} of {selected} selected tests failed on base, and all of them pass on head"
+    if plan["mode"] == "green-green":
+        return rows, problems, "pass", f"refactor: the {selected} selected tests hold on base and on head"
+    green = f"all pass on head, except {skipped} skipped on both sides" if skipped else "all of them pass on head"
+    return rows, problems, "pass", f"{red} of {selected} selected tests failed on base, and {green}"
 
 
 def report(plan, rows, problems, result, reason):
@@ -599,7 +623,8 @@ def report(plan, rows, problems, result, reason):
             "selected": len(rows), "red": count(lambda row: row["baseline_outcome"] in RED),
             "red_by_assertion": count(lambda row: row["baseline_outcome"] == "failed"),
             "green": count(lambda row: row["head_outcome"] == "passed"),
-            "unproven": count(lambda row: {row["baseline_outcome"], row["head_outcome"]} & {"unproven", None}),
+            "unproven": count(lambda row: row["verdict"] == "unproven"
+                              or {row["baseline_outcome"], row["head_outcome"]} & {"unproven", None}),
             "not_discriminating": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "passed"),
             "skipped": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "skipped")},
         "tests": rows, "problems": problems, "notes": plan["notes"], "support_files": plan["support"]}
@@ -631,7 +656,8 @@ def markdown(document):
               f"- base {document['baseline_sha'] or 'unknown'}, head {document['subject_sha'] or 'unknown'}"]
     lines += section("Red on base", [row for row in tests if row["baseline_outcome"] in RED], "baseline_outcome")
     lines += section("Not green on head", [row for row in tests if row["head_outcome"] != "passed"
-                                           and row["baseline_outcome"] != "skipped"], "head_outcome")
+                                           and not row["baseline_outcome"] == row["head_outcome"] == "skipped"], "head_outcome")
+    lines += section("Skipped on both sides", [row for row in tests if row["baseline_outcome"] == row["head_outcome"] == "skipped"][:200])
     if document["problems"]:
         lines += ["", f"### Unproven: {len(document['problems'])}", "", *(f"- {code(text)}" for text in document["problems"][:200])]
     if support := document["support_files"]:
