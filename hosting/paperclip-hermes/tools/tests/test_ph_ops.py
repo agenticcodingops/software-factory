@@ -569,6 +569,42 @@ class OpsTests(Fixture, unittest.TestCase):
             self.assertNotIn(("deallocate",),self.log)
             self.assertIn("stop-outstanding",self.alert_kinds())
 
+    def stop_with(self, **last):
+        """stop() on a host whose last-op says running. Returns (run, how long it waited)."""
+        self.log.clear();self.writes=[];self.records=[];self.power_state="running"
+        self.kit["last-op"]=dict({"operation":"backup","phase":"running"},**last)
+        begun=self.now;run=self.stop_run();ops.stop(run)
+        return run,self.now-begun
+
+    def test_a_backup_that_was_cut_off_does_not_block_the_stop(self):
+        run,waited=self.stop_with(started_at=(self.now-timedelta(hours=3)).isoformat())
+        self.assertLess(waited,timedelta(minutes=20))
+        self.assertIn("backup.sh",[v[1][0] for v in self.commands()])  # with its pre-stop backup
+        self.assertIn(("deallocate",),self.log)
+        self.assertFalse(run.failed)
+        self.assertNotIn("stop-outstanding",self.alert_kinds())
+
+    def test_an_operation_that_can_still_run_blocks_the_stop(self):
+        for hours,last in ((1,{}),(2,{}),(None,{}),(None,{"started_at":"soon"}),(3,{"operation":"restore"}),(3,{"operation":"upgrade"})):
+            with self.subTest(hours=hours,last=last):
+                started={} if hours is None else {"started_at":(self.now-timedelta(hours=hours)).isoformat()}
+                self.stop_with(**started,**last)
+                self.assertNotIn(("deallocate",),self.log)
+                self.assertIn("stop-outstanding",self.alert_kinds())
+
+    def test_a_recover_that_fails_does_not_keep_an_old_backup_blocking(self):
+        self.kit["service-op"]={"protocol":1,"operation":"backup","phase":"running"};self.fail_command="recover"
+        run,waited=self.stop_with(started_at=(self.now-timedelta(hours=3)).isoformat())
+        self.assertGreaterEqual(waited,timedelta(minutes=20))
+        self.assertIn(("deallocate",),self.log)
+        self.assertTrue(run.failed)
+
+    def test_a_recover_earlier_in_the_run_proves_nothing_about_a_new_backup(self):
+        self.kit["last-op"]={"operation":"backup","phase":"running","started_at":(self.now-timedelta(minutes=5)).isoformat()}
+        run=self.stop_run();run.recovered=True
+        ops.stop(run)
+        self.assertNotIn(("deallocate",),self.log)
+
     def test_second_backup_deadline(self):
         self.started=self.now-timedelta(hours=15);self.backup_age=timedelta(minutes=16)
         original=self.command
