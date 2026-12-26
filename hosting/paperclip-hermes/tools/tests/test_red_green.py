@@ -368,10 +368,25 @@ class AdapterTests(RedGreenCase):
         return self.judge({**FIXED, self.PYTEST: f"import subprocess\nimport pytest\nfrom src import calc\n\n\n{body}\n"}, **more)
 
     def test_pytest_ids_and_support_files(self):
-        document = self.judge({**FIXED, "pytests/tests/conftest.py": "import pytest\n\n\n@pytest.fixture\ndef ten():\n    return 10\n",
-                               "pytests/tests/test_calc.py": "import pytest\nfrom src import calc\n\n\nclass TestCalc:\n"
-                               "    @pytest.mark.parametrize('x', [1, 5])\n    def test_double(self, x, ten):\n"
-                               "        assert calc.double(x) == ten * x / 5\n"},
+        fixture = """
+import pytest
+
+
+@pytest.fixture
+def ten():
+    return 10
+"""
+        source = """
+import pytest
+from src import calc
+
+
+class TestCalc:
+    @pytest.mark.parametrize("x", [1, 5])
+    def test_double(self, x, ten):
+        assert calc.double(x) == ten * x / 5
+"""
+        document = self.judge({**FIXED, "pytests/tests/conftest.py": fixture, "pytests/tests/test_calc.py": source},
                               "--adapters", '[{"adapter":"pytest","globs":["pytests/**/test_*.py"],"args":["-v"]}]')
         self.verdict(document, "pass", "1 of 2")
         self.assertEqual([(row["test_id"], row["baseline_outcome"]) for row in document["tests"]],
@@ -379,13 +394,20 @@ class AdapterTests(RedGreenCase):
                           ("pytests/tests/test_calc.py::TestCalc::test_double[5]", "failed")])
 
     def test_pytest_outcomes_on_base(self):
+        fixture = """@pytest.fixture
+def f():
+    assert calc.double(5) == 10
+
+
+def test_a(f):
+    pass"""
         for body, result, reason in (
                 ("def test_a():\n    with pytest.raises(ZeroDivisionError):\n        1 / (calc.double(5) - 10)", "pass", "1 of 1"),
                 ("def test_a():\n    1 / (calc.double(5) - 6)", "pass", "1 of 1"),
                 ("def test_a():\n    assert calc.double(1) == 2", "fail", "no test failed on base"),
                 ("def test_a():\n    if calc.double(5) != 10: import nothing_here", "unproven", "ModuleNotFoundError"),
                 ("def test_a():\n    if calc.double(5) != 10: subprocess.run(['sleep', '9'], timeout=0.1)", "unproven", "TimeoutExpired"),
-                ("@pytest.fixture\ndef f():\n    assert calc.double(5) == 10\n\n\ndef test_a(f):\n    pass", "unproven", "fixture error"),
+                (fixture, "unproven", "fixture error"),
                 ("if calc.double(5) != 10: raise ValueError\n\n\ndef test_a():\n    pass", "unproven", "pytest exit status 2"),
                 ("def helper():\n    pass", "unproven", "pytest exit status 5"),
                 ("def test_a():\n    if calc.double(5) != 10: pytest.exit('stop', returncode=0)", "unproven", "on base")):
@@ -424,6 +446,25 @@ class AdapterTests(RedGreenCase):
         (folder / "git").symlink_to(shutil.which("git"))
         document = self.judge({**FIXED, "tests/tool.bats": '@test "a" {\n  true\n}\n'}, PATH=str(folder))
         self.verdict(document, "unproven", "cannot start bats")
+
+
+class RootTests(RedGreenCase):
+    """The option "root" of an adapter. A CI runner uses sudo for it. As root, it changes nothing."""
+
+    ADAPTERS = '[{"adapter":"unittest","globs":["tests/test_*.py"],"root":true}]'
+
+    def as_root(self, body, *arguments, **environment):
+        if os.geteuid() and subprocess.run(["sudo", "-n", "true"], capture_output=True, check=False).returncode:
+            self.assertNotEqual(os.environ.get("CI"), "true", "sudo is missing in CI")
+            self.skipTest("needs root, or sudo without a password")
+        return self.judge({**FIXED, CALC: unit(body)}, "--adapters", self.ADAPTERS, *arguments, **environment)
+
+    def test_runs_as_root_without_tokens(self):
+        body = f"{GOOD}\n        self.assertEqual((os.geteuid(), os.environ.get('MY_TOKEN')), (0, None))"
+        self.verdict(self.as_root(body, MY_TOKEN="planted"), "pass", "1 of 1")
+
+    def test_time_limit(self):
+        self.verdict(self.as_root("import time; time.sleep(60)", "--timeout=0.03"), "unproven", "stopped by the time limit")
 
 
 class TrustTests(RedGreenCase):
