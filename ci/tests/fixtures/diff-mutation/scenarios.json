@@ -1,0 +1,11 @@
+{
+  "strong": {"layers": ["change", "strong"], "verdict": "pass", "reason": "score 100.00% meets the floor", "exit": 0},
+  "weak": {"layers": ["change", "weak"], "verdict": "fail", "reason": "is below the floor of 70.00%", "exit": 1, "survivors": true},
+  "accepted": {"layers": ["accepted"], "verdict": "pass", "reason": "score 100.00% meets the floor", "exit": 0, "accepted": 1},
+  "stale": {"layers": ["change", "strong", "stale"], "verdict": "fail", "reason": "stale accepted survivor", "exit": 1},
+  "constant": {"layers": ["constant"], "verdict": "fail", "reason": "the changed code gave no mutants", "exit": 1},
+  "csharp": {"layers": ["csharp"], "verdict": "fail", "reason": "no mutation tool supports this file", "exit": 1},
+  "typescript": {"layers": ["typescript"], "verdict": "fail", "reason": "no mutation tool supports this file", "exit": 1},
+  "comment": {"layers": ["comment"], "verdict": "not_applicable", "reason": "no code changed", "exit": 0},
+  "docs": {"layers": ["docs"], "verdict": "not_applicable", "reason": "no T2 or T3 path changed", "exit": 0}
+}

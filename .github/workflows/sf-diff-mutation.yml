@@ -1,0 +1,170 @@
+name: sf-diff-mutation
+
+# Mutates the code that a pull request changes in risk tiers T2 and T3. ci/diff-mutation.md shows how to call it.
+# The job runs the tests of the pull request, so it holds no secret and no token that can write.
+on:
+  workflow_call:
+    inputs:
+      config:
+        description: Path of the config file in the calling repository
+        type: string
+        default: ci/diff-mutation.toml
+      risk-map:
+        description: Path of the risk map in the calling repository
+        type: string
+        default: risk-map.json
+      base-sha:
+        description: Commit that the change goes into (default, the base of the pull request)
+        type: string
+        default: ''
+      head-sha:
+        description: Last commit of the change (default, the head of the pull request)
+        type: string
+        default: ''
+      seed:
+        description: Seed of the sample (default, the head commit)
+        type: string
+        default: ''
+      python-version:
+        description: Python version that runs the Python tests
+        type: string
+        default: '3.11.18'
+      timeout-minutes:
+        description: Limit for the job, in whole minutes, at least 10. The gate stops its tools 5 minutes earlier
+        type: number
+        default: 45
+      artifact-name:
+        description: Name of the artifact with the JSON result. Set it when one run calls this workflow twice
+        type: string
+        default: diff-mutation-result
+      self-test:
+        description: Only for the self-test of this gate, in its own repository. A scenario to judge instead of the caller
+        type: string
+        default: ''
+    outputs:
+      verdict:
+        description: pass, fail or not_applicable
+        value: ${{ jobs.gate.outputs.verdict }}
+      score:
+        description: Mutation score of the highest tier, in percent. Empty when nothing was mutated
+        value: ${{ jobs.gate.outputs.score }}
+      result-path:
+        description: Name of the JSON file in the artifact
+        value: ${{ jobs.gate.outputs.result-path }}
+
+permissions: {}
+
+jobs:
+  gate:
+    name: diff-mutation
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    outputs:
+      verdict: ${{ steps.gate.outputs.verdict }}
+      score: ${{ steps.gate.outputs.score }}
+      result-path: ${{ steps.gate.outputs.verdict && 'diff-mutation-result.json' || '' }}
+    steps:
+      # Check out the gate at the commit of this workflow file, as sf-required.yml does. Never run a copy of the caller.
+      - id: self
+        env:
+          SF_JOB_CONTEXT: ${{ toJSON(job) }}
+          SF_SELF_TEST: ${{ inputs.self-test }}
+        run: |
+          python3 -I <<'PY'
+          import json
+          import os
+          import re
+          context = json.loads(os.environ["SF_JOB_CONTEXT"])
+          repo, sha, path = (str(context.get("workflow_" + key)) for key in ("repository", "sha", "file_path"))
+          if not (re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and all(part.strip(".") for part in repo.split("/"))
+                  and re.fullmatch(r"[0-9a-f]{40}", sha)
+                  and path == ".github/workflows/sf-diff-mutation.yml"):
+              raise SystemExit("unverified job workflow context")
+          if os.environ["GITHUB_EVENT_NAME"] in ("pull_request_target", "workflow_run"):
+              raise SystemExit("this workflow runs code of the change: call it on pull_request")
+          if os.environ["SF_SELF_TEST"] and repo != os.environ["GITHUB_REPOSITORY"]:
+              raise SystemExit("self-test is only for the repository of the gate")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+              output.write("repo=" + repo + "\nsha=" + sha + "\n")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.self.outputs.repo }}
+          ref: ${{ steps.self.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      # All history, because the change starts where its branch left the base branch.
+      - if: ${{ !inputs.self-test }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head-sha || github.event.pull_request.head.sha }}
+          path: caller
+          fetch-depth: 0
+          persist-credentials: false
+      - id: commits
+        env:
+          SF_SELF_TEST: ${{ inputs.self-test }}
+          SF_BASE: ${{ inputs.base-sha || github.event.pull_request.base.sha }}
+          SF_HEAD: ${{ inputs.head-sha || github.event.pull_request.head.sha }}
+        run: |
+          if [[ -n $SF_SELF_TEST ]]; then
+            python3 -I sf/ci/tests/diff_mutation_fixture.py make "$SF_SELF_TEST" caller >> "$GITHUB_OUTPUT"
+          elif [[ $SF_BASE =~ ^[0-9a-f]{40}$ && $SF_HEAD =~ ^[0-9a-f]{40}$ ]]; then
+            printf 'base=%s\nhead=%s\n' "$SF_BASE" "$SF_HEAD" >> "$GITHUB_OUTPUT"
+          else
+            echo 'base-sha and head-sha must be full commit SHAs. Only a pull_request event has defaults for them.' >&2
+            exit 1
+          fi
+      - id: scope
+        env:
+          SF_CONFIG: ${{ inputs.config }}
+          SF_RISK_MAP: ${{ inputs.risk-map }}
+          SF_BASE: ${{ steps.commits.outputs.base }}
+          SF_HEAD: ${{ steps.commits.outputs.head }}
+        run: |
+          python3 -I sf/ci/diff-mutation.py --repo caller --base "$SF_BASE" --head "$SF_HEAD" \
+            --config "$SF_CONFIG" --risk-map "$SF_RISK_MAP" --scope-only
+      # Not on PATH: the gate itself keeps the Python of the runner, where nothing of the change gets installed.
+      - id: python
+        if: ${{ steps.scope.outputs.python == 'true' }}
+        uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+          update-environment: false
+      # One process for the whole gate. It has all its code in memory before it installs or runs anything of the change.
+      - id: gate
+        name: Mutate the changed code
+        continue-on-error: ${{ inputs.self-test != '' }}
+        env:
+          SF_CONFIG: ${{ inputs.config }}
+          SF_RISK_MAP: ${{ inputs.risk-map }}
+          SF_BASE: ${{ steps.commits.outputs.base }}
+          SF_HEAD: ${{ steps.commits.outputs.head }}
+          SF_SEED: ${{ inputs.seed }}
+          SF_TIMEOUT: ${{ inputs.timeout-minutes }}
+          SF_PYTHON: ${{ steps.python.outputs.python-path }}
+        # 5 minutes less than the job, so that a hang still ends with a result.
+        run: |
+          python3 -I sf/ci/diff-mutation.py --repo caller --base "$SF_BASE" --head "$SF_HEAD" \
+            --config "$SF_CONFIG" --risk-map "$SF_RISK_MAP" --seed "$SF_SEED" --timeout-minutes "$((SF_TIMEOUT - 5))" \
+            --tool-python "${SF_PYTHON:-python3}" --output-dir "$RUNNER_TEMP/diff-mutation"
+      - if: ${{ !cancelled() && steps.gate.outputs.verdict }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ runner.temp }}/diff-mutation/diff-mutation-result.json
+          if-no-files-found: error
+          retention-days: 30
+      # The scenarios install nothing of their own, so sf/ is still the checkout of the gate here.
+      - name: Compare the self-test with its expected verdict
+        if: ${{ inputs.self-test }}
+        env:
+          SF_SELF_TEST: ${{ inputs.self-test }}
+          SF_OUTCOME: ${{ steps.gate.outcome }}
+        run: |
+          case $SF_OUTCOME in success) status=0 ;; failure) status=1 ;; *) echo "The gate was $SF_OUTCOME" >&2; exit 1 ;; esac
+          python3 -I sf/ci/tests/diff_mutation_fixture.py check "$SF_SELF_TEST" \
+            "$RUNNER_TEMP/diff-mutation/diff-mutation-result.json" "$status"
