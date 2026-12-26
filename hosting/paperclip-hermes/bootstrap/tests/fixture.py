@@ -271,6 +271,8 @@ if exe == 'gh':
     # The guide's login: gh adds repo, read:org and gist to the scopes that it is asked for.
     org_admin = 'admin:org' in os.environ.get('GH_SCOPES', 'workflow,admin:org').split(',')
     if path == 'orgs/sample': out({'login': 'sample', **({'plan': {'name': os.environ.get('PLAN', 'enterprise')}} if org_admin else {})})
+    if path == 'user/memberships/orgs/sample':
+        out({'state': os.environ.get('MEMBER_STATE', 'active'), 'role': os.environ.get('MEMBER_ROLE', 'admin'), 'user': {'login': os.environ.get('GH_LOGIN', 'operator')}})
     if path.startswith('orgs/sample/actions/') and not org_admin:
         print('gh: Forbidden (HTTP 403)', file=sys.stderr)
         sys.exit(1)
@@ -672,7 +674,19 @@ if exe == 'az':
         out({})
     arm = (option('--url') or '').removeprefix('https://management.azure.com').split('?')[0]
     if args[:3] == ['rest', '--method', 'get'] and re.fullmatch('/subscriptions/[^/]+', arm):
-        out({'subscriptionId': arm.rsplit('/', 1)[1], 'subscriptionPolicies': {'spendingLimit': os.environ.get('SPENDING', 'Off')}})
+        out({'subscriptionId': arm.rsplit('/', 1)[1], 'state': os.environ.get('SUB_STATE', 'Enabled'),
+             'subscriptionPolicies': {'spendingLimit': os.environ.get('SPENDING', 'Off'), 'quotaId': os.environ.get('QUOTA_ID', 'Example_2014-09-01')}})
+    if args[:3] == ['rest', '--method', 'get'] and arm.endswith('/providers/Microsoft.Compute/skus'):
+        # https://learn.microsoft.com/en-us/rest/api/compute/resource-skus/list (the size is on the second page)
+        if 'page=2' not in option('--url'):
+            out({'value': [{'resourceType': 'disks', 'name': 'Standard_LRS'}], 'nextLink': option('--url') + '&page=2'})
+        out({'value': [{'resourceType': 'virtualMachines', 'name': name, 'family': 'standardBasv2Family', 'capabilities': [{'name': 'vCPUs', 'value': '4'}],
+                        'restrictions': [{'type': kind, 'reasonCode': 'NotAvailableForSubscription'} for kind in os.environ.get('SKU_RESTRICTED', '').split()]}
+                       for name in os.environ.get('SKUS', 'Standard_B4as_v2').split()]})
+    if args[:3] == ['rest', '--method', 'get'] and arm.endswith('/usages'):
+        # https://learn.microsoft.com/en-us/rest/api/compute/usage/list
+        out({'value': [{'name': {'value': 'cores'}, 'limit': 10, 'currentValue': int(os.environ.get('CORES_USED', 0))},
+                       {'name': {'value': 'standardBASv2Family'}, 'limit': 10, 'currentValue': int(os.environ.get('FAMILY_USED', 0))}]})
     if args[:3] == ['rest', '--method', 'get'] and re.fullmatch('/subscriptions/[^/]+/locations', arm):
         # Microsoft documents pairedRegion as a list: https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
         pair = [] if os.environ.get('NO_PAIR') else [{'name': 'pair-region', 'id': arm + '/pair-region'}]
@@ -731,6 +745,11 @@ if exe == 'az':
              'immutabilityPolicy': {'policyMode': None, 'expiryTime': None} if os.environ.get('NO_WORM') else
                  {'policyMode': os.environ.get('WORM_MODE', 'locked'), 'expiryTime': os.environ.get('WORM_EXPIRY', '2099-01-01T00:00:00+00:00')}})
     if args[:2] == ['vm', 'list-usage']: out([{'name': {'value': 'Total Regional vCPUs'}, 'limit': '20', 'currentValue': '4'}, {'name': {'value': 'standardBASv2Family'}, 'limit': '12', 'currentValue': '0'}])
+    if args[:3] == ['rest', '--method', 'post'] and arm.endswith('/providers/Microsoft.CostManagement/query'):
+        sys.stdin.read()
+        if os.environ.get('NO_COST') == 'new': sys.exit('ERROR: Not Found({"error":{"code":"SubscriptionNotFound"}})')
+        if os.environ.get('NO_COST') == 'refused': sys.exit('ERROR: Forbidden({"error":{"code":"RBACAccessDenied"}})')
+        out({'properties': {'rows': [], 'columns': [{'name': 'PreTaxCost', 'type': 'Number'}, {'name': 'Currency', 'type': 'String'}]}})
     if args[:3] == ['rest', '--method', 'post'] and arm.endswith('/forecast'):
         sys.stdin.read()
         if os.environ.get('NO_COST') == 'new': sys.exit('ERROR: Not Found({"error":{"code":"SubscriptionNotFound"}})')
