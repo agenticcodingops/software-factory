@@ -1453,3 +1453,95 @@ with another SHA refuse. Unavailable vars, statuses, history or Azure reads fail
 closed. Required-workflow OIDC and job-context suffix shapes are not assumed.
 The supported API contracts are linked in that checklist; no documentation or live
 service was fetched during implementation.
+
+## Red, then green
+
+A test that passes whatever the code does proves nothing. [red-green.py](red-green.py) runs the test files that a pull
+request adds or edits twice: against the source of the base commit, and against the head. At least one test must fail
+on the base ("red"), and every one must pass on the head ("green"). This is item c of
+[ADR 0002](../../../docs/adr/0002-change-risk-tiers.md#decision-3-evidence-items). Only a CI run counts as proof.
+
+[sf-red-green.yml](../../../.github/workflows/sf-red-green.yml) is the reusable workflow:
+
+```yaml
+red-green:
+  if: ${{ github.event_name == 'pull_request' }}
+  permissions:
+    contents: read
+  uses: agenticcodingops/software-factory/.github/workflows/sf-red-green.yml@<40-character SHA> # vX.Y.Z
+  with:
+    adapters: '[{"adapter":"pytest","globs":["tests/**/test_*.py"]}]'
+    setup: python3 -m pip install -r requirements.txt
+```
+
+| Input | Content |
+| --- | --- |
+| `base-sha`, `head-sha` | Default: the two commits of the pull request. The base of the comparison is their merge base |
+| `risk-map` | Path of the [risk map](../../../risk-map/README.md). It is read from the merge base, never from the change |
+| `adapters` | JSON list. Each entry has `adapter` (`unittest`, `pytest` or `bats`) and `globs`. The first entry that matches a file wins. Optional: `args` (a list, for pytest and Bats) and `root` (`true` runs the tests with `sudo`). Default: unittest for `**/tests/test_*.py` and Bats for `**/*.bats` |
+| `timeout-minutes` | Limit for the tests of each side. Default 15, at most 45 |
+| `setup` | Bash commands that install what the tests need. They run in a checkout of the head. Files that they create inside that checkout are not visible to the tests, which run in a clean worktree |
+| `python-version`, `node-version`, `terraform-version-file` | Tools for the tests. Node.js and Terraform are installed only when you set them |
+
+| Output | Content |
+| --- | --- |
+| `result` | `pass`, `fail`, `unproven` or `not-applicable`. Empty when the judge could not run: treat that as a failure |
+| `test_ids` | The tests that were red on the base, one on each line |
+| `summary_json` | The path of the JSON result in the artifact `red-green`, which GitHub keeps for 14 days |
+
+### Verdicts
+
+| Result | When |
+| --- | --- |
+| `pass` | At least one selected test is red on the base, all pass on the head, and nothing is unproven |
+| `fail` | No test failed on the base; or a test did not pass on the head; or a T2 or T3 change has no new or changed test |
+| `unproven` | A file cannot be imported or loaded; setup, teardown or a fixture failed; a time limit, a signal or an unexpected exit status ended a run; no test ran; a test has a result on one side only; or no adapter supports a changed test file |
+| `not-applicable` | The change is T0 or T1; or the risk map of the base excludes `red-green` for its paths; or the event is not `pull_request` |
+
+The job succeeds only for `pass` and `not-applicable`. The details:
+
+- **The tool selects files, not single tests.** All tests of a changed file run. Those that pass on both sides are listed as
+  "not discriminating", which is allowed. Changed helpers and fixtures under a `test` or `tests` folder also go to the base.
+- **An exception in the test body is red,** for example an `AttributeError` for a function that the change adds. It is
+  labelled `error`, and `counts.red_by_assertion` leaves it out. An import error, a syntax error or a timeout is unproven.
+  With Bats, so is a command that ends with status 124, 126 or 127.
+- **A skipped test did not pass,** unless it is skipped on both sides. Then it counts for nothing.
+- **A path with no rule is T3.** Without a usable risk map on the base, every path is T3.
+- **Refactor.** When the pull request title starts with `refactor:` or `refactor(scope):`, and the base map has
+  `refactor_allowed` for every changed path, the tests must pass on both sides. A title that GitHub changes later counts from
+  the next push. A refactor with no new or changed test fails, because nothing checks the claim.
+- **Dependency updates and comment-only edits** are not recognised. ADR 0002 lets them skip this check, but only when CI can
+  prove what they are. Until then they fail without a test.
+
+The JSON result has `schema_version` 1, `subject_sha`, `baseline_sha`, `mode`, `tier`, `result`, `reason`, `self_modified`,
+`counts`, `problems`, `notes`, and one entry in `tests` for each test: `test_id`, `file`, `runner_adapter`,
+`baseline_outcome`, `baseline_detail`, `head_outcome`, `baseline_assertion_failed` and `fixed_assertion_passed`. Null means
+unknown, never success.
+
+### What it does not protect against
+
+- **`self_modified: true`** means that the change edits red-green.py, sf-red-green.yml, the risk-map checker or the workflow
+  that calls the gate. Code or settings under review then made the verdict: treat it as advice.
+- **A test that lies.** Tests run code of the change, and that code reports its own outcome. It can find out which side it runs
+  on and fail there on purpose. The two sides and the judge run on three machines. So the tested code cannot write
+  the verdict, the summary or the artifact, but it can forge the result of its own side. The gate finds weak tests, not
+  hostile ones. A reviewer still has to read the tests.
+- **A test for something else.** Red shows that a test notices the change. It does not show that the test covers the acceptance
+  criterion, or every changed line.
+- **An old branch.** The merge base decides the risk map, so a branch that has not merged a newer map is judged by the older one.
+- **What the tests can reach.** They get no token and no secret, only a short list of environment variables. They still have
+  the network and, on GitHub's runners, `sudo`.
+
+### Use the result
+
+- **In a worker report,** link the check run `red-green / red-green` and quote its counts, such as "red 3 / selected 5". The
+  summary lists every red test. Name the artifact `red-green` of the same run for the JSON file.
+- **As a required check.** It is advice until you require it. With [sf-required](../../../gates/required/README.md), add
+  `red-green` to `needs` and to `expected`, and remove its `if:`. Other events then report `not-applicable`.
+- **In this repository** `checks` does not need the job. The operator decides that.
+
+On one machine, for a first look and not as proof:
+
+```sh
+python3 hosting/paperclip-hermes/tools/red-green.py --base-sha "$(git merge-base origin/main HEAD)" --head-sha "$(git rev-parse HEAD)"
+```

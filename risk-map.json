@@ -147,6 +147,7 @@
         "hosting/paperclip-hermes/tools/deny-list.py",
         "hosting/paperclip-hermes/tools/ref-bump-check.py",
         "hosting/paperclip-hermes/tools/check-*",
+        "hosting/paperclip-hermes/tools/red-green.py",
         "hosting/paperclip-hermes/tools/workflow_policy.py",
         ".github/workflows/ci.yml",
         ".github/workflows/release-notes-gate.yml",
@@ -174,6 +175,7 @@
         "hosting/paperclip-hermes/tools/tests/test_*lint*.py",
         "hosting/paperclip-hermes/tools/tests/test_actions_policies.py",
         "hosting/paperclip-hermes/tools/tests/test_deny_list.py",
+        "hosting/paperclip-hermes/tools/tests/test_red_green.py",
         "hosting/paperclip-hermes/tools/tests/test_ref_bump_check.py",
         "hosting/paperclip-hermes/tools/tests/test_repository_checks.py",
         "hosting/paperclip-hermes/tools/tests/test_workflow_policy.py"
