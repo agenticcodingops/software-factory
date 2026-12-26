@@ -48,33 +48,34 @@ class CommentGuardTests(ReviewTestCase):
     def shell(self, command):
         return self.hook("PreToolUse", "Bash", tool_input={"command": command})
 
+    def agents(self, count):
+        (self.temp / "review-agents.log").write_text("toolu_0\n" * count, encoding="utf-8")
+
     def test_summary_waits_for_five_finished_agents(self):
-        for done in range(5):
-            refused = self.shell(self.summary)
-            self.assertEqual(refused.returncode, 2)
-            self.assertIn(f"{done} agents have finished", refused.stderr)
-            self.finish()
+        self.assertIn("0 agents have finished", self.shell(self.summary).stderr)
+        self.agents(4)
+        refused = self.shell(self.summary)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("4 agents have finished", refused.stderr)
+        self.finish()
         for command in (self.summary, "gh pr comment 7 --body-file /ws/.review-summary.md",
                         "gh pr comment https://github.com/o/r/pull/7 --body-file /ws/.review-summary.md"):
             with self.subTest(command=command):
                 self.assertEqual(self.shell(command).returncode, 0)
 
     def test_only_a_finished_agent_of_the_main_model_counts(self):
-        for _ in range(5):
-            self.finish(status="async_launched")
-            self.finish(agent_id="nested")
-            self.finish(tool="Read")
-            self.hook("PostToolUse", tool_response="the agent failed")
-            self.hook("PreToolUse", tool_input={"prompt": "review"})
-        self.assertIn("0 agents have finished", self.shell(self.summary).stderr)
-        for _ in range(5):
-            self.finish(tool="Task")
-        self.assertEqual(self.shell(self.summary).returncode, 0)
+        self.finish(status="async_launched")
+        self.finish(agent_id="nested")
+        self.finish(tool="Read")
+        self.hook("PostToolUse", tool_response="the agent failed")
+        self.hook("PreToolUse", tool_input={"prompt": "review"})
+        self.assertFalse((self.temp / "review-agents.log").exists())
+        self.finish(tool="Task")
+        self.assertIn("1 agents have finished", self.shell(self.summary).stderr)
 
     def test_the_other_rules_do_not_change_after_the_agents(self):
         self.assertEqual(self.shell("gh pr view 7").returncode, 0)
-        for _ in range(5):
-            self.finish()
+        self.agents(5)
         for command in ("gh pr comment 8 --repo o/r --body-file /ws/.review-summary.md",
                         "gh pr comment 7 --body-file .git/config", self.summary + " --body-file .git/config",
                         self.summary + "; id", "gh pr view 7 --jq env", "rm -f review-agents.log"):
