@@ -443,6 +443,11 @@ jobs:
       # here, so the job's `if` lets them in, and that stop would leave them red. The execution log is a second
       # check, independent of the guard: it counts the agents that the main model started. If a summary
       # got out without them, its text is replaced. If it stayed, a re-run would skip this head.
+      # One case is green with a warning. The action does not run, and does not fail, when this workflow
+      # file is not the same as on the default branch; its `conclusion` output is then empty. A pull request
+      # that changes this file can never get this review, so red would only block it for good. It gets no
+      # `Reviewed head` comment, so it does not count as reviewed. If the pull request does not change the
+      # file, an empty output is an error.
       - name: Check that a full review was posted
         if: steps.head.outputs.reviewed == 'false'
         env:
@@ -451,8 +456,17 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ steps.head.outputs.sha }}
           LOG: ${{ steps.claude-review.outputs.execution_file }}
+          CONCLUSION: ${{ steps.claude-review.outputs.conclusion }}
         run: |
           set -euo pipefail
+          if [ -z "$CONCLUSION" ]; then
+            if grep -q '^diff --git a/\.github/workflows/claude-code-review\.yml ' "$RUNNER_TEMP/review.diff"; then
+              echo "::warning title=Not reviewed::No review of $SHA: this is not a pass. The action did not run, because this pull request changes the review workflow. A re-run does not help: use another reviewer."
+              exit 0
+            fi
+            echo "::error title=No full review::No review of $SHA: this is not a pass. The action did not run. If its log says that the workflow validation failed, update the branch from the default branch."
+            exit 1
+          fi
           # A log that cannot be read counts as no agents.
           agents=$(jq '[.[] | select(.type == "assistant" and .parent_tool_use_id == null) | .message.content[]? | select(.type == "tool_use" and (.name == "Agent" or .name == "Task")) | .id] | unique | length' "$LOG") || agents=0
           found=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[] | select(.user.type == "Bot" and .user.login == "claude[bot]") | select((.body | split("\n")[0] | rtrimstr("\r")) == "Reviewed head: " + env.SHA) | .id')

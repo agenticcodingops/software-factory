@@ -10,8 +10,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SHA = "a" * 40
+WORKFLOW = ".github/workflows/claude-code-review.yml"
 STEPS = {step["name"]: step for step in yaml.safe_load(
-    (ROOT / ".github/workflows/claude-code-review.yml").read_text(encoding="utf-8"))["jobs"]["claude-review"]["steps"]}
+    (ROOT / WORKFLOW).read_text(encoding="utf-8"))["jobs"]["claude-review"]["steps"]}
 # Stands in for gh: lists the comments of a file, and writes down every other call.
 GH = """#!/bin/bash
 if [[ $2 == --paginate ]]; then exec jq -r "$5" "$COMMENTS"; fi
@@ -99,7 +100,7 @@ class PromptTests(unittest.TestCase):
 
 
 class FullReviewCheckTests(ReviewTestCase):
-    def check(self, log, *bodies, login="claude[bot]"):
+    def check(self, log, *bodies, login="claude[bot]", conclusion="success", changed="README.md"):
         """Run the step and return its exit code, its output and the calls that change something."""
         (self.temp / "bin").mkdir(exist_ok=True)
         (self.temp / "bin/gh").write_text(GH, encoding="utf-8")
@@ -107,9 +108,12 @@ class FullReviewCheckTests(ReviewTestCase):
         comments = [{"id": number, "user": {"type": "Bot", "login": login}, "body": body} for number, body in enumerate(bodies, 1)]
         (self.temp / "comments").write_text(json.dumps(comments), encoding="utf-8")
         (self.temp / "calls").write_text("", encoding="utf-8")
+        # The second line is text inside a changed file, not a changed file.
+        (self.temp / "review.diff").write_text(f"diff --git a/{changed} b/{changed}\n+diff --git a/{WORKFLOW} b/{WORKFLOW}\n",
+                                               encoding="utf-8")
         if log is not None:
             (self.temp / "log").write_text(json.dumps(log), encoding="utf-8")
-        done = self.run_step("Check that a full review was posted", PR="7", REPO="o/r", SHA=SHA,
+        done = self.run_step("Check that a full review was posted", PR="7", REPO="o/r", SHA=SHA, CONCLUSION=conclusion,
                              LOG="" if log is None else str(self.temp / "log"), COMMENTS=str(self.temp / "comments"),
                              CALLS=str(self.temp / "calls"), PATH=f"{self.temp / 'bin'}:{os.environ['PATH']}")
         return done.returncode, done.stdout, (self.temp / "calls").read_text(encoding="utf-8")
@@ -139,6 +143,16 @@ class FullReviewCheckTests(ReviewTestCase):
             code, _, calls = self.check(log, "hello", f"Reviewed head: {SHA}\n\nNo issues found.")
             self.assertEqual(code, 1)
             self.assertRegex(calls, rf"\Aapi -X PATCH repos/o/r/issues/comments/2 -f body=No full review of {SHA}: .*\n\Z")
+
+    def test_action_that_did_not_run_passes_only_if_the_workflow_changed(self):
+        code, output, calls = self.check(None, conclusion="", changed=WORKFLOW)
+        self.assertEqual((code, calls), (0, ""))
+        self.assertIn("::warning title=Not reviewed::No review of " + SHA, output)
+        code, output, calls = self.check(None, conclusion="")
+        self.assertEqual((code, calls), (1, ""))
+        self.assertIn("The action did not run.", output)
+        # A review that did run gets no exception.
+        self.assertEqual(self.check(self.log(0), changed=WORKFLOW)[0], 1)
 
 
 if __name__ == "__main__":
