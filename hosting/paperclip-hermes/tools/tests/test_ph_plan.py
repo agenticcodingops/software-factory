@@ -907,6 +907,22 @@ class PlanTests(ReadonlyTestCase):
         for value in (other, "wrong-value"):
             self.assertNotIn(value, self.output + self.error)
 
+    def test_a_wrong_tenant_of_the_target_is_named(self):
+        for tenant in (None, "wrong-value", guid(77)):
+            with self.subTest(tenant=tenant):
+                self.reset()
+                target = self.value("config/targets/a.json")
+                target.pop("tenant", None)
+                if tenant is not None:
+                    target["tenant"] = tenant
+                self.put(BASE, "config/targets/a.json", target)
+                self.assertEqual(self.run_cli(), 1)
+                self.assertIn("host a: instance-setting-missing: host plan unavailable: tenant in config/targets/a.json and "
+                              "vault_tenant_id in config/instance.tfvars.json must be the same", self.output)
+                self.assertNotIn("host", [Path(r["directory"]).name for r in self.records("terraform")])
+                if tenant is not None:
+                    self.assertNotIn(tenant, self.output + self.error)
+
     def test_unproven_custom_data_refuses_without_printing_it(self):
         vm = dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a",
                   vmId=guid(9), timeCreated="2026-12-01T00:00:00Z", tags={})

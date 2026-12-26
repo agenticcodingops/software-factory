@@ -761,8 +761,9 @@ def main():
         sizes = {}
         for target in targets:
             try:
-                if config.target(target)["tenant"] != config.vault_for(target)["vault_tenant_id"]:
-                    raise context.WorkflowError("instance-setting-missing", "host plan unavailable: cross-tenant state read (owner: trust module)")
+                if config.target(target).get("tenant") != config.vault_for(target)["vault_tenant_id"]:
+                    raise context.WorkflowError("instance-setting-missing", f"host plan unavailable: tenant in config/targets/{target}.json and "
+                                                "vault_tenant_id in config/instance.tfvars.json must be the same (no cross-tenant state read)")
                 if (target, "target") not in sessions:
                     raise context.WorkflowError("login-failed", "host")
                 if not isinstance(inputs[f"config/host-{target}.tfvars.json"], dict):
