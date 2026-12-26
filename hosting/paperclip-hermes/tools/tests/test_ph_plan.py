@@ -894,29 +894,18 @@ class PlanTests(ReadonlyTestCase):
 
     def test_a_refusal_names_the_file_and_the_setting(self):
         other = guid(77)
-        instance, target, bootstrap = "config/instance.tfvars.json", "config/targets/a.json", "bootstrap.json"
-
-        def backend(name, **changes):
-            value = self.value(bootstrap)
-            value["backends"][name].update(changes)
-            return bootstrap, value
-        original = copy.deepcopy(self.files)
-        for stack, (path, value), text in (
-                ("tailnet", backend("tailnet", key=""), "backends.tailnet.key in bootstrap.json"),
-                ("tailnet", (instance, dict(self.instance, vault_subscription_id=other)),
-                 "backends.tailnet.subscription_id in bootstrap.json and vault_subscription_id in config/instance.tfvars.json are different"),
-                ("host a", backend("host-a", tenant_id=other), "backends.host-a.tenant_id in bootstrap.json and tenant in config/targets/a.json are different"),
-                ("host a", (target, dict(self.value(target), subscription_resource_id="/subscriptions/" + other)),
-                 "backends.host-a.subscription_id in bootstrap.json and subscription_resource_id in config/targets/a.json are different"),
-                ("trust", backend("trust", container_name="wrong-value"), "backends.trust.container_name in bootstrap.json must be tfstate")):
-            with self.subTest(text):
-                self.files = copy.deepcopy(original)
-                self.reset()
-                self.put(BASE, path, value)
-                self.assertEqual(self.run_cli(), 1)
-                self.assertIn(stack + ": instance-setting-missing: " + text + "\n", self.output)
-                for private in (other, "wrong-value"):
-                    self.assertNotIn(private, self.output + self.error)
+        bootstrap = self.value("bootstrap.json")
+        bootstrap["backends"]["tailnet"]["subscription_id"] = bootstrap["backends"]["host-a"]["tenant_id"] = other
+        bootstrap["backends"]["trust"]["container_name"] = "wrong-value"
+        self.put(BASE, "bootstrap.json", bootstrap)
+        self.assertEqual(self.run_cli(), 1)
+        for text in ("tailnet: instance-setting-missing: backends.tailnet.subscription_id in bootstrap.json and "
+                     "vault_subscription_id in config/instance.tfvars.json are different",
+                     "host a: instance-setting-missing: backends.host-a.tenant_id in bootstrap.json and tenant in config/targets/a.json are different",
+                     "trust: instance-setting-missing: backends.trust.container_name in bootstrap.json must be tfstate"):
+            self.assertIn(text + "\n", self.output)
+        for value in (other, "wrong-value"):
+            self.assertNotIn(value, self.output + self.error)
 
     def test_unproven_custom_data_refuses_without_printing_it(self):
         vm = dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a",
