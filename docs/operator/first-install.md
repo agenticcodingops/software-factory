@@ -1280,6 +1280,10 @@ pull request makes the new person a code owner, and you still need the bypass to
    - `host-<target>` names the **target** subscription and tenant, even though its state lives in
      the vault's state account.
 
+   `ph-deploy` also names the file and the setting that is wrong, for example `backends.tailnet.key in bootstrap.json`.
+   It names two settings if their values must be the same but are different. Releases up to v0.11.0 name only
+   `backends.<name>`. The new text has offline tests only.
+
    The `key` is the blob name in the `tfstate` container. Any unique name works; use the names
    above, and never change a key after its first use: `trust` keeps an entry that exists. The host entry naming the target subscription works with state in the vault
    subscription: the backend uses Microsoft Entra authentication on the storage data plane

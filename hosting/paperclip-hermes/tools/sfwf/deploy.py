@@ -761,23 +761,42 @@ def release_tag(sha, source):
 # ---------------------------------------------------------------- Terraform sessions
 
 def _init(directory, backend_name, target, side):
-    """plan.init with the deploy identity (plan.init hard-codes plan)."""
+    """plan.init with the deploy identity (plan.init hard-codes plan). A refusal names the file and the setting, never a value."""
+    def refuse(detail):
+        raise context.WorkflowError("instance-setting-missing", detail) from None
+
+    entry = "backends." + backend_name
     try:
         backend = plan.instance_setting("backends")[backend_name]
-        required = {"storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"}
-        if (not isinstance(backend, dict) or set(backend) - required - {"container_name"}
-                or any(not isinstance(backend.get(k), str) or not backend[k] for k in required)
-                or backend.get("container_name", "tfstate") != "tfstate"):
-            raise ValueError()
+    except (KeyError, context.WorkflowError):
+        refuse(entry)
+    required = ("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key")
+    if not isinstance(backend, dict) or set(backend) - {*required, "container_name"}:
+        refuse(entry + " in bootstrap.json must have only the settings " + ", ".join(required) + " and container_name")
+    for key in required:
+        if not isinstance(backend.get(key), str) or not backend[key]:
+            refuse(f"{entry}.{key} in bootstrap.json")
+    if backend.get("container_name", "tfstate") != "tfstate":
+        refuse(entry + ".container_name in bootstrap.json must be tfstate")
+    try:
         if side == "vault":
+            path, names = "config/instance.tfvars.json", ("vault_subscription_id", "vault_tenant_id")
             vault = config.vault_for(target)
-            subscription, tenant = vault["vault_subscription_id"], vault["vault_tenant_id"]
+            values = vault["vault_subscription_id"], vault["vault_tenant_id"]
         else:
-            subscription, tenant = config.host(target)["subscription_id"], config.target(target)["tenant"]
-        if config.guid(backend["subscription_id"]) != config.guid(subscription) or config.guid(backend["tenant_id"]) != config.guid(tenant):
-            raise ValueError()
-    except (KeyError, TypeError, ValueError, context.WorkflowError):
-        raise context.WorkflowError("instance-setting-missing", "backends." + backend_name) from None
+            path, names = "config/targets/" + target + ".json", ("subscription_resource_id", "tenant")
+            values = config.host(target)["subscription_id"], config.target(target).get("tenant")
+    except config.ConfigError as exc:
+        refuse(str(exc))  # config.py writes this text itself: it names the file and the setting, and holds no value
+    for key, name, value in zip(("subscription_id", "tenant_id"), names, values):
+        ids = []
+        for item, where in ((backend[key], f"{entry}.{key} in bootstrap.json"), (value, f"{name} in {path}")):
+            try:
+                ids.append(config.guid(item))
+            except config.ConfigError:
+                refuse(where + " must be a GUID")
+        if ids[0] != ids[1]:
+            refuse(f"{entry}.{key} in bootstrap.json and {name} in {path} are different")
     # https://developer.hashicorp.com/terraform/language/backend/azurerm
     terraform.tf(directory, "init", "-input=false",
                  "-backend-config=storage_account_name=" + backend["storage_account_name"],
