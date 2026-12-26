@@ -1878,17 +1878,18 @@ class Bootstrap:
         # `az account list-locations` gives the same data, but it cannot select a subscription.
         # https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
         try:
-            regions = self.az("rest", "--method", "get", "--url",
-                              f"https://management.azure.com/subscriptions/{subscription}/locations?api-version=2022-12-01").get("value")
-        except (Refusal, ValueError):
+            answer = self.az("rest", "--method", "get", "--url",
+                             f"https://management.azure.com/subscriptions/{subscription}/locations?api-version=2022-12-01")
+            regions = {r["name"]: (r.get("metadata") or {}).get("pairedRegion") for r in answer["value"]}
+        except (Refusal, ValueError, LookupError, TypeError, AttributeError):  # no answer, or not a list of regions
             if self.interrupted:
                 raise
             regions = None
         require(regions, f"Azure did not give its list of regions, so it is not known if {location} has a paired region. "
                 "This run has created nothing. Run the same command again")
-        found = next((r for r in regions if r["name"] == location.replace(" ", "").lower()), None)
-        require(found, f"Azure does not list the region {location} for the vault subscription. Check location in config/instance.tfvars.json")
-        require(found["metadata"].get("pairedRegion"), f"The region {location} has no paired region, and the storage of the state and the backups "
+        name = location.replace(" ", "").lower()
+        require(name in regions, f"Azure does not list the region {location} for the vault subscription. Check location in config/instance.tfvars.json")
+        require(regions[name], f"The region {location} has no paired region, and the storage of the state and the backups "
                 "needs one. Choose another region for location in config/instance.tfvars.json and for --location")
 
     def check_names(self, subscription, rg, location, accounts, vault):

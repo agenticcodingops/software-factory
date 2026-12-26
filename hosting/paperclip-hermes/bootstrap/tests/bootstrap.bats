@@ -443,10 +443,13 @@ PYCODE
   FAIL=/locations run trust --apply
   [ "$status" -eq 1 ]
   [[ "$output" == *'REFUSED: Azure did not give its list of regions'* ]]
-  NO_REGIONS=1 run trust --apply
-  [ "$status" -eq 1 ]
-  [[ "$output" == *'REFUSED: Azure did not give its list of regions'* ]]
-  [[ "$output" != *'has no paired region'* ]]
+  local answer
+  for answer in '{}' '[]' '{"value": []}' '{"value": [{}]}'; do
+    REGIONS="$answer" run trust --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'REFUSED: Azure did not give its list of regions'* ]]
+    [[ "$output" != *'has no paired region'* ]]
+  done
   refute_match '(provider|feature) register|(group|account|assignment) create|^terraform ' "$CALLS"
 }
 

@@ -676,7 +676,7 @@ if exe == 'az':
     if args[:3] == ['rest', '--method', 'get'] and re.fullmatch('/subscriptions/[^/]+/locations', arm):
         # Microsoft documents pairedRegion as a list: https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
         pair = [] if os.environ.get('NO_PAIR') else [{'name': 'pair-region', 'id': arm + '/pair-region'}]
-        out({} if os.environ.get('NO_REGIONS') else {'value': [
+        out(json.loads(os.environ['REGIONS']) if 'REGIONS' in os.environ else {'value': [
             {'name': 'pair-region', 'type': 'Region', 'metadata': {'regionType': 'Physical', 'pairedRegion': [{'name': 'example-region'}]}},
             {'name': 'example-region', 'type': 'Region', 'metadata': {'regionType': 'Physical', 'pairedRegion': pair}}]})
     if args[:3] == ['rest', '--method', 'patch'] and re.search('/storageAccounts/[^/]+$', arm):
