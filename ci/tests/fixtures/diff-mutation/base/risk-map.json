@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "tiers": {
+    "T0": {"evidence": ["required-aggregate"], "description": "Prose."},
+    "T1": {"evidence": ["required-aggregate", "zero-test-guard"], "description": "Tests."},
+    "T2": {
+      "evidence": ["required-aggregate", "zero-test-guard", "red-green", "diff-mutation", "review-coverage"],
+      "description": "The shop."
+    },
+    "T3": {
+      "evidence": ["required-aggregate", "zero-test-guard", "red-green", "diff-mutation", "review-coverage"],
+      "description": "The gates."
+    }
+  },
+  "rules": [
+    {"paths": ["README.md"], "tier": "T0"},
+    {"paths": ["tests/**"], "tier": "T1"},
+    {"paths": ["src/**"], "tier": "T2"},
+    {"paths": ["src/access/**"], "tier": "T3"},
+    {"paths": ["ci/**"], "tier": "T3"}
+  ],
+  "exclusions": [
+    {"paths": ["ci/*.toml"], "evidence": ["diff-mutation"], "reason": "A settings file has no code to mutate."}
+  ]
+}
