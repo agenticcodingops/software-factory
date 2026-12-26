@@ -141,6 +141,14 @@ run "subscription_scope_and_single_app" {
     error_message = "One app uses B2as_v2 and RG budget respects cap."
   }
 }
+run "vm_size_wins_over_the_default" {
+  command = plan
+  variables { vm_size = "Standard_E20as_v5" }
+  assert {
+    condition     = output.invariants.vm.body.properties.hardwareProfile.vmSize == "Standard_E20as_v5"
+    error_message = "A size of an allowed family reaches the VM."
+  }
+}
 
 override_resource {
   target          = module.host.module.network[0].azapi_resource.vnet

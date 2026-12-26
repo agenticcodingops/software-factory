@@ -547,6 +547,49 @@ reject missing/unknown values, and delete the plan. It is never applied or
 passed to plan-guard. Python never reimplements Terraform's templatefile or
 base64gzip.
 
+### VM size
+
+`config.VM_SIZE` is the list of sizes that a host can use: Basv2, Dasv5 and Easv5 from 8 GiB. The host schema and the
+Terraform validations hold the same pattern. `allowed_vm_sizes` in `config/host-<t>.tfvars.json` is optional (issue 212). It
+lists the sizes that the ph-deploy input `vm_size` accepts and that a later run keeps. It is not a Terraform variable.
+
+`config.wanted_size` is the only decision: the input, else the size that the VM has now if the list names it, else `vm_size`,
+else the default of the host module. Every workflow that plans the host stack for a target with a VM takes its variables from
+`config.sized_variables`, so no run sets the old size back. Without the list and the input the variables do not change.
+A live size that is not in the list goes back to `vm_size`, and ph-plan says so.
+
+The resolve job of ph-deploy checks the input before anyone approves the run, and prints what the configured and the requested
+size cost beside the budget of the host and `monthly_credit` (`deploy.resolve_size`). ph-plan prints the same lines when the
+planned size is not the size now or not the configured one. Prices are in USD, the settings in the billing currency.
+The input is refused with `finalize_handoff`, without the stack `host`, before the install is finished and approved, and in the
+modes rollback and resume. One exception: when the host starts only with the size of the input (`deploy.prepare`, below), the
+input has done its work, and a resume goes on.
+
+`deploy.resize` runs in the modes upgrade and reapply, after the pre-upgrade backup and before the host apply, and only when the
+sizes differ. First it looks at the health of the host. In the mode upgrade, a host that is not healthy is not switched off: the
+run refuses with `resize-failed`, because the upgrade can be the repair. In the mode reapply the new size can be the repair, so
+the run goes on and names the earlier state if the change fails. Then:
+
+1. Deallocate the VM and confirm it.
+2. Ask Azure which sizes this VM can use.
+3. Write the size with a PATCH that holds nothing else (`azure.set_size`).
+4. Start the VM, wait until it runs, and wait until the host is healthy (ten looks, 30 seconds apart). A start request that
+   failed is no evidence that the VM is off, so the power state decides. A look without an answer counts as not healthy yet.
+
+When a step fails, `deploy.go_back` writes the old size again if a write was tried, starts the VM and waits for health. The run ends
+with `resize-failed`, and its `deploy-failed` alert says which size the host runs on. When going back fails too, the alert says
+that the host is off, which size Azure shows, and the command that starts it.
+
+A host that does not start on its size cannot reach that step. `deploy.prepare` then deallocates it, writes the wanted size if it
+is another one, and starts it once more. It never tries a third time.
+
+Receipts: a resize writes no stop receipt when the host runs again, so its session and its deadlines go on. If the host stays off,
+the run writes one stop receipt that names the backup of this run as enough (`initialized: false`), and `ph-ops` reports no stop
+without a backup. A cancelled run does the same when the VM was confirmed off and its start was not yet requested. Known limit: a
+cancel during the deallocation or the start request writes no receipt, because the power state is not known. If the host is then
+off, `ph-ops` can report a stop without a backup. All host
+workflows share one concurrency group, and the maintenance tag is renewed before the resize, before going back and after it.
+
 ### Restore and teardown
 
 `ph-restore` is two separately dispatched and separately approved runs.

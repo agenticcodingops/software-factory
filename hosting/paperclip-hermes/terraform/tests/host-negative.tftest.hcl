@@ -188,3 +188,20 @@ run "reject_source_repository_second_line" {
   variables { source_repository = "example-fork/software-factory\nmounts: []" }
   expect_failures = [var.source_repository]
 }
+run "reject_arm_vm_size" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { vm_size = "Standard_B4ps_v2" }
+  expect_failures = [var.vm_size]
+}
+run "reject_v6_vm_size" {
+  command = plan
+  module { source = "../../modules/host" }
+  variables { vm_size = "Standard_D4as_v6" }
+  expect_failures = [var.vm_size]
+}
+run "reject_vm_size_in_the_host_stack" {
+  command = plan
+  variables { vm_size = "Standard_B4als_v2" }
+  expect_failures = [var.vm_size]
+}

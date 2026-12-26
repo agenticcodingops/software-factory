@@ -453,7 +453,7 @@ def vm_listing(target):
                 or not re.fullmatch(r"[A-Za-z0-9_.-]+", resource[len(prefix):]) or not isinstance(tags, dict)
                 or any(not isinstance(k, str) or not isinstance(v, str) for k, v in tags.items())):
             raise ValueError()
-        return azure.live_tags(tags)
+        return {"tags": azure.live_tags(tags), **azure.live_size(props)}
     except (KeyError, TypeError, ValueError, AttributeError):
         raise context.WorkflowError("invalid-state", "missing or malformed VM fields") from None
 
@@ -467,20 +467,70 @@ def saved(directory, variables, target, side):
     return terraform._saved_plan(directory, variables, target=target, identity="plan", side=side, env="plan")
 
 
+def hourly_price(size, location):
+    """The Linux retail price of a size in USD per hour. Raises when there is none."""
+    if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location)):
+        raise ValueError()
+    filter_text = f"serviceName eq 'Virtual Machines' and armRegionName eq '{location}' and armSkuName eq '{size}' and priceType eq 'Consumption'"
+    # https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
+    prices = cost.retail_prices(filter_text, endpoint=PRICES_ENDPOINT)
+    rates = [positive(p["retailPrice"]) for p in prices if p.get("unitOfMeasure") == "1 Hour" and p.get("currencyCode") == "USD" and "Windows" not in p.get("productName", "") and not any(x in p.get("meterName", "") for x in ("Spot", "Low Priority"))]
+    if not rates:
+        raise ValueError()
+    return min(rates)
+
+
+HOST_CAP = 35  # the default of pilot_monthly_cap in stacks/host/variables.tf
+
+
+def azure_budget(host):
+    """The amount of the Azure budget of the host, as modules/guardrails/main.tf (rg_budget) sets it from the host file."""
+    cap, headroom = ops.number(host.get("pilot_monthly_cap", HOST_CAP)), ops.number(host["headroom"])
+    return max(5, math.floor(cap if host.get("override_cost", False) else min(cap, headroom)))
+
+
+def size_costs(target, sizes, location, *, always_on, host, read=None):
+    """What two VM sizes cost, beside the budget of the host and monthly_credit. sizes: (label, size) of the old and the new one.
+
+    Two limits stop the host: the Azure budget, which follows the host file (host) alone, and ph-cost-guard, which reads the
+    instance file first (ops.setting). When they differ, the lower one is shown.
+    Nothing here fails a run: a price or a setting that cannot be read is a line. read is as in ops.cost_settings.
+    """
+    lines, monthly = [], None
+    try:
+        hours = 24 if always_on else min(14, positive((read or ops.setting)(target, "daily_run_hours", default=14)))
+    except (ValueError, config.ConfigError):
+        hours = 14
+    for label, size in sizes:
+        monthly = None
+        try:
+            price = hourly_price(size, location)
+            monthly = price * hours * 30
+            lines.append(f"{target}: {label} {size}: USD {price:.4f} an hour, USD {monthly:.2f} for 30 days with {hours:g} hours a day")
+        except Exception:
+            lines.append(f"{target}: {label} {size}: price unavailable")
+    try:
+        _, _, credit, budget = ops.cost_settings(target, now(), read)
+        credit, budget = min(credit, ops.number(host["monthly_credit"])), min(budget, azure_budget(host))
+    except Exception:
+        return lines + [target + ": budget and monthly_credit unavailable: check the cost settings"]
+    lines.append(f"{target}: budget of the host {budget:.2f}, monthly_credit {credit:.2f}, both in the billing currency of the subscription. "
+                 "The prices above are in USD, for the server without its disks: if your currency is not USD, convert them first")
+    if monthly is not None and (monthly > .8 * budget or monthly > .85 * credit):
+        limits = [text for over, text in ((monthly > .8 * budget, "80 % of the budget of the host"),
+                                          (monthly > .85 * credit, "85 % of monthly_credit")) if over]
+        lines.append(f"{target}: WARNING: {sizes[-1][1]} costs more than " + " and more than ".join(limits)
+                     + " in 30 days. The workflows and the Azure budget stop the host at the cost limits: raise the limits first "
+                     "(docs/operator/cost.md), or use a smaller size")
+    return lines
+
+
 def costs(target, values, *, always_on=False):
     lines = []
     try:
         size, location = values["vm_size"], values["location"]
-        if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location)):
-            raise ValueError()
         hours = 24 if always_on else min(14, positive(setting(target, "daily_run_hours", 14)))
-        filter_text = f"serviceName eq 'Virtual Machines' and armRegionName eq '{location}' and armSkuName eq '{size}' and priceType eq 'Consumption'"
-        # https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
-        prices = cost.retail_prices(filter_text, endpoint=PRICES_ENDPOINT)
-        rates = [positive(p["retailPrice"]) for p in prices if p.get("unitOfMeasure") == "1 Hour" and p.get("currencyCode") == "USD" and "Windows" not in p.get("productName", "") and not any(x in p.get("meterName", "") for x in ("Spot", "Low Priority"))]
-        if not rates:
-            raise ValueError()
-        lines.append(f"{target}: Retail Prices estimate USD {min(rates) * hours * 30:.2f}/30 days" + (", always_on: 24 hours a day" if always_on else ""))
+        lines.append(f"{target}: Retail Prices estimate USD {hourly_price(size, location) * hours * 30:.2f}/30 days" + (", always_on: 24 hours a day" if always_on else ""))
     except Exception:
         lines.append(target + ": Retail Prices estimate unavailable: vm_size/location/prices")
     missing = [key for key in ("billing_period_start_day", "monthly_credit", "pilot_monthly_cap", "headroom") if setting(target, key) is None]
@@ -682,6 +732,7 @@ def main():
                         result.close()
             except Exception as exc:
                 failure("tailnet", exc)
+        sizes = {}
         for target in targets:
             try:
                 if config.target(target)["tenant"] != config.vault_for(target)["vault_tenant_id"]:
@@ -695,7 +746,12 @@ def main():
                 problem = config.always_on_refusal(values, target)
                 if problem is not None:
                     raise context.WorkflowError("instance-setting-missing", problem)
-                tags = vm_listing(target)
+                vm = vm_listing(target)
+                tags = None if vm is None else vm["tags"]
+                live = (vm or {}).get("vm_size")
+                size, reason = config.wanted_size(values, live)
+                sizes[target] = (live, size, reason)
+                values = config.sized_variables(values, vm)
                 with stack_copy("host") as directory:
                     init(directory, "host-" + target, target, "target")
                     # The plan identity reads the state, not the receipts. Without proven bytes, the host is not planned.
@@ -745,8 +801,17 @@ def main():
             failure("trust", exc)
     for target in targets:
         values = inputs[f"config/host-{target}.tfvars.json"]
-        lines.extend(costs(target, values, always_on=config.always_on_value(
-            values, target, inputs["config/instance.tfvars.json"], inputs[f"config/targets/{target}.json"])))
+        always_on = config.always_on_value(values, target, inputs["config/instance.tfvars.json"], inputs[f"config/targets/{target}.json"])
+        live, size, reason = sizes.get(target, (None, None, ""))
+        if reason:
+            def read(_, key, *, default=None):
+                """ops.setting on the values of this plan, which may be those of a pull request."""
+                return inputs["config/instance.tfvars.json"].get(key, values.get(key, default))
+            old = ("configured size", config.base_size(values)) if live.lower() == size.lower() else ("size now", live)
+            lines.append(target + ": " + reason)
+            lines.extend(size_costs(target, [old, ("planned size", size)], values.get("location"), always_on=always_on, host=values, read=read))
+            values = config.sized_variables(values, {"vm_size": live})
+        lines.extend(costs(target, values, always_on=always_on))
     summary("ph-plan.yml", lines)
     if failures:
         raise context.WorkflowError("plan-refused", ", ".join(failures))

@@ -1725,14 +1725,16 @@ def amount(value, *, forecast=False):
     return number(sum(number(row[columns[0]]) for row in properties["rows"]))
 
 
-def cost_settings(target, now):
-    day = setting(target, "billing_period_start_day")
+def cost_settings(target, now, read=None):
+    """(start, end, monthly_credit, budget of the host). read replaces setting, for the values of a pull request."""
+    read = read or setting
+    day = read(target, "billing_period_start_day")
     if type(day) is not int or not 1 <= day <= 28:
         raise ValueError("billing period day")
-    credit = number(setting(target, "monthly_credit"), positive=True)
-    cap = number(setting(target, "pilot_monthly_cap"), positive=True)
-    headroom = number(setting(target, "headroom"))
-    override = setting(target, "override_cost", default=False)
+    credit = number(read(target, "monthly_credit"), positive=True)
+    cap = number(read(target, "pilot_monthly_cap"), positive=True)
+    headroom = number(read(target, "headroom"))
+    override = read(target, "override_cost", default=False)
     if type(override) is not bool:
         raise ValueError("override_cost")
     start = now.replace(day=day, hour=0, minute=0, second=0, microsecond=0)

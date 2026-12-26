@@ -23,6 +23,7 @@ def main(argv=None):
     resolve.add_argument("--target")
     resolve.add_argument("--push", action="store_true")
     resolve.add_argument("--move", action="store_true")
+    resolve.add_argument("--vm-size")
     login = commands.add_parser("login")
     login.add_argument("identity", choices=("plan", "ops", "deploy", "restore", "mint"))
     login.add_argument("--side", choices=("vault", "target"), required=True)
@@ -146,6 +147,10 @@ def main(argv=None):
             else:
                 from sfwf.context import WorkflowError
                 raise WorkflowError("refused", "target-required", "dispatch with a target, or push to the default branch")
+            if args.vm_size is not None:
+                # A refusal fails the resolve job, so nobody is asked to approve the deploy job.
+                from sfwf import deploy
+                deploy.resolve_size(args.target or name, args.vm_size)
         elif args.command == "deploy-push-check":
             from sfwf import pushresolve
             pushresolve.check()

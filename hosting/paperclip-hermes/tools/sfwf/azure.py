@@ -40,6 +40,7 @@ RECOVERY_TAGS = ("sf-recovery-sha", "sf-recovery-until")
 EXPIRY_JOBS = {("ph-deploy.yml", "deploy", "production")}
 # The tags that the tools write: every host plan passes their live values through (terraform.host_plan).
 PROTOCOL = (*TAG_WRITERS, "sf-delivery-recipient", "sf-maintenance-until", "expires")
+SIZE_NAME = r"[A-Za-z0-9_-]{1,80}"
 def live_tags(tags):
     """The tags of the tools, each in the spelling that Azure returns: Azure compares tag names without their case.
 
@@ -162,6 +163,12 @@ def login(identity, side):
     return directory
 
 
+def live_size(properties):
+    """{"vm_size": name} from the properties of a listed VM, or {}: only a run that needs the size refuses without it."""
+    size = (properties.get("hardwareProfile") or {}).get("vmSize")
+    return {"vm_size": size} if isinstance(size, str) and re.fullmatch(SIZE_NAME, size) else {}
+
+
 def vm_show(target):
     context.require_host(target)
     host = config.host(target)
@@ -186,7 +193,7 @@ def vm_show(target):
             raise ValueError()
         if not re.fullmatch(r"[a-z0-9]+", value["location"]):
             raise ValueError()
-        return {"id": resource, "vmId": vm_id, "timeCreated": created, "tags": tags, "location": value["location"]}
+        return dict(id=resource, vmId=vm_id, timeCreated=created, tags=tags, location=value["location"], **live_size(props))
     except (KeyError, TypeError, ValueError, AttributeError):
         raise context.WorkflowError("invalid-state", "missing or malformed VM fields") from None
 
@@ -222,6 +229,33 @@ def start(target):
     # Azure can need many minutes when it must provision an extension again (Microsoft Learn, "Slow Azure VM Start
     # operations when extensions are Failed").
     return az("vm", "start", "--ids", vm_show(target)["id"], target=target, timeout=900)
+
+
+def resize_options(target):
+    """The names of the sizes that Azure can give this VM. A deallocated VM can have more of them than a running one.
+
+    https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+    """
+    context.require_host(target)
+    values = az("vm", "list-vm-resize-options", "--ids", vm_show(target)["id"], target=target)
+    if not isinstance(values, list) or any(not isinstance(value, dict) or not isinstance(value.get("name"), str) for value in values):
+        raise context.WorkflowError("azure-error", "VM size list")
+    return {value["name"] for value in values}
+
+
+def set_size(target, size):
+    """Write the size of the VM and nothing else.
+
+    `az vm resize` reads the whole VM and writes all of it back, with its tags and its identity, and it writes nothing
+    when Azure already shows the size, also after a resize that failed. A PATCH holds only the size.
+    https://github.com/Azure/azure-cli/blob/azure-cli-2.94.1/src/azure-cli/azure/cli/command_modules/vm/custom.py (resize_vm)
+    https://learn.microsoft.com/en-us/rest/api/compute/virtual-machines/update
+    """
+    context.require_host(target)
+    if not isinstance(size, str) or not re.fullmatch(SIZE_NAME, size):
+        raise context.WorkflowError("invalid-request", "VM size")
+    return az("resource", "patch", "--ids", vm_show(target)["id"], "--api-version", "2024-07-01",
+              "--properties", json.dumps({"hardwareProfile": {"vmSize": size}}), target=target, timeout=600)
 
 
 def deallocate(target):

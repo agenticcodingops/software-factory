@@ -50,6 +50,8 @@ ROLE_WAIT = (49, 15)
 # A new feature needs "a few minutes": https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disks-enable-host-based-encryption-cli
 FEATURE_WAIT = (61, 15)
 HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "always_on", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
+# Settings of the host file that only the workflows read. The private file keeps them, Terraform does not get them.
+HOST_SETTINGS = {"allowed_vm_sizes"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
 OPS_CALLER_PERMISSIONS = {'ph-backup-verify.yml': {'contents': 'read',
                           'id-token': 'write',
@@ -1839,6 +1841,7 @@ class Bootstrap:
     def host_stack_vars(self, values, target, instance):
         """Host inputs for Terraform, with always_on as the workflows decide it. The private file keeps what the operator wrote."""
         from sfwf import config as sfconfig
+        values = {k: v for k, v in values.items() if k in HOST_VARIABLES}
         return sfconfig.host_variables(values, target, instance, self.load(f"config/targets/{target}.json", {}))
 
     def deallocator_role(self, role, targets):
@@ -2066,7 +2069,7 @@ class Bootstrap:
             groups = self.az("group", "list", "--subscription", sub)
             if not any(g["name"] == self.cfg("resource_group") for g in groups):
                 host_vars = self.load(f"config/host-{target}.tfvars.json", {})
-                host_vars = {k: v for k, v in host_vars.items() if k in HOST_VARIABLES}
+                host_vars = {k: v for k, v in host_vars.items() if k in HOST_VARIABLES | HOST_SETTINGS}
                 host_backend = self.config.get("backends", {}).get("host-" + target)
                 require(host_vars and host_backend, "Subscription scope needs private host variables/backend to create the host-owned RG before scoped grants")
                 require(host_vars.get("rg_managed_by") == "host" and host_vars.get("resource_group_name") == self.cfg("resource_group")

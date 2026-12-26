@@ -419,7 +419,7 @@ def check(path, *, root=None, text=None):
         env = job.get("env", {})
         if any(key in job for key in ("defaults", "container", "services")):
             fail("execution", "job execution wrappers forbidden")
-        allowed_env = {"SF_JOB_KIND", "SF_IDENTITIES", "SF_WORKFLOW", "GITHUB_TOKEN", "SF_TARGET", "SF_NONCE", "SF_RECEIPT_ACCOUNT"}
+        allowed_env = {"SF_JOB_KIND", "SF_IDENTITIES", "SF_WORKFLOW", "GITHUB_TOKEN", "SF_TARGET", "SF_NONCE", "SF_RECEIPT_ACCOUNT", "SF_VM_SIZE"}
         if not isinstance(env, dict) or any(not isinstance(value, str) for value in env.values()):
             fail("execution", "scalar job env mapping required")
             continue
@@ -434,6 +434,8 @@ def check(path, *, root=None, text=None):
             fail("execution", "nonce input form")
         if "SF_RECEIPT_ACCOUNT" in env and not re.fullmatch(r"[a-z0-9]{3,24}|\$\{\{ vars\.SF_RECEIPT_ACCOUNT \}\}", env["SF_RECEIPT_ACCOUNT"]):
             fail("execution", "receipt account input form")
+        if "SF_VM_SIZE" in env and (workflow != "ph-deploy.yml" or job_id != "resolve" or env["SF_VM_SIZE"] != "${{ inputs.vm_size }}"):
+            fail("execution", "VM size input form")
         permissions = job.get("permissions", {})
         kind = env.get("SF_JOB_KIND")
         identities = env.get("SF_IDENTITIES", "").split()

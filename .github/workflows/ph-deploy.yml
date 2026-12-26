@@ -36,6 +36,10 @@ name: ph-deploy
         type: boolean
         required: false
         default: false
+      vm_size:
+        type: string
+        required: false
+        default: ''
 permissions: {}
 jobs:
   probe:
@@ -108,6 +112,7 @@ jobs:
       SF_WORKFLOW: ph-deploy.yml
       GITHUB_TOKEN: ${{ github.token }}
       SF_TARGET: ${{ inputs.target }}
+      SF_VM_SIZE: ${{ inputs.vm_size }}
     outputs:
       target: ${{ steps.target.outputs.target }}
     steps:
@@ -152,7 +157,7 @@ jobs:
           path: sf
           persist-credentials: false
       - id: target
-        run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py resolve --target "$SF_TARGET" --push
+        run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py resolve --target "$SF_TARGET" --push --vm-size "$SF_VM_SIZE"
   push-check:
     if: ${{ !inputs.probe_only }}
     runs-on: ubuntu-24.04

@@ -435,7 +435,10 @@ Rollback is an approved `ph-deploy` run at the previous release (the recovery SH
 before `sf-recovery-until` passes: `sfctl rollback`, health, `sf-approved-sha`
 restored and read back. A run uses the release that its caller pins, so a rollback
 first needs a reviewed PR on main that pins the instance's `ph-deploy` caller (SHA
-and version comment) back to the recovery SHA. The deploy trust for that ref must
+and version comment) back to the recovery SHA. If `ph-deploy` at that SHA has no
+`vm_size` input, the same PR removes the `vm_size` lines from the caller:
+[GitHub refuses](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onworkflow_callinputs)
+a caller that passes an input which the called workflow does not have. The deploy trust for that ref must
 still be in place: keep it in `workflow_refs` until the handoff is finished. Merge
 the PR and approve the run before `sf-recovery-until`. If the run stops after the kit
 rollback but before it restored `sf-approved-sha`, dispatch it again in that time: it does not

@@ -66,6 +66,11 @@ class BootstrapSecurityTests(unittest.TestCase):
                 self.assertIs(variables(True, **drill)['always_on'], False)
         self.assertEqual(self.app.host_stack_vars({'name': 'other'}, 'other', {'always_on': True}), {'name': 'other'})
 
+    def test_terraform_does_not_get_the_settings_of_the_workflows(self):
+        values = {'name': 'other', 'vm_size': 'Standard_B2as_v2', 'allowed_vm_sizes': ['Standard_B2as_v2']}
+        self.assertEqual(self.app.host_stack_vars(values, 'other', {}), {'name': 'other', 'vm_size': 'Standard_B2as_v2'})
+        self.assertFalse(b.HOST_SETTINGS & b.HOST_VARIABLES)
+
     def test_ops_refs_and_callers_require_configured_source_before_lookup(self):
         source = "agenticcodingops/software-factory"
         self.app.config["source_repo"] = source

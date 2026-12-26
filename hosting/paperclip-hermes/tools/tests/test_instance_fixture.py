@@ -47,7 +47,8 @@ MOVE_STRINGS = ("from_target", "to_target", "drill_target", "confirm", "confirm_
 # Brief 6.2: (name, type or choice options, required, default) per dispatch input, in file order.
 DISPATCH = {
     "ph-deploy.yml": [("target", S, False, None), ("stacks", S, False, "tailnet,host"), ("allow_stale_backup", B, False, "false"),
-                      ("override_replace", B, False, "false"), ("override_cost", B, False, "false"), ("finalize_handoff", B, False, "false")],
+                      ("override_replace", B, False, "false"), ("override_cost", B, False, "false"), ("finalize_handoff", B, False, "false"),
+                      ("vm_size", S, False, None)],
     "ph-restore.yml": [("target", S, False, None), ("phase", list(restore.PHASES), True, None), ("blob", S, False, None),
                        ("unfence", B, False, "false"), ("accept_runner_exposure", B, False, "false")],
     "ph-vault-move.yml": [("phase", ["fence", "barrier-check", "switch", "verify"], True, None), ("target", S, False, None),
