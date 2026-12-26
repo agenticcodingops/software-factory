@@ -198,7 +198,7 @@ What stays open:
 
 - There is no guide from the download to a running system, and the kit README has the steps around Tailscale in the wrong order.
 - `sfctl configure-install` accepts only an Azure VM, and the nightly backup needs an Azure storage account.
-- The installer of the kit does not create `/opt/software-factory/current`, which the nightly backup uses. In option A, the agent on the server creates it. No CI job runs the whole installer. This concerns option A too.
+- Closed on 2026-12-26 ([issue 237](https://github.com/agenticcodingops/software-factory/issues/237)): the installer of the kit now creates `/opt/software-factory/current`, which the nightly backup uses, when it is missing. A [CI job](../ci.md#kit-installation-on-a-new-host) runs the whole installer. This concerns option A too.
 - Nobody has tested whether the containers can reach the local network.
 - The kit does not encrypt the disk, and it does not create the `admin` user that the documented commands expect.
 

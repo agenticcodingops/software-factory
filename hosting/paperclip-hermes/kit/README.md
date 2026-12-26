@@ -175,6 +175,8 @@ When to use which:
 The bootstrap agent fetches the approved commit into a root-owned checkout
 `/opt/software-factory/kit-<sha>`. Its kit directory is
 `hosting/paperclip-hermes/kit/`; `/opt/software-factory/current` points there.
+On a host without that agent, `bootstrap.sh` creates this link to its own kit directory. It never
+changes an existing link: only the agent, an upgrade and a rollback do that.
 Every installed checkout and its parents must be root-owned and not writable by
 other users. Keep the Compose project name `paperclip-hermes` across checkouts.
 

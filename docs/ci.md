@@ -100,6 +100,7 @@ weekly scheduled CI run runs it too. It first installs the Docker packages that 
 newest packages, so a new Docker or Compose release can turn this job red without a change here. A new host would then have
 the same problem: fix the kit, or hold the package back in its `bootstrap.sh`. The job also reports [how long a backup and a restore take](#backup-and-restore-times),
 and a separate workflow repeats the backup [many times each week](#weekly-soak-run).
+The `kit-bootstrap` job runs the installer of the kit [on a new host](#kit-installation-on-a-new-host). It is required in the same cases.
 Azure and GitHub settings checks require later packages and operator infrastructure.
 Property tests (`test_guard_properties.py` in the tools tests and `test_restore_fuzz.py` in the kit tests)
 give generated input to the plan guard, the deny-list and the restore code. They use a fixed seed and a
@@ -160,7 +161,7 @@ is a test id, or a class or module whose tests must all run. It holds tests that
 such as the kit tests that need root.
 
 The script reads JUnit XML and TAP reports, and runs `unittest` itself. It does not cover the Terraform
-tests, the `kit-e2e` job, the archive test of the release workflow or `ci/renovate/check.cjs`.
+tests, the `kit-e2e` and `kit-bootstrap` jobs, the archive test of the release workflow or `ci/renovate/check.cjs`.
 
 ### Coverage floors
 
@@ -197,6 +198,31 @@ hosted runners are noisy. The job does fail if the times or the baseline file ar
 A baseline of `null` means that nobody has recorded one yet: the summary then shows the time and says `none yet`.
 To record it, take the middle value of about five green runs on `main`. Change it again in the pull request that
 makes a backup or a restore slower for a good reason, or when you change the dataset.
+
+### Kit installation on a new host
+
+The `kit-bootstrap` job runs the whole [bootstrap.sh](../hosting/paperclip-hermes/kit/bootstrap.sh) of the kit, with test settings and
+without any real secret. The runner already has a Docker of its own, version 28, and `bootstrap.sh` refuses a version below 29. So
+[ci/kit-bootstrap-e2e.sh](../ci/kit-bootstrap-e2e.sh) first removes Docker, its data and its firewall rules. It then makes a disk image with
+an ext4 file system and mounts it at `/data`. The [test](../hosting/paperclip-hermes/kit/e2e/new_host.py) does this:
+
+1. It runs `bootstrap.sh` and checks the Docker data folder, the firewall rules, the link `/opt/software-factory/current` and the health
+   of the containers. A container also tries to reach the addresses that the firewall blocks.
+2. It runs `bootstrap.sh` again. Files, packages, daemons, containers, networks, volumes and firewall rules must stay as they are.
+3. It removes a firewall rule, stops a container and changes the link. The checks must report each of these faults. A third run repairs
+   the first two, and must not change the link.
+
+The job does not cover:
+
+- the host agent, cloud-init and a real data disk of Azure, and `bootstrap.sh --prepare-only`,
+- a restart of the machine, so also not the order in which the disk, the firewall and Docker start,
+- Hermes: the test installs only Paperclip, PostgreSQL and Caddy,
+- Tailscale, the backup timer (it stays off without a storage account) and a real GitHub token,
+- a move of existing Docker data to the data disk, and an upgrade of the kit.
+
+`bootstrap.sh` takes the newest Docker packages, so a new Docker release can turn this job red without a change here, as with `kit-e2e`.
+To run it yourself, use an Ubuntu 24.04 machine that you throw away afterwards, because it **deletes Docker with all its data**:
+`sudo env "PATH=$PATH" bash ci/kit-bootstrap-e2e.sh --remove-docker`.
 
 ### Weekly soak run
 
