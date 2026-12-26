@@ -16,6 +16,7 @@
     {"paths": ["README.md"], "tier": "T0"},
     {"paths": ["tests/**"], "tier": "T1"},
     {"paths": ["src/**"], "tier": "T2"},
+    {"paths": ["src/access/**"], "tier": "T3"},
     {"paths": ["ci/**"], "tier": "T3"}
   ],
   "exclusions": [

@@ -12,22 +12,26 @@ MINIMUM_FLOORS = {"T2": Fraction(70), "T3": Fraction(85)}
 MAXIMUM_TIMEOUT_SHARE = Fraction(20, 100)
 # A smaller sample says too little about a change.
 SMALLEST_SAMPLE = 100
-KEYS = {"version", "max_mutants", "max_timeout_share", "test_files", "floors", "exclude", "python", "accepted_survivors"}
+KEYS = {"version", "max_mutants", "max_timeout_share", "test_files", "floors", "exclude", "python", "accepted_survivors",
+        "accepted_unmutated", "accepted_removals"}
 
 
 @dataclass(frozen=True)
 class Config:
-    # The policy. The gate takes it from the base commit, so a change cannot relax its own check.
+    # The policy. The gate takes it from the base commit, so a change cannot relax its own check. The three accepted
+    # lists are policy too, but an entry that the change removes does not count any more (cli.load_config).
     floors: dict = field(default_factory=lambda: dict(MINIMUM_FLOORS))
     max_timeout_share: Fraction = MAXIMUM_TIMEOUT_SHARE
     max_mutants: int = 300
     test_files: tuple = ()
     exclude: tuple = ()  # (globs, reason)
-    # How to run the tests, and the reviewed survivors. The gate takes them from the head commit.
+    accepted: dict = field(default_factory=dict)  # survivor key: reason
+    unmutated: dict = field(default_factory=dict)  # "path::name" of code that the tool cannot mutate: reason
+    removals: dict = field(default_factory=dict)  # "path::name" of a method that may go: reason
+    # How to run the tests. The gate takes it from the head commit.
     requirements: tuple = ()
     tests: tuple = ()
     pytest_args: tuple = ()
-    accepted: dict = field(default_factory=dict)
 
     def exclusion(self, path):
         return next((reason for globs, reason in self.exclude if risk_map.matches_any(globs, path)), None)
@@ -109,12 +113,21 @@ def parse(text, valid_key):
     _keys(python, {"requirements", "tests", "pytest_args"}, "python")
     python = {key: _strings(value, f"python {key}") for key, value in python.items()}
 
-    accepted = data.get("accepted_survivors", {})
-    if not isinstance(accepted, dict):
-        raise GateError("accepted_survivors: must be a table")
-    for key in accepted:
-        if not valid_key(key):
-            raise GateError(f"accepted_survivors: {risk_map.shown(key)} is not a survivor key; copy it from the gate's report")
+    def accepted(name, valid, what):
+        table = data.get(name, {})
+        if not isinstance(table, dict):
+            raise GateError(f"{name}: must be a table")
+        for key in table:
+            if not valid(key):
+                raise GateError(f"{name}: {risk_map.shown(key)} is not {what}; copy it from the gate's report")
+        return {key: _reason(reason, f"{name} {risk_map.shown(key)}") for key, reason in table.items()}
+
+    def place(key):
+        path, separator, name = key.partition("::")
+        return bool(path and separator and name) and key.isprintable()
+
     return Config(floors=floors, max_timeout_share=share, max_mutants=max_mutants, exclude=tuple(exclude),
                   test_files=_globs(data.get("test_files", []), "test_files"), **python,
-                  accepted={key: _reason(reason, f"accepted_survivors {key}") for key, reason in accepted.items()})
+                  accepted=accepted("accepted_survivors", valid_key, "a survivor key"),
+                  unmutated=accepted("accepted_unmutated", place, "a path::name"),
+                  removals=accepted("accepted_removals", place, "a path::name"))

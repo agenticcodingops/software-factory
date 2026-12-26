@@ -151,7 +151,15 @@ jobs:
           python3 -I sf/ci/diff-mutation.py --repo caller --base "$SF_BASE" --head "$SF_HEAD" \
             --config "$SF_CONFIG" --risk-map "$SF_RISK_MAP" --seed "$SF_SEED" --timeout-minutes "$((SF_TIMEOUT - 5))" \
             --tool-python "${SF_PYTHON:-python3}" --output-dir "$RUNNER_TEMP/diff-mutation"
-      - if: ${{ !cancelled() && steps.gate.outputs.verdict }}
+      # The gate stops every process that the tests leave behind before it writes the result. This finds one that got away.
+      - id: digest
+        name: Check that nobody changed the result
+        if: ${{ !cancelled() && steps.gate.outputs.verdict }}
+        env:
+          SF_DIGEST: ${{ steps.gate.outputs.digest }}
+        run: |
+          printf '%s  %s\n' "$SF_DIGEST" "$RUNNER_TEMP/diff-mutation/diff-mutation-result.json" | /usr/bin/sha256sum --check --strict
+      - if: ${{ !cancelled() && steps.digest.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}

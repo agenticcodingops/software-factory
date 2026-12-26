@@ -27,6 +27,7 @@ jobs:
 - **Call it on `pull_request`.** It runs the tests of the change. It refuses `pull_request_target` and `workflow_run`. It
   needs no secret and only `contents: read`; pass it nothing more.
 - The job always ends with a result. `not_applicable` succeeds, and the job summary says why.
+- **Decide on the conclusion of the job,** not on the JSON file or the outputs alone. See [Trust](#trust).
 - To make it part of one required status, put the job in `needs` and `expected` of [sf-required](../gates/required/README.md).
 
 | Input | Content |
@@ -65,14 +66,23 @@ requirements = ["requirements-dev.txt"]   # installed with pip, next to the pinn
 tests = ["tests/unit"]                    # what pytest runs; default: what pytest finds
 pytest_args = ["-p", "no:randomly"]
 
-[accepted_survivors]
+[accepted_survivors]              # mutants that no test can detect
 "shop.price.x_refund__mutmut_1#c8467931" = "For an amount of 0, both conditions give 0."
+
+[accepted_unmutated]              # changed code that mutmut cannot mutate
+"src/shop/price.py::fee" = "The decorator only stores results. The checkout tests cover the fee."
+"src/shop/price.py::<module>" = "Constants. The price list tests compare each one."
+
+[accepted_removals]               # methods that may go, although their class stays
+"src/shop/price.py::Shop.close" = "The shop is always open now. Nothing calls it."
 ```
 
-- **The policy comes from the base commit:** `max_mutants`, `max_timeout_share`, `test_files`, `floors` and `exclude`, as well as the
-  risk map. A change to them counts only for later pull requests, so a change cannot relax its own check.
-- **The rest comes from the head commit:** `python` and `accepted_survivors`. Review them like code. The report marks each accepted
-  survivor that the change added.
+- **The policy comes from the base commit:** everything except `python`, and also the risk map. A change to it counts only for later
+  pull requests, so a change cannot relax its own check.
+- **An exception that the change adds does not help this change.** This holds for `test_files`, `exclude` and the three `accepted_` lists.
+  The report lists it under "takes effect later". Merge it first, in a pull request of its own. An entry that the change removes stops
+  counting at once.
+- **`python` comes from the head commit.** It decides which tests run and with which options. Review it like code.
 - A value below the limits of ADR 0002, an unknown key or a wrong type fails the gate. It is never replaced by a default.
 - Globs work as in the [risk map](../risk-map/README.md#globs).
 - Prefer an exclusion of `diff-mutation` in the risk map over `exclude` here: other checks also read the risk map. Neither counts
@@ -86,21 +96,61 @@ tier. For each changed T2 or T3 file, the first row that fits decides:
 | Case | Result |
 | --- | --- |
 | The risk map excludes the path from `diff-mutation` | Not mutated |
-| Deleted file | Not mutated |
+| Deleted file | Not mutated, "code removed" |
 | `test_files` matches | Not mutated |
 | `exclude` matches | Not mutated |
 | Symbolic link or submodule | Fail |
 | Dependency file of the risk map, and only versions and digests changed | Not mutated |
 | No adapter for the language | Fail |
 | The file cannot be parsed | Fail |
-| Only comments, docstrings or layout changed, or whole functions and classes were removed | Not mutated |
-| Anything else | Mutated |
+| Only comments, docstrings or layout changed | Not mutated |
+| Anything else | Each changed part is judged, see below |
 
-A changed comment that steers a tool, such as `# noqa` or `# type: ignore`, counts as a change of code.
+"Only layout" means that Python reads the same program from both commits, in the same order. A function that moved to another place counts
+as changed. A changed comment that steers a tool, such as `# noqa` or `# type: ignore`, also counts as a change of code. A changed
+docstring does not, although a program can read its own docstrings.
 
 If every path is "not mutated", the verdict is `not_applicable`, and the result names the case and the reason for each path.
-If changed code gives **no mutants at all** in a file, the gate fails. When only part of the changed code of a file gets mutants, the
-report lists the rest under "Changed code that got no mutants". Read that list: the score says nothing about that code.
+
+### Parts without mutants
+
+mutmut mutates only some code. The gate asks mutmut itself what it can mutate, and judges every other changed part apart:
+
+| Changed part | T2 | T3 |
+| --- | --- | --- |
+| Function that mutmut cannot mutate: with a decorator other than `staticmethod` or `classmethod`, in a nested class or an `if`, or with a name that mutmut skips, such as `__new__` | Fails | Fails |
+| Code outside a function: a constant, a class attribute, the parents of a class, a statement, the order of statements | Listed | Fails |
+| Method removed from a class that still exists | Listed | Fails |
+| Import, or the first line of a new class without a decorator | Listed | Listed |
+| Function that mutmut can mutate, but with nothing to mutate, such as `return value` | Listed | Listed |
+| Other removed code: a function, a class, a file | Listed | Listed |
+
+- The only way past "fails" is an entry with a reason in `accepted_unmutated` or `accepted_removals` **of the base commit**. The report
+  prints the key to use. The key is the path, `::` and the name, or `<module>` for all code of the file outside functions. No entry counts for
+  a path that no rule of the risk map matches.
+- An entry stays valid for every later change to that code, and nothing reports an entry that is no longer needed. Remove it when it has done
+  its work, above all an entry for `<module>`.
+- A change with changed code but **no mutant at all** fails in both tiers, also when every part is only "listed". So does a tier with a
+  changed function but no mutant.
+- Read the lists in the report: the score says nothing about that code. The verdict line gives the number of parts, and names removed code.
+
+## How a mutant is tested
+
+mutmut makes the mutants, and its first run finds the tests of each function. After that the gate starts the tests itself:
+
+1. **A control run:** the tests of the function, without a mutant.
+2. **One mutant:** the same command, on the same file with that one mutant in it. Only a failing test counts as `killed`.
+3. **The control run again,** and so on, until every mutant ran between two control runs.
+
+**If a control run fails, the gate fails.** A test that also fails without a mutant proves nothing about the mutant. This happens when a test
+needs an earlier test, is unstable, or leaves something behind that breaks the next run, such as a folder or an open port. The message says
+after which mutant it happened, and the log has the output. Use `tmp_path` and clean up in a fixture.
+
+The gate does not use the results of `mutmut run`. In that run, all mutants inherit what the main process of mutmut left open, and there is no
+run without a mutant to compare with. A test without any assertion could then "kill" every mutant.
+
+This costs time: each mutant is two fresh pytest runs, one after another. For a project with slow tests, limit `tests` to the unit tests.
+A run without a mutant that takes `n` seconds gives each mutant `10 + 10 × n` seconds before it counts as a timeout.
 
 ## Counts and score
 
@@ -110,7 +160,7 @@ report lists the rest under "Changed code that got no mutants". Read that list: 
 | `timeout` | The tests did not end. This counts as detected, but a hang can also have another cause, so it is limited |
 | `survived` | All tests passed |
 | `no_coverage` | No test runs this code. Counts as a survivor |
-| `compile_error`, `runtime_error` | The mutant could not be built, or something other than a test ended the run. Not in the score |
+| `compile_error`, `runtime_error` | The mutant could not be built, or something other than a failing test ended the run, such as a crash or a broken import. Not in the score |
 | `ignored` | The tool left the mutant out. Counts as not detected |
 | `accepted_equivalent` | A survivor on the reviewed list. Not in the score |
 
@@ -127,7 +177,9 @@ The gate fails when one of these is true. T2 and T3 files are judged apart, each
 - More than 20% of the mutants failed to build or run. ADR 0002 does not name this limit. Without it, a run in which nearly every
   mutant crashed could pass on the few that did not.
 - No mutant is left to score.
+- A changed part without mutants, or removed code, [fails](#parts-without-mutants).
 - An entry of `accepted_survivors` that the change touches is stale.
+- A [control run](#how-a-mutant-is-tested) failed.
 - The gate, git, the risk-map checker, pip, mutmut or the unchanged tests failed, or the time limit passed.
 
 **A high score is not proof of good tests.** Always read it with its level: `exhaustive` means every mutant of the changed functions
@@ -147,7 +199,9 @@ shop.price.x_refund__mutmut_1#c8467931
 - The digest is there because the number alone is not safe: after an edit, the same number can name another mutant, and the old reason
   would cover it.
 - Only a survivor can be accepted. Code that no test runs cannot.
-- An entry is checked when the change touches its function, or removes its function or file. It is stale when no mutant has
+- **The entry must be in the base commit.** At T3, new code with a mutant that no test can detect therefore needs two pull requests: first
+  the entry, then the code. The verdict line says how many mutants were accepted.
+- An entry of the head commit is checked when the change touches its function, or removes its function or file. It is stale when no mutant has
   that key, or when the mutant no longer survives. Entries for other code are ignored, and so are mutants that the sample left out.
 
 ## Result file
@@ -165,21 +219,47 @@ shop.price.x_refund__mutmut_1#c8467931
 | `level`, `mutants_run`, `mutants_planned`, `seed` | `exhaustive` or `sampled`, N, M and the seed |
 | `selection`, `tool_versions` | What the tool can select (`function-scoped` for mutmut), and the versions |
 | `survivors[]` | `key`, `path`, `line`, `mutator`, `tier` and `outcome` |
-| `accepted[]` | `key`, `reason`, and `new` when this change added the entry |
-| `not_mutated[]`, `skipped[]` | Changed code without mutants, and changed paths that were not mutated, with the case and reason |
+| `accepted[]` | `key` and `reason` of each survivor that the base commit accepts |
+| `later[]` | `list`, `entry` and `reason` of each exception that this change adds. None of them counted |
+| `not_mutated[]` | `path`, `code` and `tier` of each changed part without mutants. `removed`: the code is gone. `accepted`: the reason in the base commit. `fails`: it failed the gate |
+| `skipped[]` | Changed paths that were not mutated, with the case and reason |
+| `trust` | What a pass does not prove, in one sentence. The job summary has it too |
 
 ## Limits
 
 - **mutmut works for each function.** One changed line selects every mutant of its function, so old gaps in that function count too.
-- **mutmut changes only functions and methods at the top level of a module.** It changes no constant, no class attribute, no nested class
-  and no function with a decorator other than `staticmethod` or `classmethod`. A change to only such code fails, because nothing
-  checked it. Exclude the path if that is acceptable.
+- **mutmut does not change every kind of code.** See [Parts without mutants](#parts-without-mutants).
+- **Some careless changes still pass.** At T2, a changed constant next to a tested function is only listed. At both tiers, a wrong import, a
+  function with nothing to mutate, a removed function or a changed docstring is only listed or skipped when other code has mutants. Excluded
+  paths and accepted entries are not checked at all. A sample can miss a survivor.
 - **`# pragma: no mutate` has no effect here,** and neither have the mutmut settings of the repository. Use `accepted_survivors`.
 - **Tests must call the code in process,** and import it by its path from the repository root, `src/` or `source/`. The gate copies the
   files of the head commit to a folder without `.git`, so a test that needs the git history fails.
-- **The tests of the change run in the same job as the gate.** The gate runs as one process that has its own code in memory before
-  anything of the change runs, and it hides the files of the job from the tests. A hostile test can still forge its own mutation
-  results, because mutmut runs the tests inside its own process. The gate shows weak tests. It is no protection against an attacker.
+- **A test that fails only now and then** can still give a false kill, when both control runs around the mutant happen to pass.
+- **A mutant is a changed source file.** A test that reads the source of the code it tests, for example to compare a digest, "detects" every
+  mutant.
+
+## Trust
+
+**The gate finds weak tests. It cannot stop tests that are written to deceive it.** The tests of the change run with the rights of the job, and
+the job result, the JSON result and the job summary all depend on what those tests do. What the gate does about it:
+
+- It has its own code in memory before anything of the change runs, and it reads the exit status of each run itself.
+- It never tells the tests that a mutant is active, or which one. They get no name, only a changed file.
+- It removes the variables of the job, such as `GITHUB_OUTPUT`, from the environment of the tests. A test can still read them from its
+  parent process, so this prevents accidents and is not a security boundary.
+- Before each next run, and before it writes the result, it stops every process that the tests started, also one that left its process group.
+  So a test that leaves a process behind cannot change the result later. This needs Linux.
+- The job compares the result with a digest from the gate just before the upload, and fails if they differ.
+
+What is left:
+
+- A test can compare the source file with a stored copy and fail for every mutant.
+- A test can write to the files of the job or of the gate while it runs, use `sudo` where the runner allows it, or start something outside the
+  process tree, such as a container. A process that gets away like that could change the file between the check and the upload.
+
+So review changed tests, `conftest.py` files, pytest settings and the `python` table like code, and let a merge tool read the conclusion of the
+job. ADR 0002 also asks for reviewers at T2 and T3 for this reason.
 
 ## Run it locally
 
@@ -188,16 +268,18 @@ python3 -m venv /tmp/mutmut && /tmp/mutmut/bin/pip install -r ci/requirements-mu
 python3 -I ci/diff-mutation.py --repo <repository> --base origin/main --head HEAD --tool-env /tmp/mutmut --output-dir /tmp/result
 ```
 
-It needs Python 3.11 or later and reads commits, not the working tree. Without `--tool-env`, it makes a new environment and installs the
-requirements itself.
+It needs Linux (on another system, use a container) and Python 3.11 or later. It reads commits, not the working tree. Without
+`--tool-env`, it makes a new environment and installs the requirements itself.
 
 ## Tests and maintenance
 
 - `python3 -m unittest discover -s ci/tests -v -k diff_mutation` runs the unit tests. They use recorded mutmut output.
 - [sf-diff-mutation-selftest.yml](../.github/workflows/sf-diff-mutation-selftest.yml) calls the reusable workflow with the real tool, on
   planted changes from [ci/tests/fixtures/diff-mutation](tests/fixtures/diff-mutation/scenarios.json): among others a strong test
-  that must pass and a weak one that must fail. It runs on pull requests that touch the gate, weekly and by hand.
+  that must pass, and tests without assertions that must fail although they use a fixed port, leave a folder behind, need an earlier test
+  or look for the active mutant. It runs on pull requests that touch the gate, weekly and by hand.
 - **To add a language,** write an adapter for the interface in [adapters.py](diff_mutation/adapters.py), add it to `ADAPTERS` in
   `cli.py`, and add a strong and a weak scenario.
-- **To update mutmut,** change `requirements-mutation.txt`, compare the statuses in `mutmut_adapter.py` with mutmut's `stats.py`, and record
-  `ci/tests/fixtures/diff-mutation-mutmut.json` again. `mutmut_plan.py` uses a function that is not part of mutmut's documented commands.
+- **To update mutmut,** change `requirements-mutation.txt`, and record the answers of the tool again with
+  `python3 ci/tests/diff_mutation_fixture.py record <tool environment>`. This also checks every scenario. `mutmut_plan.py` and the test list of
+  each function use parts of mutmut that are not documented commands, so compare them with the new version.

@@ -12,7 +12,7 @@ entry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(entry)  # it also puts ci/ on sys.path
 
 from diff_mutation import GateError, changes, config, mutmut_adapter, report, rules  # noqa: E402
-from diff_mutation.adapters import OUTCOMES, Mutant  # noqa: E402
+from diff_mutation.adapters import MODULE, Mutant  # noqa: E402
 
 KEY = "shop.price.x_discount__mutmut_2#c52a4d96"
 
@@ -121,7 +121,7 @@ class AllowlistTests(unittest.TestCase):
     def test_the_scope_of_an_entry(self):
         adapter = mutmut_adapter.Mutmut()
         found = mutmut_adapter.inspect("src/shop/price.py", b"def discount(): return 1\ndef same(): return 1\n",
-                                       b"def discount(): return 2\ndef same(): return 1\n", ((1, 1),))
+                                       b"def discount(): return 2\ndef same(): return 1\n")
 
         def in_scope(name, deleted=()):
             return adapter.in_scope(f"{name}__mutmut_1#00000000", [found], deleted)
@@ -169,6 +169,15 @@ class ConfigTests(unittest.TestCase):
     def test_a_key_must_have_the_format_of_an_adapter(self):
         for key in ("shop.price.x_discount__mutmut_2", "shop.price.discount", KEY + "\\n"):
             self.refuse(f'[accepted_survivors]\n"{key}" = "Reason."', "is not a survivor key")
+
+    def test_an_accepted_gap_needs_a_place_and_a_reason(self):
+        for table, name in (("accepted_unmutated", "unmutated"), ("accepted_removals", "removals")):
+            found = self.parse(f'[{table}]\n"src/a.py::Shop.open" = "Reason."\n"src/a.py::<module>" = "Reason."')
+            self.assertEqual(getattr(found, name), {"src/a.py::Shop.open": "Reason.", "src/a.py::<module>": "Reason."})
+            for key in ("src/a.py", "::open", "src/a.py::", "src/a.py::a\\nb"):
+                self.refuse(f'[{table}]\n"{key}" = "Reason."', f"{table}: .* is not a path::name")
+            self.refuse(f'[{table}]\n"src/a.py::open" = " "', "needs a reason, as one non-empty line")
+            self.refuse(f'{table} = ["src/a.py::open"]', f"{table}: must be a table")
 
     def test_an_exclusion_needs_paths_and_a_reason(self):
         found = self.parse('[[exclude]]\npaths = ["src/**/*.cs"]\nreason = "No adapter yet."')
@@ -239,59 +248,110 @@ class Shop:
 
 class InspectionTests(unittest.TestCase):
     def inspect(self, *edits, before=BEFORE):
-        after = BEFORE
+        after = before
         for old, new in edits:
             self.assertIn(old, after)
             after = after.replace(old, new)
-        old, new = before.split("\n"), after.split("\n")
-        ranges = tuple((n, n) for n, line in enumerate(new, 1) if n > len(old) or line != old[n - 1])
-        return mutmut_adapter.inspect("shop.py", before.encode(), after.encode(), ranges)
+        return mutmut_adapter.inspect("shop.py", before.encode(), after.encode())
+
+    def gaps(self, found, tier=None):
+        """Return the gaps, or only those that fail in a tier."""
+        return [(gap.name, gap.code) for gap in found.gaps if tier is None or tier in gap.fails]
 
     def test_a_changed_line_selects_its_whole_function(self):
         self.assertEqual(self.inspect(("a + 1", "a + 2")).changed, {"x_first"})
         self.assertEqual(self.inspect(("@decorated", "@other")).changed, {"x_second"})
         self.assertEqual(self.inspect(("return 1", "return 2")).changed, {"xǁShopǁopen"})
-        self.assertFalse(self.inspect(("a + 1", "a + 2")).outside)
+        self.assertEqual(self.inspect(("a + 1", "a + 2")).gaps, ())
 
     def test_a_removed_line_selects_its_function(self):
-        found = mutmut_adapter.inspect("a.py", b"def f(a):\n    check(a)\n    return a\n", b"def f(a):\n    return a\n", ((1, 2),))
-        self.assertEqual(found.changed, {"x_f"})
+        found = mutmut_adapter.inspect("a.py", b"def f(a):\n    check(a)\n    return a\n", b"def f(a):\n    return a\n")
+        self.assertEqual((found.changed, found.gaps), ({"x_f"}, ()))
 
     def test_every_function_of_a_new_file_is_changed(self):
-        found = mutmut_adapter.inspect("shop.py", None, BEFORE.encode(), ((1, 23),))
+        found = mutmut_adapter.inspect("shop.py", None, BEFORE.encode())
         self.assertEqual(found.changed, {"x_first", "x_second", "xǁShopǁopen"})
+        self.assertEqual(found.lines, {"x_first": [7], "x_second": [13], "xǁShopǁopen": [20]})
+        self.assertEqual(self.gaps(found), [(MODULE, "code outside a function, line 4, 18"),
+                                            (MODULE, "the first line of a new class, line 17"), (MODULE, "imports, line 2")])
 
-    def test_code_outside_a_function_is_changed_code(self):
-        for edit, line in ((("LIMIT = 1", "LIMIT = 2"), 4), (("import os", "import sys"), 2), (("size = 1", "size = 2"), 18)):
+    def test_code_outside_a_function_fails_at_t3(self):
+        for edit, line in ((("LIMIT = 1", "LIMIT = 2"), 4), (("size = 1", "size = 2"), 18), (("class Shop:", "class Shop(Base):"), 17),
+                           (("class Shop:", "@sealed\nclass Shop:"), 18)):
             with self.subTest(edit=edit):
                 found = self.inspect(edit)
-                self.assertEqual((found.changed, found.outside, found.lines, found.unchanged), (frozenset(), True, (line,), None))
+                self.assertEqual((found.changed, found.unchanged), (frozenset(), None))
+                self.assertEqual(self.gaps(found, "T3"), [(MODULE, f"code outside a function, line {line}")])
+                self.assertEqual(self.gaps(found, "T2"), [])
 
-    def test_removed_code_outside_a_function_is_changed_code(self):
-        found = mutmut_adapter.inspect("a.py", b"check()\ndef f(): return 1\n", b"def f(): return 1\n", ((0, 1),))
-        self.assertTrue(found.outside)
-        self.assertIsNone(found.unchanged)
+    def test_imports_and_a_plain_new_class_are_only_listed(self):
+        for edit, code in ((("import os", "import sys"), "imports, line 2"), (("import os\n", ""), "imports, removed"),
+                           (("LIMIT = 1\n", "LIMIT = 1\n\nclass Wrong(Exception):\n    pass\n"), "the first line of a new class, line 6")):
+            with self.subTest(edit=edit):
+                found = self.inspect(edit)
+                self.assertEqual((self.gaps(found), self.gaps(found, "T3"), found.unchanged), ([(MODULE, code)], [], None))
+
+    def test_removed_code_outside_a_function_fails_at_t3(self):
+        found = mutmut_adapter.inspect("a.py", b"check()\ndef f(): return 1\n", b"def f(): return 1\n")
+        self.assertEqual(self.gaps(found, "T3"), [(MODULE, "code outside a function, removed")])
+
+    def test_a_function_where_mutmut_does_not_look_fails_in_both_tiers(self):
+        nested = "class Shop:\n    class Door:\n        def open(self):\n            return 1\n"
+        guarded = "try:\n    def fast(): return 1\nexcept NameError:\n    pass\n"
+        for before, name in ((nested, "Shop.Door.open"), (guarded, "fast")):
+            with self.subTest(name=name):
+                found = self.inspect(("return 1", "return 2"), before=before)
+                for tier in ("T2", "T3"):
+                    self.assertEqual(self.gaps(found, tier), [(name, f"function {name}, which mutmut cannot mutate where it is")])
 
     def test_comments_docstrings_and_layout_are_not_code(self):
         for edit in (("A comment", "Another comment"), ('"""Module."""', '"""Text."""'), ("return a + 1", "return (a + 1)")):
             with self.subTest(edit=edit):
                 self.assertEqual(self.inspect(edit).unchanged, "only comments, docstrings or layout changed")
 
+    def test_another_order_is_not_layout(self):
+        policy = "def may_delete(user): return True\nfrom shop.policy import *\n"
+        moved = mutmut_adapter.inspect("a.py", policy.encode(), "\n".join(policy.splitlines()[::-1]).encode())
+        self.assertEqual(self.gaps(moved, "T3"), [(MODULE, "code outside a function, line 1")])
+        lines = "A = 1\nB = A\ndef f(): return A\ndef g(): return B\n".splitlines(keepends=True)
+        for order, changed, gaps in (((1, 0, 2, 3), set(), 1), ((0, 1, 3, 2), {"x_g"}, 0)):
+            with self.subTest(order=order):
+                found = mutmut_adapter.inspect("a.py", "".join(lines).encode(), "".join(lines[n] for n in order).encode())
+                self.assertIsNone(found.unchanged)
+                self.assertEqual((found.changed, len(self.gaps(found, "T3"))), (changed, gaps))
+        twice = b"def f(): return 1\ndef f(): return 2\n"
+        self.assertEqual(mutmut_adapter.inspect("a.py", twice, b"\n".join(twice.splitlines()[::-1])).changed, {"x_f"})
+
+    def test_sorted_imports_are_listed_and_not_layout(self):
+        found = mutmut_adapter.inspect("a.py", b"import b\nimport a\nX = 1\n", b"import a\nimport b\nX = 1\n")
+        self.assertEqual((self.gaps(found), self.gaps(found, "T3")), ([(MODULE, "imports, in another order")], []))
+
     def test_a_comment_that_steers_a_tool_is_not_only_a_comment(self):
         for comment in ("# pragma: no cover", "# noqa: E501", "# type: ignore", "# nosec", "# pylint: disable=all"):
             with self.subTest(comment=comment):
                 self.assertEqual(self.inspect(("a + 1", "a + 1  " + comment)).changed, {"x_first"})
-                self.assertTrue(self.inspect(("LIMIT = 1", "LIMIT = 1  " + comment)).outside)
+                both = self.inspect(("LIMIT = 1", "LIMIT = 1  " + comment), ("a + 1", "a + 2"))
+                self.assertEqual(self.gaps(both, "T3"), [(MODULE, "code outside a function, a comment for a tool")])
 
-    def test_whole_functions_and_classes_can_go(self):
-        head = BEFORE[:BEFORE.index("@decorated")]
-        found = mutmut_adapter.inspect("shop.py", BEFORE.encode(), head.encode(), ((9, 10),))
-        self.assertEqual(found.unchanged, "only whole functions or classes were removed")
+    def test_removed_code_is_named(self):
+        found = mutmut_adapter.inspect("shop.py", BEFORE.encode(), BEFORE[:BEFORE.index("@decorated")].encode())
+        self.assertEqual((found.changed, found.unchanged), (frozenset(), None))
+        self.assertEqual([(gap.code, gap.removed, gap.fails) for gap in found.gaps],
+                         [("class Shop", True, ()), ("function second", True, ())])
+
+    def test_a_method_removed_from_a_class_that_stays_fails_at_t3(self):
+        for before, method in ((BEFORE, "Shop.open"), ("class Shop:\n    class Door:\n        def open(self): return 1\n", "Shop.Door.open")):
+            with self.subTest(method=method):
+                start = before.index("def open")
+                found = mutmut_adapter.inspect("shop.py", before.encode(), (before[:start] + "pass\n").encode())
+                gap, = [gap for gap in found.gaps if gap.removed]
+                self.assertEqual((gap.name, gap.code, gap.fails),
+                                 (method, f"method {method} of a class that still exists", ("T3",)))
 
     def test_a_file_that_is_not_python_is_refused(self):
         for content in (b"def f(:\n", b"\xff\xfe", b"a = '\0'"):
             with self.subTest(content=content), self.assertRaisesRegex(GateError, "cannot read it as Python"):
-                mutmut_adapter.inspect("a.py", None, content, ())
+                mutmut_adapter.inspect("a.py", None, content)
 
 
 class MutmutTests(unittest.TestCase):
@@ -301,25 +361,11 @@ class MutmutTests(unittest.TestCase):
     def test_the_names_that_mutmut_gives_a_module(self):
         for path, name in (("src/shop/price.py", "shop.price"), ("shop/__init__.py", "shop"), ("lib/src/a-b.py", "lib.src.a-b")):
             self.assertEqual(mutmut_adapter.module_name(path), name)
-        for path, rows in self.recorded["strong"]["plan"].items():
-            self.assertTrue(all(row["name"].startswith(mutmut_adapter.module_name(path) + ".x_") for row in rows))
-
-    def test_every_status_of_mutmut(self):
-        statuses = {1: "killed", 3: "killed", 0: "survived", 5: "no_coverage", 33: "no_coverage", 34: "ignored", 36: "timeout",
-                    -24: "timeout", 24: "timeout", 152: "timeout", 255: "timeout", 37: "compile_error", 35: "runtime_error",
-                    2: "runtime_error", -11: "runtime_error", -9: "runtime_error", 99: "runtime_error"}
-        self.assertLess(set(statuses.values()), set(OUTCOMES))
-        for status, outcome in statuses.items():
-            with self.subTest(status=status):
-                self.assertEqual(mutmut_adapter.outcomes({"a": status}, [Mutant("a#1", "a.py", "a", 1, "")]), {"a#1": outcome})
-
-    def test_a_mutant_without_a_result_is_an_error(self):
-        for statuses in ({}, {"a": None}):
-            with self.subTest(statuses=statuses), self.assertRaisesRegex(GateError, "gave no result for a#1"):
-                mutmut_adapter.outcomes(statuses, [Mutant("a#1", "a.py", "a", 1, "")])
+        for path, answer in self.recorded["strong"]["mutant list"].items():
+            self.assertTrue(all(row["name"].startswith(mutmut_adapter.module_name(path) + ".x_") for row in answer["mutants"]))
 
     def test_a_mutation_is_described_without_its_number(self):
-        rows = {row["name"]: row for row in self.recorded["strong"]["plan"]["src/shop/price.py"]}
+        rows = {row["name"]: row for row in self.recorded["strong"]["mutant list"]["src/shop/price.py"]["mutants"]}
         row = rows["shop.price.x_discount__mutmut_2"]
         self.assertEqual(mutmut_adapter.describe(row["original"], row["mutated"]),
                          "if member and total >= MEMBER_LIMIT: → if member and total > MEMBER_LIMIT:")

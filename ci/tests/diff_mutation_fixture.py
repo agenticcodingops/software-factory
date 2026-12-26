@@ -3,8 +3,10 @@
 
   python3 -I ci/tests/diff_mutation_fixture.py make NAME FOLDER              write a repository, print its two commits
   python3 -I ci/tests/diff_mutation_fixture.py check NAME RESULT EXIT        compare the result with scenarios.json
+  python3 ci/tests/diff_mutation_fixture.py record TOOL_ENV                  run every scenario, and record the tool
 
-A scenario is the folder "base" as one commit, and the folders of its "layers" on top of it as the next.
+A scenario is the folder "base" as one commit, and the folders of its "layers" on top of it as the next. The folders
+of "before" also belong to the first commit. The recording is for the unit tests, which do not install mutmut.
 """
 
 import json
@@ -13,8 +15,10 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures/diff-mutation"
+RECORDING = FIXTURES.with_name("diff-mutation-mutmut.json")
 SCENARIOS = json.loads((FIXTURES / "scenarios.json").read_text(encoding="utf-8"))
 # Fixed names and dates, so that a scenario has the same commits, and so the same seed, in every run.
 IDENTITY = {f"GIT_{role}_{key}": value for role in ("AUTHOR", "COMMITTER")
@@ -31,7 +35,7 @@ def make(name, folder):
     folder.mkdir(parents=True)
     git("init", "--quiet", "--template=")
     commits = []
-    for layers in (["base"], SCENARIOS[name]["layers"]):
+    for layers in (["base", *SCENARIOS[name].get("before", ())], SCENARIOS[name]["layers"]):
         for layer in layers:
             # copyfile gives each file a new time: git can miss a change that keeps the size and the time of a file.
             shutil.copytree(FIXTURES / layer, folder, dirs_exist_ok=True, copy_function=shutil.copyfile)
@@ -57,7 +61,42 @@ def check(name, result, status):
     return problems
 
 
+def record(tool_env):
+    """Run every scenario with the real tool, and write down what it answered."""
+    sys.path.append(str(Path(__file__).resolve().parents[1]))
+    from diff_mutation import cli
+
+    class Recorder(cli.Runner):
+        def attempt(self, command, cwd, name, limit=None, **options):
+            status, text = super().attempt(command, cwd, name, limit, **options)
+            if name in ("mutant list", "mutants"):
+                answers[name] = json.loads(text)
+            elif name == "mutmut run" and status == 0:
+                stats = json.loads(Path(cwd, "mutants/mutmut-stats.json").read_text(encoding="utf-8"))
+                answers[name] = {key: stats[key] for key in ("duration_by_test", "tests_by_mangled_function_name")}
+                answers[name]["duration_by_test"] = dict.fromkeys(stats["duration_by_test"], 0)
+            elif name.startswith("tests "):
+                answers.setdefault("runs", {}).setdefault(name, []).append(status)
+            return status, text
+
+    cli.Runner = Recorder
+    recording, failed = {}, 0
+    for name in SCENARIOS:
+        answers = {}
+        with TemporaryDirectory() as folder:
+            base, head = make(name, Path(folder, "repo"))
+            status = cli.main(["--repo", str(Path(folder, "repo")), "--base", base, "--head", head, "--tool-env", tool_env,
+                               "--output-dir", folder])
+            failed += main("check", name, Path(folder, cli.RESULT), status)
+        if answers:
+            recording[name] = answers
+    RECORDING.write_text(json.dumps(recording, indent=1) + "\n", encoding="utf-8")
+    return int(bool(failed))
+
+
 def main(command, name, *arguments):
+    if command == "record":
+        return record(name)
     if command == "make":
         base, head = make(name, *arguments)
         print(f"base={base}\nhead={head}")

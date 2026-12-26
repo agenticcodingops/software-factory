@@ -25,7 +25,11 @@ jobs:
       fail-fast: false
       matrix:
         # Every scenario of ci/tests/fixtures/diff-mutation/scenarios.json. A unit test compares the two lists.
-        scenario: [strong, weak, accepted, stale, constant, csharp, typescript, comment, docs]
+        scenario: [
+          strong, weak, accepted, accepted-too-late, stale, t3-survivor, mixed, mixed-accepted,
+          timeout, port, order, leftovers, unclean, forged, removed, constant, csharp, typescript,
+          comment, docs,
+        ]
     permissions:
       contents: read
     uses: ./.github/workflows/sf-diff-mutation.yml

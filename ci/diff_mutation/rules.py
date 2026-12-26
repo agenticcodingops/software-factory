@@ -35,14 +35,15 @@ def accept(outcomes, accepted):
             for key, outcome in outcomes.items()}
 
 
-def stale(accepted, in_scope, planned, outcomes):
+def stale(listed, in_scope, planned, outcomes):
     """Return a problem for each listed survivor that this change touches and that is no survivor any more.
 
+    listed holds the keys of the head commit, those that the change adds included: a wrong entry must not land.
     planned holds the keys of every mutant of the change. A listed mutant that the sample left out has no outcome, so
     this run cannot say anything about it.
     """
     problems = []
-    for key in sorted(accepted):
+    for key in sorted(listed):
         if not in_scope(key):
             continue
         if key not in planned:

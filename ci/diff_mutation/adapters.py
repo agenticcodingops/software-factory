@@ -1,6 +1,6 @@
 """What the gate needs from a mutation tool. mutmut_adapter.py is the example to copy for another language.
 
-The gate calls an adapter in this order: inspect() for each file, prepare(), plan(), run(), parse(). Only prepare() and
+The gate calls an adapter in this order: inspect() for each file, prepare(), plan(), run(). Only prepare() and
 run() may execute anything from the repository under test. An adapter raises GateError when it cannot answer. It never
 guesses, and it never leaves a mutant out in silence.
 """
@@ -9,6 +9,18 @@ from dataclasses import dataclass, field
 
 OUTCOMES = ("killed", "timeout", "survived", "no_coverage", "compile_error", "runtime_error", "ignored",
             "accepted_equivalent")
+BOTH_TIERS, ONLY_T3, NO_TIER = ("T2", "T3"), ("T3",), ()
+MODULE = "<module>"  # the name of the code of a file that belongs to no function
+
+
+@dataclass(frozen=True)
+class Gap:
+    """A part of the change that no mutant checks: code that the tool cannot mutate, or code that is gone."""
+    path: str
+    name: str  # the name in accepted_unmutated or accepted_removals, for example "Shop.open"
+    code: str  # the same for a reader
+    fails: tuple = NO_TIER  # the tiers in which it fails, unless the base commit accepts it
+    removed: bool = False
 
 
 @dataclass(frozen=True)
@@ -17,9 +29,9 @@ class Inspection:
     path: str
     changed: frozenset = frozenset()  # the units (functions) to mutate
     units: frozenset = frozenset()  # every unit of the head file
-    outside: bool = False  # code that belongs to no unit changed
-    lines: tuple = ()  # the head lines of that code, when it has any
-    unchanged: str | None = None  # why there is nothing to mutate; None when there is
+    lines: dict = field(default_factory=dict)  # the first line of each definition of a unit
+    gaps: tuple = ()
+    unchanged: str | None = None  # why there is nothing to judge; None when there is
 
 
 @dataclass(frozen=True)
@@ -38,7 +50,7 @@ class Context:
     head: str
     config: object
     folder: object  # an empty folder for this adapter
-    execute: object  # execute(command, cwd, name): run with the time limit and a clean environment, return the output
+    execute: object  # the Runner of cli.py: execute(command, cwd, name), or execute.attempt() to get the exit status
     options: object  # the command line
     versions: dict = field(default_factory=dict)
 
@@ -65,13 +77,13 @@ class Adapter:
         raise NotImplementedError
 
     def plan(self, context, inspections):
-        """Return every Mutant of the changed units, without running a test."""
+        """Return every Mutant of the changed units, and a Gap for each changed unit without one. Run no test."""
         raise NotImplementedError
 
     def run(self, context, mutants):
-        """Run the tests against these mutants."""
-        raise NotImplementedError
+        """Test these mutants, and return the outcome of each by key. Never "accepted_equivalent": the gate decides that.
 
-    def parse(self, context, mutants):
-        """Return the outcome of each mutant by key. Never "accepted_equivalent": the gate decides that."""
+        One mutant at a time, and each between two control runs: the same tests in the same order without a mutant.
+        Raise GateError when a control run fails, because a failing test then says nothing about the mutant.
+        """
         raise NotImplementedError

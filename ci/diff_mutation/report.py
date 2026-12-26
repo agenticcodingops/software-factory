@@ -28,17 +28,23 @@ def markdown(result):
             [cell(row["path"]), row["tier"], *(row["counts"][name] for name in (*OUTCOMES, "total"))] for row in result["files"]])
     if result["survivors"]:
         lines += ["", "#### Mutants that no test detected", "", "Add a test that fails for the change shown. For a survivor that does "
-                  "not change behaviour, add its key and a reason to `accepted_survivors`."]
+                  "not change behaviour, add its key and a reason to `accepted_survivors`, in a change of its own that merges first."]
         lines += _table(["Place", "Mutation", "Outcome", "Key"], [
             [cell(f"{row['path']}:{row['line']}"), cell(row["mutator"]), row["outcome"], cell(row["key"])]
             for row in result["survivors"]])
     if result["accepted"]:
         lines += ["", "#### Accepted survivors"]
-        lines += _table(["Key", "Reason", "Added by this change"], [
-            [cell(row["key"]), cell(row["reason"]), "yes" if row["new"] else "no"] for row in result["accepted"]])
-    if result["not_mutated"]:
-        lines += ["", "#### Changed code that got no mutants"]
-        lines += _table(["File", "Code"], [[cell(row["path"]), cell(row["code"])] for row in result["not_mutated"]])
+        lines += _table(["Key", "Reason"], [[cell(row["key"]), cell(row["reason"])] for row in result["accepted"]])
+    if result["later"]:
+        lines += ["", "#### Added by this change, takes effect later", "", "These entries do not count for this change."]
+        lines += _table(["List", "Entry", "Reason"], [
+            [row["list"], cell(row["entry"]), cell(row["reason"])] for row in result["later"]])
+    for removed, title in ((False, "Changed code that got no mutants"), (True, "Code removed")):
+        if rows := [row for row in result["not_mutated"] if row["removed"] == removed]:
+            lines += ["", f"#### {title}", "", "The score says nothing about it."]
+            lines += _table(["File", "Tier", "Code", "Result"], [
+                [cell(row["path"]), row["tier"], cell(row["code"]),
+                 "fails" if row["fails"] else f"accepted: {cell(row['accepted'])}" if row["accepted"] else "listed only"] for row in rows])
     if result["skipped"]:
         lines += ["", "#### Changed T2 and T3 paths that were not mutated"]
         lines += _table(["Path", "Tier", "Case", "Reason"], [
@@ -51,4 +57,4 @@ def markdown(result):
     lines += _table(["Item", "Value"], [
         ["Level", level], ["Selection", cell(selection or "none")], ["Seed", cell(result["seed"])],
         ["Tools", cell(tools or "none")], ["Base", cell(result["base_sha"])], ["Head", cell(result["head_sha"])]])
-    return "\n".join(lines) + "\n"
+    return "\n".join([*lines, "", html.escape(result["trust"], quote=False)]) + "\n"

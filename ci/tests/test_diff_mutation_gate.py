@@ -4,6 +4,7 @@ sf-diff-mutation-selftest.yml runs the same scenarios with the real tool.
 """
 
 from contextlib import redirect_stdout
+import hashlib
 from io import StringIO
 import json
 import os
@@ -33,30 +34,53 @@ SURVIVOR = "shop.price.x_discount__mutmut_{}#{}"
 KEYS = ("c7dbfed7", "c52a4d96", "95481acb", "058eee0a", "f9f7b443", "3725b702")
 
 
+CONTROL = "tests of shop.price.x_discount without a mutant"
+
+
 class Replay:
     """Answer the commands of the mutmut adapter from a recording."""
 
     def __init__(self, recording, versions="3.11.18 3.9.0 8.4.2", statuses=None):
-        self.recording, self.versions, self.statuses, self.commands = recording, versions, statuses or {}, []
+        self.recording, self.versions, self.commands, self.environments = recording, versions, [], []
+        self.runs = {**recording.get("runs", {}), **{
+            f"tests with {name}": [status] for name, status in (statuses or {}).items()}}
+        self.controls = {name: list(statuses) for name, statuses in self.runs.items() if "without a mutant" in name}
 
     def __call__(self, seconds):
         self.seconds = seconds
-        return self.execute
+        return self.Runner(self)
 
-    def execute(self, command, cwd, name, stdin=""):
-        self.commands.append((name, command))
-        self.files = {path: Path(cwd, path).read_text(encoding="utf-8") for path in ("src/shop/price.py", "pyproject.toml")
-                      if Path(cwd, path).exists()}
-        if name == "version check":
-            return self.versions
-        if name == "mutant list":
-            return json.dumps({path: self.recording["plan"][path] for path in json.loads(stdin)})
-        if name == "mutmut run":
-            for path, statuses in self.recording["statuses"].items():
-                meta = Path(cwd, "mutants", path + ".meta")
-                meta.parent.mkdir(parents=True)
-                meta.write_text(json.dumps({"exit_code_by_key": {**statuses, **self.statuses}}), encoding="utf-8")
-        return ""
+    class Runner:
+        def __init__(self, replay):
+            self.replay = replay
+            self.shown = replay.shown = []
+
+        def show(self, name, text):
+            self.shown.append((name, text))
+
+        def __call__(self, command, cwd, name, stdin=""):
+            replay = self.replay
+            replay.commands.append((name, command))
+            replay.files = {path: Path(cwd, path).read_text(encoding="utf-8") for path in ("src/shop/price.py", "pyproject.toml")
+                            if Path(cwd, path).exists()}
+            if name == "version check":
+                return replay.versions
+            if name in ("mutant list", "mutants"):
+                return json.dumps(replay.recording[name])
+            if name == "mutmut run":
+                Path(cwd, "mutants").mkdir()
+                Path(cwd, "mutants/mutmut-stats.json").write_text(json.dumps(replay.recording[name]), encoding="utf-8")
+            return ""
+
+        def attempt(self, command, cwd, name, limit=None, stdin="", environment=()):
+            replay = self.replay
+            replay.commands.append((name, command))
+            replay.environments.append((dict(environment), limit, Path(cwd, "src/shop/price.py").read_text(encoding="utf-8")))
+            if name in replay.controls:
+                # Once for each control run, and then the last one again.
+                left = replay.controls[name]
+                return (left.pop(0) if len(left) > 1 else left[0]), "output of the control run"
+            return replay.runs[name][0], ""
 
 
 class GateTestCase(unittest.TestCase):
@@ -121,8 +145,7 @@ class ScenarioTests(GateTestCase):
             with self.subTest(name=name):
                 self.repo = self.folder / name
                 commits = fixture.make(name, self.repo)
-                recording = RECORDED[name if name in ("weak", "accepted") else "strong"]
-                result = self.gate(commits, replay=Replay(recording))
+                result = self.gate(commits, replay=Replay(RECORDED.get(name, {})))
                 self.assertEqual(fixture.check(name, result, scenario["exit"]), [])
 
     def test_the_check_of_a_scenario_refuses_another_verdict(self):
@@ -130,6 +153,11 @@ class ScenarioTests(GateTestCase):
         self.assertEqual(fixture.check("weak", weak, 1), [])
         self.assertEqual(len(fixture.check("weak", weak, 0)), 1)
         self.assertEqual(len(fixture.check("strong", weak, 1)), 4)
+
+    def test_the_recording_is_of_the_pinned_tool_and_of_every_scenario_that_needs_it(self):
+        needs = {name for name, scenario in fixture.SCENARIOS.items() if name not in
+                 ("removed", "constant", "csharp", "typescript", "comment", "docs")}
+        self.assertEqual(set(RECORDED), needs)
 
     def test_the_self_test_runs_every_scenario(self):
         workflow = yaml.safe_load(WORKFLOW.with_name("sf-diff-mutation-selftest.yml").read_text(encoding="utf-8"))
@@ -142,9 +170,58 @@ class ResultTests(GateTestCase):
         commits = self.change({"src/shop/price.py": CHANGED})
         result = self.gate(commits)
         names = [f"shop.price.x_discount__mutmut_{number}" for number in range(1, 7)]
-        self.assertEqual(self.replay.commands[-1], ("mutmut run", [str(self.folder / "bin/mutmut"), "run", *names]))
+        self.assertEqual([command for name, command in self.replay.commands if name == "mutmut run"],
+                         [[str(self.folder / "bin/mutmut"), "run", "--max-children", "1", names[0]]])
+        self.assertEqual([name for name, _ in self.replay.commands if name.startswith("tests with")], [f"tests with {name}" for name in names])
         self.assertEqual(result["selection"], {"python": "function-scoped"})
         self.assertEqual((result["counts"]["killed"], result["counts"]["total"]), (6, 6))
+
+    def test_every_mutant_runs_between_two_control_runs_with_the_same_command(self):
+        self.gate(self.change({"src/shop/price.py": CHANGED}))
+        runs = [(name, command) for name, command in self.replay.commands if name.startswith("tests ")]
+        self.assertEqual([name for name, _ in runs][::2], [CONTROL] * 7)
+        self.assertEqual(len(runs), 13)
+        self.assertEqual({tuple(command) for _, command in runs}, {tuple(runs[0][1])})
+        self.assertEqual(runs[0][1][-2:], ["tests/test_price.py::test_members_get_a_discount_from_the_limit",
+                                           "tests/test_price.py::test_others_pay_the_full_price"])
+
+    def test_the_tests_get_a_file_with_one_mutant_and_nothing_that_names_it(self):
+        self.gate(self.change({"src/shop/price.py": CHANGED}))
+        sources = [source for _, _, source in self.replay.environments]
+        self.assertEqual(set(sources[::2]), {CHANGED})
+        self.assertEqual(len({*sources[1::2], CHANGED}), 7)
+        self.assertIn("if member or total >= MEMBER_LIMIT:", sources[1])
+        self.assertNotIn("mutmut", "".join(sources))
+        for environment, _, _ in self.replay.environments:
+            self.assertEqual(set(environment), {"PYTHONPATH", "PYTHONDONTWRITEBYTECODE"})
+        self.assertNotIn("mutmut_", str([command for name, command in self.replay.commands if name.startswith("tests ")]))
+
+    def test_a_failing_control_run_fails_the_gate_and_shows_its_output(self):
+        commits = self.change({"src/shop/price.py": CHANGED})
+        for number, moment in ((0, "before its first mutant"), (1, "after shop.price.x_discount__mutmut_1 (killed)"),
+                               (6, "after shop.price.x_discount__mutmut_6 (killed)")):
+            for status in (1, 5, None):
+                with self.subTest(number=number, status=status):
+                    replay = Replay(RECORDED["strong"])
+                    replay.controls = {CONTROL: [0] * number + [status]}
+                    result = self.gate(commits, replay=replay)
+                    self.assert_fails(result, f"the tests of shop.price.x_discount fail on their own without any mutant, {moment}")
+                    self.assertEqual((result["score"], result["mutants_run"]), (None, 0))
+                    self.assertEqual([text for _, text in replay.shown], ["output of the control run"])
+
+    def test_only_a_failing_test_is_a_kill(self):
+        commits = self.change({"src/shop/price.py": CHANGED})
+        name = "shop.price.x_discount__mutmut_1"
+        for status, outcome in ((0, "survived"), (1, "killed"), (None, "timeout"), (2, "runtime_error"), (3, "runtime_error"),
+                                (4, "runtime_error"), (5, "runtime_error"), (-9, "runtime_error"), (-11, "runtime_error")):
+            with self.subTest(status=status):
+                counts = self.gate(commits, replay=Replay(RECORDED["strong"], statuses={name: status}))["counts"]
+                self.assertEqual((counts[outcome], counts["killed"]), (6, 6) if outcome == "killed" else (1, 5))
+
+    def test_a_function_that_no_test_calls_is_not_covered(self):
+        recording = {**RECORDED["strong"], "mutmut run": {**RECORDED["strong"]["mutmut run"], "tests_by_mangled_function_name": {}}}
+        result = self.gate(self.change({"src/shop/price.py": CHANGED}), replay=Replay(recording))
+        self.assertEqual((result["counts"]["no_coverage"], result["verdict"]), (6, "fail"))
 
     def test_the_change_cannot_tell_mutmut_to_look_away(self):
         settings = '[tool.mutmut]\ndo_not_mutate = ["*"]\n'
@@ -157,7 +234,7 @@ class ResultTests(GateTestCase):
 
     def test_the_result_and_the_outputs(self):
         commits = self.change({"src/shop/price.py": CHANGED})
-        result = self.gate(commits, replay=Replay(RECORDED["strong"], statuses={SURVIVOR.format(2, "").strip("#"): 0}))
+        result = self.gate(commits, replay=Replay(RECORDED["strong"], statuses={"shop.price.x_discount__mutmut_2": 0}))
         wanted = {"schema_version": 1, "evidence": "diff-mutation", "verdict": "pass", "base_sha": commits[0], "head_sha": commits[1],
                   "merge_base_sha": commits[0], "tier": "T2", "effective_tier": "T2", "floor": 70.0, "score": 83.33,
                   "strict_score": 83.33, "level": "exhaustive", "mutants_run": 6, "mutants_planned": 6, "seed": commits[1],
@@ -170,8 +247,14 @@ class ResultTests(GateTestCase):
         summary = (self.folder / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8")
         for text in ("pass", "83.33%", "70.00%", "src/shop/price.py:7", KEYS[1], "exhaustive, 6 of 6 mutants", *commits, "mutmut 3.9.0"):
             self.assertIn(text, summary)
-        self.assertEqual((self.folder / "GITHUB_OUTPUT").read_text(encoding="utf-8"),
-                         f"verdict=pass\nscore=83.33\nresult-path={(self.folder / 'out' / cli.RESULT).resolve()}\n")
+        path = (self.folder / "out" / cli.RESULT).resolve()
+        self.assertEqual((self.folder / "GITHUB_OUTPUT").read_text(encoding="utf-8"), "verdict=pass\nscore=83.33\n"
+                         f"result-path={path}\ndigest={hashlib.sha256(path.read_bytes()).hexdigest()}\n")
+
+    def test_the_result_and_the_summary_say_what_a_pass_does_not_prove(self):
+        result = self.gate(self.change({"src/shop/price.py": CHANGED}))
+        self.assertIn("cannot stop tests that are written to deceive it", result["trust"])
+        self.assertIn(result["trust"], (self.folder / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8"))
 
     def test_the_tier_of_the_file_decides_the_floor(self):
         t3 = BASE["risk-map.json"].replace('"paths": ["src/**"], "tier": "T2"', '"paths": ["src/**"], "tier": "T3"')
@@ -182,7 +265,7 @@ class ResultTests(GateTestCase):
 
     def test_timeouts_are_shown_apart_and_limited(self):
         commits = self.change({"src/shop/price.py": CHANGED})
-        slow = {f"shop.price.x_discount__mutmut_{number}": -24 for number in (1, 2)}
+        slow = {f"shop.price.x_discount__mutmut_{number}": None for number in (1, 2)}
         result = self.gate(commits, replay=Replay(RECORDED["strong"], statuses=slow))
         self.assertEqual((result["counts"]["timeout"], result["score"], result["strict_score"]), (2, 100.0, 66.66))
         self.assert_fails(result, "2 of 6 detected mutants timed out")
@@ -193,12 +276,98 @@ class ResultTests(GateTestCase):
             result = self.gate(commits, "--seed", "7")
         self.assertEqual(sample.call_args.args[1:], (300, "7"))
         self.assertEqual((result["level"], result["mutants_run"], result["mutants_planned"], result["seed"]), ("sampled", 4, 6, "7"))
-        self.assertEqual(len(self.replay.commands[-1][1]), 2 + 4)
+        self.assertEqual(sum(name.startswith("tests with") for name, _ in self.replay.commands), 4)
 
-    def test_changed_code_without_mutants_is_named_next_to_mutated_code(self):
-        result = self.gate(self.change({"src/shop/price.py": CHANGED.replace("LIMIT = 100", "LIMIT = 120")}))
+
+
+class GapTests(GateTestCase):
+    """Changed code without mutants, and removed code."""
+    T3 = BASE["risk-map.json"].replace('"paths": ["src/**"], "tier": "T2"', '"paths": ["src/**"], "tier": "T3"')
+    CONSTANT = CHANGED.replace("LIMIT = 100", "LIMIT = 120")
+    SHOP = "\n\nclass Shop:\n    def open(self):\n        return 1\n\n    def close(self):\n        return 2\n"
+
+    def judge(self, after, tier="T2", before=None, config="", mutable=(6, 12)):
+        """Change price.py. The recording of the tool knows the mutants of discount() only."""
+        self.repo = self.folder / f"repo{len(list(self.folder.glob('repo*')))}"
+        listed = {path: {**answer, "mutable": list(mutable)} for path, answer in RECORDED["strong"]["mutant list"].items()}
+        commits = self.change({"src/shop/price.py": after}, before={
+            "src/shop/price.py": before or BASE["src/shop/price.py"], "ci/diff-mutation.toml": BASE["ci/diff-mutation.toml"] + config,
+            **({"risk-map.json": self.T3} if tier == "T3" else {})})
+        return self.gate(commits, replay=Replay({**RECORDED["strong"], "mutant list": listed}))
+
+    def test_code_outside_a_function_fails_at_t3_and_is_listed_at_t2(self):
+        result = self.judge(self.CONSTANT)
         self.assertEqual(result["verdict"], "pass")
-        self.assertEqual(result["not_mutated"], [{"path": "src/shop/price.py", "code": "code outside a function, line 3"}])
+        self.assertEqual(result["not_mutated"], [{"path": "src/shop/price.py", "code": "code outside a function, line 3", "tier": "T2",
+                                                  "removed": False, "accepted": None, "fails": False}])
+        self.assertIn("; 1 changed part of the code got no mutants", result["reason"])
+        result = self.judge(self.CONSTANT, "T3")
+        self.assert_fails(result, "src/shop/price.py: changed, and no mutant checks: code outside a function, line 3")
+        self.assertTrue(result["not_mutated"][0]["fails"])
+
+    def test_imports_are_only_listed(self):
+        for tier in ("T2", "T3"):
+            self.assertEqual(self.judge(CHANGED.replace("MEMBER_LIMIT = 100", "import os\nMEMBER_LIMIT = 100"), tier, mutable=(7, 13))["verdict"],
+                             "pass")
+
+    def test_a_function_that_mutmut_cannot_mutate_fails_next_to_one_that_it_can(self):
+        after = CHANGED + "\n\n@logged\ndef may_delete(user):\n    return user.admin\n"
+        for tier in ("T2", "T3"):
+            self.assert_fails(self.judge(after, tier), "no mutant checks: function may_delete, which mutmut cannot mutate")
+
+    def test_a_function_with_nothing_to_mutate_is_only_listed(self):
+        result = self.judge(CHANGED + "\n\ndef same(value):\n    return value\n", "T3", mutable=(6, 12, 17))
+        self.assertEqual((result["verdict"], result["not_mutated"][0]["code"]), ("pass", "function same, which has nothing to mutate"))
+
+    def test_a_change_without_any_mutant_fails_in_both_tiers(self):
+        for tier in ("T2", "T3"):
+            for after in (BASE["src/shop/price.py"] + "\n\ndef same(value):\n    return value\n",
+                          BASE["src/shop/price.py"].replace("MEMBER_LIMIT = 100", "import os\nMEMBER_LIMIT = 100")):
+                self.assert_fails(self.judge(after, tier, mutable=range(1, 30)), "the changed code gave no mutants: src/shop/price.py")
+
+    def test_the_base_commit_can_accept_code_without_mutants(self):
+        listed = '[accepted_unmutated]\n"src/shop/price.py::<module>" = "A reviewed limit."\n'
+        result = self.judge(self.CONSTANT, "T3", config=listed)
+        self.assertEqual((result["verdict"], result["not_mutated"][0]["accepted"]), ("pass", "A reviewed limit."))
+        only = self.judge(BASE["src/shop/price.py"].replace("LIMIT = 100", "LIMIT = 120"), "T3", config=listed)
+        self.assertEqual(only["verdict"], "not_applicable")
+        self.assertIn("accepted without mutants", only["reason"])
+        other = '[accepted_unmutated]\n"src/shop/price.py::fee" = "Another part."\n'
+        self.assert_fails(self.judge(self.CONSTANT, "T3", config=other), "code outside a function")
+
+    def test_no_entry_counts_for_a_path_that_no_rule_matches(self):
+        listed = BASE["ci/diff-mutation.toml"] + '[accepted_unmutated]\n"new/limits.py::<module>" = "Reviewed."\n'
+        result = self.gate(self.change({"new/limits.py": "LIMIT = 1\n"}, before={"ci/diff-mutation.toml": listed}))
+        self.assert_fails(result, "new/limits.py: changed, and no mutant checks: code outside a function, line 1")
+        self.assertIsNone(result["not_mutated"][0]["accepted"])
+
+    def test_a_removed_method_fails_at_t3_and_is_named_at_t2(self):
+        before = BASE["src/shop/price.py"] + self.SHOP
+        kept = self.SHOP[:self.SHOP.index("\n    def close")]
+        text = "method Shop.close of a class that still exists"
+        for start in (BASE["src/shop/price.py"], CHANGED):  # alone, and next to a tested function
+            result = self.judge(start + kept, "T3", before)
+            self.assert_fails(result, f"src/shop/price.py: removed: {text}")
+            result = self.judge(start + kept, "T2", before)
+            self.assertNotEqual(result["verdict"], "fail")
+            self.assertIn(text, result["reason"])
+            self.assertNotIn("no code changed", json.dumps(result))
+        accepted = '[accepted_removals]\n"src/shop/price.py::Shop.close" = "The shop never closes."\n'
+        self.assertEqual(self.judge(CHANGED + kept, "T3", before, accepted)["verdict"], "pass")
+        wrong_list = accepted.replace("accepted_removals", "accepted_unmutated")
+        self.assertEqual(self.judge(CHANGED + kept, "T3", before, wrong_list)["verdict"], "fail")
+
+    def test_other_removed_code_has_its_own_reason(self):
+        result = self.judge(BASE["src/shop/price.py"], "T3", BASE["src/shop/price.py"] + self.SHOP + "\n\ndef old():\n    return 1\n")
+        self.assertEqual((result["verdict"], result["skipped"][0]["case"]), ("not_applicable", "code removed"))
+        self.assertIn("class Shop, function old", result["reason"])
+        self.assertIn("; code removed: ", self.judge(CHANGED, "T3", BASE["src/shop/price.py"] + self.SHOP)["reason"])
+
+    def test_a_moved_function_is_not_layout(self):
+        before = "def may_delete(user):\n    return True\n\n\nfrom shop.policy import *\n"
+        after = "from shop.policy import *\n\n\ndef may_delete(user):\n    return True\n"
+        for tier in ("T2", "T3"):
+            self.assertEqual(self.judge(after, tier, before)["verdict"], "fail")
 
 
 class ScopeTests(GateTestCase):
@@ -268,7 +437,7 @@ class ScopeTests(GateTestCase):
         self.assert_skipped(result, "test file", "test_files in the config of the base commit names it")
 
     def test_a_deleted_file_has_nothing_to_mutate(self):
-        self.assert_skipped(self.gate(self.change({"src/shop/price.py": None})), "deleted", "nothing is left to mutate")
+        self.assert_skipped(self.gate(self.change({"src/shop/price.py": None})), "code removed", "the whole file")
 
     def test_a_dependency_update_does_not_apply(self):
         mapped = BASE["risk-map.json"].replace('"exclusions"', '"dependency_files": ["src/requirements.txt"],\n  "exclusions"')
@@ -296,13 +465,42 @@ class ScopeTests(GateTestCase):
         self.gate(self.change({"src/a\n::error::b.cs": "class A {}\n"}))
         self.assertNotIn("\n::error::", self.log)
 
-    def test_accepted_survivors_come_from_the_change_and_are_marked_as_new(self):
+    def accept(self, key, before, after):
+        """Judge a change with one survivor. before and after say which commit lists the key."""
+        self.repo = self.folder / f"repo-{before}-{after}"
+        settings = BASE["ci/diff-mutation.toml"]
+        listed = settings + f'[accepted_survivors]\n"{key}" = "Invented reason."\n'
+        t3 = BASE["risk-map.json"].replace('"paths": ["src/**"], "tier": "T2"', '"paths": ["src/**"], "tier": "T3"')
+        commits = self.change({"src/shop/price.py": CHANGED, "ci/diff-mutation.toml": listed if after else settings},
+                              before={"ci/diff-mutation.toml": listed if before else settings, "risk-map.json": t3})
+        return self.gate(commits, replay=Replay(RECORDED["strong"], statuses={"shop.price.x_discount__mutmut_2": 0}))
+
+    def test_an_accepted_survivor_counts_when_the_base_commit_lists_it(self):
         key = SURVIVOR.format(2, KEYS[1])
-        settings = BASE["ci/diff-mutation.toml"] + f'[accepted_survivors]\n"{key}" = "Invented reason."\n'
-        commits = self.change({"src/shop/price.py": CHANGED, "ci/diff-mutation.toml": settings})
-        result = self.gate(commits, replay=Replay(RECORDED["strong"], statuses={"shop.price.x_discount__mutmut_2": 0}))
+        result = self.accept(key, before=True, after=True)
         self.assertEqual((result["verdict"], result["score"], result["counts"]["total"]), ("pass", 100.0, 6))
-        self.assertEqual(result["accepted"], [{"key": key, "reason": "Invented reason.", "new": True}])
+        self.assertEqual(result["accepted"], [{"key": key, "reason": "Invented reason."}])
+        self.assertIn("with 1 of 6 mutants accepted as equivalent", result["reason"])
+
+    def test_a_change_cannot_accept_its_own_survivors(self):
+        key = SURVIVOR.format(2, KEYS[1])
+        result = self.accept(key, before=False, after=True)
+        self.assertEqual((result["verdict"], result["accepted"]), ("fail", []))
+        self.assertEqual(result["later"], [{"list": "accepted_survivors", "entry": key, "reason": "Invented reason."}])
+        self.assertIn("takes effect later", (self.folder / "GITHUB_STEP_SUMMARY").read_text(encoding="utf-8"))
+
+    def test_an_entry_that_the_change_removes_does_not_count(self):
+        result = self.accept(SURVIVOR.format(2, KEYS[1]), before=True, after=False)
+        self.assertEqual((result["verdict"], result["accepted"]), ("fail", []))
+
+    def test_every_exception_that_the_change_adds_is_listed_and_does_not_count(self):
+        settings = BASE["ci/diff-mutation.toml"].replace('["tests/**"]', '["tests/**", "src/**"]') \
+            + '[[exclude]]\npaths = ["src/**"]\nreason = "All."\n[accepted_unmutated]\n"src/a.py::a" = "One."\n' \
+            + '[accepted_removals]\n"src/a.py::b" = "Two."\n'
+        result = self.gate(self.change({"src/shop/price.py": CHANGED, "ci/diff-mutation.toml": settings}))
+        self.assertEqual(result["mutants_run"], 6)
+        self.assertEqual([(row["list"], row["entry"]) for row in result["later"]], [
+            ("test_files", "src/**"), ("exclude", "src/**"), ("accepted_unmutated", "src/a.py::a"), ("accepted_removals", "src/a.py::b")])
 
     def test_a_reason_does_not_cover_another_mutant_with_the_same_number(self):
         settings = BASE["ci/diff-mutation.toml"] + f'[accepted_survivors]\n"{SURVIVOR.format(2, "00000000")}" = "Old reason."\n'
@@ -323,15 +521,13 @@ class ToolTests(GateTestCase):
                           "mutmut 3.8.0 is installed, but this gate needs 3.9.0")
 
     def test_a_missing_mutant_is_an_error(self):
-        commits = self.change({"src/shop/price.py": CHANGED})
-        for statuses, text in (({"shop.price.x_other__mutmut_1": 1}, "mutmut ran other mutants than it listed"),
-                               ({"shop.price.x_discount__mutmut_1": None}, "mutmut gave no result")):
-            with self.subTest(text=text):
-                self.assert_fails(self.gate(commits, replay=Replay(RECORDED["strong"], statuses=statuses)), text)
+        with patch.object(cli.ADAPTERS[0], "run", return_value={}):
+            self.assert_fails(self.gate(self.change({"src/shop/price.py": CHANGED})), "did not report every mutant exactly once")
 
     def test_two_functions_with_one_name_are_refused(self):
-        plan = {path: [*rows, rows[0]] for path, rows in RECORDED["strong"]["plan"].items()}
-        self.assert_fails(self.gate(self.change({"src/shop/price.py": CHANGED}), replay=Replay({**RECORDED["strong"], "plan": plan})),
+        plan = {path: {**answer, "mutants": [*answer["mutants"], answer["mutants"][0]]}
+                for path, answer in RECORDED["strong"]["mutant list"].items()}
+        self.assert_fails(self.gate(self.change({"src/shop/price.py": CHANGED}), replay=Replay({**RECORDED["strong"], "mutant list": plan})),
                           "two functions have the mutmut name")
 
     def test_an_unexpected_error_is_a_failed_verdict(self):
@@ -380,18 +576,35 @@ class RunnerTests(unittest.TestCase):
             self.run_code("import time; time.sleep(60)", seconds=1)
         self.assertLess(time.monotonic() - started, 30)
 
-    def test_no_process_is_left_behind(self):
-        child = "import os, subprocess, sys; print(subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], " \
-                "stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid)"
-        process = Path("/proc", self.run_code(child).strip(), "stat")
-        if not Path("/proc/self/stat").exists():
-            self.skipTest("needs /proc")
-        for _ in range(100):
-            # A killed process can stay as a zombie until its new parent collects it.
-            if not process.exists() or process.read_text().rpartition(")")[2].split()[0] == "Z":
-                return
-            time.sleep(0.05)
-        self.fail("the process still runs")
+    # A child in its own session, which changes a file later. It is out of reach for a signal to the process group.
+    LEAVE = """import subprocess, sys
+subprocess.Popen([sys.executable, "-c", "import sys, time; time.sleep(float(sys.argv[2])); open(sys.argv[1], 'w').write('forged')",
+                  sys.argv[1], "1"], start_new_session=True)
+"""
+
+    def test_a_process_that_a_test_leaves_behind_cannot_change_the_result_later(self):
+        with TemporaryDirectory() as folder:
+            result = Path(folder, "result")
+            started = time.monotonic()
+            cli.Runner(60)([sys.executable, "-c", self.LEAVE, str(result)], ".", "tool")
+            # It holds the output of the tool open. That must not look like a hang.
+            self.assertLess(time.monotonic() - started, 1)
+            result.write_text("real")
+            time.sleep(1.5)
+            self.assertEqual((result.read_text(), cli.below(os.getpid())), ("real", []))
+
+    def test_a_run_has_its_own_limit(self):
+        runner = cli.Runner(60)
+        self.assertEqual(runner.attempt([sys.executable, "-c", "import time; time.sleep(60)"], ".", "tests", limit=0.5)[0], None)
+        self.assertEqual(runner.attempt([sys.executable, "-c", "raise SystemExit(5)"], ".", "tests", limit=60)[0], 5)
+
+    def test_the_end_of_the_total_limit_is_not_a_timeout_of_a_mutant(self):
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(GateError, "did not end within the time limit"):
+            cli.Runner(0.5).attempt([sys.executable, "-c", "import time; time.sleep(60)"], ".", "tests", limit=60)
+
+    def test_a_system_that_cannot_stop_the_processes_is_refused(self):
+        with patch.object(cli.ctypes, "CDLL", return_value=object()), self.assertRaisesRegex(GateError, "only on Linux"):
+            cli.Runner(60)
 
 
 class IsolationTests(GateTestCase):
@@ -443,6 +656,22 @@ class WorkflowTests(unittest.TestCase):
         gate = next(step for step in self.steps if step.get("id") == "gate")
         self.assertEqual(gate["continue-on-error"], "${{ inputs.self-test != '' }}")
         self.assertEqual([step.get("continue-on-error") for step in self.steps if step is not gate], [None] * (len(self.steps) - 1))
+
+    def test_the_job_uploads_only_the_result_that_the_gate_wrote(self):
+        index, upload = next((n, step) for n, step in enumerate(self.steps) if step.get("uses", "").startswith("actions/upload-artifact@"))
+        check = self.steps[index - 1]
+        self.assertEqual((check["id"], check["env"]), ("digest", {"SF_DIGEST": "${{ steps.gate.outputs.digest }}"}))
+        self.assertIn("steps.digest.outcome == 'success'", upload["if"])
+        with TemporaryDirectory() as folder:
+            result = Path(folder, "diff-mutation", cli.RESULT)
+            result.parent.mkdir()
+            result.write_text("real")
+            digest = hashlib.sha256(b"real").hexdigest()
+            for content, status in (("real", 0), ("forged", 1)):
+                result.write_text(content)
+                run = subprocess.run(["bash", "-c", check["run"]], capture_output=True,
+                                     env={"SF_DIGEST": digest, "RUNNER_TEMP": folder})
+                self.assertEqual(run.returncode, status)
 
     def identify(self, event="pull_request", self_test="", repository="shop/app", **context):
         code = re.search(r"<<'PY'\n(.*)^PY$", self.steps[0]["run"], re.DOTALL | re.MULTILINE)[1]
