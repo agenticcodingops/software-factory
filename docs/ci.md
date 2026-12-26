@@ -146,7 +146,8 @@ So CI runs each test suite through [ci/count_tests.py](../ci/count_tests.py), wh
 
 - ran no tests,
 - ran fewer tests than its `floor`, where a skipped test does not count,
-- wrote a TAP report without a passed or skipped result for each test of its plan, or
+- wrote a TAP report without a passed or skipped result for each test of its plan,
+- wrote a JUnit report with a failure, an error or a DOCTYPE, or
 - skipped or no longer has a test on its `must_run` list.
 
 The rules are in [ci/test-counts.json](../ci/test-counts.json). A new test needs no change there. If you
@@ -155,8 +156,9 @@ reviewer sees it. Raise the floors from time to time, with the counts from the C
 is a test id, or a class or module whose tests must all run. It holds tests that a wrong setup would skip,
 such as the kit tests that need root.
 
-The script reads JUnit XML and TAP reports, and runs `unittest` itself. It does not cover the Terraform
-tests, the `kit-e2e` job, the archive test of the release workflow or `ci/renovate/check.cjs`.
+The script reads JUnit XML and TAP reports, and runs `unittest` itself. Each Terraform stack is a suite of its own.
+It does not cover the `kit-e2e` job, the archive test of the release workflow or `ci/renovate/check.cjs`.
+Other repositories can use the same rules through an action: see [Test count guard](test-count-guard.md).
 
 ### Coverage floors
 
