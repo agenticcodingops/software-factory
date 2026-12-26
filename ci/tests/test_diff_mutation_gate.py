@@ -45,6 +45,8 @@ class Replay:
 
     def execute(self, command, cwd, name, stdin=""):
         self.commands.append((name, command))
+        self.files = {path: Path(cwd, path).read_text(encoding="utf-8") for path in ("src/shop/price.py", "pyproject.toml")
+                      if Path(cwd, path).exists()}
         if name == "version check":
             return self.versions
         if name == "mutant list":
@@ -143,6 +145,15 @@ class ResultTests(GateTestCase):
         self.assertEqual(self.replay.commands[-1], ("mutmut run", [str(self.folder / "bin/mutmut"), "run", *names]))
         self.assertEqual(result["selection"], {"python": "function-scoped"})
         self.assertEqual((result["counts"]["killed"], result["counts"]["total"]), (6, 6))
+
+    def test_the_change_cannot_tell_mutmut_to_look_away(self):
+        settings = '[tool.mutmut]\ndo_not_mutate = ["*"]\n'
+        rules = {"risk-map.json": BASE["risk-map.json"].replace('"README.md"', '"*.toml"')}
+        code = CHANGED.replace("total * 9 // 10", "total * 9 // 10  # pragma: no mutate")
+        self.gate(self.change({"src/shop/price.py": code, "pyproject.toml": settings}, before=rules))
+        self.assertIn("# pragma: no-mutate", self.replay.files["src/shop/price.py"])
+        self.assertNotIn("do_not_mutate", self.replay.files["pyproject.toml"])
+        self.assertIn('source_paths = ["src/shop/price.py"]', self.replay.files["pyproject.toml"])
 
     def test_the_result_and_the_outputs(self):
         commits = self.change({"src/shop/price.py": CHANGED})
