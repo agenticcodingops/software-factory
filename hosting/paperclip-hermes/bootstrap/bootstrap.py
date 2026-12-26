@@ -1873,6 +1873,24 @@ class Bootstrap:
         return self.tf(stack, "init", "-migrate-state" if migrate else "-reconfigure", "-force-copy" if migrate else "-input=false",
                        "-lockfile=readonly", "-backend-config=/dev/stdin", data=hcl.encode(), change=True)
 
+    def check_region(self, subscription, location):
+        """Refuse, before anything is created, a region without a paired region: the state and the backups use Standard_GRS."""
+        # `az account list-locations` gives the same data, but it cannot select a subscription.
+        # https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
+        try:
+            regions = self.az("rest", "--method", "get", "--url",
+                              f"https://management.azure.com/subscriptions/{subscription}/locations?api-version=2022-12-01").get("value")
+        except (Refusal, ValueError):
+            if self.interrupted:
+                raise
+            regions = None
+        require(regions, f"Azure did not give its list of regions, so it is not known if {location} has a paired region. "
+                "This run has created nothing. Run the same command again")
+        found = next((r for r in regions if r["name"] == location.replace(" ", "").lower()), None)
+        require(found, f"Azure does not list the region {location} for the vault subscription. Check location in config/instance.tfvars.json")
+        require(found["metadata"].get("pairedRegion"), f"The region {location} has no paired region, and the storage of the state and the backups "
+                "needs one. Choose another region for location in config/instance.tfvars.json and for --location")
+
     def check_names(self, subscription, rg, location, accounts, vault):
         """Refuse, before anything is created, a storage account or vault name that is already taken. rg: None while it is missing."""
         root = f"https://management.azure.com/subscriptions/{subscription}"
@@ -1974,6 +1992,7 @@ class Bootstrap:
         require(prefix and re.fullmatch(r"[a-z0-9]{1,17}", prefix), "Supply a 1-17 lowercase alphanumeric prefix in instance.tfvars.json")
         state = variables.get("state_account_name")
         require(state and re.fullmatch(r"[a-z0-9]{3,24}", state), "Supply state_account_name")
+        self.check_region(vault, variables["location"])
         rg = f"rg-{prefix}-vault"
         scope = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{state}"
         unregistered = set()

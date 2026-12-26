@@ -17,6 +17,6 @@
     ]
   },
   "bats-ci": {"floor": 20, "must_run": []},
-  "bats-bootstrap": {"floor": 194, "must_run": []},
+  "bats-bootstrap": {"floor": 196, "must_run": []},
   "renovate": {"floor": 106, "must_run": []}
 }

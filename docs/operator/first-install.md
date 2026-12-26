@@ -128,8 +128,9 @@ Write these down before you start. Every command uses these placeholders.
 You cannot change the region after step A8. In Microsoft's
 [list of regions](https://learn.microsoft.com/en-us/azure/reliability/regions-list), look for these two columns:
 
-- **Paired region** must name a region. With `N/A` there, for example `polandcentral` or `italynorth`, the
-  install fails in step A8, because the state and the backups use storage that Azure copies to the paired region.
+- **Paired region** must name a region, because the state and the backups use storage that Azure copies to the
+  paired region. With `N/A` there, for example `polandcentral` or `italynorth`, step A8 refuses the region, also in
+  its dry run, before it creates anything. Releases up to v0.11.0 do not check this, and the install then fails in step A8.
 - **Programmatic name** is the value for `<region>`.
 
 The region does not need availability zones. It must offer the size of the VM to your subscription, so make the
@@ -761,6 +762,13 @@ Find the text of the last line here. Running the same command again is safe: it 
   the prefix. Write the new value in your list of [values](#values-you-will-use) too, because later steps use it.
   If an earlier `trust --apply` already created the state account, a new prefix also needs a new
   `state_account_name`. Then run the dry run again.
+- `The region <region> has no paired region, ...`: choose another region ([Choose the region](#choose-the-region)). Write it
+  as `location` in `config/instance.tfvars.json` and in your list of [values](#values-you-will-use), and use it for
+  `--location`. This run has created nothing.
+- `Azure does not list the region <region> ...`: compare `location` in `config/instance.tfvars.json` with the column
+  **Programmatic name** of the list of regions.
+- `Azure did not give its list of regions, ...`: Azure did not answer. This run has created nothing. Run the same command
+  again. This check has offline tests only: it was not tried with a real subscription.
 - `A new Azure role does not work yet`: wait a few minutes and run the same command again. The run removed its
   temporary roles, so the next run waits again. To let it wait longer, add `--attempts 100 --retry-delay 15`
   (25 minutes).

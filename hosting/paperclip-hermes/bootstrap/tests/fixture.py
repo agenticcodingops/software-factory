@@ -673,6 +673,12 @@ if exe == 'az':
     arm = (option('--url') or '').removeprefix('https://management.azure.com').split('?')[0]
     if args[:3] == ['rest', '--method', 'get'] and re.fullmatch('/subscriptions/[^/]+', arm):
         out({'subscriptionId': arm.rsplit('/', 1)[1], 'subscriptionPolicies': {'spendingLimit': os.environ.get('SPENDING', 'Off')}})
+    if args[:3] == ['rest', '--method', 'get'] and re.fullmatch('/subscriptions/[^/]+/locations', arm):
+        # Microsoft documents pairedRegion as a list: https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/list-locations
+        pair = [] if os.environ.get('NO_PAIR') else [{'name': 'pair-region', 'id': arm + '/pair-region'}]
+        out({} if os.environ.get('NO_REGIONS') else {'value': [
+            {'name': 'pair-region', 'type': 'Region', 'metadata': {'regionType': 'Physical', 'pairedRegion': [{'name': 'example-region'}]}},
+            {'name': 'example-region', 'type': 'Region', 'metadata': {'regionType': 'Physical', 'pairedRegion': pair}}]})
     if args[:3] == ['rest', '--method', 'patch'] and re.search('/storageAccounts/[^/]+$', arm):
         state['oauth_default'] = json.loads(option('--body'))['properties']['defaultToOAuthAuthentication']; out({})
     if args[:3] == ['rest', '--method', 'put'] and arm.endswith('/containers/tfstate'):
