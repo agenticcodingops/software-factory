@@ -47,7 +47,8 @@ the Azure budgets still work. With `always_on`, `shutdown_time` does not stop th
 ([what you lose](#when-github-actions-does-not-run)). So [set a GitHub usage alert](#set-a-github-usage-alert) now, and look
 at the Actions usage of `<org>` once a month.
 
-To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host).
+To pay less than the "off" price, you must [remove the host](teardown.md#destroy-the-host). The vault then still costs a
+little, until you [remove everything](remove-everything.md).
 
 ## Check your budget before the first month
 
@@ -57,7 +58,8 @@ stops the VM when 80 % is spent, and again at 100 %.
 
 If you write `"override_cost": true` in that file, `headroom` does not count: a cap of 80 and a headroom of 50 then give a
 budget of 80, not 50. The input `override_cost` of a `ph-deploy` run does not change the budget. It only skips the
-`headroom` check of that run.
+`headroom` check of that run: when Azure has no forecast, and also when the forecast is too high. The log of the run says
+which of the two it was, with the numbers, or that the input was not needed.
 
 **The example values in A12 give a budget of 80 pounds.** That lasts a full month with both apps and 8 hours a day:
 

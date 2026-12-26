@@ -70,8 +70,9 @@ def vault_for(name, *, purpose="state"):
     target(name)  # Refuse unknown targets; vault values live in instance tfvars.
     value = instance()
     required = ("vault_subscription_id", "vault_tenant_id")
-    if any(not isinstance(value.get(key), str) or not value[key] for key in required):
-        raise ConfigError("vault configuration required")
+    for key in required:
+        if not isinstance(value.get(key), str) or not value[key]:
+            raise ConfigError(key + " required in config/instance.tfvars.json")
     return {key: value[key] for key in required}
 
 
@@ -361,14 +362,15 @@ def host(name):
     value = target(name)
     sub = value.get("subscription_resource_id")
     rg, location = value.get("resource_group_name"), value.get("location")
-    if not isinstance(sub, str) or not re.fullmatch(r"/subscriptions/[0-9a-fA-F-]{36}", sub):
-        raise ConfigError("subscription_resource_id required")
+    required = f" required in config/targets/{name}.json"
+    if not isinstance(sub, str) or not re.fullmatch(r"/subscriptions/[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", sub):
+        raise ConfigError("subscription_resource_id" + required)
     # Azure also allows parentheses. The kit refuses them in the VM ID, so refuse them here, before a VM exists.
     if not isinstance(rg, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,90}", rg) or rg.endswith("."):
-        raise ConfigError("resource_group_name required: at most 90 letters, digits, hyphens, underscores and periods, "
+        raise ConfigError("resource_group_name" + required + ": at most 90 letters, digits, hyphens, underscores and periods, "
                           "no parentheses, no period at the end")
     if not isinstance(location, str) or not re.fullmatch(r"[a-z][a-z0-9]+", location):
-        raise ConfigError("location required")
+        raise ConfigError("location" + required)
     return {"subscription_id": guid(sub.split("/")[2]), "resource_group_name": rg, "location": location}
 
 

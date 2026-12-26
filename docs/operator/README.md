@@ -34,6 +34,7 @@ behaves differently, stop and report it.
 | The server is gone, or its data is bad | [Restore](restore.md) |
 | You cannot reach the server, or you lost a login | [Break glass](break-glass.md) |
 | You want to stop paying | [Teardown](teardown.md) |
+| You tried the product and want nothing of it left | [Remove everything](remove-everything.md) |
 | A release turns on a feature that is off now | [Before a flag is turned on](before-flags.md) |
 
 ## How to report

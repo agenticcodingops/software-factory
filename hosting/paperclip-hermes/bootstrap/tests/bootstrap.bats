@@ -416,6 +416,43 @@ PY
   refute_match 'group create|storage account create|assignment create|^terraform ' "$CALLS"
 }
 
+@test 'trust accepts a region with a paired region and refuses one without it before any change' {
+  run trust
+  [ "$status" -eq 0 ]
+  grep -E "/subscriptions/$VAULT_SUB/locations[?]" "$CALLS"
+  : > "$CALLS"
+  local mode
+  for mode in '' --apply; do
+    NO_PAIR=1 run trust ${mode:+"$mode"}
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'REFUSED: The region example-region has no paired region'*'location in config/instance.tfvars.json'* ]]
+  done
+  python3 - <<'PYCODE'
+import json,os
+from pathlib import Path
+p=Path(os.environ['SF_INSTANCE_DIR'])/'config/instance.tfvars.json'
+v=json.loads(p.read_text()); v['location']='example-regoin'; p.write_text(json.dumps(v))
+PYCODE
+  run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Azure does not list the region example-regoin'* ]]
+  refute_match '(provider|feature) register|(group|account|assignment) create|^terraform ' "$CALLS"
+}
+
+@test 'trust says that Azure gave no list of regions and does not guess' {
+  FAIL=/locations run trust --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Azure did not give its list of regions'* ]]
+  local answer
+  for answer in '{}' '[]' '{"value": []}' '{"value": [{}]}'; do
+    REGIONS="$answer" run trust --apply
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'REFUSED: Azure did not give its list of regions'* ]]
+    [[ "$output" != *'has no paired region'* ]]
+  done
+  refute_match '(provider|feature) register|(group|account|assignment) create|^terraform ' "$CALLS"
+}
+
 @test 'trust accepts its own names and checks none before the providers are registered' {
   NAMES_TAKEN='examplestate kv-example' OWN_VAULT=vaults run trust
   [ "$status" -eq 0 ]

@@ -140,6 +140,91 @@ class DeployTestCase(World, unittest.TestCase):
         return (self.now + timedelta(hours=hours)).isoformat()
 
 
+class InitSettingsTests(unittest.TestCase):
+    """Issue 229: a refusal of deploy._init names the file and the setting that is wrong, and shows no value."""
+
+    BAD = "11111111-2222-3333-4444-5555555555zz"
+    INSTANCE, TARGET_FILE = "config/instance.tfvars.json", "config/targets/pilot.json"
+
+    def init(self, name, side, change=None):
+        ids = {key: "00000000-0000-4000-8000-00000000000" + digit
+               for key, digit in (("vault", "1"), ("vault_tenant", "2"), ("target", "3"), ("target_tenant", "4"))}
+
+        def backend(owner):
+            return {"storage_account_name": "examplestate", "resource_group_name": "rg-example-vault", "subscription_id": ids[owner],
+                    "tenant_id": ids[owner + "_tenant"], "key": "example.tfstate"}
+        files = {"bootstrap.json": {"backends": {"tailnet": backend("vault"), "host-pilot": backend("target")}},
+                 self.INSTANCE: {"vault_subscription_id": ids["vault"], "vault_tenant_id": ids["vault_tenant"]},
+                 self.TARGET_FILE: {"subscription_resource_id": "/subscriptions/" + ids["target"], "resource_group_name": "rg-example",
+                                    "location": "uksouth", "tenant": ids["target_tenant"]}}
+        if change:
+            change(files)
+
+        def load(path):
+            if path not in files:
+                raise config.ConfigMissing("configuration absent: " + path)
+            return copy.deepcopy(files[path])
+        with mock.patch.object(config, "load", load), mock.patch.object(deploy.terraform, "tf") as tf:
+            try:
+                deploy._init("stack", name, "pilot", side)
+            except context.WorkflowError as exc:
+                tf.assert_not_called()
+                for value in (*ids.values(), self.BAD, "wrong-value"):
+                    self.assertNotIn(value, str(exc))
+                return str(exc)
+            tf.assert_called_once()
+            return None
+
+    def test_a_refusal_names_the_file_and_the_setting(self):
+        def put(path, key, value):
+            return lambda files: files[path].update({key: value})
+
+        def entry(name, key, value):
+            return lambda files: files["bootstrap.json"]["backends"][name].update({key: value})
+        for name, side in (("tailnet", "vault"), ("host-pilot", "target")):
+            backend = "backends." + name
+            own = {"vault": [(self.INSTANCE, "vault_subscription_id", ""), (self.INSTANCE, "vault_subscription_id", self.BAD),
+                             (self.INSTANCE, "vault_tenant_id", None), (self.INSTANCE, "vault_tenant_id", self.BAD)],
+                   "target": [(self.TARGET_FILE, "subscription_resource_id", "/subscriptions/" + self.BAD),
+                              (self.TARGET_FILE, "subscription_resource_id", "/subscriptions/" + "-" * 36),
+                              (self.TARGET_FILE, "resource_group_name", "wrong-value("), (self.TARGET_FILE, "location", "wrong-value"),
+                              (self.TARGET_FILE, "tenant", None), (self.TARGET_FILE, "tenant", self.BAD)]}[side]
+            cases = [(put(*case), case[1] + (" required" if case[2] in ("", None) and case[1] != "tenant" else ""), case[0]) for case in own]
+            cases += [(entry(name, key, ""), f"{backend}.{key}", "bootstrap.json")
+                      for key in ("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key")]
+            cases += [(entry(name, key, self.BAD), f"{backend}.{key}", "bootstrap.json") for key in ("subscription_id", "tenant_id")]
+            cases += [(entry(name, "container_name", "wrong-value"), backend + ".container_name", "bootstrap.json"),
+                      (entry(name, "wrong-value", "x"), backend, "bootstrap.json must have only"),
+                      (lambda files, name=name: files["bootstrap.json"]["backends"].update({name: "wrong-value"}), backend, "bootstrap.json")]
+            self.assertIsNone(self.init(name, side))
+            for number, (change, setting, file) in enumerate(cases):
+                with self.subTest(backend=name, case=number, setting=setting):
+                    text = self.init(name, side, change)
+                    self.assertTrue(text.startswith("instance-setting-missing: " + setting), text)
+                    self.assertIn(" in " + file, text)
+
+    def test_two_files_that_differ_are_both_named(self):
+        other = "00000000-0000-4000-8000-00000000000" + "9"
+        for name, side, key, setting, path in (
+                ("tailnet", "vault", "subscription_id", "vault_subscription_id", self.INSTANCE),
+                ("tailnet", "vault", "tenant_id", "vault_tenant_id", self.INSTANCE),
+                ("host-pilot", "target", "subscription_id", "subscription_resource_id", self.TARGET_FILE),
+                ("host-pilot", "target", "tenant_id", "tenant", self.TARGET_FILE)):
+            with self.subTest(backend=name, key=key):
+                text = self.init(name, side, lambda files: files["bootstrap.json"]["backends"][name].update({key: other}))
+                self.assertEqual(text, f"instance-setting-missing: backends.{name}.{key} in bootstrap.json and {setting} in {path} are different")
+                self.assertNotIn(other, text)
+
+    def test_a_missing_file_or_backend(self):
+        self.assertEqual(self.init("host-pilot", "target", lambda files: files["bootstrap.json"]["backends"].pop("host-pilot")),
+                         "instance-setting-missing: backends.host-pilot")
+        self.assertEqual(self.init("tailnet", "vault", lambda files: files.pop("bootstrap.json")), "instance-setting-missing: backends.tailnet")
+        for name, side in (("tailnet", "vault"), ("host-pilot", "target")):
+            with self.subTest(backend=name):
+                self.assertEqual(self.init(name, side, lambda files: files.pop(self.TARGET_FILE)),
+                                 "instance-setting-missing: configuration absent: " + self.TARGET_FILE)
+
+
 class GuardTests(DeployTestCase):
     def delete_plan(self, actions=("delete",)):
         data = json.loads((FIXTURES / "plan-resume-existing-vm.json").read_text())
@@ -313,6 +398,20 @@ class GuardTests(DeployTestCase):
                     self.assertIn(text, str(refusal))
                 self.assert_untouched()
 
+    def test_a_wrong_target_file_is_not_reported_as_a_cost_problem(self):
+        text = "resource_group_name required in config/targets/" + w.TARGET + ".json"
+        for override in (False, True):
+            with self.subTest(override_cost=override):
+                self.fresh()
+                self.cost_error = "read"  # the cost query needs the same file
+                self.inputs["override_cost"] = override
+                with mock.patch.object(config, "host", side_effect=config.ConfigError(text)):
+                    refusal = self.run_deploy()
+                self.refused(refusal, "instance-setting-missing")
+                self.assertIn(text, str(refusal))
+                self.assertNotIn("cost", self.stdout)
+                self.assert_untouched()
+
     def test_a_billing_period_without_cost_yet_is_not_unreadable(self):
         self.spent = 0
         self.ok(self.run_deploy())
@@ -343,6 +442,28 @@ class GuardTests(DeployTestCase):
                 change()
                 self.refused(self.run_deploy(), reason)
                 self.assert_untouched()
+
+    def test_override_cost_says_what_it_skipped(self):
+        no_forecast = "skipped the refusal cost-authz: there is no usable cost forecast, see the line above"
+        for name, change, text in (
+                ("no history", lambda: setattr(self, "cost_error", "no history"), no_forecast),
+                ("cost read", lambda: setattr(self, "cost_error", "read"), no_forecast),
+                ("no setting", lambda: self.values.pop("headroom"), "skipped the refusal cost-authz: the setting headroom is missing or wrong"),
+                ("too high", lambda: setattr(self, "forecast", 950.0),
+                 "skipped the refusal headroom: the forecast headroom 50.00 is below the setting headroom 100.00"),
+                ("exactly enough", lambda: setattr(self, "forecast", 900.0),
+                 "was not needed: the forecast headroom 100.00 is not below the setting headroom 100.00")):
+            with self.subTest(name):
+                self.fresh()
+                change()
+                self.inputs["override_cost"] = True
+                self.ok(self.run_deploy())
+                self.assertEqual([line for line in self.stdout.splitlines() if "override_cost" in line],
+                                 [w.TARGET + ": override_cost=true " + text])
+        with self.subTest("without the input"):
+            self.fresh()
+            self.ok(self.run_deploy())
+            self.assertNotIn("override_cost", self.stdout)
 
     def test_override_replace_allows_only_delete_replace(self):
         with self.subTest("VM delete passes plan-guard with override_replace"):

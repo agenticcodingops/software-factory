@@ -144,8 +144,10 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
    This establishes the RG before trust's RG-scoped grants. No host is created.
    Before it creates anything, and also in the dry run, it refuses if somebody else has the name of a storage
    account or of the key vault that does not exist yet. A dry run skips this check while the vault subscription has
-   not registered `Microsoft.Storage` or `Microsoft.KeyVault`. REGION needs a
+   not registered `Microsoft.Storage` or `Microsoft.KeyVault`. `location` in `config/instance.tfvars.json` needs a
    [paired region](https://learn.microsoft.com/en-us/azure/reliability/regions-list), because the storage is `Standard_GRS`.
+   Before its first change, and also in the dry run, `trust` asks Azure for the paired region. It refuses if there is none,
+   or if Azure does not answer.
    After the trust apply it runs `terraform init` for the
    `tailnet` and `host` backends: the first init writes the empty state, which the read-only plan identity cannot do.
    It leaves out a backend in another storage account or in another tenant.
