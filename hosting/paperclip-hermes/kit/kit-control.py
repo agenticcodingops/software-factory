@@ -1138,9 +1138,11 @@ def memory_status():
 
 
 def security_updates():
-    # Ubuntu installs its security updates when the setting is on, the package is there and its timer runs.
+    # Ubuntu installs its security updates when the setting and the main switch are on, the package is there and its timer
+    # runs. A main switch without a value is on.
     value = probe(['apt-config', 'dump', '--format', '%v%n', 'APT::Periodic::Unattended-Upgrade'])
-    return (value not in (None, '', '0') and probe(['systemctl', 'is-enabled', 'apt-daily-upgrade.timer']) == 'enabled'
+    return (value not in (None, '', '0') and probe(['apt-config', 'dump', '--format', '%v%n', 'APT::Periodic::Enable']) not in (None, '0')
+            and probe(['systemctl', 'is-enabled', 'apt-daily-upgrade.timer']) == 'enabled'
             and probe(['dpkg-query', '--show', '--showformat=${db:Status-Status}', 'unattended-upgrades']) == 'installed')
 
 
@@ -1153,7 +1155,8 @@ def write_host_config(config):
 
 
 def update_status():
-    # The record of paperclip-hermes-update.service: how its last run ended, when, and when the packages were last current.
+    # The record of paperclip-hermes-update.service: how its last run ended, when, when a run was last complete, and how many
+    # packages it left out because they are held.
     try:
         record = json.loads(r.read_private(STATE / 'last-update.json'))
     except (r.RecoveryError, OSError, ValueError):
@@ -1162,7 +1165,7 @@ def update_status():
         docker = host_config().get('docker_updates', True)
     except (OSError, ValueError):
         docker = None  # status must still report
-    return {**{key: record.get(key) for key in ('result', 'at', 'current_at')}, 'docker': docker,
+    return {**{key: record.get(key) for key in ('result', 'at', 'current_at', 'held')}, 'docker': docker,
             'security_updates': security_updates(), 'reboot_waits': REBOOT_REQUIRED.exists()}
 
 

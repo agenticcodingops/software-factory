@@ -226,8 +226,9 @@ time, that starts no update. The unit runs `/usr/local/sbin/paperclip-hermes-upd
 rollback. Its steps:
 
 1. It takes `op.lock`, and waits for it for at most 10 minutes. Then it stops when an upgrade, a backup or a restore is not finished, or when
-   `bootstrap.sh` runs. While the update holds the lock, other `sfctl` commands and backups wait for it instead of refusing. So the first commands
-   of `ph-power` after a start do not fail. A kit from before this unit does not wait: after a rollback, such a command can refuse once.
+   `bootstrap.sh` runs. While the update holds the locks, other `sfctl` commands, backups and `bootstrap.sh` wait for it instead of refusing. So
+   the first commands of `ph-power` after a start do not fail. A kit from before this unit does not wait: after a rollback, such a command can
+   refuse once.
 2. `dpkg --configure -a` finishes an update that was cut off. Then `apt-get` reads the package sources and downloads the new versions. When
    that fails, nothing has changed, and the next run tries again.
 3. `apt-get install --only-upgrade` installs them. It keeps held packages and the configuration files of the kit, and it refuses to remove a
@@ -235,10 +236,12 @@ rollback. Its steps:
    Tailscale restarts `tailscaled`. They ignore a restart that fails, so only the health check finds it.
 4. It gives the lock back. When something changed, or the last run did not end well, it runs `sfctl health` for up to 10 minutes.
 
-`/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`. After a failure nothing goes back to the
-old version. A restart is safe: the next run does the same steps again. `sfctl status` shows the record under `updates`, with `reboot_waits` (Ubuntu
-asks for a reboot) and `security_updates` (Ubuntu's automatic updates are on). `health` shows `security_updates` too, but it does not make the host
-unhealthy. `configure-host`, and so `bootstrap.sh`, warns when they are off.
+`/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`, the time of the last complete
+run (`current_at`: the packages were current, also when the health check failed then) and the number of packages that it left out because they
+are held (`held`). After a failure nothing goes back to the old version. A restart is safe: the next run does the same steps again. `sfctl
+status` shows the record under `updates`, with `reboot_waits` (Ubuntu asks for a reboot) and `security_updates` (Ubuntu's automatic updates are
+on). `health` shows `security_updates` too, but it does not make the host unhealthy. `configure-host`, and so `bootstrap.sh`, warns when they are
+off.
 
 `sfctl docker-updates off` turns the Docker part off, and `on` turns it on again. The setting is `docker_updates` in `config.json`. It is on by default:
 without it, a fix for Docker or `runc` waits until a person remembers it. The units ran in a container with systemd 255 and the real packages.

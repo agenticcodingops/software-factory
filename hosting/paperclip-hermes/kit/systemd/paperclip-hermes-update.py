@@ -76,7 +76,10 @@ def installed(names):
 
 
 def update(started):
-    """Install the new versions and return whether a package changed. started() runs just before the first change."""
+    """Install the new versions. Return whether a package changed, the names of the updated and of the held packages.
+
+    started() runs just before the first change.
+    """
     last, service = read(STATE / 'last-op.json'), read(STATE / 'service-op.json')
     if last.get('operation') == 'upgrade' and last.get('phase') not in RESOLVED_PHASES or service.get('phase', 'complete') != 'complete':
         raise Postponed('an upgrade, a backup or a restore is not finished')
@@ -99,7 +102,7 @@ def update(started):
         # The packages restart containerd, Docker with all containers, and Tailscale. They ignore a restart that fails.
         if not run(*install, *names):
             raise RuntimeError('apt could not install the new versions')
-    return installed(wanted) != before
+    return installed(wanted) != before, names, [name for name in before if name in held]
 
 
 def healthy():
@@ -125,7 +128,7 @@ def main():
 
     try:
         with locks():
-            changed = update(lambda: write('running'))
+            changed, names, held = update(lambda: write('running'))
     except Postponed as reason:
         print('Postponed to the next run:', reason)
         if settled:  # An older failure stays visible until a run ends well.
@@ -138,10 +141,14 @@ def main():
     current = datetime.now(timezone.utc).isoformat(timespec='seconds')
     # Without the lock: after a start of the host, 'sfctl start-services' waits for it and starts the applications.
     if (changed or not settled) and not healthy():
-        write('unhealthy', current_at=current)
+        write('unhealthy', current_at=current, held=len(held))
         print('The health check failed after the update', file=sys.stderr)
         return 1
-    write('ok', current_at=current)
+    write('ok', current_at=current, held=len(held))
+    if held:
+        print('Not updated, because they are held:', *held)
+    if names:
+        print('Up to date:', *names)
     return 0
 
 

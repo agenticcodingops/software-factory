@@ -925,8 +925,9 @@ server yet**, and a new Docker version can be newer than the one that we tested.
   It also does nothing between an upgrade and its [finalize](upgrade.md#7-finalize).
 - **After a new version, the server checks the health** for up to 10 minutes. If the update or this check fails, `ph-ops` opens the issue
   `host-update: <target>`.
-- **What you see:** after each `ph-ops` run, the pinned Status issue has a line that starts with `updates:`. It shows when Docker and Tailscale were
-  last up to date, if a restart waits, and if Ubuntu's own security updates are on. A restart that waits comes at night, or at the next start.
+- **What you see:** after each `ph-ops` run, the pinned Status issue has a line that starts with `updates:`. It shows when an update last ran to
+  its end, how many packages you hold, if a restart waits, and if Ubuntu's own security updates are on. A restart that waits comes at night, or
+  at the next start.
 - **What is not updated here:** the apps themselves, PostgreSQL and Caddy. They come with [a later release](upgrade.md).
 
 A server that was installed with v0.11.0 or earlier does this only after you upgrade it to a later release and then run step 6 of
@@ -939,8 +940,8 @@ Docker then does not wait for you, and because the update comes when normally no
 tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl docker-updates off
 ```
 
-`on` turns it on again. A new server starts with `on`. To keep the version of a single package, use `sudo apt-mark hold <package>`: the update skips it,
-and nothing reminds you of it.
+`on` turns it on again. A new server starts with `on`. To keep the version of a single package, use `sudo apt-mark hold <package>`: the update
+skips it. The `updates:` line shows the number of held packages, and `apt-mark showhold` shows their names.
 
 **To update now,** choose a time when nobody works. If you turned Docker off, turn it on first. Then run this on the server:
 
@@ -949,7 +950,9 @@ sudo systemctl start --no-block paperclip-hermes-update.service
 sudo journalctl -f -u paperclip-hermes-update.service
 ```
 
-Your connection can stop when Tailscale restarts. Connect again and run the second command again. Expected: `Finished paperclip-hermes-update.service`.
+Your connection can stop when Tailscale restarts. Connect again and run the second command again. The first lines can come from an earlier run,
+so look at their time. Expected: a new line `Up to date:` with the names of the packages. A line `Postponed to the next run:` means that nothing
+was updated, also when `Finished paperclip-hermes-update.service` follows. The line gives the reason.
 
 ### If an update of Docker or Tailscale fails
 
@@ -968,6 +971,7 @@ tries again.
    - `Postponed to the next run: an upgrade, a backup or a restore is not finished`: finish it. For an upgrade, do its
      [finalize](upgrade.md#7-finalize).
    - `Postponed to the next run: a package source did not answer`: the lines above it show which one.
+   - No lines: the update did not start. Do step 6 of [Switch it on](#switch-it-on) again, then stop and start the server with `ph-power`.
    - The second command shows `"healthy":false`: the name with `false` shows what is wrong.
 3. Try again with the commands under **To update now** above. If it fails again, report it, with these lines but without your names and addresses.
 

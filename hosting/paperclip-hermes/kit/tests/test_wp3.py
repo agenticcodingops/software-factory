@@ -800,7 +800,7 @@ while read -r word; do case "$(basename "$0") $*" in *"$word"*) exit 100;; esac;
     return start
 
 
-def test_an_update_runs_under_the_lock_and_checks_the_health_after_it(host_update):
+def test_an_update_runs_under_the_lock_and_checks_the_health_after_it(host_update, capsys):
     code, result, calls, record = host_update(new=host_update.new)
     assert (code, result) == (0, 'ok') and record['current_at']
     dpkg, source, download, install, health = calls
@@ -812,6 +812,7 @@ def test_an_update_runs_under_the_lock_and_checks_the_health_after_it(host_updat
     assert install.endswith('--force-confold install --only-upgrade --no-remove -y ' + names + ' held running')
     # The applications of a host that has just started need the lock to start, so the check does not hold it.
     assert health == 'sfctl health free running'
+    assert capsys.readouterr().out.endswith('\nUp to date: ' + names + '\n')
     environment = host_update.module.ENVIRONMENT
     assert (environment['DEBIAN_FRONTEND'], environment['NEEDRESTART_SUSPEND']) == ('noninteractive', '1')
     # Nothing new: nothing restarts, and there is no health check.
@@ -819,7 +820,7 @@ def test_an_update_runs_under_the_lock_and_checks_the_health_after_it(host_updat
     assert (code, result, len(calls)) == (0, 'ok', 4)
 
 
-def test_a_busy_host_postpones_the_update(host_update):
+def test_a_busy_host_postpones_the_update(host_update, capsys):
     code, result, calls, record = 0, 'postponed', [], {}
     with r.locked():
         assert host_update(new=host_update.new)[:3] == (code, result, calls)
@@ -832,6 +833,7 @@ def test_a_busy_host_postpones_the_update(host_update):
         r.atomic_json(c.STATE / (name + '.json'), journal)
         assert host_update()[:3] == (code, result, calls)
         r.atomic_json(c.STATE / (name + '.json'), {**journal, 'phase': 'complete'})
+    assert 'Up to date' not in capsys.readouterr().out
     record = host_update()[3]
     assert record['result'] == 'ok'
     with r.locked():
@@ -855,13 +857,15 @@ def test_a_failure_stays_visible_until_a_run_ends_well(host_update, fails, resul
     assert calls[0].startswith('dpkg --force-confold --configure -a ') and calls[-1].startswith('sfctl health free')
 
 
-def test_docker_can_be_off_and_a_held_package_stays(host_update):
+def test_docker_can_be_off_and_a_held_package_stays(host_update, capsys):
     def names(**files):
         return next(call for call in host_update(**files)[2] if '--download-only' in call).split('--download-only ')[1].split(' held')[0]
     assert names(held='docker-ce\ncontainerd.io\n') == 'docker-ce-cli docker-buildx-plugin docker-compose-plugin tailscale'
+    assert c.update_status()['held'] == 2
+    assert 'Not updated, because they are held: docker-ce containerd.io\nUp to date: docker-ce-cli ' in capsys.readouterr().out
     with patch.object(sys, 'argv', ['sfctl', 'docker-updates', 'off']), patch.object(r.signal, 'signal'):
         assert c.main() == 0
-    assert names(held='') == 'tailscale'
+    assert names(held='') == 'tailscale' and c.update_status()['held'] == 0
     # A host without Docker gets none.
     assert names(versions='docker-ce config-files 1\ntailscale installed 1\n') == 'tailscale'
 
@@ -885,23 +889,34 @@ def test_a_command_waits_for_a_running_update_only(monkeypatch):
         assert sleep.call_count == 2
 
 
-@pytest.mark.parametrize('setting, timer, package, expected', [
-    ('1', 'enabled', 'installed', True), ('0', 'enabled', 'installed', False), ('', 'enabled', 'installed', False),
-    ('1', None, 'installed', False), ('1', 'enabled', None, False)])
-def test_the_status_reports_the_updates(setting, timer, package, expected, capsys):
-    answers = {'apt-config': setting, 'systemctl': timer, 'dpkg-query': package}
-    with patch.object(c, 'probe', side_effect=lambda args: answers[args[0]]):
-        assert c.update_status() == {'result': None, 'at': None, 'current_at': None, 'docker': True, 'security_updates': expected, 'reboot_waits': False}
+@pytest.mark.parametrize('setting, switch, timer, package, expected', [
+    ('1', '', 'enabled', 'installed', True), ('1', '1', 'enabled', 'installed', True), ('1', '0', 'enabled', 'installed', False),
+    ('0', '', 'enabled', 'installed', False), ('', '', 'enabled', 'installed', False),
+    ('1', '', None, 'installed', False), ('1', '', 'enabled', None, False)])
+def test_the_status_reports_the_updates(setting, switch, timer, package, expected, capsys):
+    answers = {'APT::Periodic::Unattended-Upgrade': setting, 'APT::Periodic::Enable': switch, 'apt-daily-upgrade.timer': timer,
+               'unattended-upgrades': package}
+    with patch.object(c, 'probe', side_effect=lambda args: answers[args[-1]]):
+        assert c.update_status() == {'result': None, 'at': None, 'current_at': None, 'held': None, 'docker': True, 'security_updates': expected, 'reboot_waits': False}
         c.REBOOT_REQUIRED.touch()
-        r.atomic_json(c.STATE / 'last-update.json', {'result': 'ok', 'at': 'a', 'current_at': 'b'})
+        r.atomic_json(c.STATE / 'last-update.json', {'result': 'ok', 'at': 'a', 'current_at': 'b', 'held': 1})
         c.write_host_config({'docker_updates': False})
-        assert c.update_status() == {'result': 'ok', 'at': 'a', 'current_at': 'b', 'docker': False, 'security_updates': expected, 'reboot_waits': True}
+        assert c.update_status() == {'result': 'ok', 'at': 'a', 'current_at': 'b', 'held': 1, 'docker': False, 'security_updates': expected, 'reboot_waits': True}
         (c.HOST / 'config.json').write_text('{')
         assert c.update_status()['docker'] is None
         (c.HOST / 'config.json').unlink()
         with patch.object(r, 'run'):
             c.configure_host()
         assert ('security updates of Ubuntu are off' in capsys.readouterr().err) == (not expected)
+
+
+@pytest.mark.parametrize('state, expected', [('activating', (0, '3\n', '')), ('inactive', (1, '', 'Another bootstrap is running.\n'))])
+def test_bootstrap_waits_for_a_running_update_only(state, expected):
+    block = re.search(r'(?ms)^exec 9>>[^\n]*\n(.*?)^if ', (KIT / 'bootstrap.sh').read_text()).group(1)
+    stubs = ('set -euo pipefail\ndie() { printf "%s\\n" "$*" >&2; exit 1; }\nsleep() { :; }\ntries=0\n'
+             f'flock() {{ tries=$((tries + 1)); [[ $tries == 3 ]]; }}\nsystemctl() {{ echo {state}; }}\n')
+    result = subprocess.run(['bash', '-c', stubs + block + 'echo "$tries"'], capture_output=True, text=True, timeout=60)
+    assert (result.returncode, result.stdout, result.stderr) == expected
 
 
 def test_the_update_ends_before_the_reboot():
@@ -3910,7 +3925,7 @@ def test_the_largest_status_fits_into_the_answer_of_azure(capsys):
             'github-token': {'expires_at': '2026-12-30 12:00:00 UTC', 'token_sha256': 'a' * 64},
             'last-restore': {'protocol': 1, 'backup_id': 'a' * 32, 'blob': 'backups/migrated/' + 'a' * 64 + '.age', 'vm_id': vm,
                              'activated': True, 'volumes_sha256': 'a' * 64, 'completed_at': now},
-            'last-update': {'result': 'postponed', 'at': now, 'current_at': now},
+            'last-update': {'result': 'postponed', 'at': now, 'current_at': now, 'held': 6},
             'join-started': {'protocol': 1, 'started_at': now}}.items():
         r.atomic_json(c.STATE / (name + '.json'), record)
     memory = {name: {'killed_7d': 9999999, 'limit_mib': 9999999} for name in ('paperclip', 'hermes', 'other')}
