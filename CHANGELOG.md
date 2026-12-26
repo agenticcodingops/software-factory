@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.11.0](https://github.com/agenticcodingops/software-factory/compare/v0.10.1...v0.11.0) (2026-12-26)
+
+
+### Features
+
+* **deploy:** change the VM size safely, and go back when Azure cannot provide it ([#223](https://github.com/agenticcodingops/software-factory/issues/223)) ([3e8eed9](https://github.com/agenticcodingops/software-factory/commit/3e8eed9a34db7d99ff44ec8dc4f1421917fe9b2c)), closes [#212](https://github.com/agenticcodingops/software-factory/issues/212)
+* **hosting:** let a host run 24 hours a day with always_on ([#219](https://github.com/agenticcodingops/software-factory/issues/219)) ([da9e9a6](https://github.com/agenticcodingops/software-factory/commit/da9e9a6ac33f3aedf97c57d13c93a5a7a95c56b0))
+* **kit:** let Hermes use OpenAI, Azure OpenAI or an Anthropic API key ([#241](https://github.com/agenticcodingops/software-factory/issues/241)) ([cf9258f](https://github.com/agenticcodingops/software-factory/commit/cf9258f55bddb005613671d83dcd21f2747b1992))
+* **kit:** limit the memory of each application when both are installed ([#239](https://github.com/agenticcodingops/software-factory/issues/239)) ([0a5dbf2](https://github.com/agenticcodingops/software-factory/commit/0a5dbf2f7708863305cb10ed87b5744d1aefe3ff)), closes [#213](https://github.com/agenticcodingops/software-factory/issues/213)
+* **ops:** open an alert when Linux stops processes for memory ([#240](https://github.com/agenticcodingops/software-factory/issues/240)) ([eb9fa08](https://github.com/agenticcodingops/software-factory/commit/eb9fa0838e5a3894dc71c9716a9f1f996abaad3f)), closes [#213](https://github.com/agenticcodingops/software-factory/issues/213)
+
+
+### Bug Fixes
+
+* **ops:** a backup that was cut off no longer blocks the stop ([#224](https://github.com/agenticcodingops/software-factory/issues/224)) ([11d7ce2](https://github.com/agenticcodingops/software-factory/commit/11d7ce2251152efb53d291555b0e474cf3abdbf3)), closes [#221](https://github.com/agenticcodingops/software-factory/issues/221)
+* **plan:** warn about the cost of a size with the rule that stops the host ([#242](https://github.com/agenticcodingops/software-factory/issues/242)) ([2531d49](https://github.com/agenticcodingops/software-factory/commit/2531d498c02eec0002f7ce6e5ca3dcc078def14c))
+
 ## [0.10.1](https://github.com/agenticcodingops/software-factory/compare/v0.10.0...v0.10.1) (2026-12-25)
 
 
