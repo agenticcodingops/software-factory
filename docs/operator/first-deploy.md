@@ -870,10 +870,11 @@ setting with `always-on-too-early`. Do the steps in this order.
 
    ```sh
    tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl configure-host
-   tailscale ssh admin@<host-dns-name> -t cat /etc/apt/apt.conf.d/52paperclip-hermes-reboot
+   tailscale ssh admin@<host-dns-name> -t systemctl list-timers paperclip-hermes-reboot.timer
    ```
 
-   Expected: the first command ends without an error. The second shows `Automatic-Reboot "true"` and a time.
+   Expected: the first command ends without an error. The second shows one timer, and the time of its next run under `NEXT`. With
+   v0.11.0 it shows no timer: that release reboots without a check for a running backup.
 7. **Check.** In the Azure portal, open the VM and select **Auto-shutdown**. Expected: it is off. On the next morning, the server
    still runs, and the last `ph-ops` run has the line `stop: not due`.
 
@@ -896,11 +897,17 @@ and start again by themselves. Nobody has tested this on a real server yet.
 
 - A server that is off at 04:00 does not reboot. Its next start loads the update.
 - If the nightly backup starts between 01:01 and 04:15, the reboot comes 3 hours after the start of the backup.
-- To cancel a planned reboot, run `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
-- The reboot does not wait for a backup, a restore or an upgrade that you started by hand near that time. If it cuts one off, the apps
-  can stay off. Then run `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl recover`.
-- A server that was installed with v0.10.1 or earlier does this only after you upgrade it and then run step 6 of
-  [Switch it on](#switch-it-on) once. You can do that without `always_on`.
+- **While a backup, a restore or an upgrade runs at that time, the server does not reboot.** It tries again the next night. The same
+  is true for every other `sfctl` command that changes something. One that crashed does not stop the reboot.
+- To stop the reboots, run `tailscale ssh admin@<host-dns-name> -t sudo systemctl stop paperclip-hermes-reboot.timer`. They come back
+  with the next start of the server, which also loads the update.
+- A server that was installed with v0.11.0 or earlier does this only after you upgrade it to a later release and then run step 6 of
+  [Switch it on](#switch-it-on) once. You can do that without `always_on`. Until then, v0.11.0 can reboot in the middle of a backup, a
+  restore or an upgrade that you started by hand. If the apps stay off after that, run
+  `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl recover`.
+- A reboot that v0.11.0 already planned for the next night still comes, without the check. To cancel it, run
+  `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
+- If you go back to v0.11.0 or earlier, the check stays. It is gone if you then run `sfctl configure-host` of v0.11.0.
 
 ## Update Docker and Tailscale once a month
 

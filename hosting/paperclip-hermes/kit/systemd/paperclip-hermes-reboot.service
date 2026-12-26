@@ -1,0 +1,15 @@
+[Unit]
+Description=Reboot for an installed update, unless a host operation is running
+# An update that needs a reboot leaves this file. /run is empty after a reboot.
+ConditionPathExists=/run/reboot-required
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStartPre=/usr/bin/mkdir -p -m 0700 /run/paperclip-hermes
+# Only system commands, so the unit also works after a rollback to a release without it. The lock is the flock of
+# backup-restore.py: the kernel frees it when its process ends, so a file that is left over after a crash blocks nothing.
+# The sleep keeps the lock until systemd stops this unit for the reboot, so no operation can start in between.
+ExecStart=/bin/sh -c 'exec 9>>/run/paperclip-hermes/op.lock; if flock --nonblock 9; then systemctl reboot && sleep 60; else echo "Another host operation is running: no reboot until tomorrow"; fi'
+# A command that hangs must not keep the lock.
+TimeoutStartSec=5min
