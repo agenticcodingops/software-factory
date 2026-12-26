@@ -371,6 +371,30 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
     `trust` refuses a drill target (`drill targets are config only`), and the
     ops-SHA check of `trust --apply` counts a SHA approved on a valid drill target.
 
+### The check before the setup
+
+`check` reads everything that would stop the first install later and reports it together
+([how to use it](../../../docs/operator/first-install.md#check-before-you-create-anything)). It takes its values only from
+options, because no configuration file exists yet. It has no `--apply`, writes no file, registers no provider and grants no
+role. A failed point does not stop the other points. The exit code is 1 if a point is `FAILED`. A point without an answer is
+`NOT KNOWN`, which alone does not change the exit code.
+
+| Point | Read | Who may do it |
+| --- | --- | --- |
+| GitHub plan | [organization](https://docs.github.com/en/rest/orgs/orgs#get-an-organization), as in `init` | an organization owner with the scope `admin:org` |
+| GitHub organization owner | [your membership](https://docs.github.com/en/rest/orgs/members#get-an-organization-membership-for-the-authenticated-user) | the same login |
+| Azure Owner role | `az role assignment list`, as in `trust` | everybody with a role on the subscription |
+| Subscription type | [subscription](https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/get). Some types have [no cost data](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data#supported-microsoft-azure-offers) | Owner |
+| Cost data, cost forecast | [query](https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage) and [forecast](https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage). Both are a `POST` that only reads | Owner. In an Enterprise Agreement, also the setting [Account owners can view charges](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/assign-access-acm-data) |
+| VM size, vCPU quota | [SKUs](https://learn.microsoft.com/en-us/rest/api/compute/resource-skus/list) and [usage](https://learn.microsoft.com/en-us/rest/api/compute/usage/list) | Owner |
+| Paired region, names | as in `trust` | Owner |
+| Budget | [Azure Retail Prices](https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices), with the limits that `ph-plan` uses | everybody, no login |
+
+Most `az` commands [register a missing provider](https://github.com/Azure/azure-sdk-for-python/blob/main/sdk/core/azure-mgmt-core/azure/mgmt/core/policies/_base.py)
+by themselves, also when they only read; `az rest` does not. So `check` uses `az rest` for every provider that Azure does not
+[register by default](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-services-resource-providers).
+The one exception, `az storage account list`, runs only after `az provider show` says that `Microsoft.Storage` is registered.
+
 ## Deploy handoff
 
 `ph-deploy` (per target; `target` required on dispatch, resolved from the changed
