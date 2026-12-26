@@ -3,6 +3,7 @@
 - **Status:** Accepted, 2026-12-25, but only for the list [Decided](#decided). Everything in [Proposed](#proposed) is a recommendation and is not accepted yet.
 - **Applies to:** `hosting/paperclip-hermes/`. It changes no code and no setting. [ADR 0001](0001-azure-deployment.md) stays the design of the Azure option. Release v0.10.1 contains option A only, and this ADR adds nothing to it.
 - **Changed on 2026-12-26:** the code after v0.10.1 has an opt-in setting, `always_on`, that lets option A run 24 hours a day ([issue 211](https://github.com/agenticcodingops/software-factory/issues/211)). It has never run on a real Azure server and is not supported yet. The recommendation below does not change.
+- **Also on 2026-12-26:** the code after v0.10.1 can change the size of the VM of option A in one approved run ([Change the size](../operator/first-deploy.md#change-the-size), [issue 212](https://github.com/agenticcodingops/software-factory/issues/212)). It has never run on a real Azure server.
 - **Facts:** terms, plans, prices and product facts were read on 2026-12-25 and change often. Check them again before you rely on them. This is not legal advice.
 - **Words:** the "operator" is the person accountable for a repository. "The kit" is the [Docker Compose kit](../../hosting/paperclip-hermes/kit/README.md). "Plan" means a ChatGPT or Claude subscription. "Documented" means that a page of the vendor describes this kind of use. It does not mean that the vendor names this kit. "Unclear" means that we found no statement that settles it.
 

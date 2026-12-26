@@ -186,7 +186,7 @@ class ReadonlyTestCase(FakeAPITestCase):
             mode="hardening", hardening_applied=False, non_operator_login=None, isolation_destinations=["example-instance:443"], daily_run_hours=2,
             tailnet_operator_login="operator@example.com",
             monthly_credit=100, pilot_monthly_cap=30, headroom=50, billing_period_start_day=1)
-        host = dict(name="a", vm_size="Standard_B2s", location="westeurope", apps={"fixture": "v1"}, resource_group_name="rg-a", subscription_resource_id="/subscriptions/" + guid(1), tenant_id=guid(2))
+        host = dict(name="a", vm_size="Standard_B2as_v2", location="westeurope", apps={"fixture": "v1"}, resource_group_name="rg-a", subscription_resource_id="/subscriptions/" + guid(1), tenant_id=guid(2))
         backend = dict(storage_account_name="sfstate", resource_group_name="rg-vault", subscription_id=guid(1), tenant_id=guid(2))
         # Issue 130: bootstrap.json operator_login is the bare GitHub login; the tailnet operator is instance tailnet_operator_login.
         bootstrap = dict(operator_login="octocat", backends={key: dict(backend, key=key + ".tfstate") for key in ("tailnet", "host-a", "trust")})
@@ -435,6 +435,74 @@ class PlanTests(ReadonlyTestCase):
             self.assertEqual(self.run_cli(), 0, self.output)
             self.assertNotIn("always_on", self.host_variables())
             self.assertEqual(self.output.count(config.ALWAYS_ON_IGNORED), 1)
+
+    def sized(self, live="Standard_B2as_v2", **changes):
+        """A host with a live VM; returns the environment with that VM."""
+        host = dict(self.value("config/host-a.tfvars.json"), **dict(dict(monthly_credit=100, headroom=50, pilot_monthly_cap=30), **changes))
+        for ref in (BASE, HEAD):
+            self.put(ref, "config/host-a.tfvars.json", host)
+        vm = dict(id="/subscriptions/" + guid(1) + "/resourceGroups/rg-a/providers/Microsoft.Compute/virtualMachines/a",
+                  vmId=guid(9), timeCreated="2026-12-01T00:00:00Z", tags={}, **({"hardwareProfile": {"vmSize": live}} if live else {}))
+        return mock.patch.dict(os.environ, VMS=json.dumps([vm]))
+
+    def test_the_plan_keeps_the_live_size_or_says_what_changes(self):
+        b2, b4, d4 = "Standard_B2as_v2", "Standard_B4as_v2", "Standard_D4as_v5"
+        cases = (("no list", b2, {}, b2, None), ("the same size", b2, dict(allowed_vm_sizes=[b2, b4]), b2, None),
+                 ("a live size in the list", b4, dict(allowed_vm_sizes=[b2, b4]), b4, "a: VM size: " + b4 + " is kept"),
+                 ("a live size that left the list", d4, dict(allowed_vm_sizes=[b2, b4]), b2,
+                  "a: VM size: the server has " + d4 + ", which is not in allowed_vm_sizes; ph-deploy changes it to the configured size " + b2),
+                 ("a new vm_size", b2, dict(vm_size=b4), b4, "a: VM size: the server has " + b2 + "; ph-deploy changes it to the configured size " + b4),
+                 ("no live size and no list", None, {}, b2, None))
+        original = self.value("config/host-a.tfvars.json")
+        for name, live, changes, planned, line in cases:
+            with self.subTest(name):
+                self.reset()
+                self.put(BASE, "config/host-a.tfvars.json", original)
+                with self.sized(live, **changes):
+                    self.assertEqual(self.run_cli(), 0, self.output)
+                self.assertEqual(self.host_variables()["vm_size"], planned)
+                if line is None:
+                    self.assertNotIn("VM size:", self.output)
+                    self.assertNotIn("planned size", self.output)
+                else:
+                    self.assertIn(line, self.output)
+                    self.assertIn("planned size " + planned + ": USD 0.1000 an hour, USD 6.00 for 30 days with 2 hours a day", self.output)
+                    self.assertIn("a: budget of the host 30.00, monthly_credit 100.00", self.output)
+                    self.assertNotIn("WARNING: Standard", self.output)
+
+    def test_the_size_warning_uses_the_budget_of_the_plan(self):
+        # The Azure budget follows the host file, ph-cost-guard the instance file: the lower limit counts.
+        with self.sized("Standard_B2as_v2", vm_size="Standard_B4as_v2", pilot_monthly_cap=7):
+            self.assertEqual(self.run_cli(), 0, self.output)
+        self.assertIn("a: budget of the host 7.00", self.output)
+        self.assertIn("a: WARNING: Standard_B4as_v2 costs more than 80 % of the budget", self.output)
+        self.reset()
+        for ref in (BASE, HEAD):
+            self.put(ref, "config/instance.tfvars.json", dict(self.value("config/instance.tfvars.json"), pilot_monthly_cap=7))
+        with self.sized("Standard_B2as_v2", vm_size="Standard_B4as_v2"):
+            self.assertEqual(self.run_cli(), 0, self.output)
+        self.assertIn("a: WARNING: Standard_B4as_v2 costs more than 80 % of the budget of the host in 30 days", self.output)
+
+    def test_wrong_sizes_are_refused(self):
+        original = self.value("config/host-a.tfvars.json")
+        for change, text in ((dict(vm_size="Standard_B4ps_v2"), "vm_size in the host file"), (dict(vm_size="Standard_D4as_v6"), "vm_size in the host file"),
+                             (dict(vm_size="unknown"), "vm_size in the host file"), (dict(allowed_vm_sizes=[]), "allowed_vm_sizes in the host file"),
+                             (dict(allowed_vm_sizes="Standard_B4as_v2"), "allowed_vm_sizes in the host file"),
+                             (dict(allowed_vm_sizes=["Standard_B4as_v2", "Standard_B4s_v2"]), "allowed_vm_sizes in the host file")):
+            with self.subTest(change):
+                self.reset()
+                self.put(BASE, "config/host-a.tfvars.json", original)
+                with self.sized(**change):
+                    self.assertEqual(self.run_cli(), 1)
+                self.assertIn("host a: " + text, self.output)
+                self.assertIn("Basv2", self.output)
+                self.assertFalse([r for r in self.records("terraform") if Path(r["directory"]).name == "host"])
+        with self.subTest("a list needs the live size"):
+            self.reset()
+            self.put(BASE, "config/host-a.tfvars.json", original)
+            with self.sized(None, allowed_vm_sizes=["Standard_B2as_v2"]):
+                self.assertEqual(self.run_cli(), 1)
+            self.assertIn("host a: Azure did not return the size of the VM", self.output)
 
     def test_always_on_needs_the_mail_address_and_the_webhook_application(self):
         application = {"object_id": guid(41), "identifier_uri": "api://" + guid(42), "monitor_application_id": guid(43)}
@@ -967,11 +1035,11 @@ class PlanTests(ReadonlyTestCase):
         self.event_name("pull_request")
         self.pr_files = [dict(filename="config/host-a.tfvars.json", status="modified")]
         value = self.value("config/host-a.tfvars.json", HEAD)
-        value.update(vm_size="Standard_B4ms", apps=["paperclip"])
+        value.update(vm_size="Standard_B4as_v2", apps=["paperclip"])
         self.put(HEAD, "config/host-a.tfvars.json", value)
         self.assertEqual(self.run_cli(), 0, self.error)
         host = next(r for r in self.records("terraform") if r["argv"][0] == "plan" and Path(r["directory"]).name == "host")
-        self.assertEqual(host["variables"]["vm_size"], "Standard_B4ms")
+        self.assertEqual(host["variables"]["vm_size"], "Standard_B4as_v2")
         self.assertEqual(host["variables"]["apps"], ["paperclip"])
         self.assertEqual(host["env"]["ARM_SUBSCRIPTION_ID"], guid(1))
         self.assertIn('a: apps ["paperclip"]', self.output)

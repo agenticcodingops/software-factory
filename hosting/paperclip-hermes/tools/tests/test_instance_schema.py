@@ -198,6 +198,7 @@ READERS = {
     "config.vault_move": lambda files: config.vault_move(),
     "bootstrap drill target": drill_entry,
     "config.host": lambda files: config.host("pilot"),
+    "config.wanted_size": lambda files: config.wanted_size(files["host.tfvars"]),
     "config.client_id": lambda files: [config.client_id("pilot", identity, side) for side in ("vault", "target")
                                        for identity in config.IDENTITIES if (identity, side) != ("mint", "target")],
     "resolve": lambda files: resolve.resolve("pilot"),
@@ -350,6 +351,9 @@ BAD += [("host.tfvars", *case) for case in (
     ("name", "pilot host", "VM lookup"), ("name", "", "VM lookup"), ("pilot_monthly_cap", 0, "ph-cost-guard"),
     ("deallocator_role_id", role("example"), "bootstrap.deallocator_role"), ("deallocator_role_id", guid(3), "bootstrap.deallocator_role"),
     ("tenant_id", "example.com", "alert-app.py"), ("alert_application/monitor_application_id", "Azure Monitor", "alert-app.py"),
+    ("vm_size", "Standard_B4ps_v2", "tf:host:Basv2, Dasv5 or Easv5"), ("vm_size", "Standard_D4as_v6", "config.wanted_size"),
+    ("allowed_vm_sizes", "Standard_B2as_v2", "config.wanted_size"), ("allowed_vm_sizes", [], "config.wanted_size"),
+    ("allowed_vm_sizes", ["Standard_B2as_v2", "Standard_B4als_v2"], "config.wanted_size"),
     ("vm_size", "Standard B2", "ph-move drill size"), ("location", "UK South", "ph-move drill size"))]
 BAD += [("bootstrap", *case) for case in (
     ("org", ABSENT, "bootstrap settings"), ("instance_repo", "", "bootstrap settings"), ("operator_login", ABSENT, "bootstrap settings"),
@@ -370,6 +374,7 @@ GOOD = [
     ("target", "unknown_key", [1]), ("target", "tenant", guid(2)), ("target", "location", "westeurope"),
     ("host.tfvars", "unknown_key", 1), ("host.tfvars", "$schema", ABSENT), ("host.tfvars", "apps", ["hermes"]),
     ("host.tfvars", "apps", ["hermes", "paperclip"]), ("host.tfvars", "vm_size", "Standard_B4as_v2"),
+    ("host.tfvars", "allowed_vm_sizes", ["Standard_B2as_v2", "Standard_B4as_v2"]),
     ("host.tfvars", "name", "Pilot_1.a"), ("host.tfvars", "tenant_id", guid(2).upper()), ("instance.tfvars", "pilot_monthly_cap", 40),
     ("instance.tfvars", "location", "UK South"),
     ("host.tfvars", "tags", {"team": "a"}), ("host.tfvars", "parked", True), ("host.tfvars", "always_on", True), ("host.tfvars", "always_on", False), ("host.tfvars", "alert_application/note", "x"),
@@ -508,8 +513,10 @@ class SchemaSourceTests(unittest.TestCase):
         text = (TERRAFORM / "stacks/host/variables.tf").read_text()
         blocks = dict(re.findall(r'(?ms)^variable "(\w+)" \{\n(.*?)^\}', text))
         schema = SCHEMAS["host.tfvars"]
-        self.assertEqual(set(schema["properties"]) - {"$schema"}, set(blocks) - set(WORKFLOW_INPUTS))
-        self.assertLessEqual(set(schema["properties"]) - {"$schema"}, bootstrap.HOST_VARIABLES)
+        listed = set(schema["properties"]) - {"$schema"}
+        self.assertLessEqual(bootstrap.HOST_SETTINGS, listed)  # only the workflows read these
+        self.assertEqual(listed - bootstrap.HOST_SETTINGS, set(blocks) - set(WORKFLOW_INPUTS))
+        self.assertLessEqual(listed - bootstrap.HOST_SETTINGS, bootstrap.HOST_VARIABLES)
         kinds = {"string": "string", "number": "number", "bool": "boolean", "set(string)": "array", "map(string)": "object"}
         for name, block in blocks.items():
             if name in WORKFLOW_INPUTS:
@@ -525,6 +532,20 @@ class SchemaSourceTests(unittest.TestCase):
                     self.assertEqual(schema["properties"][name]["default"], json.loads(default[1]))
         zones = json.loads((TERRAFORM / "modules/host/windows-zones.json").read_text())
         self.assertEqual(schema["properties"]["timezone"]["enum"], sorted(zones))
+
+    def test_every_place_allows_the_same_vm_sizes(self):
+        keys = SCHEMAS["host.tfvars"]["properties"]
+        self.assertEqual({keys["vm_size"]["pattern"], keys["allowed_vm_sizes"]["items"]["pattern"]}, {config.VM_SIZE})
+        for place in ("modules/host", "stacks/host"):
+            block = re.search(r'(?ms)^variable "vm_size" \{\n(.*?)^\}', (TERRAFORM / place / "variables.tf").read_text())[1]
+            with self.subTest(place=place):
+                self.assertEqual(re.findall(r'var\.vm_size == null \|\| can\(regex\("(.*)", var\.vm_size\)\)$', block, re.M), [config.VM_SIZE])
+        for size, allowed in (("Standard_B2as_v2", True), ("Standard_D96as_v5", True), ("Standard_E20as_v5", True), ("Standard_D20as_v5", False),
+                              ("Standard_B4als_v2", False), ("Standard_B2ats_v2", False), ("Standard_B4ps_v2", False), ("Standard_B4s_v2", False),
+                              ("Standard_D4ads_v5", False), ("Standard_D4as_v6", False), ("Standard_E4-2as_v5", False),
+                              ("Standard_E112ias_v5", False), ("standard_b4as_v2", False), ("Standard_B4as_v2 ", False)):
+            with self.subTest(size=size):
+                self.assertEqual(re.search(config.VM_SIZE, size) is not None, allowed)
 
     def test_instance_schema_copies_the_code(self):
         schema = SCHEMAS["instance.tfvars"]

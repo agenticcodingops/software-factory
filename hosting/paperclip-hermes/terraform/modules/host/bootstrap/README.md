@@ -160,14 +160,14 @@ it is never automatically replaced.
 ## Storage and package pins
 
 The template uses `/dev/disk/azure/scsi1/lun0`, the documented SCSI path for the
-default `B*as_v2` sizes with SCSI controllers. The `vm_size` override is not
-validated for controller type. An NVMe-controller override has no matching SCSI
-path; a new unlabeled disk then leaves `/data` unmounted and causes preparation
-exit 6. See [Azure disk mapping](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/azure-to-guest-disk-mapping),
+default `B*as_v2` sizes with SCSI controllers. `vm_size` accepts only the x64
+families Basv2, Dasv5 and Easv5, which have SCSI. A size with an NVMe controller
+has no matching SCSI path; a new unlabeled disk then leaves `/data` unmounted
+and causes preparation exit 6. See [Azure disk mapping](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/azure-to-guest-disk-mapping),
 [azure-vm-utils](https://learn.microsoft.com/en-us/azure/virtual-machines/linux/azure-virtual-machine-utilities)
 and [Ubuntu's image notes](https://ubuntu.com/blog/ubuntu-azure-vm-utils-included).
 P19 must confirm the exact link on Ubuntu 24.04 for the chosen `vm_size`,
-including a SCSI default and an NVMe override, and test retained-disk rebuilds.
+and test retained-disk rebuilds.
 The root-only cloud-init per-boot initializer scans the whole device, with the
 first and last MiB checked first, then every interior byte. The data disk is a
 fixed 64 GiB; this full read costs one slow first boot. The scan deadline defaults

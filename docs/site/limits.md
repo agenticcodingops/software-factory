@@ -1,6 +1,6 @@
 # Limits
 
-> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status). The texts about `always_on` and the nightly reboot were checked on 2026-12-26 against the code that adds them. No release up to v0.10.1 contains them.
+> Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status). The texts about `always_on`, the nightly reboot and the size of the server were checked on 2026-12-26 against the code that adds them. No release up to v0.10.1 contains them.
 
 Read this page before you install. It says what the first installable release does not do.
 
@@ -63,6 +63,7 @@ What the design does not cover:
   - the apps pause every night for the backup. Nobody has measured for how long;
   - the host stops, and stays off, when nobody approves a renewal within 30 days, or when a cost limit is reached. If a `ph-ops` run cannot read the settings from GitHub, it uses the daily stop and can stop the host too. No workflow starts it again; `ph-ops` only opens the issue `host-off`;
   - when GitHub Actions does not run, there is no check of the backups, no stop at the expiry date and no alert, and `shutdown_time` no longer protects you. Only the Azure budgets still act ([what you lose](../operator/cost.md#when-github-actions-does-not-run)).
+- **Changing the size of the host has never run on a real Azure server.** One approved run can do it, after v0.10.1. The apps are away meanwhile, and nobody has measured for how long. If Azure cannot provide the new size, the run goes back to the old one. If that fails too, the host stays off until you start it. Only x64 sizes of the families Basv2, Dasv5 and Easv5 are accepted ([Change the size](../operator/first-deploy.md#change-the-size); [issue 212](https://github.com/agenticcodingops/software-factory/issues/212)).
 - **The host can reboot at about 04:00 local time**, only when a security update needs it. This is true for all hosts, and it has not been tested on a real server ([details](../operator/first-deploy.md#the-server-can-reboot-at-night)).
 - **Docker and Tailscale are not updated automatically.** You do it by hand once a month ([steps](../operator/first-deploy.md#update-docker-and-tailscale-once-a-month)).
 - **Only the same release can finish an interrupted first install** ([First deploy, B4](../operator/first-deploy.md#b4-when-the-run-stops)).
@@ -105,6 +106,7 @@ All of these were open on 2026-12-25. The link shows the state now.
 | [90](https://github.com/agenticcodingops/software-factory/issues/90) | Follow-ups for teardown and restore |
 | [58](https://github.com/agenticcodingops/software-factory/issues/58), [86](https://github.com/agenticcodingops/software-factory/issues/86) | Follow-ups for the ops and deploy workflows |
 | [211](https://github.com/agenticcodingops/software-factory/issues/211) | The mode for 24 hours a day: what must be proven on a real server |
+| [212](https://github.com/agenticcodingops/software-factory/issues/212) | Changing the size of the host: what must be proven on a real server |
 | [186](https://github.com/agenticcodingops/software-factory/issues/186) | The stop by an Azure budget takes no backup. The missing mail is solved in the code |
 | [159](https://github.com/agenticcodingops/software-factory/issues/159) | What to do with a first install that stopped halfway |
 | [177](https://github.com/agenticcodingops/software-factory/issues/177) | More checks for hosts that install from a fork |

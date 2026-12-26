@@ -73,6 +73,15 @@ variable "vm_size" {
   type        = string
   description = "Optional per-target size override."
   default     = null
+  # tools/sfwf/config.py and the host schema have the same pattern. These families are x64 and have a SCSI data disk:
+  # https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/basv2-series
+  # https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dasv5-series
+  # https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/memory-optimized/easv5-series
+  # https://learn.microsoft.com/en-us/azure/virtual-machines/nvme-overview
+  validation {
+    condition     = var.vm_size == null || can(regex("^Standard_(B(2|4|8|16|32)as_v2|D(2|4|8|16|32|48|64|96)as_v5|E(2|4|8|16|20|32|48|64|96)as_v5)$", var.vm_size))
+    error_message = "vm_size must be a Basv2, Dasv5 or Easv5 size, for example Standard_B4as_v2."
+  }
 }
 
 variable "shutdown_time" {

@@ -19,7 +19,7 @@ import host_state_fixture as host_state
 from test_sfwf_azure import CUSTOM, DIGEST
 from test_terraform_guards import module
 from trust_fixture import targets as trust_targets
-from sfwf import tailnet, terraform
+from sfwf import config, plan, tailnet, terraform
 
 BASE = Path(__file__).resolve().parents[2] / "terraform"
 renderer = module("render-host")
@@ -57,6 +57,25 @@ class PinTests(unittest.TestCase):
         for path in (BASE / "modules").glob("*/versions.tf"):
             for version in re.findall(r'version\s*=\s*"([^\"]+)"', path.read_text()):
                 self.assertIn("<", version)
+
+    def test_the_tools_and_terraform_have_the_same_default_vm_size(self):
+        text = (BASE / "modules/host/main.tf").read_text()
+        two, one = re.search(r'sku_size\s*= coalesce\(var\.vm_size, length\(var\.apps\) == 2 \? "(\w+)" : "(\w+)"\)\n', text).groups()
+        for apps, size in ((None, two), (["paperclip", "hermes"], two), (["paperclip"], one), (["hermes"], one)):
+            for values in ({}, {"vm_size": None}):
+                with self.subTest(apps=apps, values=values):
+                    self.assertEqual(config.wanted_size(values | ({} if apps is None else {"apps": apps}), None, "")[0], size)
+        self.assertEqual(config.wanted_size({"vm_size": "Standard_B8as_v2"}, None, "")[0], "Standard_B8as_v2")
+
+    def test_the_cost_lines_use_the_budget_formula_of_terraform(self):
+        self.assertIn("rg_budget = max(5, floor(var.override_cost ? var.pilot_monthly_cap : min(var.pilot_monthly_cap, var.headroom)))",
+                      (BASE / "modules/guardrails/main.tf").read_text())
+        block = re.search(r'variable "pilot_monthly_cap" \{(.*?)\n\}', (BASE / "stacks/host/variables.tf").read_text(), re.S)[1]
+        self.assertEqual(int(re.search(r"default\s*= (\d+)", block)[1]), plan.HOST_CAP)
+        for host, budget in ((dict(headroom=50), 35), (dict(headroom=7.9), 7), (dict(headroom=1), 5),
+                             (dict(headroom=1, pilot_monthly_cap=7.9, override_cost=True), 7)):
+            with self.subTest(host):
+                self.assertEqual(plan.azure_budget(host), budget)
 
     def test_protection_and_join_generation_are_literal_and_independent(self):
         text = (BASE / "modules/host/main.tf").read_text()

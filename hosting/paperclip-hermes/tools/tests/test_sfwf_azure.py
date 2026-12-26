@@ -611,8 +611,8 @@ class AzureBaseTests(unittest.TestCase):
             raise subprocess.TimeoutExpired(argv, timeout)
         with mock.patch.object(azure, "_login_entry", return_value={"directory": "/nonexistent"}), \
                 mock.patch.object(azure, "vm_show", return_value={"id": RESOURCE}), mock.patch.object(azure.subprocess, "run", side_effect=run) as calls:
-            for call, seconds in ((azure.start, 900), (azure.deallocate, 120)):
-                with self.subTest(call.__name__), self.assertRaisesRegex(context.WorkflowError, "^azure-error: CLI request timed out$"):
+            for call, seconds in ((azure.start, 900), (azure.deallocate, 120), (lambda t: azure.set_size(t, "Standard_B4as_v2"), 600)):
+                with self.subTest(seconds), self.assertRaisesRegex(context.WorkflowError, "^azure-error: CLI request timed out$"):
                     call("demo")
                 self.assertEqual(calls.call_args.kwargs["timeout"], seconds)
 
@@ -777,6 +777,28 @@ class AzureBaseTests(unittest.TestCase):
         self.assertEqual(azure.expires(tags), "date")
         self.assertIsNone(azure.expires({"owner": "me"}))
         self.assertIsNone(azure.expires({"Expires": "date", "expires": "date"}))
+
+    def test_the_size_of_the_vm_is_read_and_written_alone(self):
+        vm = dict(id=RESOURCE, location="uksouth", tags={}, vmId=guid(10), timeCreated="2026-11-30T10:00:00Z",
+                  hardwareProfile={"vmSize": "Standard_B2as_v2"})
+        with mock.patch.object(azure, "az", return_value=[vm]) as run:
+            self.assertEqual(azure.vm_show("demo")["vm_size"], "Standard_B2as_v2")
+            self.assertEqual(run.call_count, 1)
+            for bad in (None, {}, {"vmSize": None}, {"vmSize": "a b"}, {"vmSize": 4}):
+                run.return_value = [dict(vm, hardwareProfile=bad)]
+                self.assertNotIn("vm_size", azure.vm_show("demo"))
+        with mock.patch.object(azure, "vm_show", return_value={"id": RESOURCE}), mock.patch.object(azure, "az") as run:
+            azure.set_size("demo", "Standard_B4as_v2")
+            self.assertEqual(run.call_args.args, ("resource", "patch", "--ids", RESOURCE, "--api-version", "2024-07-01",
+                                                  "--properties", '{"hardwareProfile": {"vmSize": "Standard_B4as_v2"}}'))
+            run.return_value = [{"name": "Standard_B2as_v2"}, {"name": "Standard_D4as_v5"}]
+            self.assertEqual(azure.resize_options("demo"), {"Standard_B2as_v2", "Standard_D4as_v5"})
+            for bad in (None, {}, [{}], ["Standard_B2as_v2"]):
+                run.return_value = bad
+                with self.assertRaises(context.WorkflowError):
+                    azure.resize_options("demo")
+            with self.assertRaises(context.WorkflowError):
+                azure.set_size("demo", "a b")
 
     def test_vm_show_zero_one_two_and_required_fields(self):
         vm = dict(id=RESOURCE, location="uksouth", properties={"vmId": guid(10).upper(), "timeCreated": "2026-11-30T10:00:00Z"}, tags={})

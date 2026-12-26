@@ -389,6 +389,7 @@ def _rebuild(job):
         status, _ = runcmd.agent(t, "status")
         if rebuild_finished(vm, status, job.sha, t):
             raise deploy.refused("phase-finished", FINISHED.format(t=t, rg=rg))
+    variables = deploy.sized(variables, vm)
     # Step 3.
     if vm is not None and not job.maintenance:
         prepare(job, vm)

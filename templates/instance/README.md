@@ -184,7 +184,9 @@ Do not merge this PR before step 2 of [Install a later release](https://github.c
 is done: until then Azure refuses the sign-in of the new release.
 
 Renovate does not update `schemas/`, `.vscode/settings.json` or `AGENTS.md`. After an upgrade, copy
-them from `templates/instance/` at the new release tag.
+them from `templates/instance/` at the new release tag. It does not add a new input to `.github/workflows/ph-deploy.yml` either,
+such as `vm_size`: add it by hand, and only when the upgrade is finished
+([steps](https://github.com/agenticcodingops/software-factory/blob/main/docs/operator/first-deploy.md#add-the-input-to-an-existing-installation)).
 
 ## Optional bot review
 

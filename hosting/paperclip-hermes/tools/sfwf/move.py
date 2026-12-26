@@ -555,7 +555,7 @@ def _hostname():
 def drill_estimate(variables):
     """Retail Prices for the drill's size and region times DRILL_HOURS (plan.costs's filter and meter rules)."""
     try:
-        size, location = variables["vm_size"], variables["location"]
+        size, location = config.base_size(variables), variables["location"]
         if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location)):
             raise ValueError()
         filter_text = (f"serviceName eq 'Virtual Machines' and armRegionName eq '{location}' and armSkuName eq '{size}' "
@@ -613,6 +613,7 @@ def _prepare(job):
     vm = azure.vm_show(t)
     if vm is not None and vm["tags"].get("sf-approved-sha"):
         raise deploy.refused("phase-finished", "destination already authorized")
+    variables = deploy.sized(variables, vm)
     job.line("prepare: VM " + (vm["id"] if vm else "absent") + " before apply")
     # Step 3: maintenance and start; never restore_power (no stop record, no backup).
     if vm is not None:
