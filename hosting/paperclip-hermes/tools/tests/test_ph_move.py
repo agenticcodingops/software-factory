@@ -761,6 +761,24 @@ class PrepareTests(MoveTestCase):
             self.assertIsNone(self.run_phase("prepare"), self.stdout)
             self.assertFalse([p for p in self.http_requests if p.startswith("/prices")])
 
+    def test_a_wrong_target_file_is_not_reported_as_a_cost_problem_of_the_drill(self):
+        text = "resource_group_name required in config/targets/demo.json"
+        self.ready_prepare()
+        self.drill("prepare")
+        self.use_delivery()
+        self.cost_error = "read"  # the cost query needs the same file
+        with mock.patch.object(config, "host", side_effect=config.ConfigError(text)):
+            error = self.run_phase("prepare")
+        self.refused(error, "instance-setting-missing")
+        self.assertIn(text, str(error))
+        self.assertNotIn("unavailable", self.stdout)
+        self.assertFalse([e for e in self.log if e[0] == "apply"])
+
+    def test_the_drill_does_not_read_the_target_file_again_after_a_cost_answer(self):
+        with mock.patch.object(move, "drill_estimate", return_value=1.0), mock.patch.object(deploy, "costs", return_value=(900.0, [])), \
+                mock.patch.object(config, "host", side_effect=config.ConfigError("unavailable")):
+            move.drill_headroom(mock.Mock(), "demo", {})
+
     def test_the_drill_estimate_uses_the_default_size(self):
         for values, size in (({}, "Standard_B4as_v2"), ({"vm_size": None, "apps": ["hermes"]}, "Standard_B2as_v2")):
             with self.subTest(size), mock.patch.object(move.cost, "retail_prices", return_value=[

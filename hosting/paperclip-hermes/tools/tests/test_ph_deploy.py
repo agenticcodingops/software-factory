@@ -143,6 +143,7 @@ class DeployTestCase(World, unittest.TestCase):
 class InitSettingsTests(unittest.TestCase):
     """Issue 229: a refusal of deploy._init names the file and the setting that is wrong, and shows no value."""
 
+    caller, identity = staticmethod(deploy._init), "deploy"
     BAD = "11111111-2222-3333-4444-5555555555zz"
     INSTANCE, TARGET_FILE = "config/instance.tfvars.json", "config/targets/pilot.json"
 
@@ -166,13 +167,15 @@ class InitSettingsTests(unittest.TestCase):
             return copy.deepcopy(files[path])
         with mock.patch.object(config, "load", load), mock.patch.object(deploy.terraform, "tf") as tf:
             try:
-                deploy._init("stack", name, "pilot", side)
+                self.caller("stack", name, "pilot", side)
             except context.WorkflowError as exc:
                 tf.assert_not_called()
                 for value in (*ids.values(), self.BAD, "wrong-value"):
                     self.assertNotIn(value, str(exc))
                 return str(exc)
             tf.assert_called_once()
+            self.assertEqual({key: tf.call_args.kwargs[key] for key in ("target", "identity", "side")},
+                             {"target": "pilot", "identity": self.identity, "side": side})
             return None
 
     def test_a_refusal_names_the_file_and_the_setting(self):
@@ -223,6 +226,12 @@ class InitSettingsTests(unittest.TestCase):
             with self.subTest(backend=name):
                 self.assertEqual(self.init(name, side, lambda files: files.pop(self.TARGET_FILE)),
                                  "instance-setting-missing: configuration absent: " + self.TARGET_FILE)
+
+
+class PlanInitSettingsTests(InitSettingsTests):
+    """Issue 249: plan.init, which ph-plan runs first, gives the same texts."""
+
+    caller, identity = staticmethod(plan.init), "plan"
 
 
 class GuardTests(DeployTestCase):
