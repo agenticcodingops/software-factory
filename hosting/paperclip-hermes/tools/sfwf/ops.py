@@ -738,20 +738,27 @@ def op_running(kit):
 BACKUP_LIMIT = timedelta(hours=2, minutes=30)
 
 
+def backup_too_old(kit, now):
+    """True when last-op says "running" for a backup that started longer ago than any backup can run."""
+    op = (kit or {}).get("last-op") or {}
+    try:
+        return (op.get("operation") == "backup" and op.get("phase") == "running"
+                and now - timeguard.instant(op.get("started_at")) > BACKUP_LIMIT)
+    except (ValueError, TypeError):
+        return False
+
+
 def backup_cut_off(run):
     """True when last-op says "running" for a backup that cannot run any more, after a reset of the host for example.
 
     Only the next backup writes last-op again: sfctl recover closes service-op alone (kit-control.py
     recover_service_operation), and a host that dies during the upload leaves nothing to recover. Recover holds op.lock,
-    so no backup ran while it did. If this is wrong, the kit refuses the new backup at op.lock.
+    so no backup ran while it did. If this is wrong, the kit refuses the new backup at op.lock. A stop has no such
+    guard, so stop() uses backup_too_old alone: a backup can have started after the recover.
     """
     op = (run.kit or {}).get("last-op") or {}
-    if op.get("operation") != "backup" or op.get("phase") != "running":
-        return False
-    try:
-        return run.recovered or run.now() - timeguard.instant(op.get("started_at")) > BACKUP_LIMIT
-    except (ValueError, TypeError):
-        return False
+    return (run.recovered and op.get("operation") == "backup" and op.get("phase") == "running"
+            or backup_too_old(run.kit, run.now()))
 
 
 def _waiting(run, tags, kit):
@@ -759,7 +766,8 @@ def _waiting(run, tags, kit):
         maintenance = timedelta(0) < timeguard.instant(tags.get("sf-maintenance-until")) - run.now() <= timeguard.MAINTENANCE_CAP
     except (ValueError, TypeError):
         maintenance = False
-    locked = host_initialized(run.state) and run.mode != "refuse" and isinstance(kit, dict) and (op_running(kit) or service_unresolved(kit))
+    locked = host_initialized(run.state) and run.mode != "refuse" and isinstance(kit, dict) and (
+        op_running(kit) and not backup_too_old(kit, run.now()) or service_unresolved(kit))
     return maintenance or locked
 
 
@@ -824,7 +832,7 @@ def stop(run, reason="pre-stop"):
             recovered = []
             run.kit = kit
             run.duty("recover before stop", lambda: recovered.append(recover(run)))
-            if recovered != [True] and op_running(kit):
+            if recovered != [True] and op_running(kit) and not backup_too_old(kit, run.now()):
                 run.finding("stop-outstanding", "Stop skipped: op.lock unresolved after 20 minutes.")
                 run.failed = True
                 return
