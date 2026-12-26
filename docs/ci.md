@@ -118,6 +118,10 @@ and regression tests under `hosting/paperclip-hermes/tools/tests` in an isolated
 A score counts killed mutants against all generated mutants, including equivalent survivors.
 See the [guard mutation notes](../ci/guard-mutation.md) for the equivalent mutants and for what is not covered.
 
+The reusable workflow **sf-diff-mutation** mutates only the Python code that a pull request changes in risk tiers T2 and T3, and
+fails below the floor of the tier. This repository does not run it on its own changes yet; its self-test runs when the gate changes. See the
+[diff mutation gate](../ci/diff-mutation.md).
+
 ### Parallel tests
 
 The tools tests and the Bats suites run one job for each CPU. To run one test after another, for example to
