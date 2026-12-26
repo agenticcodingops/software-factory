@@ -112,6 +112,9 @@ month of 31 days (744 hours). **They are right only if nothing else in the subsc
   of these disks: about £0.0015 for 10,000. Five a second, all month, are about £2. Nobody has measured the real number. After
   the first week, look at **Cost analysis** and correct the cap.
 - With another region, size or currency, use the same formula with your own prices.
+- **Do not take the smaller VM for both apps to save money.** Nobody has measured yet if 8 GiB of memory is enough for both. With
+  both apps, each one may use at most 70 % of the memory, and a task that needs more is stopped
+  ([Memory limits](../../hosting/paperclip-hermes/kit/README.md#memory-limits)).
 
 ## What stops the VM
 

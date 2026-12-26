@@ -730,6 +730,7 @@ These are UK retail estimates for `Standard_B4as_v2`: about £0.142 an hour, plu
 - 14-hour uptime cap.
 - `always_on = false`. With `true`, the three defaults above do not stop the host, and `shutdown_time` only sets the time of the backup (decision 13).
 - Every host reboots at 04:00 local time when an installed update needs it, or 3 hours after the start of the nightly backup when the two are close. `sfctl configure-host` writes the setting.
+- With both applications, each one may use at most 70 % of the memory of the host. With one application there is no limit. The number is not measured yet (issue 213).
 - `billing_period_start_day` = 17 for this operator.
 - **RG budget:**
   - amount = max(£5, min(`pilot_monthly_cap` (£35), headroom)), or `pilot_monthly_cap` when `override_cost` is set;
