@@ -27,10 +27,10 @@ class CountTestCase(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
 
-    def count(self, source, *arguments, floor=1, must_run=()):
+    def count(self, source, *arguments, floor=1, must_run=(), **more):
         """Return the exit status and output of a run with these rules for the suite."""
         counts = self.root / "test-counts.json"
-        counts.write_text(json.dumps({"example": {"floor": floor, "must_run": list(must_run)}}), encoding="utf-8")
+        counts.write_text(json.dumps({"example": {"floor": floor, "must_run": list(must_run), **more}}), encoding="utf-8")
         output = io.StringIO()
         with mock.patch.object(count_tests, "COUNTS", counts), \
                 contextlib.redirect_stdout(output), contextlib.redirect_stderr(output):
@@ -74,6 +74,43 @@ class RuleTests(CountTestCase):
                 self.assertEqual(status, 1, output)
                 self.assertIn(f"example: {problem}\n", output)
 
+    def test_a_failed_tap_test_fails_whatever_its_name_holds(self):
+        # Bats does not escape a # in the name of a test.
+        for name in ("b # skip", "b # todo", "b # SKIP no tool", "b # TODO later", "# skip"):
+            with self.subTest(name=name):
+                status, output = self.count(self.report("run.tap", f"1..2\nok 1 a\nnot ok 2 {name}\n"))
+                self.assertEqual((status, output), (1, "example: 1 tests passed, but the plan is 2\n"
+                                                       "example: 1 ran, 0 skipped (floor 1)\n"))
+
+    def test_a_not_ok_line_fails_also_when_the_plan_is_whole(self):
+        # Real output of Bats when teardown_file fails: after the last planned test, or before the tests of the next file.
+        for text, ran in (("1..2\nok 1 a\nok 2 b\nnot ok 3 teardown_file failed\n", 2),
+                          ("1..3\nok 1 a\nok 2 b\nnot ok 3 teardown_file failed\nok 3 c\n", 3)):
+            with self.subTest(text=text):
+                self.assertEqual(self.count(self.report("run.tap", text)),
+                                 (1, "example: the plan is complete, but the report has: not ok 3 teardown_file failed\n"
+                                     f"example: {ran} ran, 0 skipped (floor 1)\n"))
+
+    def test_only_the_top_level_of_a_tap_report_counts(self):
+        # Bats writes no subtests, but a test can print such lines to file descriptor 3.
+        text = "1..1\n    ok 1 printed\n    ok 2 printed\n    1..2\nok 1 a\n"
+        self.assertEqual(self.count(self.report("run.tap", text)), (0, "example: 1 ran, 0 skipped (floor 1)\n"))
+
+    def test_a_junit_report_that_holds_fewer_tests_than_it_declares_fails(self):
+        for name, problem in (("lost-test.xml", "declares tests=3, but holds 2"),
+                              ("lost-skip.xml", "declares skipped=2, but holds 1")):
+            with self.subTest(name=name):
+                status, output = self.count(ROOT / "ci/tests/fixtures/test-count-guard" / name)
+                self.assertEqual(status, 1)
+                self.assertIn(f"example: <testsuite> {problem}\n", output)
+
+    def test_a_suite_can_ignore_the_totals_of_its_junit_report(self):
+        # pytest 9 counts each passed subtest in "tests", but writes no testcase for it.
+        report = self.report("run.xml", '<testsuite tests="3"><testcase name="a"/></testsuite>')
+        self.assertEqual(self.count(report), (1, "example: <testsuite> declares tests=3, but holds 1\n"
+                                                 "example: 1 ran, 0 skipped (floor 1)\n"))
+        self.assertEqual(self.count(report, ignore_totals=True), (0, "example: 1 ran, 0 skipped (floor 1)\n"))
+
     def test_must_run_tests_may_not_be_skipped_or_missing(self):
         report = self.report("run.tap", self.TAP)
         for wanted, problem in (("second", "was skipped"), ("third", "was skipped"), ("fir", "is missing")):
@@ -93,6 +130,13 @@ class RuleTests(CountTestCase):
         self.assertEqual(self.count(report, floor=3, must_run=["kit.test_a.Whole", "kit.test_a.Part.test_one"]),
                          (0, "example: 3 ran, 1 skipped (floor 3)\n"))
         self.assertEqual(self.count(report, must_run=["kit.test_a.Part"])[0], 1)
+
+    def test_a_failure_or_a_doctype_in_a_junit_report_fails(self):
+        cases = '<testsuite><testcase classname="a" name="b"/><testcase classname="a" name="c">{}</testcase></testsuite>'
+        status, output = self.count(self.report("run.xml", cases.format("<failure/>")))
+        self.assertEqual((status, output), (1, "example: 1 tests failed\nexample: 2 ran, 0 skipped (floor 1)\n"))
+        with self.assertRaisesRegex(ValueError, "DOCTYPE"):
+            self.count(self.report("run.xml", "<!DOCTYPE testsuite>" + cases.format("")))
 
     def test_an_unreadable_report_or_unknown_suite_stops_the_run(self):
         for source in (self.root / "missing.tap", self.report("cut.xml", "<testsuites><testcase")):
@@ -266,10 +310,17 @@ class RepositoryTests(unittest.TestCase):
         counts = json.loads(count_tests.COUNTS.read_text(encoding="utf-8"))
         used = re.findall(r"-m ci\.count_tests ([a-z-]+) ", CHECK + CI + PACKAGE)
         used += re.findall(r"^ *bats_suite ([a-z-]+) ", CHECK, re.MULTILINE)
+        # ci/check-terraform.sh checks every stack in one loop.
+        terraform = (ROOT / "ci/check-terraform.sh").read_text(encoding="utf-8")
+        self.assertIn('  suite=terraform-$(basename "$stack")\n', terraform)
+        self.assertIn('  python3 -m ci.count_tests "$suite" ', terraform)
+        used += [f"terraform-{path.parent.name}" for path in
+                 (ROOT / "hosting/paperclip-hermes/terraform/stacks").glob("*/main.tf")]
         self.assertEqual(set(used), set(counts))
         for suite, rules in counts.items():
             with self.subTest(suite=suite):
-                self.assertEqual(set(rules), {"floor", "must_run"})
+                self.assertEqual(set(rules) - {"ignore_totals"}, {"floor", "must_run"})
+                self.assertIs(type(rules.get("ignore_totals", False)), bool)
                 self.assertGreater(rules["floor"], 0)
 
     def test_no_suite_runs_without_the_count(self):

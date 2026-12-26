@@ -1,0 +1,1 @@
+<testsuites><testsuite name="lost" tests="2" skipped="2"><testcase name="a"/><testcase name="b"><skipped/></testcase></testsuite></testsuites>

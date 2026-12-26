@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+  <testsuite name="outer" tests="4" failures="0" errors="0">
+    <testcase classname="shop.Cart" name="adds"/>
+    <testsuite name="inner">
+      <testcase classname="shop.Cart" name="removes"/>
+      <testsuite name="innermost">
+        <testcase classname="shop.Login" name="needs_root"><skipped message="requires root"/></testcase>
+      </testsuite>
+    </testsuite>
+    <testcase name="no_class"/>
+  </testsuite>
+</testsuites>
