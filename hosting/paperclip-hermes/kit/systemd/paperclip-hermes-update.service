@@ -1,0 +1,13 @@
+[Unit]
+Description=Update Docker and Tailscale, unless a host operation is running
+Wants=network-online.target
+# When Ubuntu's own updates run at that moment, they end first.
+After=network-online.target docker.service apt-daily.service apt-daily-upgrade.service
+RequiresMountsFor=/data
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/local/sbin/paperclip-hermes-update
+# A command that hangs must not keep the lock. This is also before the time of the reboot.
+TimeoutStartSec=50min

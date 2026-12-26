@@ -37,6 +37,7 @@ spec = importlib.util.spec_from_file_location('hermes_providers', KIT / 'contain
 providers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(providers)
 LOCK_DIR = Path('/run/paperclip-hermes')
+UPDATE_UNIT = 'paperclip-hermes-update.service'
 BACKUP_ENV_FILE = Path('/etc/paperclip-hermes/backup.env')
 # The Compose project sfctl, the backups and upgrades manage.
 PROJECT = 'paperclip-hermes'
@@ -880,6 +881,17 @@ def clear_stale(parent):
             print('Removed stale private staging ' + path.name, file=sys.stderr)
 
 
+def update_runs():
+    # The update of Docker and Tailscale often runs just after the start of the host, when a workflow sends its first
+    # commands. They wait for it. The unit is 'activating' until it ends, for at most 50 minutes.
+    try:
+        return run(['systemctl', 'show', '--property=ActiveState', '--value', UPDATE_UNIT]).strip() == 'activating'
+    except Interrupted:
+        raise
+    except RecoveryError:
+        return False
+
+
 @contextmanager
 def locked():
     import fcntl
@@ -891,10 +903,19 @@ def locked():
     descriptor = os.open(LOCK_DIR / 'op.lock',
                          os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
     try:
-        try:
-            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RecoveryError('Another host operation is running') from None
+        busy = False
+        while True:
+            # Asked before the next try: an update that has just ended is then no refusal.
+            updating = busy and update_runs()
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if busy and not updating:
+                    raise RecoveryError('Another host operation is running') from None
+            if updating:
+                time.sleep(2)
+            busy = True
         yield descriptor
     finally:
         os.close(descriptor)

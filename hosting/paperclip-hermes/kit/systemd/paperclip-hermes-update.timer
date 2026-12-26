@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily update of Docker and Tailscale
+
+[Timer]
+OnCalendar=*-*-* 03:00:00
+# A server that was off at this time runs the update at its next start, before the applications start.
+Persistent=true
+RandomizedDelaySec=0
+Unit=paperclip-hermes-update.service
+
+[Install]
+WantedBy=timers.target

@@ -41,6 +41,9 @@ def isolate_host_state(tmp_path, monkeypatch):
     monkeypatch.setattr(c, 'HOST', tmp_path / 'default-host')
     (tmp_path / 'apt.conf.d').mkdir()
     monkeypatch.setattr(c, 'APT_CONF', tmp_path / 'apt.conf.d')
+    (tmp_path / 'default-sbin').mkdir()
+    monkeypatch.setattr(c, 'SBIN', tmp_path / 'default-sbin')
+    monkeypatch.setattr(c, 'REBOOT_REQUIRED', tmp_path / 'reboot-required')
     (tmp_path / 'default-units').mkdir()
     monkeypatch.setattr(c, 'UNITS', tmp_path / 'default-units')
     monkeypatch.setattr(c, 'CGROUP', tmp_path / 'cgroup')
@@ -665,6 +668,10 @@ def test_a_host_reboots_for_updates_away_from_the_backup(tmp_path, shutdown, reb
             c.configure_host()
     timer = (units / 'paperclip-hermes-reboot.timer').read_text()
     assert f'\nOnCalendar=*-*-* {reboot}:00 Europe/London\n' in timer and 'Persistent=false' in timer
+    # The update of Docker and Tailscale comes one hour earlier.
+    assert f'\nOnCalendar=*-*-* {int(reboot[:2]) - 1:02}{reboot[2:]}:00 Europe/London\n' in (units / 'paperclip-hermes-update.timer').read_text()
+    script = c.SBIN / 'paperclip-hermes-update'
+    assert script.read_bytes() == (KIT / 'systemd/paperclip-hermes-update.py').read_bytes() and script.stat().st_mode & 0o777 == 0o755
     # Ubuntu's own reboot does not look at op.lock, so it is off. The file has the name of the one that v0.11.0 wrote.
     path = c.APT_CONF / '52paperclip-hermes-reboot'
     assert [item.name for item in c.APT_CONF.iterdir()] == [path.name]
@@ -750,6 +757,157 @@ with r.locked():
         operation.kill()
     assert (r.LOCK_DIR / 'op.lock').exists()
     assert nightly_reboot()[0] == REBOOTED
+
+
+# Issue 230: the update of Docker and Tailscale, with tools that only write down their calls.
+@pytest.fixture
+def host_update(tmp_path, monkeypatch):
+    source = importlib.util.spec_from_file_location('host_update', KIT / 'systemd/paperclip-hermes-update.py')
+    u = importlib.util.module_from_spec(source)
+    source.loader.exec_module(u)
+    tools = tmp_path / 'tools'
+    tools.mkdir()
+    for name, value in (('LOCKS', r.LOCK_DIR), ('STATE', c.STATE), ('CONFIG', c.HOST / 'config.json'), ('WAIT', 0), ('HEALTH', ['sfctl', 'health'])):
+        monkeypatch.setattr(u, name, value)
+    monkeypatch.setitem(u.ENVIRONMENT, 'PATH', f'{tools}:/usr/bin:/bin')
+    for name in ('versions', 'new', 'held', 'fails', 'calls'):
+        (tools / name).write_text('')
+    (tools / 'versions').write_text(''.join(f'{name} installed 1\n' for name in (*u.DOCKER, 'tailscale')))
+    log = f'''#!/bin/sh
+cd {tools}
+flock --nonblock {r.LOCK_DIR}/op.lock true && lock=free || lock=held
+echo "$(basename "$0") $* $lock $(sed 's/.*"result": "\\([a-z]*\\)".*/\\1/' {c.STATE}/last-update.json 2>/dev/null)" >> calls
+while read -r word; do case "$(basename "$0") $*" in *"$word"*) exit 100;; esac; done < fails
+'''
+    for name, rest in (('apt-get', 'case "$*" in *update*|*--download-only*) ;; *) [ ! -s new ] || cp new versions;; esac\n'), ('dpkg', ''), ('sfctl', '')):
+        (tools / name).write_text(log + rest)
+    # As the real one: a line for each package that dpkg knows.
+    (tools / 'dpkg-query').write_text(f'#!/bin/sh\nshift 2\nfor name; do grep "^$name " {tools}/versions; done\n')
+    (tools / 'apt-mark').write_text(f'#!/bin/sh\ncat {tools}/held\n')
+    for path in tools.iterdir():
+        path.chmod(0o755)
+
+    def start(**files):
+        for name, text in files.items():
+            (tools / name).write_text(text)
+        (tools / 'calls').write_text('')
+        code = u.main()
+        path = c.STATE / 'last-update.json'
+        assert path.stat().st_mode & 0o777 == 0o600
+        record = json.loads(path.read_text())
+        return code, record['result'], (tools / 'calls').read_text().splitlines(), record
+    start.module, start.new = u, ''.join(f'{name} installed 2\n' for name in (*u.DOCKER, 'tailscale'))
+    return start
+
+
+def test_an_update_runs_under_the_lock_and_checks_the_health_after_it(host_update):
+    code, result, calls, record = host_update(new=host_update.new)
+    assert (code, result) == (0, 'ok') and record['current_at']
+    dpkg, source, download, install, health = calls
+    names = ' '.join((*host_update.module.DOCKER, 'tailscale'))
+    assert dpkg == 'dpkg --force-confold --configure -a held '
+    assert 'APT::Update::Error-Mode=any update held' in source
+    assert '--download-only ' + names + ' held ' in download
+    # The record says that an update runs from just before the first change.
+    assert install.endswith('--force-confold install --only-upgrade --no-remove -y ' + names + ' held running')
+    # The applications of a host that has just started need the lock to start, so the check does not hold it.
+    assert health == 'sfctl health free running'
+    environment = host_update.module.ENVIRONMENT
+    assert (environment['DEBIAN_FRONTEND'], environment['NEEDRESTART_SUSPEND']) == ('noninteractive', '1')
+    # Nothing new: nothing restarts, and there is no health check.
+    code, result, calls, _ = host_update()
+    assert (code, result, len(calls)) == (0, 'ok', 4)
+
+
+def test_a_busy_host_postpones_the_update(host_update):
+    code, result, calls, record = 0, 'postponed', [], {}
+    with r.locked():
+        assert host_update(new=host_update.new)[:3] == (code, result, calls)
+    lock = r.LOCK_DIR / 'bootstrap.lock'
+    with subprocess.Popen(['flock', str(lock), 'sh', '-c', 'echo locked; read -r line'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as bootstrap:
+        assert bootstrap.stdout.readline() == 'locked\n'
+        assert host_update()[:3] == (code, result, calls)
+        bootstrap.communicate('\n')
+    for name, journal in (('last-op', {'operation': 'upgrade', 'phase': 'healthy-awaiting-handoff'}), ('service-op', {'operation': 'backup', 'phase': 'running'})):
+        r.atomic_json(c.STATE / (name + '.json'), journal)
+        assert host_update()[:3] == (code, result, calls)
+        r.atomic_json(c.STATE / (name + '.json'), {**journal, 'phase': 'complete'})
+    record = host_update()[3]
+    assert record['result'] == 'ok'
+    with r.locked():
+        assert host_update()[3]['current_at'] == record['current_at']  # the age of the last good run stays
+
+
+@pytest.mark.parametrize('fails', ['update', '--download-only'])
+def test_a_source_that_does_not_answer_changes_nothing(host_update, fails):
+    code, result, calls, record = host_update(new=host_update.new, fails=fails + '\n')
+    assert (code, result, record.get('current_at')) == (0, 'postponed', None)
+    assert fails in calls[-1] and not any('running' in call for call in calls)
+
+
+@pytest.mark.parametrize('fails, result', [('-y docker-ce', 'failed'), ('sfctl', 'unhealthy')])
+def test_a_failure_stays_visible_until_a_run_ends_well(host_update, fails, result):
+    assert host_update(new=host_update.new, fails=fails + '\n')[:2] == (1, result)
+    assert host_update(fails='update\n')[:2] == (0, result)  # postponed: nothing was proved
+    # The next run finishes what was cut off, and checks the health also when nothing is new.
+    code, ending, calls, _ = host_update(fails='')
+    assert (code, ending) == (0, 'ok')
+    assert calls[0].startswith('dpkg --force-confold --configure -a ') and calls[-1].startswith('sfctl health free')
+
+
+def test_docker_can_be_off_and_a_held_package_stays(host_update):
+    def names(**files):
+        return next(call for call in host_update(**files)[2] if '--download-only' in call).split('--download-only ')[1].split(' held')[0]
+    assert names(held='docker-ce\ncontainerd.io\n') == 'docker-ce-cli docker-buildx-plugin docker-compose-plugin tailscale'
+    with patch.object(sys, 'argv', ['sfctl', 'docker-updates', 'off']), patch.object(r.signal, 'signal'):
+        assert c.main() == 0
+    assert names(held='') == 'tailscale'
+    # A host without Docker gets none.
+    assert names(versions='docker-ce config-files 1\ntailscale installed 1\n') == 'tailscale'
+
+
+def test_a_command_waits_for_a_running_update_only(monkeypatch):
+    states = []
+
+    def run(args, **kwargs):
+        assert args == ['systemctl', 'show', '--property=ActiveState', '--value', 'paperclip-hermes-update.service']
+        states.append(1)
+        if len(states) == 3:
+            holder.__exit__(None, None, None)
+        return 'activating\n'
+    holder = r.locked()
+    holder.__enter__()
+    with patch.object(r, 'run', return_value='inactive\n'), patch.object(r.time, 'sleep') as sleep:
+        with pytest.raises(r.RecoveryError, match='Another host operation'), r.locked():
+            pass
+        sleep.assert_not_called()
+    with patch.object(r, 'run', side_effect=run), patch.object(r.time, 'sleep') as sleep, r.locked():
+        assert sleep.call_count == 2
+
+
+@pytest.mark.parametrize('setting, timer, package, expected', [
+    ('1', 'enabled', 'installed', True), ('0', 'enabled', 'installed', False), ('', 'enabled', 'installed', False),
+    ('1', None, 'installed', False), ('1', 'enabled', None, False)])
+def test_the_status_reports_the_updates(setting, timer, package, expected, capsys):
+    answers = {'apt-config': setting, 'systemctl': timer, 'dpkg-query': package}
+    with patch.object(c, 'probe', side_effect=lambda args: answers[args[0]]):
+        assert c.update_status() == {'result': None, 'at': None, 'current_at': None, 'docker': True, 'security_updates': expected, 'reboot_waits': False}
+        c.REBOOT_REQUIRED.touch()
+        r.atomic_json(c.STATE / 'last-update.json', {'result': 'ok', 'at': 'a', 'current_at': 'b'})
+        c.write_host_config({'docker_updates': False})
+        assert c.update_status() == {'result': 'ok', 'at': 'a', 'current_at': 'b', 'docker': False, 'security_updates': expected, 'reboot_waits': True}
+        (c.HOST / 'config.json').write_text('{')
+        assert c.update_status()['docker'] is None
+        (c.HOST / 'config.json').unlink()
+        with patch.object(r, 'run'):
+            c.configure_host()
+        assert ('security updates of Ubuntu are off' in capsys.readouterr().err) == (not expected)
+
+
+def test_the_update_ends_before_the_reboot():
+    unit = (KIT / 'systemd/paperclip-hermes-update.service').read_text()
+    assert '\nTimeoutStartSec=50min\n' in unit and '\nType=oneshot\n' in unit
+    assert '\nPersistent=true\n' in (KIT / 'systemd/paperclip-hermes-update.timer').read_text()
 
 
 def test_a_backup_ends_before_the_reboot():
@@ -3752,6 +3910,7 @@ def test_the_largest_status_fits_into_the_answer_of_azure(capsys):
             'github-token': {'expires_at': '2026-12-30 12:00:00 UTC', 'token_sha256': 'a' * 64},
             'last-restore': {'protocol': 1, 'backup_id': 'a' * 32, 'blob': 'backups/migrated/' + 'a' * 64 + '.age', 'vm_id': vm,
                              'activated': True, 'volumes_sha256': 'a' * 64, 'completed_at': now},
+            'last-update': {'result': 'postponed', 'at': now, 'current_at': now},
             'join-started': {'protocol': 1, 'started_at': now}}.items():
         r.atomic_json(c.STATE / (name + '.json'), record)
     memory = {name: {'killed_7d': 9999999, 'limit_mib': 9999999} for name in ('paperclip', 'hermes', 'other')}
@@ -3822,6 +3981,9 @@ def test_configure_install_writes_the_settings_and_is_repeatable(fresh_host):
     assert {mode for _, mode in files.values()} == {0o600}
     assert fresh_host() == (result, commands)
     assert install_files() == files
+    c.write_host_config(c.host_config() | {'docker_updates': False})
+    fresh_host()
+    assert c.host_config()['docker_updates'] is False
 
 
 def test_configure_install_writes_a_provider_only_when_it_is_not_openai(fresh_host):

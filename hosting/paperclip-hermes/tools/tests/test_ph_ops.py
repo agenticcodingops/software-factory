@@ -940,6 +940,64 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(union,expected);self.assertEqual(table[file],expected)
 
 
+class UpdateTests(Fixture, unittest.TestCase):
+    """Issue 230: the line about the updates of the host, and the alert host-update."""
+
+    def setUp(self):
+        self.setup_fixture()
+
+    def observe(self, result="ok", age=0, current=0, **changes):
+        def date(hours):
+            return None if hours is None else (self.now - timedelta(hours=hours)).isoformat()
+        self.log.clear()
+        self.kit["updates"] = {"result": result, "at": date(age), "current_at": date(current), "docker": True,
+                               "security_updates": True, "reboot_waits": False} | changes
+        self.assertIsNotNone(self.run_ops())
+        return self.seen()
+
+    def seen(self):
+        lines = [line for line in self.status_text().splitlines() if line.startswith("updates: ")]
+        alerted = [entry[1][4] for entry in self.log if entry[0] == "alert" and entry[1][0] == "host-update"]
+        return lines, alerted, ("resolve", ("host-update", "primary", "ops")) in self.log
+
+    def test_the_line_shows_the_age_and_a_waiting_restart(self):
+        (line,), alerted, closed = self.observe(docker=False, security_updates=False, reboot_waits=True)
+        day = self.now.strftime("%Y-%m-%d %H:%M UTC")
+        self.assertEqual(line, f"updates: Docker and Tailscale last up to date: {day}; last run: ok at {day}; Docker updates: off; "
+                               "security updates of Ubuntu: OFF; restart: waiting")
+        self.assertEqual((alerted, closed), ([], True))
+
+    def test_only_a_real_problem_opens_the_alert(self):
+        ill, long = {"healthy": False, "checks": {}}, 15 * 24
+        for result, age, current, health, problem in (
+                ("failed", 0, 0, self.health, "did not end well"), ("unhealthy", 0, 0, ill, "still not healthy"), ("unhealthy", 0, 0, self.health, ""),
+                ("running", 0, 0, ill, None), ("running", 2, 0, self.health, "was cut off"), ("postponed", 0, 24, self.health, ""),
+                ("postponed", 0, long, self.health, "postponed each time"), ("postponed", 0, None, self.health, "postponed each time"),
+                ("ok", long, long, self.health, "")):
+            with self.subTest(result=result, age=age, current=current, problem=problem):
+                self.health = health
+                _, alerted, closed = self.observe(result, age, current)
+                self.assertEqual((len(alerted), closed), (1 if problem else 0, problem == ""))
+                if problem:
+                    self.assertIn(problem, alerted[0])
+
+    def test_wrong_values_or_no_report_change_no_alert(self):
+        for changes in ({"result": "free text"}, {"result": ["ok"]}, {"at": "free text"}, {"at": 7}, {"result": None, "at": None, "current_at": None}):
+            with self.subTest(changes=changes):
+                lines, alerted, closed = self.observe(**{"docker": "free text", **changes})
+                self.assertEqual((len(lines), alerted, closed), (1, [], False))
+                self.assertNotIn("free text", self.status_text())
+        for report in (None, "free text", 7):
+            self.kit["updates"] = report
+            self.log.clear(); self.run_ops()
+            self.assertEqual(self.seen(), (["updates: not reported by the kit"], [], False))
+
+    def test_the_alert_fails_no_run(self):
+        with mock.patch.object(alerts, "open_or_update", side_effect=RuntimeError):
+            self.observe("failed")
+        self.assertIn("update alert: notification unavailable", self.status_text())
+
+
 class MemoryTests(Fixture, unittest.TestCase):
     """Issue 213: the memory line of every run with a running host, and the alert memory-kill."""
 

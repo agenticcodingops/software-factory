@@ -29,7 +29,7 @@ cd -- "$kit"
 # world-writable /run/lock; open without truncating whatever is there.
 install -d -m 0700 -o root -g root /run/paperclip-hermes
 exec 9>>/run/paperclip-hermes/bootstrap.lock
-flock -n 9 || die 'Another bootstrap is running.'
+flock -n 9 || die 'Another bootstrap or an update of Docker is running.'
 if [[ $prepare_only == no ]]; then
     python3 kit-control.py prepare-config
     python3 host-config.py validate-env
