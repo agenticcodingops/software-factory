@@ -86,6 +86,11 @@ PROVIDERS = ("Microsoft.Compute", "Microsoft.Network", "Microsoft.Logic", "Micro
 TERRAFORM_STOP = 600  # seconds that an interrupted Terraform gets to save its state and release the lock
 INTERRUPTS = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}
 CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOME", "AZURE_CONFIG_DIR"}
+# Subscription types without cost data in Cost Management. CSP_2015-05-01 is not here: a type with cost data has the same ID.
+# https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data#supported-microsoft-azure-offers
+NO_COST_DATA = {"AzureForStudents_2018-01-01", "DreamSpark_2015-02-01", "Sponsored_2016-01-01"}
+CHECK_NUMBERS = ("hours", "monthly_credit", "headroom", "pilot_monthly_cap")
+CHECK_OPTIONS = ("prefix", "state_account", "currency", "vm_size", *CHECK_NUMBERS)
 OUTPUT_FAILED = False
 
 
@@ -137,6 +142,10 @@ def terminal_restored():
 
 class Refusal(Exception):
     pass
+
+
+class Unread(Refusal):
+    """A read gave no answer, so nothing is known about what it asks."""
 
 
 def require(test, message):
@@ -495,8 +504,8 @@ class Bootstrap:
                           f"{' (lock ID ' + lock[1].decode() + ')' if lock else ''}. Another run uses it now, or an earlier run was cut off. "
                           "First make sure that no other bootstrap command and no workflow of the instance repository runs. If none runs, "
                           "docs/operator/first-install.md step A8 says how to remove the lock")
-        require(proc.returncode == 0 or (not_found and re.match(rb"HTTP/\S+ 404[ \r\n]", proc.stdout)),
-                f"{args[0]} operation failed (diagnostics withheld; may contain secrets)")
+        if proc.returncode and not (not_found and re.match(rb"HTTP/\S+ 404[ \r\n]", proc.stdout)):
+            raise Unread(f"{args[0]} operation failed (diagnostics withheld; may contain secrets)")
         if raw:
             return proc.stdout
         return json.loads(proc.stdout) if proc.stdout.strip() else {}
@@ -598,7 +607,7 @@ class Bootstrap:
 
     def operator(self, subscription):
         account = self.az("account", "show", "--subscription", subscription)
-        require(account.get("user", {}).get("type") == "user", "Operator's own az user login required")
+        require(account.get("user", {}).get("type") == "user", "Operator's own az user login required: run az login with your own user")
         # `az ad` has no --subscription and asks the tenant of the default subscription. The token of this subscription
         # asks its own tenant, where a guest operator has another object ID.
         # https://learn.microsoft.com/en-us/graph/api/user-get
@@ -606,7 +615,8 @@ class Bootstrap:
         user = self.http("GET", "https://graph.microsoft.com/v1.0/me", token)
         roles = self.az("role", "assignment", "list", "--assignee-object-id", user["id"],
                         "--scope", f"/subscriptions/{subscription}", "--include-inherited", "--subscription", subscription)
-        require(any(r.get("roleDefinitionName") == "Owner" for r in roles), "Operator must be Owner")
+        require(any(r.get("roleDefinitionName") == "Owner" for r in roles), "Operator must be Owner: give the Owner role on the "
+                "subscription to your own user, not only to a group that you are in")
         return user["id"], account["tenantId"]
 
     def retry(self, fn, wait=RETRY):
@@ -1229,6 +1239,14 @@ class Bootstrap:
         if published != receipt:
             progress("NOTICE re-run init --apply to publish the rulesets receipt; instance logins refuse until its bootstrap PR merges")
 
+    def check_plan(self, org):
+        organization = self.gh(f"orgs/{org}")
+        # GitHub leaves the plan out for a login that may not see it, so a missing plan says nothing about the plan.
+        if not organization.get("plan"):
+            raise Unread("GitHub did not show the plan of the organization: " + ORG_SCOPE)
+        require(organization["plan"].get("name") == "enterprise", "Verified GitHub Enterprise required; Free/Pro/Team/unknown refused. "
+                "Use an organization on GitHub Enterprise")
+
     def init(self):
         if getattr(self.a, "source_repo", None):
             # Refuse before any write: init records source_repo, the source that probe and trust are bound to.
@@ -1238,10 +1256,7 @@ class Bootstrap:
                 "An interrupted clearance refresh was not checked for latches: rerun rulesets --apply first")
         machine = self.machine_user()
         org = self.cfg("org")
-        organization = self.gh(f"orgs/{org}")
-        # GitHub leaves the plan out for a login that may not see it, so a missing plan says nothing about the plan.
-        require(organization.get("plan"), "GitHub did not show the plan of the organization: " + ORG_SCOPE)
-        require(organization["plan"].get("name") == "enterprise", "Verified GitHub Enterprise required; Free/Pro/Team/unknown refused")
+        self.check_plan(org)
         try:
             policy = self.gh(f"orgs/{org}/actions/permissions")
         except Refusal:
@@ -1885,8 +1900,9 @@ class Bootstrap:
             if self.interrupted:
                 raise
             regions = None
-        require(regions, f"Azure did not give its list of regions, so it is not known if {location} has a paired region. "
-                "This run has created nothing. Run the same command again")
+        if not regions:
+            raise Unread(f"Azure did not give its list of regions, so it is not known if {location} has a paired region. "
+                         "This run has created nothing. Run the same command again")
         name = location.replace(" ", "").lower()
         require(name in regions, f"Azure does not list the region {location} for the vault subscription. Check location in config/instance.tfvars.json")
         require(regions[name], f"The region {location} has no paired region, and the storage of the state and the backups "
@@ -1919,6 +1935,203 @@ class Bootstrap:
                 "state account, prefix for a name that contains the prefix. If an earlier run already created the state account, a new prefix "
                 "also needs a new state_account_name")
 
+    def subscription(self, subscription):
+        # `az account show` prints the local profile, which has no spending limit; only Azure Resource Manager returns it.
+        # https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/get
+        return self.az("rest", "--method", "get", "--url", f"https://management.azure.com/subscriptions/{subscription}?api-version=2022-12-01")
+
+    def check_spending(self, answer):
+        """A vault in the subscription of the host must not go off together with it when the credit is used up."""
+        require((answer.get("subscriptionPolicies") or {}).get("spendingLimit") in ("Off", "CurrentPeriodOff") or self.a.accept_vault_risk,
+                "Spending-limited same-subscription vault refused; --accept-vault-risk required. A separate vault subscription is "
+                "better: docs/operator/first-install.md step A8")
+
+    @staticmethod
+    def check_account_names(prefix, state):
+        require(prefix and re.fullmatch(r"[a-z0-9]{1,17}", prefix), "Supply a 1-17 lowercase alphanumeric prefix in instance.tfvars.json")
+        require(state and re.fullmatch(r"[a-z0-9]{3,24}", state), "Supply state_account_name: 3-24 lowercase letters and digits")
+
+    def cost_read(self, subscription, kind, body):
+        """kind "query": the cost so far. kind "forecast". Both are a POST that only reads. {}: Azure has no answer yet."""
+        # Forecast answers with an error, not with empty rows, while the subscription has too little cost history, and with
+        # SubscriptionNotFound in the first 48 hours of a subscription.
+        # https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes#faileddependency
+        return self.az("rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{subscription}/providers/Microsoft.CostManagement/{kind}?api-version=2025-03-01",
+                       "--body", "@/dev/stdin", data=body, empty_on=rb"Failed ?Dependency|SubscriptionNotFound")
+
+    def compute_list(self, subscription, path, query):
+        """A listing of Microsoft.Compute. `az vm list-skus` and `az vm list-usage` would register a missing provider; `az rest` does not.
+
+        https://github.com/Azure/azure-sdk-for-python/blob/main/sdk/core/azure-mgmt-core/azure/mgmt/core/policies/_base.py
+        """
+        url, entries = f"https://management.azure.com/subscriptions/{subscription}/providers/Microsoft.Compute/{path}?{query}", []
+        for _ in range(100):
+            page = self.az("rest", "--method", "get", "--url", url)
+            entries += page["value"]
+            url = page.get("nextLink")
+            if not url:
+                return entries
+            require(url.startswith("https://management.azure.com/"), "Azure gave an unsafe address for the next page")
+        raise Unread("An Azure listing has more than 100 pages")
+
+    def check(self):
+        """Read everything that would stop the first install later, and report it together. This command only reads.
+
+        A point that could not be read is NOT KNOWN, never OK.
+        """
+        from sfwf import config as sfconfig, cost, ops, plan
+        missing = [name for name in ("org", "operator_login", "vault_subscription", "subscription", "location", "prefix", "state_account",
+                                     "currency", *CHECK_NUMBERS) if getattr(self.a, name) in (None, "")]
+        require(not missing, "check needs " + ", ".join("--" + name.replace("_", "-") for name in missing))
+        org, vault, target, location, prefix = self.a.org, self.a.vault_subscription, self.a.subscription, self.a.location, self.a.prefix
+        size = self.a.vm_size or sfconfig.base_size({})
+        numbers = {name: getattr(self.a, name) for name in CHECK_NUMBERS}
+        require(all(0 < value < float("inf") for value in numbers.values()), "The numbers for check must be greater than 0")
+        require(numbers["hours"] <= 14 or numbers["hours"] == 24,
+                "--hours: a server runs at most 14 hours a day, or 24 with always_on")
+        # Any day does: only the answer counts here, not the amount. docs/operator/cost.md sets override_cost for a server with always_on.
+        always_on = numbers["hours"] == 24
+        settings = {**numbers, "billing_period_start_day": 1, "override_cost": always_on}
+        start, end, credit, budget = ops.cost_settings(None, _utcnow(), lambda _target, name, default=None: settings.get(name, default))
+        results, sku = [], {}
+
+        def point(label, read, unknown, options=None):
+            """options: what to change here, for a check whose text names the configuration file."""
+            try:
+                results.append(("OK", label, read()))
+            except Exception as error:
+                if self.interrupted:
+                    raise
+                failed = isinstance(error, Refusal) and not isinstance(error, Unread)
+                hint = f". If you have no config/instance.tfvars.json yet, change {options} and your list of values" if options else ""
+                results.append(("FAILED", label, str(error) + hint) if failed else ("NOT KNOWN", label, unknown))
+
+        def enterprise():
+            self.check_plan(org)
+            return "GitHub Enterprise"
+
+        def organization_owner():
+            # https://docs.github.com/en/rest/orgs/members#get-an-organization-membership-for-the-authenticated-user
+            member = self.gh(f"user/memberships/orgs/{org}")
+            require(member["user"]["login"].casefold() == self.a.operator_login.casefold(),
+                    "gh is signed in as another user than --operator-login. Run gh auth login with your own login")
+            require((member["role"], member["state"]) == ("admin", "active"),
+                    "your login is not an owner of the organization. An owner must make you one")
+            return "your login is an owner"
+
+        def owner(subscription):
+            self.operator(subscription)
+            return "your login has the role"
+
+        def kind(subscription):
+            answer = self.subscription(subscription)
+            state, policies = answer["state"], answer["subscriptionPolicies"]
+            quota, limit = policies["quotaId"], policies["spendingLimit"]
+            # https://learn.microsoft.com/en-us/azure/cost-management-billing/manage/subscription-states
+            require(state in ("Enabled", "PastDue"), f"the state of the subscription is {state}, so Azure creates nothing in it. "
+                    "Open the subscription in the Azure portal, which says why, or use another one")
+            require(subscription != target or quota not in NO_COST_DATA, f"Azure gives no cost data for a subscription of the type {quota}, "
+                    "and the workflows need it. Use a subscription of another type")
+            if vault == target:
+                self.check_spending(answer)
+            return f"{quota}, spending limit {limit}"
+
+        def read_cost(name, body):
+            try:
+                return self.cost_read(target, name, pack(body))
+            except Refusal:
+                if self.interrupted:
+                    raise
+                raise Refusal("Azure refused the request or did not answer. Run check again. If it stays: in an Enterprise Agreement the "
+                              "setting Account owners can view charges must be on") from None
+
+        def cost_data():
+            # https://learn.microsoft.com/en-us/rest/api/cost-management/query/usage
+            read_cost("query", {"type": "ActualCost", "timeframe": "MonthToDate", "dataset": {
+                "granularity": "None", "aggregation": {"totalCost": {"name": "PreTaxCost", "function": "Sum"}}}})["properties"]["rows"]
+            return "Azure gives it"
+
+        def forecast():
+            answer = read_cost("forecast", ops.forecast_body(start, end))
+            if not answer["properties"]["rows"] or not ops.has_forecast(answer):
+                raise Unread("no forecast")
+            return "Azure gives one"
+
+        def vm_size():
+            require(sfconfig.vm_size_valid(size), f"this product cannot use {size}: {sfconfig.VM_SIZE_FAMILIES}")
+            # https://learn.microsoft.com/en-us/rest/api/compute/resource-skus/list
+            found = [item for item in self.compute_list(target, "skus", f"api-version=2021-07-01&$filter=location%20eq%20'{location}'")
+                     if item["resourceType"] == "virtualMachines" and item["name"].lower() == size.lower()]
+            require(found, f"Azure does not offer {size} in {location}. Choose another size or another region")
+            sku.update(family=found[0]["family"], vcpus=next(int(c["value"]) for c in found[0]["capabilities"] if c["name"] == "vCPUs"))
+            # The host uses no availability zone, so a restriction of zones does not stop it. az vm list-skus decides in the same way:
+            # https://github.com/Azure/azure-cli/blob/dev/src/azure-cli/azure/cli/command_modules/vm/_vm_utils.py (is_sku_available)
+            restrictions = found[0].get("restrictions") or []
+            require(all(item["type"] == "Zone" for item in restrictions), f"Azure restricts {size} in {location} for this subscription. "
+                    "Choose another size or another region, or ask Azure support for access")
+            return f"{size} is offered in {location}" + (". Azure restricts only its zones, and this product uses none" if restrictions else "")
+
+        def quota():
+            # https://learn.microsoft.com/en-us/rest/api/compute/usage/list
+            free = {item["name"]["value"].lower(): int(item["limit"]) - int(item["currentValue"])
+                    for item in self.compute_list(target, f"locations/{location}/usages", "api-version=2024-07-01")}
+            family, need = sku["family"], sku["vcpus"]
+            text = f"{size} needs {need} vCPUs. Free: {free['cores']} in the region, {free[family.lower()]} in the family {family}"
+            require(need <= min(free["cores"], free[family.lower()]),
+                    text + ". Ask for more: https://learn.microsoft.com/en-us/azure/quotas/per-vm-quota-requests")
+            return text
+
+        def region():
+            self.check_region(vault, location)
+            return f"{location} has a paired region"
+
+        def account_names():
+            self.check_account_names(prefix, self.a.state_account)
+            rg = f"rg-{prefix}-vault"
+            # check_names lists the accounts of the group with a command that would register a missing provider.
+            exists = any(group["name"] == rg for group in self.az("group", "list", "--subscription", vault)) and self.az(
+                "provider", "show", "--namespace", "Microsoft.Storage", "--subscription", vault)["registrationState"] == "Registered"
+            self.check_names(vault, rg if exists else None, location, (self.a.state_account, prefix + "backups", prefix + "staging"), "kv-" + prefix)
+            return "all four are free, or yours already"
+
+        def budget_fits():
+            currency = self.a.currency.upper()
+            progress(f"READ HTTPS GET {plan.PRICES_ENDPOINT}", flush=True)
+            monthly = plan.hourly_price(size, location, currency) * numbers["hours"] * 30
+            text = f"{size} costs {currency} {monthly:.2f} for 30 days with {numbers['hours']:g} hours a day, without its disks and its IP address"
+            if always_on:
+                text += ". A server with always_on needs override_cost true in its host file, and this line counts with it"
+            limits = ["35 days cost more than " + limit for limit in plan.limits_passed(monthly, credit, budget)]
+            if cost.headroom(credit, 0, monthly) < numbers["headroom"]:
+                limits.append("less than headroom is left of monthly_credit")
+            require(not limits, f"{text}. But {', and '.join(limits)}. Change these numbers or plan fewer hours: docs/operator/cost.md")
+            return text
+
+        point("GitHub plan", enterprise, "GitHub did not show the plan of the organization: " + ORG_SCOPE)
+        point("GitHub organization owner", organization_owner, "GitHub did not show your role in the organization: " + ORG_SCOPE)
+        names = {vault: "vault subscription", target: "target subscription"}
+        for subscription, name in ({vault: "vault and target subscription"} if vault == target else names).items():
+            unread = "Azure did not answer. Run az login, compare the subscription ID and run check again"
+            point("Azure Owner role, " + name, lambda subscription=subscription: owner(subscription), unread)
+            point("Azure subscription type, " + name, lambda subscription=subscription: kind(subscription), unread)
+        point("Azure cost data", cost_data, "Azure has none yet. This is normal in the first 48 hours of a subscription. Run check again later")
+        point("Azure cost forecast", forecast, "Azure has none yet. This is normal until about a week after the first charges. "
+              "docs/operator/first-install.md step A8 says how to go on without one")
+        point("VM size", vm_size, "Azure did not answer. This is normal in a subscription that has never used a VM. Clear this line before "
+              f"step A8, because you cannot change the region after it: run az vm list-skus --location {location} --size {size} "
+              f"--subscription {target} -o table, which registers Microsoft.Compute or says what is wrong. Then run check again")
+        point("vCPU quota", quota, "Azure did not answer. Run check again" if sku else
+              "the vCPUs of the size are not known. Do first what the line VM size says")
+        point("Paired region", region, "Azure did not give its list of regions. Run check again", "--location")
+        point("Names of the storage accounts and the key vault", account_names, "Azure did not answer. This is normal in a subscription "
+              "that has never used storage or Key Vault. Step A8 checks the names before it creates anything", "--prefix or --state-account")
+        point("Budget", budget_fits, f"no price for {size} in {location}. Compare --location and --currency with Azure's price list, or run check again")
+        for status, label, text in results:
+            progress(f"{status}: {label}: {text}")
+        count = {status: sum(result[0] == status for result in results) for status in ("OK", "FAILED", "NOT KNOWN")}
+        progress(f"CHECK: {count['OK']} OK, {count['FAILED']} FAILED, {count['NOT KNOWN']} NOT KNOWN. NOT KNOWN is not OK: read the line. Nothing was changed")
+        require(not count["FAILED"], "At least one point of the check failed. Do what its line says, then run check again before you go on")
+
     def trust(self):
         private = self.load("config/instance.tfvars.json", {})
         # Drill targets are config only (6.11): never federated, never a foreign tenant. Refuse before any Azure call.
@@ -1946,12 +2159,8 @@ class Bootstrap:
         _, target_tenant = self.operator(sub)
         mode = self.a.vault_mode or variables.get("vault_mode", self.config.get("vault_mode", "separate-subscription"))
         require((mode == "same-subscription") == (vault == sub), "vault_mode and selected subscriptions disagree")
-        # `az account show` prints the local profile, which has no spending limit; only Azure Resource Manager returns it.
-        # https://learn.microsoft.com/en-us/rest/api/resources/subscriptions/get
-        policies = {} if mode != "same-subscription" else self.az(
-            "rest", "--method", "get", "--url", f"https://management.azure.com/subscriptions/{sub}?api-version=2022-12-01").get("subscriptionPolicies") or {}
-        require(mode != "same-subscription" or policies.get("spendingLimit") in ("Off", "CurrentPeriodOff") or self.a.accept_vault_risk,
-                "Spending-limited same-subscription vault refused; --accept-vault-risk required")
+        if mode == "same-subscription":
+            self.check_spending(self.subscription(sub))
         targets = variables.setdefault("targets", {})
         variables["custody"] = self.a.custody or variables.get("custody", "operator")
         previous = json.loads(json.dumps(targets))
@@ -1989,10 +2198,8 @@ class Bootstrap:
             if self.a.apply:
                 self.save("config/receipts/pilot-closure.json", {"inventory_verified": False, "temporary_roles_removed": False})
 
-        prefix = variables.get("prefix")
-        require(prefix and re.fullmatch(r"[a-z0-9]{1,17}", prefix), "Supply a 1-17 lowercase alphanumeric prefix in instance.tfvars.json")
-        state = variables.get("state_account_name")
-        require(state and re.fullmatch(r"[a-z0-9]{3,24}", state), "Supply state_account_name")
+        prefix, state = variables.get("prefix"), variables.get("state_account_name")
+        self.check_account_names(prefix, state)
         self.check_region(vault, variables["location"])
         rg = f"rg-{prefix}-vault"
         scope = f"/subscriptions/{vault}/resourceGroups/{rg}/providers/Microsoft.Storage/storageAccounts/{state}"
@@ -2190,12 +2397,9 @@ class Bootstrap:
         # Fail closed on absent cost data; never report zero for auth errors.
         require(variables.get("monthly_credit") is not None, "Verified cost forecast and monthly_credit required for cost headroom: set monthly_credit")
         query = pack(self.load("cost-query.json", {}))
-        # Forecast answers with an error, not with empty rows, while the subscription has too little cost history, and with
-        # SubscriptionNotFound in the first 48 hours of a subscription. The reads above show that the subscription exists.
-        # https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes#faileddependency
         try:
-            cost = self.az("rest", "--method", "post", "--url", f"https://management.azure.com/subscriptions/{sub}/providers/Microsoft.CostManagement/forecast?api-version=2025-03-01",
-                           "--body", "@/dev/stdin", data=query, empty_on=rb"Failed ?Dependency|SubscriptionNotFound")
+            # The reads above show that the subscription exists.
+            cost = self.cost_read(sub, "forecast", query)
         except Refusal:
             if self.interrupted:
                 raise
@@ -3972,13 +4176,15 @@ class Bootstrap:
 
 def parser():
     p = argparse.ArgumentParser(description="Operator bootstrap; dry-run unless --apply. Private config stays outside this checkout.")
-    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "actions-policies", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup"])
+    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "actions-policies", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup", "check"])
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--dry-run", action="store_true")
     p.add_argument("--instance-dir", default=os.environ.get("SF_INSTANCE_DIR", "../sf-instance-private"))
     for name in ("org", "operator-login", "instance-repo", "reviewer", "source-repo", "release-sha", "release-team", "machine-user", "confirm", "vault-subscription", "subscription", "target", "role-home-target", "resource-group", "location", "escrow-cmd", "probe-run", "gate-run", "key-cmd", "blob", "version", "backup-account", "staging-account", "staging-blob", "ephemeral-recipient"):
         p.add_argument("--" + name)
+    for name in CHECK_OPTIONS:
+        p.add_argument("--" + name.replace("_", "-"), type=float if name in CHECK_NUMBERS else str, help="check mode")
     p.add_argument("--drill", metavar="NAME", help="target mode: register the config-only drill target NAME")
     p.add_argument("--vault-mode", choices=["separate-subscription", "same-subscription"])
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
@@ -4002,6 +4208,9 @@ def main():
     require(not args.external_source or args.mode == "rulesets", "--external-source applies to rulesets mode only")
     require(not args.discard_pending or args.mode == "age-key", "--discard-pending applies to age-key mode only")
     require(args.solo_operator is None or args.mode == "rulesets", "--solo-operator applies to rulesets mode only")
+    require(args.mode == "check" or all(getattr(args, name) is None for name in CHECK_OPTIONS),
+            ", ".join("--" + name.replace("_", "-") for name in CHECK_OPTIONS) + " apply to check mode only")
+    require(args.mode != "check" or not args.apply, "check only reads: leave out --apply")
     require((args.attempts is None or args.attempts >= 1) and (args.retry_delay is None or 0 <= args.retry_delay <= 30), "Invalid retry bounds")
     app = Bootstrap(args)
     # A process lock prevents local concurrent use of the same assignment ledger.

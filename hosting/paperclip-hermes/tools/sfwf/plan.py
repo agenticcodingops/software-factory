@@ -492,14 +492,14 @@ def saved(directory, variables, target, side):
     return terraform._saved_plan(directory, variables, target=target, identity="plan", side=side, env="plan")
 
 
-def hourly_price(size, location):
-    """The Linux retail price of a size in USD per hour. Raises when there is none."""
-    if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location)):
+def hourly_price(size, location, currency="USD"):
+    """The Linux retail price of a size per hour. Raises when there is none."""
+    if not all(isinstance(v, str) and re.fullmatch(r"[A-Za-z0-9_]+", v) for v in (size, location, currency)):
         raise ValueError()
     filter_text = f"serviceName eq 'Virtual Machines' and armRegionName eq '{location}' and armSkuName eq '{size}' and priceType eq 'Consumption'"
     # https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
-    prices = cost.retail_prices(filter_text, endpoint=PRICES_ENDPOINT)
-    rates = [positive(p["retailPrice"]) for p in prices if p.get("unitOfMeasure") == "1 Hour" and p.get("currencyCode") == "USD" and "Windows" not in p.get("productName", "") and not any(x in p.get("meterName", "") for x in ("Spot", "Low Priority"))]
+    prices = cost.retail_prices(filter_text, endpoint=PRICES_ENDPOINT, currency=currency)
+    rates = [positive(p["retailPrice"]) for p in prices if p.get("unitOfMeasure") == "1 Hour" and p.get("currencyCode") == currency and "Windows" not in p.get("productName", "") and not any(x in p.get("meterName", "") for x in ("Spot", "Low Priority"))]
     if not rates:
         raise ValueError()
     return min(rates)
@@ -512,6 +512,13 @@ def azure_budget(host):
     """The amount of the Azure budget of the host, as modules/guardrails/main.tf (rg_budget) sets it from the host file."""
     cap, headroom = ops.number(host.get("pilot_monthly_cap", HOST_CAP)), ops.number(host["headroom"])
     return max(5, math.floor(cap if host.get("override_cost", False) else min(cap, headroom)))
+
+
+def limits_passed(monthly, credit, budget):
+    """The limits that a server passes which costs monthly in 30 days."""
+    # A month of 31 days, and the four days that ph-cost-guard counts ahead (ops.thresholds).
+    return [text for limit, text in ((.8 * budget, "80 % of the budget of the host"),
+                                     (.85 * credit, "85 % of monthly_credit")) if monthly * 35 / 30 > limit]
 
 
 def size_costs(target, sizes, location, *, always_on, host, read=None):
@@ -541,9 +548,7 @@ def size_costs(target, sizes, location, *, always_on, host, read=None):
         return lines + [target + ": budget and monthly_credit unavailable: check the cost settings"]
     lines.append(f"{target}: budget of the host {budget:.2f}, monthly_credit {credit:.2f}, both in the billing currency of the subscription. "
                  "The prices above are in USD, for the server without its disks: if your currency is not USD, convert them first")
-    # A month of 31 days, and the four days that ph-cost-guard counts ahead (ops.thresholds).
-    limits = [] if monthly is None else [text for limit, text in ((.8 * budget, "80 % of the budget of the host"),
-                                                                  (.85 * credit, "85 % of monthly_credit")) if monthly * 35 / 30 > limit]
+    limits = [] if monthly is None else limits_passed(monthly, credit, budget)
     if limits:
         lines.append(f"{target}: WARNING: {sizes[-1][1]} costs more than " + " and more than ".join(limits)
                      + " in 35 days, also without the disks. ph-cost-guard stops the host about four days before a limit: raise the limits first "

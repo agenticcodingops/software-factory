@@ -2,7 +2,7 @@
 
 > Checked on 2026-12-25 against commit [`87404c7`](https://github.com/agenticcodingops/software-factory/commit/87404c7). For current status, see the [README status table](../../README.md#status). The texts about `always_on`, the nightly reboot and the size of the server were checked on 2026-12-26 against the code that adds them. No release up to v0.10.1 contains them.
 
-Read this page before you install. It says what the first installable release does not do.
+Read this page before you install. It says what the first installable release does not do. If a company's data or personal data will reach the agents, read [Company data and AI providers](company-data.md) too.
 
 ## What it does not do yet
 

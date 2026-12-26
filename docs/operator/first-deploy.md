@@ -29,7 +29,8 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
    `az vm list-usage --location <region> --subscription <target-subscription-id> -o table`.
    Check that the size is offered to you in the region:
    `az vm list-skus --location <region> --size <vm-size> --subscription <target-subscription-id> -o table`
-   must list it with `None` under **Restrictions**. If Azure refuses the VM anyway, see
+   must list it with `None` under **Restrictions**. A restriction with `type: Zone` is fine too, because the server uses no
+   availability zone. If Azure refuses the VM anyway, see
    "Only a disk exists" [below](#b4-when-the-run-stops). `vm_size` accepts only some families, and you can
    [change the size](#change-the-size) after the install.
 3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
@@ -616,7 +617,7 @@ from `Limit`. This is what is free. Your server counts already,
 - **In the same family**, both rows need the difference. From `Standard_B4as_v2` (4) to `Standard_B8as_v2` (8), 4 must be free.
 - **In another family**, the row of that family needs all vCPUs of the new size. `Total Regional vCPUs` needs the difference.
 
-The second command must show the size with `None` under **Restrictions**. If the quota is too low,
+The second command must show the size with `None` under **Restrictions**, or only with `type: Zone`. If the quota is too low,
 [ask Azure for more](https://learn.microsoft.com/en-us/azure/quotas/per-vm-quota-requests) first.
 
 ### 2. Allow the sizes, once

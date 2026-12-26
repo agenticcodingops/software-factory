@@ -5440,3 +5440,164 @@ PYSTAGED
   refute_match 'assignment create|^terraform ' "$CALLS"
   assert_clean
 }
+
+# The values of the operator before the first command of the guide that creates something. The private directory does not exist yet.
+check_setup() {
+  boot check --instance-dir "$BATS_TEST_TMPDIR/new" --org sample --operator-login operator --vault-subscription "$VAULT_SUB" \
+    --subscription "$TARGET_SUB" --location exampleregion --prefix example --state-account examplestate --currency GBP \
+    --hours 8 --monthly-credit 150 --headroom 80 --pilot-monthly-cap 80 "$@"
+}
+# checked OK FAILED UNKNOWN [option...]: every run reports every point, also after a failure.
+checked() {
+  local ok="$1" failed="$2" unknown="$3"
+  export REGIONS="${REGIONS:-$PAIRED}"
+  run check_setup "${@:4}"
+  [ "$(grep -c '^OK: ' <<<"$output")" -eq "$ok" ]
+  [ "$(grep -c '^FAILED: ' <<<"$output")" -eq "$failed" ]
+  [ "$(grep -c '^NOT KNOWN: ' <<<"$output")" -eq "$unknown" ]
+  [[ "$output" == *"CHECK: $ok OK, $failed FAILED, $unknown NOT KNOWN."* ]]
+  [ "$status" -eq "$((failed > 0))" ]
+}
+PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"name": "pair-region"}]}}]}'
+
+@test 'check reports every point as OK, and changes and writes nothing' {
+  local before
+  before=$(sha256sum "$FAKE_DB")
+  checked 13 0 0
+  [[ "$output" == *'OK: vCPU quota: Standard_B4as_v2 needs 4 vCPUs. Free: 10 in the region, 10 in the family'* ]]
+  [[ "$output" == *'OK: Budget: Standard_B4as_v2 costs GBP 48.00 for 30 days with 8 hours a day'* ]]
+  # A run after the vault exists: its names are the operator's own.
+  NAMES_TAKEN='examplestate kv-example' OWN_VAULT=vaults checked 13 0 0
+  [ "$(sha256sum "$FAKE_DB")" = "$before" ]
+  [ ! -e "$BATS_TEST_TMPDIR/new" ]
+  [[ "$output" != *$'\nAPPLY '* ]]
+  # Every call is one of these reads. `az vm` and the like are not here: they register a missing provider.
+  refute_match -v "^(az account (show|get-access-token) |az (role assignment|group|storage account) list |az provider show |az rest --method get --url https://management.azure.com/|az rest --method post --url https://management.azure.com/[^ ]*/(checkNameAvailability|Microsoft.CostManagement/(query|forecast))[?]|gh api --method GET |curl |HTTP GET https://(graph.microsoft.com/v1.0/me$|prices.azure.com/api/retail/prices[?]))" "$CALLS"
+}
+
+@test 'check uses no command that registers Microsoft.Storage while it is not registered' {
+  PROVIDER_STUCK=1 checked 13 0 0
+  refute_match '^az storage |provider register' "$CALLS"
+}
+
+@test 'check fails for an organization that is not on GitHub Enterprise and still reads the rest' {
+  PLAN=team checked 12 1 0
+  [[ "$output" == *'FAILED: GitHub plan: Verified GitHub Enterprise required'*'Use an organization on GitHub Enterprise'* ]]
+}
+
+@test 'check fails for a login that is not an owner of the organization' {
+  MEMBER_ROLE=member checked 12 1 0
+  [[ "$output" == *'FAILED: GitHub organization owner: your login is not an owner'* ]]
+  MEMBER_STATE=pending checked 12 1 0
+  GH_LOGIN=other checked 12 1 0
+  [[ "$output" == *'FAILED: GitHub organization owner: gh is signed in as another user'* ]]
+}
+
+@test 'check fails without the Azure Owner role on each subscription' {
+  NO_OWNER=1 checked 11 2 0
+  [[ "$output" == *'FAILED: Azure Owner role, vault subscription: Operator must be Owner: give the Owner role'* ]]
+  [[ "$output" == *'FAILED: Azure Owner role, target subscription: Operator must be Owner: give the Owner role'* ]]
+}
+
+@test 'check fails for a subscription type without cost data and for a subscription that is not active' {
+  QUOTA_ID=AzureForStudents_2018-01-01 checked 12 1 0
+  [[ "$output" == *'FAILED: Azure subscription type, target subscription: Azure gives no cost data'* ]]
+  SUB_STATE=Warned checked 11 2 0
+  [[ "$output" == *'FAILED: Azure subscription type, vault subscription: the state of the subscription is Warned'* ]]
+  SUB_STATE=PastDue checked 13 0 0
+}
+
+@test 'check fails for one subscription with a spending limit until the risk is accepted' {
+  SPENDING=On checked 13 0 0
+  SPENDING=On checked 10 1 0 --subscription "$VAULT_SUB"
+  [[ "$output" == *'FAILED: Azure subscription type, vault and target subscription: Spending-limited same-subscription vault refused'* ]]
+  SPENDING=On checked 11 0 0 --subscription "$VAULT_SUB" --accept-vault-risk
+}
+
+@test 'check fails when Azure refuses the cost data or the forecast' {
+  NO_COST=refused checked 11 2 0
+  [[ "$output" == *'FAILED: Azure cost data: Azure refused the request'*'FAILED: Azure cost forecast: Azure refused the request'* ]]
+  [[ "$output" != *RBACAccessDenied* ]]
+}
+
+@test 'check fails for a VM size that Azure or the product does not offer' {
+  SKUS=Standard_B2as_v2 checked 11 1 1
+  [[ "$output" == *'FAILED: VM size: Azure does not offer Standard_B4as_v2 in exampleregion'*'NOT KNOWN: vCPU quota: the vCPUs of the size are not known'* ]]
+  SKU_RESTRICTED='Zone Location' checked 12 1 0
+  [[ "$output" == *'FAILED: VM size: Azure restricts Standard_B4as_v2'* ]]
+  # The host uses no availability zone.
+  SKU_RESTRICTED=Zone checked 13 0 0
+  [[ "$output" == *'OK: VM size: Standard_B4as_v2 is offered in exampleregion. Azure restricts only its zones'* ]]
+  checked 11 1 1 --vm-size Standard_A1
+  [[ "$output" == *'FAILED: VM size: this product cannot use Standard_A1: allowed are the families'* ]]
+}
+
+@test 'check fails when the vCPU quota of the region or of the family is too low' {
+  CORES_USED=6 checked 13 0 0
+  CORES_USED=7 checked 12 1 0
+  [[ "$output" == *'FAILED: vCPU quota: Standard_B4as_v2 needs 4 vCPUs. Free: 3 in the region, 10 in the family'*'Ask for more'* ]]
+  FAMILY_USED=7 checked 12 1 0
+  [[ "$output" == *'Free: 10 in the region, 3 in the family'* ]]
+}
+
+@test 'check fails for a region without a paired region' {
+  REGIONS='{"value": [{"name": "exampleregion", "metadata": {}}]}' checked 12 1 0
+  [[ "$output" == *'FAILED: Paired region: The region exampleregion has no paired region'*'If you have no config/instance.tfvars.json yet, change --location and your list of values'* ]]
+}
+
+@test 'check fails for a name that is taken in Azure or has a wrong form' {
+  VAULT_GROUP_MISSING=1 NAMES_TAKEN='examplebackups kv-example' checked 12 1 0
+  [[ "$output" == *'FAILED: Names of the storage accounts and the key vault: Azure cannot give you the name examplebackups and the name kv-example'*'If you have no config/instance.tfvars.json yet, change --prefix or --state-account and your list of values'* ]]
+  checked 12 1 0 --prefix Example-1
+  [[ "$output" == *'FAILED: Names of the storage accounts and the key vault: Supply a 1-17 lowercase'* ]]
+}
+
+@test 'check fails when the budget is too low for the planned hours a day' {
+  # 14 hours at 0.2 are 84 for 30 days and 98 for 35 days: above 80 % of the budget of 80. 150 - 84 is below the headroom of 80.
+  checked 12 1 0 --hours 14
+  [[ "$output" == *'FAILED: Budget: Standard_B4as_v2 costs GBP 84.00 for 30 days with 14 hours a day'*'35 days cost more than 80 % of the budget of the host, and less than headroom is left of monthly_credit. Change these numbers or plan fewer hours'* ]]
+  # The two examples for always_on in docs/operator/cost.md, and a cap that is too low.
+  PRICE=0.1296 checked 13 0 0 --hours 24 --monthly-credit 160 --headroom 20 --pilot-monthly-cap 160 --currency gbp
+  [[ "$output" == *'OK: Budget: Standard_B4as_v2 costs GBP 93.31'*'needs override_cost true in its host file'* ]]
+  PRICE=0.0648 SKUS=Standard_B2as_v2 checked 13 0 0 --hours 24 --monthly-credit 100 --headroom 20 --pilot-monthly-cap 90 --vm-size Standard_B2as_v2
+  PRICE=0.1296 checked 12 1 0 --hours 24 --monthly-credit 160 --headroom 20 --pilot-monthly-cap 90
+}
+
+@test 'check never reports a point that it could not read as OK' {
+  local case unknown failed fail
+  # The points that are not known, the points that failed, and the read that gets no answer (the first: every az command).
+  for case in '8 2 --only-show-errors' '1 0 user/memberships' '2 0 /skus' '1 0 /usages' '1 0 /locations?' '1 0 checkNameAvailability'; do
+    read -r unknown failed fail <<<"$case"
+    FAIL="$fail" checked "$((13 - unknown - failed))" "$failed" "$unknown"
+    # The region cannot change after step A8, so the line says how to get the answer before it.
+    [ "$fail" != /skus ] || [[ "$output" == *"NOT KNOWN: VM size: "*"before step A8"*"run az vm list-skus --location exampleregion --size Standard_B4as_v2 --subscription $TARGET_SUB -o table"* ]]
+  done
+  GH_SCOPES=workflow NO_COST=new NO_PRICE=1 checked 9 0 4
+  [[ "$output" == *'NOT KNOWN: GitHub plan: GitHub did not show the plan'*'--scopes admin:org'* ]]
+  [[ "$output" == *'NOT KNOWN: Azure cost data: Azure has none yet'*'NOT KNOWN: Azure cost forecast: Azure has none yet'* ]]
+  [[ "$output" == *'NOT KNOWN: Budget: no price for Standard_B4as_v2'* ]]
+  NO_COST=error checked 12 0 1
+  NO_COST=actual checked 12 0 1
+}
+
+@test 'check needs all its values, refuses --apply, and stops at an interrupt' {
+  run boot check --org sample --location exampleregion --hours 8
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: check needs --operator-login, --vault-subscription, --subscription, --prefix, --state-account, --currency, --monthly-credit, --headroom, --pilot-monthly-cap'* ]]
+  run check_setup --hours 20
+  [[ "$output" == *'REFUSED: --hours: a server runs at most 14 hours'* ]]
+  run check_setup --headroom nan
+  [[ "$output" == *'REFUSED: The numbers for check must be greater than 0'* ]]
+  run check_setup --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: check only reads: leave out --apply'* ]]
+  [ ! -e "$BATS_TEST_TMPDIR/new" ]
+  run trust --prefix other
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'apply to check mode only'* ]]
+  [ ! -s "$CALLS" ]
+  json_edit "$FAKE_DB" "d['interrupt']={'path': 'user/memberships', 'after': 1}"
+  run check_setup
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Interrupted by signal'* && "$output" != *'CHECK: '* ]]
+}

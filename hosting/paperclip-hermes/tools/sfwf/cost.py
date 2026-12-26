@@ -55,9 +55,9 @@ def forecast(target, body):
     return _management(target, "forecast", body)
 
 
-def retail_prices(filter_text, *, endpoint="https://prices.azure.com/api/retail/prices"):
+def retail_prices(filter_text, *, endpoint="https://prices.azure.com/api/retail/prices", currency="USD"):
     # https://learn.microsoft.com/en-us/rest/api/cost-management/retail-prices/azure-retail-prices
-    url = endpoint + "?" + urllib.parse.urlencode({"$filter": filter_text})
+    url = endpoint + "?" + urllib.parse.urlencode({"$filter": filter_text, **({} if currency == "USD" else {"currencyCode": currency})})
     origin = urllib.parse.urlsplit(endpoint)
     values, seen = [], set()
     while url:

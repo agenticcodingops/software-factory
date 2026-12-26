@@ -1929,15 +1929,18 @@ class NoForecast(ValueError):
                          "forecast needs one week after the first charges")
 
 
-def forecast(target, start, end, credit):
-    """The cost of the subscription at the end of the billing period. Raises for every answer that is not a forecast."""
+def forecast_body(start, end):
     # Forecast GranularityType is Daily or Monthly, unlike Query's None.
     # https://learn.microsoft.com/en-us/rest/api/cost-management/forecast/usage
-    body = {"type":"Usage", "timeframe":"Custom", "includeActualCost":True,
+    return {"type":"Usage", "timeframe":"Custom", "includeActualCost":True,
         "timePeriod":{"from":start.isoformat(), "to":end.isoformat()},
         "dataset":{"granularity":"Daily", "aggregation":{"totalCost":{"name":"Cost", "function":"Sum"}}}}
+
+
+def forecast(target, start, end, credit):
+    """The cost of the subscription at the end of the billing period. Raises for every answer that is not a forecast."""
     try:
-        value = cost.forecast(target, body)
+        value = cost.forecast(target, forecast_body(start, end))
     except urllib.error.HTTPError as exc:
         # FailedDependency: https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/cost-management-error-codes
         if exc.code == 424 or b"FailedDependency" in exc.read(65536):
