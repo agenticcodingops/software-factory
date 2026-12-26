@@ -500,11 +500,11 @@ def names_provider():
     return any(name.strip() in ('HERMES_PROVIDER', 'HERMES_AZURE_RESOURCE') for name in settings())
 
 
-def require_provider_support(kit):
+def require_provider_support(kit, start=''):
     if names_provider() and not (kit / 'container/hermes-providers.py').is_file():
         r.fail('That release supports only OpenAI for Hermes, and this host uses another provider. Remove HERMES_PROVIDER '
                'and HERMES_AZURE_RESOURCE from .secrets/compose.env, set HERMES_MODEL to an OpenAI model, run '
-               'sfctl secret set openai-api-key, then repeat')
+               'sfctl secret set openai-api-key, ' + start + 'then repeat')
 
 
 def upgrade(sha, run_id, lock_fd):
@@ -535,7 +535,9 @@ def upgrade(sha, run_id, lock_fd):
     previous_kit = checkout(previous)
     require_recovery_support(previous_kit)
     if names_provider():
-        require_provider_support(checkout(sha))  # here nothing has stopped yet
+        # Here nothing has stopped yet. Only this kit can remove the old key: a rollback restores a home without it instead.
+        require_provider_support(checkout(sha), 'run sudo ./bootstrap.sh /data (this start removes the old key from the '
+                                 'Hermes home), ')
     compose.preserve_build_images()
     fields = {'previous_sha': previous, 'candidate_sha': sha, 'rollback_point': str(point), 'run_id': run_id,
               'previous_running': compose('ps', '--services', '--status', 'running').split(),

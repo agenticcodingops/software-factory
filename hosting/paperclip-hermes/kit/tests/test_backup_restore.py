@@ -1362,8 +1362,25 @@ class RestoreConfigTests(unittest.TestCase):
                     recovery.validate_config(kit)
                     recovery.config_backup(Path(directory))
                 with tarfile.open(Path(directory) / 'config.tar') as archive:
-                    names = {name.removeprefix('.secrets/') for name in archive.getnames() if name.startswith('.secrets/')}
-                self.assertEqual(names, {*recovery.SECRET_FILES, *extra})
+                    names = [name.removeprefix('.secrets/') for name in archive.getnames() if name.startswith('.secrets/')]
+                # A list: a restore refuses an archive that has a name twice.
+                self.assertEqual(sorted(names), sorted([*recovery.SECRET_FILES, *extra]))
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'requires root ownership checks on POSIX')
+    def test_a_host_without_hermes_needs_no_api_key(self):
+        settings = self.settings_with('').replace(b'paperclip,hermes', b'paperclip')
+        # prepare-config makes an empty file.
+        files = {'.secrets/compose.env': settings, **self.generated, '.secrets/openai-api-key': b''}
+        kit = self.restore(omit=tuple(files), extra=files)
+        recovery.validate_config(kit)
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(recovery, 'KIT', kit):
+                recovery.config_backup(Path(directory))
+            target = Path(directory) / 'target'
+            target.mkdir()
+            recovery.restore_config(Path(directory) / 'config.tar', target)
+            recovery.validate_config(target)
+            self.assertEqual((target / '.secrets/openai-api-key').read_bytes(), b'')
 
     def test_validation_uses_this_kits_host_config_without_bytecode(self):
         self.assertTrue(recovery.sys.dont_write_bytecode)

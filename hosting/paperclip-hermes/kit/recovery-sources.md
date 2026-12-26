@@ -38,6 +38,11 @@ contracts the scripts rely on; recheck them before changing image pins.
   enables neither it nor a Telegram token in the profile's .env. Checked in the pinned
   image: no bot adapter is enabled for the root or a profile with root .op.env
   and profile .env tokens.
+- hermes_cli/env_loader.py load_hermes_dotenv also fills provider keys, ANTHROPIC_TOKEN and
+  CLAUDE_CODE_OAUTH_TOKEN from the root .op.env. providers/__init__.py _scan_home_layer
+  imports model provider plugins from plugins/ and plugins/model-providers/ without
+  plugins.enabled, but _plugin_disabled skips the names in plugins.disabled.
+  container/configure-hermes.py relies on both for another provider than OpenAI.
 - The full backup implementation excludes browser profiles, symlinks, runtime
   downloads, source checkout, caches and checkpoints; quick snapshots are
   narrower. Neither mode captures the separate SSH sandbox workspace.

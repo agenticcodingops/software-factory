@@ -560,7 +560,8 @@ fails when the key of the chosen provider is missing.
 7. Revoke the old key at the old provider. The old key is still on the host and in older backups. Only
    revoking it makes all copies useless.
 
-Named profiles of Hermes keep their own provider and key. Change them by hand
+With Azure OpenAI or Anthropic, every start of Hermes switches its plugins off and removes the logins of Claude and
+ChatGPT plans. Named profiles of Hermes keep their own provider, key and plugins. Change them by hand
 ([kit README](../../hosting/paperclip-hermes/kit/README.md#choose-the-provider-of-hermes)).
 
 ## Run the server 24 hours a day

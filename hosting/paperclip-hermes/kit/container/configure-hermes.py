@@ -2,7 +2,9 @@
 """Reapply the kit's sandbox and API-only provider policy before s6 starts.
 
 HERMES_PROVIDER selects one provider of hermes-providers.py, and only its key
-reaches the home. A Claude plan login is never accepted.
+reaches the home. A Claude plan login is never accepted as that key. With another
+provider than OpenAI, every start also removes the plan logins and the provider
+keys that the home holds elsewhere, and switches its plugins off.
 
 With KIT_MESSAGING_OFF=1 (written by restore into .secrets/compose.env), every
 start also switches each messaging platform off in the root config.yaml and in
@@ -13,6 +15,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import stat
 import subprocess
 import sys
@@ -23,6 +26,8 @@ HOME = Path('/opt/data')
 POLICY = Path('/kit-config.yaml')
 VALIDATOR = Path(__file__).resolve().with_name('validate-hermes-config.py')
 HERMES_UID = 10000
+# Hermes reads both before ANTHROPIC_API_KEY.
+PLAN_TOKENS = ('ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN')
 
 
 def validator():
@@ -204,8 +209,25 @@ def drop_old_key(home, old):
         print(f'Removed the key of the previous provider from {count} files')
 
 
+def drop_op_env_keys(home):
+    # Hermes loads .op.env after .env, and it fills every name that .env does not set. Every line that can set one of these
+    # names goes, whatever quotes, spaces, byte order mark or encoding it has.
+    names = (*PLAN_TOKENS, *(item['env'] for item in validator().providers.PROVIDERS.values()))
+    setting = re.compile(rb'[^#\w]*(?:export\W+)?(?:' + '|'.join(names).encode() + rb')\W*=')
+    path = home / '.op.env'
+    if not path.is_file():
+        return
+    lines = path.read_bytes().splitlines(keepends=True)
+    kept = [line for line in lines if not setting.match(line.replace(b'\0', b''))]
+    if kept != lines:
+        # Hermes follows a link here. The new file then replaces the link.
+        replace_file(path, b''.join(kept))
+        print(f'Removed {len(lines) - len(kept)} provider keys or plan tokens from .op.env')
+
+
 def drop_plan_logins(home):
-    # Hermes takes a login in auth.json before ANTHROPIC_API_KEY, also one that 'hermes auth add' stored.
+    # Hermes takes a login in auth.json before ANTHROPIC_API_KEY, also one that 'hermes auth add' stored. With every
+    # provider, a session can select the login of a Claude or ChatGPT plan.
     providers = validator().providers
 
     def plan_login(row):
@@ -226,21 +248,33 @@ def drop_plan_logins(home):
             store = json.loads(path.read_text(encoding='utf-8-sig'))
         except ValueError:
             raise SystemExit(f'{path} is not valid JSON: move it out of the Hermes home') from None
-        pool = store.get('credential_pool') if isinstance(store, dict) else None
+        before = count
+        logins, pool = ((store.get(name) if isinstance(store, dict) else None) for name in ('providers', 'credential_pool'))
+        for section in (logins, pool):
+            # openai-codex is always the login of a ChatGPT plan.
+            if isinstance(section, dict) and section.pop('openai-codex', None):
+                count += 1
         rows = pool.get('anthropic') if isinstance(pool, dict) else None
-        if not isinstance(rows, list):
-            continue
-        kept = [row for row in rows if not isinstance(row, dict) or not plan_login(row)]
-        if kept != rows:
-            pool['anthropic'] = kept
+        if isinstance(rows, list):
+            pool['anthropic'] = [row for row in rows if not isinstance(row, dict) or not plan_login(row)]
+            count += len(rows) - len(pool['anthropic'])
+        if count != before:
             replace_file(path, json.dumps(store, indent=2).encode())
-            count += len(rows) - len(kept)
     if count:
-        print(f'Removed {count} Claude plan logins from the Hermes home')
+        print(f'Removed {count} plan logins from the Hermes home')
+
+
+def home_plugins(home):
+    # Hermes loads a model provider plugin without an entry in plugins.enabled, but not one that plugins.disabled names.
+    # The other plugins are off already, so their kind does not matter here. Hermes follows links to a plugin.
+    root = home / 'plugins'
+    return sorted(prefix + path.name for place, prefix in ((root, ''), (root / 'model-providers', 'model-providers/'))
+                  if place.is_dir() for path in place.iterdir() if path.is_dir() and path != root / 'model-providers')
 
 
 # What a child of this script does as the Hermes user.
-CLEANUPS = {'drop-old-key': lambda home: drop_old_key(home, sys.stdin.buffer.read()), 'drop-plan-logins': drop_plan_logins}
+CLEANUPS = {'drop-old-key': lambda home: drop_old_key(home, sys.stdin.buffer.read()), 'drop-op-env-keys': drop_op_env_keys,
+            'drop-plan-logins': drop_plan_logins}
 
 
 def as_hermes(cleanup, data=b''):
@@ -263,8 +297,7 @@ def main():
     problem = providers.problem(provider, resource)
     if problem:
         raise SystemExit(problem)
-    for name in ('ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
-        # Hermes reads both before ANTHROPIC_API_KEY.
+    for name in PLAN_TOKENS:
         if os.environ.get(name):
             raise SystemExit(f'{name} is set: the kit accepts no Claude plan login in Hermes')
     key_name = providers.PROVIDERS[provider]['env']
@@ -284,6 +317,10 @@ def main():
     config['dashboard']['public_url'] = os.environ['HERMES_DASHBOARD_PUBLIC_URL']
     config['dashboard']['trusted_proxies'] = [os.environ['DASHBOARD_GATEWAY']]
     policy.check(config, provider, resource)
+    plugins = home_plugins(HOME) if provider != 'openai' else []
+    if plugins:
+        config['plugins'] = {'disabled': plugins}
+        print(f'Switched off the plugins of the Hermes home: {plugins}')
     if messaging_off:
         names, blocks = messaging_platforms()
         switch_off(config, names, blocks)
@@ -320,7 +357,8 @@ def main():
     old = next((name for name in previous if name in keys), b'')
     if old not in (b'', key_name.encode()) and previous[old]:
         as_hermes('drop-old-key', old + b'=' + previous[old])
-    if provider == 'anthropic':
+    if provider != 'openai':
+        as_hermes('drop-op-env-keys')
         as_hermes('drop-plan-logins')
     with open(path, 'w', opener=lambda p, f: os.open(p, f, 0o600)) as stream:
         for name in names:

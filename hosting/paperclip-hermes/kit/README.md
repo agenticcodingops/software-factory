@@ -623,8 +623,9 @@ The operator completes these steps:
    Hermes works only with an **API key** of the provider that
    [`HERMES_PROVIDER`](#choose-the-provider-of-hermes) selects. Do not
    use subscription OAuth or device-code sign-in in Hermes. The kit also stops Hermes from borrowing a login
-   of Claude Code or Codex. With `anthropic`, every start also removes the Claude plan logins from `auth.json`. A login that
-   somebody adds while Hermes runs can work until the next start.
+   of Claude Code or Codex. With another provider than OpenAI, every start also removes the logins of Claude and
+   ChatGPT plans from `auth.json`. A login that somebody adds while Hermes runs can work until the next start.
+   With OpenAI, such a login stays, and a session can select it. Remove it in Hermes.
    With OpenAI, set a monthly spend limit for the OpenAI project of this key, and turn on
    **Enforce a hard limit**. Without it, the limit only warns, and
    [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform).
@@ -710,7 +711,8 @@ needs a header that Hermes does not send. The kit refuses an admin key and a Cla
 To change the provider of an installed host:
 
 1. Finish an open upgrade first: `sfctl complete-upgrade`, or a rollback. Kit v0.10.1 and older know only
-   OpenAI. An upgrade or a rollback to them is refused until the host uses OpenAI again.
+   OpenAI. An upgrade or a rollback to them is refused until the host uses OpenAI again. Before such an
+   upgrade, do steps 2 to 4 for OpenAI: an older kit does not remove the old key from the Hermes home.
 2. Store the new key, for example `sudo ./sfctl secret set anthropic-api-key`. Do this first: a nightly
    backup fails when the key of the selected provider is missing.
 3. In `.secrets/compose.env`, set `HERMES_PROVIDER`, `HERMES_MODEL` and, only for Azure,
@@ -725,10 +727,20 @@ To change the provider of an installed host:
 A restore brings back the provider and the key from the time of the backup. If that key is revoked, set
 the key file of that provider again after the restore.
 
+With Azure OpenAI or Anthropic, every start also does this in the Hermes home:
+
+- It removes the keys of all three providers, `ANTHROPIC_TOKEN` and `CLAUDE_CODE_OAUTH_TOKEN` from `.op.env`.
+  Hermes reads that file too, and it prefers a plan token to your API key.
+- It switches off every plugin in `plugins/`. A model provider plugin loads without being enabled, and
+  its code can read your key.
+
 Limits:
 
-- A named profile keeps its own `config.yaml` and `.env`. The kit does not check its provider, its plugins,
-  its logins or its keys. Change them by hand.
+- With OpenAI, a start does not do these two things, as before. A model provider plugin then loads at every
+  start and can read the key.
+- A plugin or a key that somebody adds while Hermes runs can work until the next start.
+- A named profile keeps its own `config.yaml`, `.env`, `.op.env` and plugins. The kit does not check its
+  provider, its plugins or its keys. Change them by hand.
 - A key that you added with `hermes auth add` stays in `auth.json`. Remove it in Hermes.
 
 ## Persistent paths and backup contract

@@ -1149,7 +1149,8 @@ def test_upgrade_to_a_kit_that_knows_only_openai_is_refused_before_anything_stop
     with patch.object(c, 'KIT', source), patch.object(r, 'Compose', return_value=stack), patch.object(r, 'kit_commit', return_value='a' * 40), \
          patch.object(c, 'required_space', return_value=0), patch.object(c, 'ROLLBACK_ROOT', tmp_path / 'points'), \
          patch.object(c, 'checkout', side_effect=checkout), patch.object(c, 'rollback_point', side_effect=point), \
-         pytest.raises(r.RecoveryError, match='supports only OpenAI for Hermes' if refused else 'stopped here'):
+         pytest.raises(r.RecoveryError, match=r'supports only OpenAI for Hermes.*openai-api-key, run sudo \./bootstrap\.sh /data .*, then repeat'
+                       if refused else 'stopped here'):
         c.upgrade('b' * 40, 'run-1', 0)
     # An OpenAI host fetches the candidate only after its rollback point, as before.
     assert events == (['a', 'b'] if refused else ['a', 'b', 'rollback point'] if settings else ['a', 'rollback point'])

@@ -268,7 +268,7 @@ class HermesTests(unittest.TestCase):
 
             def as_hermes(cleanup, data=b''):
                 self.cleanups.append(cleanup)
-                script.drop_old_key(home, data) if cleanup == 'drop-old-key' else script.drop_plan_logins(home)
+                script.drop_old_key(home, data) if cleanup == 'drop-old-key' else script.CLEANUPS[cleanup](home)
             script.as_hermes = as_hermes
             chown = stack.enter_context(patch.object(os, 'chown', create=True))
             fchown = stack.enter_context(patch.object(os, 'fchown', create=True))
@@ -336,6 +336,54 @@ class HermesTests(unittest.TestCase):
                 self.assertNotIn(plan, str(error.exception) + self.output.getvalue())
                 self.assertFalse(home.exists())
 
+    # With another provider than OpenAI.
+    EVERY_START = ['drop-op-env-keys', 'drop-plan-logins']
+
+    @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
+    def test_op_env_gives_hermes_no_plan_token_and_no_other_key(self):
+        plan = 'sk-ant-' + 'oat01-' + secrets.token_hex(8)
+        kept = '# note ANTHROPIC_TOKEN=\nTELEGRAM_BOT_TOKEN=fixture\nMY_ANTHROPIC_TOKEN=fixture\nOPENAI_API_KEY_NOTE=fixture\n'
+        for form in ('ANTHROPIC_TOKEN={}', '  export  CLAUDE_CODE_OAUTH_TOKEN="{}"', "'ANTHROPIC_TOKEN' = {}", "export 'OPENAI_API_KEY'={}",
+                     'AZURE_FOUNDRY_API_KEY={}', '\ufeffANTHROPIC_API_KEY={}', '\xa0ANTHROPIC_TOKEN={}'):
+            for encoding in ('utf-8', 'utf-16-le'):
+                with self.subTest(form=form, encoding=encoding), tempfile.TemporaryDirectory() as directory:
+                    home = Path(directory) / 'home'
+                    home.mkdir()
+                    path = home / '.op.env'
+                    before = (form.format(plan) + '\n' + kept).encode(encoding)
+                    path.write_bytes(before)
+                    self.configure(home)  # an OpenAI host stays as it is
+                    self.assertEqual((self.cleanups, path.read_bytes()), ([], before))
+                    for settings in (self.azure(), self.anthropic()):
+                        path.write_bytes(before)
+                        self.configure(home, settings=settings)
+                        self.assertEqual(path.read_bytes().replace(b'\0', b''), kept.encode())
+                        self.assertIn('Removed 1 provider keys or plan tokens from .op.env\n', self.output.getvalue())
+                        self.assertNotIn(plan, self.output.getvalue())
+                    inode = path.stat().st_ino
+                    self.configure(home, settings=settings)
+                    self.assertEqual((self.output.getvalue(), path.stat().st_ino), ('', inode))
+
+    @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
+    def test_plugins_of_the_home_are_switched_off_for_another_provider_than_openai(self):
+        # Hermes loads a model provider plugin in both places without plugins.enabled, also through a link.
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            for name in ('flat', 'model-providers/nested'):
+                (home / 'plugins' / name).mkdir(parents=True)
+            (home / 'plugins/linked').symlink_to(home / 'plugins/flat')
+            (home / 'plugins/file').write_text('')
+            def saved():
+                return YAML(typ='safe').load((home / 'config.yaml').read_text())
+            self.configure(home)
+            self.assertNotIn('plugins', saved())
+            for settings in (self.azure(), self.anthropic()):
+                self.configure(home, settings=settings)
+                self.assertEqual(saved()['plugins'], {'disabled': ['flat', 'linked', 'model-providers/nested']})
+            shutil.rmtree(home / 'plugins')
+            self.configure(home, settings=settings)
+            self.assertNotIn('plugins', saved())
+
     def homes_with_env(self, home, text):
         paths = [home / 'profiles/work/.env', home / 'state-snapshots/one/.env', home / 'profiles/work/state-snapshots/two/.env']
         for path in paths:
@@ -372,7 +420,7 @@ class HermesTests(unittest.TestCase):
                 stream.write('AZURE_FOUNDRY_API_KEY=added-by-hand\n')
             settings = self.azure()
             self.configure(home, settings=settings)
-            self.assertEqual(self.cleanups, ['drop-old-key'])
+            self.assertEqual(self.cleanups, ['drop-old-key', *self.EVERY_START])
             self.assertEqual(self.output.getvalue(), 'Removed the key of the previous provider from 3 files\n')
             for path in paths:
                 self.assertEqual((path.read_text(), path.stat().st_mode & 0o777), (kept, 0o600))
@@ -385,7 +433,7 @@ class HermesTests(unittest.TestCase):
             self.assertNotIn('added-by-hand', text)
             before = [path.stat().st_ino for path in paths]
             self.configure(home, settings=settings)
-            self.assertEqual((self.cleanups, [path.stat().st_ino for path in paths]), ([], before))
+            self.assertEqual((self.cleanups, [path.stat().st_ino for path in paths]), (self.EVERY_START, before))
 
     @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
     def test_a_failed_cleanup_keeps_the_record_of_the_old_key(self):
@@ -402,33 +450,32 @@ class HermesTests(unittest.TestCase):
             self.assertEqual([item.name for item in path.parent.iterdir() if item.is_file()], ['.env'])
 
     @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
-    def test_anthropic_removes_plan_logins_at_every_start(self):
+    def test_another_provider_than_openai_removes_plan_logins_at_every_start(self):
         plan = 'sk-ant-' + 'oat01-' + secrets.token_hex(8)
         key = {'source': 'manual', 'auth_type': 'api_key', 'access_token': 'sk-ant-' + 'api03-' + secrets.token_hex(8)}
         variable = {'source': 'env:ANTHROPIC_API_KEY', 'auth_type': 'api_key', 'secret_fingerprint': 'fixture'}
-        store = {'version': 1, 'providers': {}, 'credential_pool': {
+        store = {'version': 1, 'providers': {'openai-codex': {'tokens': {'access_token': 'fixture'}}, 'nous': {}}, 'credential_pool': {
             'openai-codex': [{'auth_type': 'oauth', 'access_token': 'fixture'}],
             'anthropic': [{'source': 'manual:hermes_pkce', 'auth_type': 'oauth', 'access_token': plan}, key,
                           {'source': 'hermes_pkce', 'auth_type': 'oauth'}, variable,
                           {'source': 'manual', 'auth_type': 'api_key', 'access_token': plan}]}}
-        expected = {**store, 'credential_pool': {**store['credential_pool'], 'anthropic': [key, variable]}}
+        expected = {'version': 1, 'providers': {'nous': {}}, 'credential_pool': {'anthropic': [key, variable]}}
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / 'home'
             places = [home, home / 'profiles/work']
             places[1].mkdir(parents=True)
-            for place in places:
-                (place / 'auth.json').write_text(json.dumps(store))
-                (place / '.anthropic_oauth.json').write_text('{}')
-            for settings in (None, self.azure()):
+            for settings in (self.azure(), self.anthropic()):
+                for place in places:
+                    (place / 'auth.json').write_text(json.dumps(store))
+                    (place / '.anthropic_oauth.json').write_text('{}')
+                self.configure(home)
+                self.assertEqual((self.cleanups, json.loads((home / 'auth.json').read_text())), ([], store))
                 self.configure(home, settings=settings)
-                self.assertNotIn('drop-plan-logins', self.cleanups)
-                self.assertEqual(json.loads((home / 'auth.json').read_text()), store)
-            self.configure(home, settings=self.anthropic())
-            self.assertEqual(self.output.getvalue().splitlines()[-1], 'Removed 8 Claude plan logins from the Hermes home')
-            for place in places:
-                self.assertEqual(json.loads((place / 'auth.json').read_text()), expected)
-                self.assertEqual((place / 'auth.json').stat().st_mode & 0o777, 0o600)
-                self.assertFalse((place / '.anthropic_oauth.json').exists())
+                self.assertEqual(self.output.getvalue().splitlines()[-1], 'Removed 12 plan logins from the Hermes home')
+                for place in places:
+                    self.assertEqual(json.loads((place / 'auth.json').read_text()), expected)
+                    self.assertEqual((place / 'auth.json').stat().st_mode & 0o777, 0o600)
+                    self.assertFalse((place / '.anthropic_oauth.json').exists())
             before = (home / 'auth.json').stat().st_ino
             self.configure(home, settings=self.anthropic())
             self.assertEqual((self.output.getvalue(), (home / 'auth.json').stat().st_ino), ('', before))
@@ -450,14 +497,17 @@ class HermesTests(unittest.TestCase):
             old = b'OPENAI_API_KEY=' + secrets.token_hex(8).encode()
             (path, *_) = self.homes_with_env(script.HOME, old.decode() + '\nKEPT=1\n')
             (script.HOME / '.anthropic_oauth.json').write_text('{}')
+            (script.HOME / '.op.env').write_text('OPENAI_API_KEY=fixture\nKEPT=1\n')
             for item in (script.HOME, *script.HOME.rglob('*')):
                 os.chown(item, 10000, 10000)
             with patch.object(script.subprocess, 'run', wraps=subprocess.run) as run:
                 script.as_hermes('drop-old-key', old)
+                script.as_hermes('drop-op-env-keys')
                 script.as_hermes('drop-plan-logins')
             self.assertNotIn(old.decode().split('=')[1], repr([call.args for call in run.call_args_list]))
             self.assertEqual((path.read_text(), path.stat().st_uid), ('KEPT=1\n', 10000))
             self.assertFalse((script.HOME / '.anthropic_oauth.json').exists())
+            self.assertEqual(((script.HOME / '.op.env').read_text(), (script.HOME / '.op.env').stat().st_uid), ('KEPT=1\n', 10000))
             # A file that the Hermes user cannot replace stops the start.
             path.write_bytes(old)
             os.chown(path.parent, 0, 0)
