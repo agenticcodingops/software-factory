@@ -68,6 +68,7 @@ this order:
 | `policy-lint: enforcing passed` | the committed policy passed enforcing lint |
 | `host plan: plan-guard passed` | a non-applying host plan passed the plan guard |
 | `<target>: headroom <n>` and `<target>: projected spending-limit date <date>` | the cost guard. While Azure has no cost forecast and you use `override_cost=true`, you see one line instead: `<target>: headroom/projected spending-limit date unavailable: ...`. That is expected |
+| `<target>: override_cost=true ...` | only with `override_cost=true`. `skipped the refusal cost-authz: ...`: there was no usable forecast, or the setting `headroom` is missing or wrong. `skipped the refusal headroom: ...`: there is a forecast, and without the input the run would have stopped, because the credit is too low. Read the two numbers and check your costs now. `was not needed: ...`: leave the input out next time. Releases up to v0.11.0 do not print this line. It has offline tests only |
 | `first install: fresh; VM absent` | the first-install path was chosen |
 | `tailnet applied` | the hardened tailnet policy was applied |
 | `tailnet policy verified (bytes)` | live check Q-D, first read-back ([Live checks](live-checks.md#q-d-tailnet-policy-read-back)); a release that sets `ACL_READBACK = "noop-and-committed-hash"` prints `tailnet policy verified (noop-and-committed-hash)` instead |
@@ -279,7 +280,7 @@ six hours, write a larger number. The usual reasons:
 | `plan-refused` | the plan would delete or change something protected. If Azure shows the VM as `Failed`, follow the item "The VM exists and Azure shows it as Failed" above. Otherwise do not dispatch again: report it |
 | `azure-error`, `port-scan-incomplete`, `public-ip-unavailable`, `join-key-encrypt-failed` or `credential-delivery-failed` | Azure or the network did not answer in time, or not as expected. Dispatch again once. If it stops here again, report it. After `azure-error: CLI request timed out`, a host that has joined can still be on |
 | `headroom` | the forecast leaves less credit than your `headroom`: check `headroom`, `monthly_credit` and `billing_period_start_day` |
-| `cost-authz` | the workflow could not read the cost forecast, so it does not know if the credit is enough. If the message says that Azure has no cost forecast, the subscription has too little cost history: Azure needs one week after the first charges. A new subscription answers no cost question at all in its first 48 hours, and the message then says `cost read`. Wait and dispatch again, or look at the costs yourself in the Azure portal, under Cost Management, and dispatch with `-f override_cost=true` at the end of the command. This option skips only the check of the credit. The next dispatches need it too, until Azure has a forecast: also run 2, whose printed command does not contain it. If the subscription is older than that, check `monthly_credit` and `billing_period_start_day`; if both are right, report it |
+| `cost-authz` | the workflow could not read the cost forecast, so it does not know if the credit is enough. If the message says that Azure has no cost forecast, the subscription has too little cost history: Azure needs one week after the first charges. A new subscription answers no cost question at all in its first 48 hours, and the message then says `cost read`. Wait and dispatch again, or look at the costs yourself in the Azure portal, under Cost Management, and dispatch with `-f override_cost=true` at the end of the command. This option skips only the check of the credit, but all of it: if Azure has a forecast by then and it is too high, the run goes on too. [The log](#b3-read-the-log) says what was skipped. The next dispatches need it too, until Azure has a forecast: also run 2, whose printed command does not contain it. If the subscription is older than that, check `monthly_credit` and `billing_period_start_day`; if both are right, report it |
 | `run-command-transport` | Azure did not return the result of a command on the host, although the run waited 10 minutes longer than the command may take. Dispatch again once. If it stops here again, report it |
 | `source-mismatch` | the host was created to fetch its kit from another repository than the one in the callers: use the `<source-repo>` it was created with. To change it, the host must be created again |
 | `recovery-required` | the data disk is not mounted. If two disks carry the label `sf-data`, follow [Two disks labelled sf-data](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#two-disks-labelled-sf-data); otherwise report it |
@@ -851,8 +852,9 @@ setting with `always-on-too-early`. Do the steps in this order.
 
    - **It changed only the host file, and Azure has a cost forecast:** approve the run.
    - **It changed only the host file, and Azure has no cost forecast yet:** reject the run, because it would stop with `cost-authz`.
-     Dispatch and approve one as in [B2](#b2-dispatch-and-approve) with `-f override_cost=true`. The `override_cost` in the host file
-     changes only the budget, not this check.
+     Dispatch and approve one as in [B2](#b2-dispatch-and-approve) with `-f override_cost=true`. If Azure has a forecast by then,
+     the run also goes on when that forecast is too high. [The log](#b3-read-the-log) says what was skipped. The `override_cost` in
+     the host file changes only the budget, not this check.
    - **It also changed `config/instance.tfvars.json`:** the run stops by itself with `default-target-missing`. Close its alert issue, and
      dispatch and approve one as in [B2](#b2-dispatch-and-approve). Add `-f override_cost=true` if Azure has no cost forecast yet.
 

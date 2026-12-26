@@ -429,6 +429,28 @@ class GuardTests(DeployTestCase):
                 self.refused(self.run_deploy(), reason)
                 self.assert_untouched()
 
+    def test_override_cost_says_what_it_skipped(self):
+        no_forecast = "skipped the refusal cost-authz: there is no usable cost forecast, see the line above"
+        for name, change, text in (
+                ("no history", lambda: setattr(self, "cost_error", "no history"), no_forecast),
+                ("cost read", lambda: setattr(self, "cost_error", "read"), no_forecast),
+                ("no setting", lambda: self.values.pop("headroom"), "skipped the refusal cost-authz: the setting headroom is missing or wrong"),
+                ("too high", lambda: setattr(self, "forecast", 950.0),
+                 "skipped the refusal headroom: the forecast headroom 50.00 is below the setting headroom 100.00"),
+                ("exactly enough", lambda: setattr(self, "forecast", 900.0),
+                 "was not needed: the forecast headroom 100.00 is not below the setting headroom 100.00")):
+            with self.subTest(name):
+                self.fresh()
+                change()
+                self.inputs["override_cost"] = True
+                self.ok(self.run_deploy())
+                self.assertEqual([line for line in self.stdout.splitlines() if "override_cost" in line],
+                                 [w.TARGET + ": override_cost=true " + text])
+        with self.subTest("without the input"):
+            self.fresh()
+            self.ok(self.run_deploy())
+            self.assertNotIn("override_cost", self.stdout)
+
     def test_override_replace_allows_only_delete_replace(self):
         with self.subTest("VM delete passes plan-guard with override_replace"):
             self.plan_override = [self.delete_plan()]  # the guard-5 plan only

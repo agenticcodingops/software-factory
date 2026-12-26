@@ -874,7 +874,8 @@ Without a forecast, the first deployment stops too, with `cost-authz`. You then 
   (**Cost Management**, **Cost analysis**) and be sure that the monthly credit is enough for the host. Then
   add `-f override_cost=true` to the `gh workflow run ph-deploy.yml` command in
   [First deployment](first-deploy.md#b2-dispatch-and-approve). It switches off only the cost check of that
-  one run. It gives you no credit and removes no spending limit, and the host costs money from then on.
+  one run, also if Azure has a forecast by then and it is too high. The log of the run says what was skipped.
+  It gives you no credit and removes no spending limit, and the host costs money from then on.
   Use it for each `ph-deploy` run until Azure has a forecast, and not after that.
 
 Until Azure has a forecast, the daily checks cannot read one either. They fail and keep the issue

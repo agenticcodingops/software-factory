@@ -1007,15 +1007,23 @@ def guards(job, opts):
         except (ValueError, TypeError):
             raise refused("not-before", "wait until the instance not_before time") from None
     value, lines = costs(t)
-    if not opts["override_cost"]:
-        try:
-            threshold = _positive(ops.setting(t, "headroom"))
-        except (ValueError, TypeError):
-            raise refused("cost-authz", "headroom setting required") from None
+    refusal = None
+    try:
+        threshold = _positive(ops.setting(t, "headroom"))
+    except (ValueError, TypeError):
+        refusal, cause = refused("cost-authz", "headroom setting required"), "the setting headroom is missing or wrong"
+    else:
         if value is None:
-            raise refused("cost-authz", lines[-1] + "; see B4 of docs/operator/first-deploy.md; override_cost=true skips only this guard")
-        if value < threshold:
-            raise refused("headroom", "forecast headroom below the configured threshold")
+            refusal = refused("cost-authz", lines[-1] + "; see B4 of docs/operator/first-deploy.md; override_cost=true skips only this guard")
+            cause = "there is no usable cost forecast, see the line above"
+        elif value < threshold:
+            refusal = refused("headroom", "forecast headroom below the configured threshold")
+            cause = f"the forecast headroom {value:.2f} is below the setting headroom {threshold:.2f}"
+    if opts["override_cost"]:
+        lines.append(t + ": override_cost=true " + (f"skipped the refusal {refusal.reason}: {cause}" if refusal else
+                     f"was not needed: the forecast headroom {value:.2f} is not below the setting headroom {threshold:.2f}"))
+    elif refusal:
+        raise refusal
     try:
         timeguard.instance_window(ops.setting(t, "shutdown_time"), ops.setting(t, "timezone"), now=now())
     except timeguard.ShutdownTooClose:

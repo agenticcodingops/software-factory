@@ -57,7 +57,8 @@ stops the VM when 80 % is spent, and again at 100 %.
 
 If you write `"override_cost": true` in that file, `headroom` does not count: a cap of 80 and a headroom of 50 then give a
 budget of 80, not 50. The input `override_cost` of a `ph-deploy` run does not change the budget. It only skips the
-`headroom` check of that run.
+`headroom` check of that run: when Azure has no forecast, and also when the forecast is too high. The log of the run says
+which of the two it was, with the numbers, or that the input was not needed.
 
 **The example values in A12 give a budget of 80 pounds.** That lasts a full month with both apps and 8 hours a day:
 
