@@ -29,7 +29,11 @@ cd -- "$kit"
 # world-writable /run/lock; open without truncating whatever is there.
 install -d -m 0700 -o root -g root /run/paperclip-hermes
 exec 9>>/run/paperclip-hermes/bootstrap.lock
-flock -n 9 || die 'Another bootstrap or an update of Docker is running.'
+# The daily update of Docker holds this lock for at most 50 minutes: wait for it, but not for another bootstrap.
+while state=$(systemctl show --property=ActiveState --value paperclip-hermes-update.service); ! flock -n 9; do
+    [[ $state == activating ]] || die 'Another bootstrap is running.'
+    sleep 2
+done
 if [[ $prepare_only == no ]]; then
     python3 kit-control.py prepare-config
     python3 host-config.py validate-env
