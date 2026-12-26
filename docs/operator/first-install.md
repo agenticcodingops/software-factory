@@ -134,11 +134,15 @@ You cannot change the region after step A8. In Microsoft's
   its dry run, before it creates anything. Releases up to v0.11.0 do not check this, and the install then fails in step A8.
 - **Programmatic name** is the value for `<region>`.
 
-The region does not need availability zones. It must offer the size of the VM to your subscription, so make the
-`az vm list-skus` check in [First deployment, B1](first-deploy.md#b1-before-you-dispatch), item 2, before you start
-step A8. You can make it after `az login` ([Local tools](#local-tools)).
+The region does not need availability zones. It must offer the size of the VM to your subscription. The
+[check in A2](#check-before-you-create-anything) looks at this and at the paired region. If its line `VM size` says
+`NOT KNOWN`, do what the line says, and run the check again before step A8. If you install a release that
+does not have the check, do item 2 of [First deployment, B1](first-deploy.md#b1-before-you-dispatch) before step A8.
 
 ## Prerequisites
+
+**For a company, or with personal data:** first read [Company data and AI providers](../site/company-data.md). It says which
+contract, plan and region you need.
 
 ### Accounts and permissions
 
@@ -154,6 +158,13 @@ step A8. You can make it after `az login` ([Local tools](#local-tools)).
    vault subscription and on the target subscription. `trust` checks this with
    `az role assignment list` and refuses otherwise. A subscription with a monthly credit and a
    pay-as-you-go subscription both work: see `monthly_credit` in [A5](#a5-fill-in-the-instance-configuration).
+   - **Some types of target subscription cannot pass the cost checks**, for example Azure for Students, Azure
+     Sponsorship and classic CSP subscriptions: Microsoft's
+     [list](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data#supported-microsoft-azure-offers)
+     names all that have no cost data. `trust` (step A8) then always ends with a refusal, and no option skips it.
+   - **Only the public Azure cloud works**, not [Azure Government](https://learn.microsoft.com/en-us/azure/azure-government/compare-azure-government-global-azure)
+     or [Azure in China](https://learn.microsoft.com/en-us/azure/china/resources-developer-guide). They use other
+     addresses, and the addresses of the public cloud are fixed in the code.
 3. **Microsoft Entra ID**, in the target subscription's tenant: the **Application
    Administrator** role, to create the app registration for the budget alert webhook and give
    Azure Monitor's service principal a role on it (step A12 item 2). Microsoft's secure webhook
@@ -161,6 +172,10 @@ step A8. You can make it after `az login` ([Local tools](#local-tools)).
 4. **Tailscale.** Admin of the tailnet the host will join, with MagicDNS and HTTPS certificates
    turned on (admin console, DNS page). You need the right to create API access tokens and to
    edit the policy file.
+   - **Do you use Tailscale already? Consider a separate tailnet for this server**, because the setup changes the
+     policy file for all your devices and then locks its editor ([A13](#a13-tailnet-baseline-and-hardening), item 2).
+     A computer can [switch between tailnets](https://tailscale.com/docs/features/client/fast-user-switching), but it
+     is connected to only one at a time.
 5. **A computer in that tailnet**, signed in as `<tailnet-login>`. Only this login may reach the host,
    and you need it halfway through the first install and for every sign-in. It can be the machine that
    you use for the bootstrap. Install the Tailscale client on it and run `sudo tailscale up`.
@@ -186,7 +201,8 @@ command argument, an issue or a workflow input.
    this must not be your own account. With your own token, the agents could do in the fixture repository
    what you may do, including any ruleset bypass that you have, and GitHub would not let you approve
    their pull requests, because they would be yours. There is no safe way to install with one account,
-   also not if you work alone.
+   also not if you work alone. This account can cost a second paid seat: GitHub bills
+   [each member](https://docs.github.com/en/billing/reference/github-license-users) of an organization with a paid plan.
 2. **The fixture repository**, `<fixture-repository>`: one GitHub repository that the agents may change.
    Use one that holds nothing you cannot lose.
    - Create it in an organization, and make `<machine-user>` a member of that organization. A
@@ -363,6 +379,45 @@ which.
 
    Expected: the absolute path, starting with `/`. If you open a new shell later, set `B` and
    `SF_INSTANCE_DIR` again before the next bootstrap command.
+
+#### Check before you create anything
+
+You now have every value for one command that looks for the usual problems. Run it before A3, because A3 creates the
+first thing. It only reads: it creates, registers and writes nothing, and it has no `--apply`. Releases up to v0.11.0
+do not have this command: go on with A3.
+
+You need these numbers too. You write the same ones in [A5](#a5-fill-in-the-instance-configuration) and
+[A12](#a12-commit-the-instance-configuration) later:
+
+| Option | What it is |
+| --- | --- |
+| `--hours` | How many hours a day the server will run: at most 14, or 24 for a server with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day). For 24, take the three amounts from [Cost](cost.md#budget-for-a-server-that-runs-24-hours-a-day). The check then counts with `"override_cost": true`, which that page tells you to set |
+| `--currency` | The billing currency of the target subscription, for example `GBP`. The three amounts below are in this currency |
+| `--monthly-credit`, `--headroom` | `monthly_credit` and `headroom` in A5 |
+| `--pilot-monthly-cap` | `pilot_monthly_cap` in A12. [Cost](cost.md#check-your-budget-before-the-first-month) says how to choose it |
+| `--vm-size` | Only if you do not want `Standard_B4as_v2`, the size for both apps |
+
+```sh
+"$B" check --org <org> --operator-login <operator-login> --vault-subscription <vault-subscription-id> \
+  --subscription <target-subscription-id> --location <region> --prefix <prefix> --state-account <state-account> \
+  --hours 8 --currency GBP --monthly-credit 150 --headroom 80 --pilot-monthly-cap 80
+```
+
+Expected: `READ` lines, then one line for each point, then `CHECK: <n> OK, 0 FAILED, <n> NOT KNOWN. ...`.
+
+- `OK`: nothing to do.
+- `FAILED`: the line says what to do. Do it, and run the command again. It ends with `REFUSED` and exit code 1 until no line fails.
+- `NOT KNOWN`: the point could not be read. **This does not mean that it is good.** The line says if this is normal
+  now, and what to do. In a new subscription, Azure has no cost forecast, and it may refuse to show the names until step A8
+  has registered its services. It may also refuse to show the VM size and the vCPU quota. **Clear these two before step A8**,
+  because you cannot change the region after it: the line `VM size` gives you an `az vm list-skus` command. The command
+  registers `Microsoft.Compute` in your subscription and creates no resource. Then run the check again.
+
+The check cannot see everything. It does not look at your Entra role, at Tailscale or at the
+Actions policy of the organization (the dry run in A3 does that). The budget line knows only the price of the server, not its disks and not
+what else the subscription pays for. An `OK` is true only for now: somebody can take a name one minute later. If one
+subscription is both vault and target and has a spending limit, read [A8](#a8-create-the-vault-and-identities-trust) about
+`--accept-vault-risk` first. This command has offline tests only: it was not tried with a real subscription.
 
 ### A3. Create the instance repository (`init`)
 
