@@ -1,0 +1,227 @@
+name: sf-red-green
+
+# Tests that a change adds or edits must fail on its base commit and pass on its head. "Red, then green" in
+# hosting/paperclip-hermes/tools/README.md shows how to call it, and what it does not protect against.
+on:
+  workflow_call:
+    inputs:
+      base-sha:
+        description: Tip of the base branch
+        type: string
+        default: ${{ github.event.pull_request.base.sha }}
+      head-sha:
+        description: Head commit of the pull request
+        type: string
+        default: ${{ github.event.pull_request.head.sha }}
+      risk-map:
+        description: Path of the risk map. It is read from the base commit
+        type: string
+        default: risk-map.json
+      adapters:
+        description: 'JSON list of {"adapter": "unittest", "pytest" or "bats", "globs": [globs]}. The first match wins'
+        type: string
+        default: '[{"adapter":"unittest","globs":["**/tests/test_*.py"]},{"adapter":"bats","globs":["**/*.bats"]}]'
+      timeout-minutes:
+        description: Time limit for the tests of each side, at most 45
+        type: number
+        default: 15
+      setup:
+        description: >-
+          Bash commands that install what the tests need. They run in a checkout of the head commit on both sides, so they
+          must not install the calling project itself. The base tests could then import the code of the head
+        type: string
+        default: ''
+      python-version:
+        description: Python for the tests
+        type: string
+        default: '3.11.18'
+      node-version:
+        description: Node.js for the tests (empty installs none)
+        type: string
+        default: ''
+      terraform-version-file:
+        description: File in the calling repository with the Terraform version for the tests (empty installs none)
+        type: string
+        default: ''
+    outputs:
+      result:
+        description: pass, fail, unproven or not-applicable. Empty when the judge could not run
+        value: ${{ jobs.judge.outputs.result }}
+      test_ids:
+        description: Tests that failed on the base commit, one on each line
+        value: ${{ jobs.judge.outputs.test_ids }}
+      summary_json:
+        description: Path of the JSON result in the artifact "red-green"
+        value: ${{ jobs.judge.outputs.summary_json }}
+
+permissions: {}
+
+# red-green.py reads these.
+env:
+  SF_EVENT: ${{ github.event_name }}
+  SF_BASE_SHA: ${{ inputs.base-sha }}
+  SF_HEAD_SHA: ${{ inputs.head-sha }}
+  SF_TITLE: ${{ github.event.pull_request.title }}
+  SF_CALLER: ${{ github.workflow_ref }}
+  SF_RISK_MAP: ${{ inputs.risk-map }}
+  SF_ADAPTERS: ${{ inputs.adapters }}
+  SF_TIMEOUT: ${{ inputs.timeout-minutes }}
+
+jobs:
+  # Runs no code of the change, so its outputs can be trusted.
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      repo: ${{ steps.self.outputs.repo }}
+      sha: ${{ steps.self.outputs.sha }}
+      run: ${{ steps.plan.outputs.run }}
+    steps:
+      # Check out the gate at the commit of this workflow file, as sf-required.yml does. A local "./" call must work too:
+      # https://docs.github.com/en/actions/reference/workflows-and-actions/contexts#job-context
+      - id: self
+        env:
+          SF_JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          python3 -I <<'PY'
+          import json
+          import os
+          import re
+          context = json.loads(os.environ["SF_JOB_CONTEXT"])
+          repo, sha, path = (str(context.get("workflow_" + key)) for key in ("repository", "sha", "file_path"))
+          if not (re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo)
+                  and all(part.strip(".") for part in repo.split("/"))
+                  and re.fullmatch(r"[0-9a-f]{40}", sha)
+                  and path == ".github/workflows/sf-red-green.yml"):
+              raise SystemExit("unverified job workflow context")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as output:
+              output.write("repo=" + repo + "\nsha=" + sha + "\n")
+          PY
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.self.outputs.repo }}
+          ref: ${{ steps.self.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      # Beside sf/, not above it. All history: the merge base and the head must both be there.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: caller
+          fetch-depth: 0
+          persist-credentials: false
+      - id: plan
+        run: python3 -I sf/hosting/paperclip-hermes/tools/red-green.py --step plan --repo caller --github-output "$GITHUB_OUTPUT"
+
+  # Runs code of the change. Each side has a machine of its own, so the tests on one side cannot touch the other side,
+  # and neither can touch the judge. The result of a side is data that the judge checks.
+  tests:
+    name: tests on ${{ matrix.side }}
+    needs: [plan]
+    if: ${{ needs.plan.outputs.run == 'true' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [base, head]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    outputs:
+      base: ${{ matrix.side == 'base' && steps.run.outputs.result || '' }}
+      head: ${{ matrix.side == 'head' && steps.run.outputs.result || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.repo }}
+          ref: ${{ needs.plan.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head-sha }}
+          path: caller
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: ${{ inputs.python-version }}
+      - if: ${{ inputs.node-version != '' }}
+        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: ${{ inputs.node-version }}
+      # setup-terraform has no version-file input.
+      - id: terraform
+        if: ${{ inputs.terraform-version-file != '' }}
+        working-directory: caller
+        env:
+          VERSION_FILE: ${{ inputs.terraform-version-file }}
+        run: echo "version=$(cat "$VERSION_FILE")" >> "$GITHUB_OUTPUT"
+      - if: ${{ inputs.terraform-version-file != '' }}
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd # v3.1.2
+        with:
+          terraform_version: ${{ steps.terraform.outputs.version }}
+          terraform_wrapper: false
+      - name: Install what the tests need
+        if: ${{ inputs.setup != '' }}
+        working-directory: caller
+        env:
+          SF_SETUP: ${{ inputs.setup }}
+        run: bash -euo pipefail -c "$SF_SETUP"
+      - name: Run the selected tests
+        id: run
+        env:
+          SF_SIDE: ${{ matrix.side }}
+        run: python3 -I sf/hosting/paperclip-hermes/tools/red-green.py --step "$SF_SIDE" --repo caller --github-output "$GITHUB_OUTPUT"
+
+  # Runs no code of the change. always(): a skipped job would look like a pass.
+  judge:
+    name: red-green
+    needs: [plan, tests]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      result: ${{ steps.judge.outputs.result }}
+      test_ids: ${{ steps.judge.outputs.test_ids }}
+      summary_json: red-green.json
+    steps:
+      # Without the outputs of the plan, the first checkout would take the gate from the calling repository.
+      - name: Require the plan
+        env:
+          PLAN: ${{ needs.plan.result }}
+        run: test "$PLAN" = success
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ needs.plan.outputs.repo }}
+          ref: ${{ needs.plan.outputs.sha }}
+          path: sf
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          path: caller
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Judge the two runs
+        id: judge
+        shell: bash
+        env:
+          SF_BASE_RESULT: ${{ needs.tests.outputs.base }}
+          SF_HEAD_RESULT: ${{ needs.tests.outputs.head }}
+        run: |
+          python3 -I sf/hosting/paperclip-hermes/tools/red-green.py --step judge --repo caller \
+            --output red-green.json --github-output "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: red-green
+          path: red-green.json
+          if-no-files-found: warn
+          retention-days: 14
+          # The tests run before this job, and could have used the name.
+          overwrite: true
