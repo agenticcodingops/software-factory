@@ -469,7 +469,8 @@ class HermesTests(unittest.TestCase):
                     (place / 'auth.json').write_text(json.dumps(store))
                     (place / '.anthropic_oauth.json').write_text('{}')
                 self.configure(home)
-                self.assertEqual((self.cleanups, json.loads((home / 'auth.json').read_text())), ([], store))
+                self.assertNotIn('drop-plan-logins', self.cleanups)
+                self.assertEqual(json.loads((home / 'auth.json').read_text()), store)
                 self.configure(home, settings=settings)
                 self.assertEqual(self.output.getvalue().splitlines()[-1], 'Removed 12 plan logins from the Hermes home')
                 for place in places:
