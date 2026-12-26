@@ -8,7 +8,7 @@
     "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]
   },
   "kit": {
-    "floor": 635,
+    "floor": 651,
     "must_run": [
       "hosting.paperclip-hermes.kit.tests.test_backup_restore.RootPathTests",
       "hosting.paperclip-hermes.kit.tests.test_backup_restore.SasTests.test_settings_refuse_a_link_to_a_valid_private_file",

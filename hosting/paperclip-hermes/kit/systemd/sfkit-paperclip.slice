@@ -1,0 +1,8 @@
+[Unit]
+Description=Memory limit of Paperclip and its agents
+# See sfkit.slice.
+DefaultDependencies=no
+
+[Slice]
+# Issue 213. The share is not measured yet. sfctl writes infinity here when only one application is installed.
+MemoryMax=70%

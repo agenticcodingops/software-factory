@@ -330,6 +330,78 @@ def test_paperclip_tini_forwards_sigterm(installation):
     assert 'Operation not permitted' not in compose('logs', '--no-color', 'paperclip')
 
 
+def test_memory_limit_stops_a_process_of_the_same_application_only(installation):
+    # Issue 213, with real systemd slices. The fixture's containers run before the kit writes a slice file, as in an upgrade.
+    root, old, candidate, previous, candidate_sha, c, compose = installation
+    assert run('docker', 'info', '--format', '{{.CgroupDriver}} v{{.CgroupVersion}}') == 'systemd v2'
+    names = ['sfkit.slice', 'sfkit-hermes.slice', 'sfkit-paperclip.slice']
+    paperclip = names[2]
+    group = c.CGROUP / 'sfkit.slice' / paperclip
+    files = [c.UNITS / name for name in names]
+    assert not any(path.exists() for path in files), 'only for a disposable host'
+
+    def limit():
+        return (group / 'memory.max').read_text().strip()
+
+    def install(apps):
+        with patch.object(c, 'settings', return_value={'COMPOSE_PROFILES': apps}):
+            c.install_slices()
+
+    def started():
+        ids = [*(compose.container(service) for service in compose.services()), neighbour]
+        return set(run('docker', 'inspect', '--format', '{{.Id}} {{.State.StartedAt}} {{.State.Running}}', *ids).splitlines())
+
+    def kills():
+        run('journalctl', '--sync')
+        return {name: item['killed_7d'] for name, item in c.memory_status().items()}
+
+    # A stand-in for the other application: the fixture runs only Paperclip.
+    neighbour = run('docker', 'run', '--detach', '--init', '--network', 'none', '--cgroup-parent', names[1],
+                    '--entrypoint', '/bin/sleep', yaml.safe_load((SOURCE / 'compose.yaml').read_text())['services']['postgres']['image'], 'infinity')
+    try:
+        before = started()
+        assert limit() == 'max'
+        install('paperclip')
+        assert limit() == 'max'
+        install('paperclip,hermes')
+        memory = os.sysconf('SC_PHYS_PAGES') * os.sysconf('SC_PAGE_SIZE')
+        assert abs(int(limit()) - memory * 0.7) < 1024 * 1024
+        # Docker, not systemd, stops the containers at shutdown.
+        assert not run('systemctl', 'show', '--property=Conflicts', '--value', *names).split()
+        assert started() == before
+
+        # A small limit without swap for this slice only. The loop also ends by itself, at 2 GiB. The file cache does not count:
+        # the kernel frees it before it stops a process.
+        used = int(re.search(r'^anon (\d+)$', (group / 'memory.stat').read_text(), re.M).group(1))
+        small = used + 512 * 1024 * 1024
+        run('systemctl', 'set-property', '--runtime', paperclip, f'MemoryMax={small}', 'MemorySwapMax=0')
+        assert abs(int(limit()) - small) < 1024 * 1024
+        counted = kills()
+        # The score makes the kernel take this process and not the Paperclip server.
+        with pytest.raises(c.r.RecoveryError, match=r'exit 137\)'):
+            compose('exec', '-T', 'paperclip', 'sh', '-c', 'echo 1000 > /proc/self/oom_score_adj && exec node -e '
+                    + "'const kept = []; for (let i = 0; i < 32; i++) kept.push(Buffer.alloc(64 * 1024 * 1024, 1));'")
+        for _ in range(20):  # The kernel line can reach the journal a moment later.
+            if kills() != counted:
+                break
+            time.sleep(0.5)
+        assert kills() == {**counted, 'paperclip': counted['paperclip'] + 1}
+        assert sentinel(compose) == 'previous'
+        assert started() == before
+        assert all(row['Health'] == 'healthy' for row in container_status(compose))
+
+        run('systemctl', 'revert', paperclip)
+        install('paperclip')
+        assert limit() == 'max'
+        assert started() == before
+    finally:
+        run('docker', 'rm', '--force', neighbour)
+        run('systemctl', 'revert', paperclip)
+        for path in files:
+            path.unlink(missing_ok=True)
+        run('systemctl', 'daemon-reload')
+
+
 def test_recovery_barrier_resumes_exact_inventory_and_preserves_new_writes(installation):
     root, old, candidate, previous, candidate_sha, c, compose = installation
     compose('stop', 'caddy')
