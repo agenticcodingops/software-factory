@@ -8,22 +8,25 @@ archive; this check is defence in depth before any service reads it, and
 configure-hermes.py runs the same check at every start before writing the
 policy into the Hermes home. The baseline lives here, as constants, so the
 validated file cannot supply its own allowlist. It is an allowlist: a safe-YAML
-mapping with only the top-level sections below; model with only the allowed
-keys, the OpenAI provider and base URL; terminal exactly the SSH sandbox
+mapping with only the top-level sections below; model with only the settings of
+one provider in hermes-providers.py (the file itself holds those of OpenAI) and
+the model name; auth without borrowed logins; terminal exactly the SSH sandbox
 settings, with no environment passthrough; dashboard with only the keys
 configure-hermes.py sets. Anything else, such as MCP servers, hooks, plugins,
 toolsets or messaging platforms, is refused.
 """
+import importlib.util
 from pathlib import Path
 import stat
 import sys
 
 from ruamel.yaml import YAML
 
+spec = importlib.util.spec_from_file_location('hermes_providers', Path(__file__).with_name('hermes-providers.py'))
+providers = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(providers)
 LIMIT = 1024 * 1024
-SECTIONS = ('model', 'terminal', 'dashboard')
-MODEL_KEYS = {'provider', 'base_url', 'default'}
-MODEL = {'provider': 'openai', 'base_url': 'https://api.openai.com/v1'}
+SECTIONS = ('model', 'auth', 'terminal', 'dashboard')
 # The SSH sandbox service in compose.yaml; the key is the tmpfs copy
 # hermes-entrypoint.sh installs.
 TERMINAL = {
@@ -58,7 +61,7 @@ def only(mapping, allowed, where):
         fail(f'{where} has keys the kit baseline does not allow: ' + ', '.join(extra))
 
 
-def check(policy):
+def check(policy, provider='openai', resource=''):
     if not isinstance(policy, dict):
         fail('the document must be a mapping')
     only(policy, set(SECTIONS), 'the policy')
@@ -66,12 +69,16 @@ def check(policy):
         if not isinstance(policy.get(section), dict):
             fail(f'{section} must be a mapping')
     model = policy['model']
-    only(model, MODEL_KEYS, 'model')
-    for key, value in MODEL.items():
+    expected = providers.model(provider, resource)
+    only(model, {*expected, 'default'}, 'model')
+    for key, value in expected.items():
         if model.get(key) != value:
             fail(f'model.{key} differs from the kit baseline')
     if not isinstance(model.get('default', ''), str):
         fail('model.default must be a string')
+    # 'is': 0 == False in Python.
+    if len(policy['auth']) != 1 or policy['auth'].get('adopt_external_logins') is not False:
+        fail('auth differs from the kit baseline (adopt_external_logins: false)')
     if policy['terminal'] != TERMINAL:
         fail('terminal differs from the kit baseline (SSH sandbox, no passthrough)')
     only(policy['dashboard'], DASHBOARD_KEYS, 'dashboard')

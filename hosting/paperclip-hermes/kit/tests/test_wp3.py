@@ -358,6 +358,24 @@ def test_profile_matrix_compose_config(tmp_path, profiles, expected):
     assert set(config['services']) == expected
 
 
+@pytest.mark.parametrize('settings,provider,resource', [
+    ('', 'openai', ''), ('HERMES_PROVIDER=openai\n', 'openai', ''), ('HERMES_PROVIDER=anthropic\n', 'anthropic', ''),
+    ('HERMES_PROVIDER=azure-openai\nHERMES_AZURE_RESOURCE=demo\n', 'azure-openai', 'demo')])
+def test_compose_mounts_only_the_key_of_the_chosen_provider(tmp_path, settings, provider, resource):
+    root = tmp_path / 'kit'; shutil.copytree(KIT, root)
+    (root / '.secrets').mkdir()
+    (root / '.secrets/compose.env').write_text('COMPOSE_PROFILES=paperclip,hermes\n' + settings)
+    env = {name: value for name, value in os.environ.items() if not name.startswith(('COMPOSE_', 'HERMES_'))}
+    result = subprocess.run(['docker', 'compose', '--env-file', '.secrets/compose.env', 'config', '--format', 'json'],
+                            cwd=root, env=env, capture_output=True, text=True, check=True)
+    config = json.loads(result.stdout)
+    files = {name: Path(item['file']) for name, item in config['secrets'].items()}
+    assert files['provider_api_key'] == root / '.secrets' / (provider + '-api-key')
+    assert [name for name, path in files.items() if path.name.endswith('-api-key')] == ['provider_api_key']
+    environment = config['services']['hermes']['environment']
+    assert (environment['HERMES_PROVIDER'], environment['HERMES_AZURE_RESOURCE']) == (provider, resource)
+
+
 def test_secret_to_service_isolation_and_capabilities():
     config=yaml.safe_load((KIT/'compose.yaml').read_text())
     services=config['services']
@@ -371,7 +389,7 @@ def test_secret_to_service_isolation_and_capabilities():
         'better_auth_secret': {'paperclip'}, 'paperclip_agent_jwt_secret': {'paperclip'},
         'paperclip_tool_action_signing_secret': {'paperclip'}, 'paperclip_secrets_master_key': {'paperclip'},
         'hermes_gateway_key': {'hermes'}, 'hermes_dashboard_basic_auth_password': {'hermes'},
-        'hermes_dashboard_basic_auth_secret': {'hermes'}, 'openai_api_key': {'hermes'},
+        'hermes_dashboard_basic_auth_secret': {'hermes'}, 'provider_api_key': {'hermes'},
         'fixture_github_token': {'paperclip','hermes','sandbox'}, 'sandbox_ssh_key': {'hermes'},
         'sandbox_ssh_public_key': {'sandbox'}}
     for secret, owners in intended.items():
@@ -381,7 +399,7 @@ def test_secret_to_service_isolation_and_capabilities():
         assert service['cap_add']
         if name in ('paperclip', 'hermes'):
             assert 'KILL' in service['cap_add']
-        assert not any(name in service['environment'] for name in ('OPENAI_API_KEY','POSTGRES_PASSWORD','BETTER_AUTH_SECRET')) if 'environment' in service else True
+        assert not any(name in service['environment'] for name in ('OPENAI_API_KEY','AZURE_FOUNDRY_API_KEY','POSTGRES_PASSWORD','BETTER_AUTH_SECRET')) if 'environment' in service else True
         assert not any('backup.env' in mount or 'delivery.key' in mount for mount in service.get('volumes',[]))
 
 
