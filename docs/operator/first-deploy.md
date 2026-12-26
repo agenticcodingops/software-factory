@@ -33,7 +33,7 @@ measured a real install yet: allow up to two hours for run 1 and one hour for ru
    "Only a disk exists" [below](#b4-when-the-run-stops).
 3. Confirm it is more than 150 minutes before `shutdown_time` in `timezone`, and that you can
    approve within 60 minutes (the default `approval_hold_minutes`).
-4. Confirm that you have the GitHub token of `<machine-user>`, not one of your own account, and the OpenAI key if you install Hermes, from
+4. Confirm that you have the GitHub token of `<machine-user>`, not one of your own account, and the API key for Hermes if you install it, from
    [Application accounts](first-install.md#application-accounts), and that `fixture_repository` and
    `hermes_model` are in `config/instance.tfvars.json` on `main`. If an organization must approve the
    GitHub token, wait for the approval. Once run 1 has created the host, only the same release can finish the
@@ -95,8 +95,9 @@ stop opens no alert issue. If the run stopped with another reason, go to
    tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl secret set openai-api-key
    ```
 
-   The log shows only the secrets that are missing, so without Hermes there is no `openai-api-key`
-   line. Keep `-t` after the host name: `tailscale ssh` rejects an option before it.
+   The log shows only the secrets that are missing, so without Hermes there is only the first line. The
+   name in the second line depends on `hermes_provider`: `openai-api-key`, `azure-openai-api-key` or
+   `anthropic-api-key`. Keep `-t` after the host name: `tailscale ssh` rejects an option before it.
 
    Tailscale may ask you to sign in again: open the link that it prints. Then the prompt `Secret:`
    appears. Paste the value and press Enter. **The prompt shows nothing while you paste.** Never add
@@ -113,7 +114,9 @@ stop opens no alert issue. If the run stopped with another reason, go to
 
    If the token expires before run 2, run 2 stops at the same point again and asks for `github-token`.
 
-   Nothing checks the OpenAI key here. If you stored a wrong value, run the same command again.
+   Nothing asks the provider if the API key for Hermes works. The command refuses only a key that clearly
+   belongs to another provider, and the login of a Claude plan. If you stored a wrong value, run the same
+   command again.
 
 2. Wait until both commands have ended. An open `Secret:` prompt blocks the host, and run 2 then stops
    with `install-settings-refused`.
@@ -286,7 +289,7 @@ six hours, write a larger number. The usual reasons:
 | `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
 | `always-on-too-early` | `always_on` is `true`, but this server is not completely installed, or its ops callers are not on `main` ([B6](#b6-hand-off-the-ops-callers-owner-trust-step)). Until then no workflow can stop it, so it needs Azure's daily stop. Remove `always_on` in a pull request, finish the install and B6, then [switch it on](#switch-it-on). Nothing in Azure changed |
 | `shutdown-settings` | set `shutdown_time` (`HHMM`) and `timezone` (for example `Europe/London`) |
-| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
+| `instance-setting-missing` | the named key is missing from `bootstrap.json` or the config, or has the wrong form: `tailnet_operator_login` must be `name@domain`, `fixture_repository` `owner/name`, `hermes_model` a model name without spaces, `hermes_provider` `openai`, `azure-openai` or `anthropic`. `hermes_azure_resource` is only for `azure-openai`, which needs it: the name before `.openai.azure.com`, not an address ([A5](first-install.md#a5-fill-in-the-instance-configuration), [A12](first-install.md#a12-commit-the-instance-configuration)) |
 | `install-sha-changed` | this host belongs to an install at another release: dispatch again at that release. Only if its applications were never started, you can instead [remove the host](teardown.md#remove-a-first-install-that-stopped) and install at this one. Once the host has a backup, do not remove it for this: the same target cannot be installed again |
 | `merge-gate-missing` | [A11](first-install.md#a11-rulesets-and-the-merge-gate-rulesets) is not complete |
 | `restore-required` | the target has old data, records or a disk: a first install never runs over them; report it |
@@ -497,12 +500,13 @@ Before you put real data on the server, do
 Until run 2 has written `sf-approved-sha`, each dispatch gives the host the settings that are on `main`.
 Do not change `apps` once the applications have started: the health check then refuses the host.
 After that, no workflow changes these settings on the host: `timezone`, `shutdown_time`,
-`fixture_repository` and `hermes_model`. To change one after B6:
+`fixture_repository`, `hermes_model`, `hermes_provider` and `hermes_azure_resource`. For the last two, see
+[Change the provider of Hermes](#change-the-provider-of-hermes). To change one of the others after B6:
 
 1. Change it in the configuration on `main`, so that both places agree. For `timezone` and
    `shutdown_time`, see [A12](first-install.md#a12-commit-the-instance-configuration) and stop here: it
    names the host file and the command.
-2. For the other two, open a shell on the host with `tailscale ssh admin@<host-dns-name>`. Edit
+2. For `fixture_repository` and `hermes_model`, open a shell on the host with `tailscale ssh admin@<host-dns-name>`. Edit
    `FIXTURE_REPOSITORY` or `HERMES_MODEL` with
    `sudo nano /opt/software-factory/current/.secrets/compose.env`. Write no quotes and no spaces.
 3. Apply it. This restarts the applications that use the setting:
@@ -512,6 +516,52 @@ After that, no workflow changes these settings on the host: `timezone`, `shutdow
    ```
 
    Expected: the last line starts with `Stack started.`
+
+### Change the provider of Hermes
+
+Hermes can use OpenAI, Azure OpenAI or Anthropic. The last two need a release later than v0.10.1, and they
+have offline tests only: no live call is recorded yet. Follow the steps in this order. The nightly backup
+fails when the key of the chosen provider is missing.
+
+1. Check that no upgrade is open: the VM has no tag `sf-recovery-sha`
+   ([how](upgrade.md#1-get-the-new-release), item 2). Otherwise finish the upgrade first.
+2. Create the new key as in [Application accounts](first-install.md#application-accounts). Change
+   `hermes_provider`, `hermes_azure_resource` and `hermes_model` in `config/instance.tfvars.json` on `main`
+   ([A5](first-install.md#a5-fill-in-the-instance-configuration)).
+3. On the host, store the new key. The name is `openai-api-key`, `azure-openai-api-key` or
+   `anthropic-api-key`:
+
+   ```sh
+   sudo /opt/software-factory/current/sfctl secret set <name>
+   ```
+
+4. Edit the settings with `sudo nano /opt/software-factory/current/.secrets/compose.env`. Write no quotes
+   and no spaces:
+
+   | Provider | `HERMES_PROVIDER` | `HERMES_AZURE_RESOURCE` | `HERMES_MODEL` |
+   | --- | --- | --- | --- |
+   | Azure OpenAI | `azure-openai` | the name before `.openai.azure.com` | the name of your deployment |
+   | Anthropic | `anthropic` | remove the line | a Claude model |
+   | OpenAI | remove the line | remove the line | an OpenAI model |
+
+5. Apply it:
+
+   ```sh
+   sudo bash /opt/software-factory/current/bootstrap.sh --non-interactive /data
+   ```
+
+   Expected: the last line starts with `Stack started.` Then ask Hermes something in the browser.
+6. Start a backup, so that the newest one has the new key:
+
+   ```sh
+   sudo systemctl start paperclip-hermes-backup.service
+   ```
+
+7. Revoke the old key at the old provider. The old key is still on the host and in older backups. Only
+   revoking it makes all copies useless.
+
+Named profiles of Hermes keep their own provider and key. Change them by hand
+([kit README](../../hosting/paperclip-hermes/kit/README.md#choose-the-provider-of-hermes)).
 
 ## Run the server 24 hours a day
 

@@ -338,6 +338,10 @@ server, take a backup by hand and restore that file on a new target:
 **This deletes the application data that is on the server now.** It takes the applications offline. Nobody
 has measured how long; allow half a day, and begin early.
 
+**The backup also brings back the provider of Hermes and its key, from the time of the backup.** A backup from before a
+[change of provider](first-deploy.md#change-the-provider-of-hermes) returns the old provider. If you revoked that
+key, Hermes does not answer until you set a new one in [step 7](#7-check-and-put-it-back-into-service).
+
 ### 1. Prepare
 
 1. Stop the automatic runs, so that nothing stops the server halfway. With more than one server this pauses
@@ -602,7 +606,9 @@ costs money day and night.
    sudo /opt/software-factory/current/sfctl secret set github-token
    ```
 
-   If you changed the OpenAI key after the backup, do the same with `openai-api-key`. If you use the coding
+   If you changed the API key of Hermes after the backup, do the same with `openai-api-key`,
+   `azure-openai-api-key` or `anthropic-api-key`. Take the one of the provider that the backup brought back.
+   Hermes reads the new key when step 4 starts it again. If you use the coding
    agent in Paperclip, replace the token in its GitHub connection too
    ([Renew the GitHub token](first-deploy.md#renew-the-github-token), step 3).
 4. Messaging is off after a restore, so that two servers never answer in the same chat. If the old server is

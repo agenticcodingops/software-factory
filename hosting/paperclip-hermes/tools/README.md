@@ -347,8 +347,9 @@ active kit directory, and validated argv, never downloaded scripts. Full initial
 to the agent's fetch. The remaining allowlist mirrors the merged sfctl,
 backup.sh and restore.sh interfaces. `sfctl configure-install`, which writes the settings of a first
 install, is allowed only in normal mode, with all seven flags in the order of `runcmd.INSTALL_SETTINGS`
-and without ciphertext. `RunCommand.run` also refuses a `--target` that is not its own and a `--vm-id`
-that is not the live VM. A test keeps its patterns equal to the kit's. Recovery allows only status, health,
+and without ciphertext. For another provider of Hermes than OpenAI, `--hermes-provider` follows, and for
+`azure-openai` then `--hermes-azure-resource` (`runcmd.INSTALL_PROVIDER_SETTINGS`). `RunCommand.run` also refuses a `--target` that is not its own and a `--vm-id`
+that is not the live VM. A test keeps the patterns equal to the kit's. Recovery allows only status, health,
 set-backup-credential followed by a canary, rollback, recover and the exact
 pre-stop backup with a required stop-operation-id and optional paired target
 and full ARM VM resource ID. Initialization is forbidden in recovery.
@@ -656,8 +657,9 @@ equal the kit receipt's (`teardown.stored_backup`). The authorization names what
 
 First install in two runs. `deploy.install_settings` checks the settings before anything changes in
 Azure: `instance-setting-missing: <key>` for an absent or malformed value, `schedule-mismatch` when
-`shutdown_time` or `timezone` differs between the instance file and the host file. `fixture_repository`
-and `hermes_model` are read from `config/instance.tfvars.json` only. The run waits up to 45 checks, one a
+`shutdown_time` or `timezone` differs between the instance file and the host file. `fixture_repository`,
+`hermes_model` and the optional `hermes_provider` and `hermes_azure_resource` are read from
+`config/instance.tfvars.json` only. For OpenAI, the last two send no flag. The run waits up to 45 checks, one a
 minute, for a new host before `retry-later`. After the fetch, `sfctl configure-install` writes the
 settings (`install-settings-refused` when the host does not accept them), before a SAS or a join key
 exists. Every resumed run before the approval tag repeats it, then `bootstrap.sh` and the first backup, so that

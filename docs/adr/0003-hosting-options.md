@@ -3,6 +3,7 @@
 - **Status:** Accepted, 2026-12-25, but only for the list [Decided](#decided). Everything in [Proposed](#proposed) is a recommendation and is not accepted yet.
 - **Applies to:** `hosting/paperclip-hermes/`. It changes no code and no setting. [ADR 0001](0001-azure-deployment.md) stays the design of the Azure option. Release v0.10.1 contains option A only, and this ADR adds nothing to it.
 - **Changed on 2026-12-26:** the code after v0.10.1 has an opt-in setting, `always_on`, that lets option A run 24 hours a day ([issue 211](https://github.com/agenticcodingops/software-factory/issues/211)). It has never run on a real Azure server and is not supported yet. The recommendation below does not change.
+- **Changed on 2026-12-26 for Hermes:** the code after v0.10.1 also accepts Azure OpenAI and an Anthropic API key ([issue 225](https://github.com/agenticcodingops/software-factory/issues/225)). Both have offline tests only. No live call is recorded.
 - **Facts:** terms, plans, prices and product facts were read on 2026-12-25 and change often. Check them again before you rely on them. This is not legal advice.
 - **Words:** the "operator" is the person accountable for a repository. "The kit" is the [Docker Compose kit](../../hosting/paperclip-hermes/kit/README.md). "Plan" means a ChatGPT or Claude subscription. "Documented" means that a page of the vendor describes this kind of use. It does not mean that the vendor names this kit. "Unclear" means that we found no statement that settles it.
 
@@ -14,7 +15,7 @@
 | --- | --- | --- | --- | --- |
 | **One person, private projects** | A | Codex in Paperclip on your ChatGPT plan. Claude Code on your Claude plan, for runs that you start and watch | OpenAI API key, paid by the [credit of ChatGPT Pro](#plans-that-include-api-credit) | **About £145 to £161:** VM £40 at 8 hours a day, ChatGPT Pro £89 with $100 of API credit, GitHub Enterprise £16 or £32 ([one or two seats](#what-works-today)) |
 | **One person or a small company, business use** | A | Codex on ChatGPT Business, one seat per person | OpenAI API key, paid by the credit of ChatGPT Business | The same VM and GitHub. ChatGPT Business Premium £90 per seat, with $100 of credit. Claude Team, if you want Claude: from $50 for two seats |
-| **A company with strict data rules** | A, as a pilot without real data | API of a cloud provider under your own contract. No personal plan. Not tested in this kit | Azure OpenAI. [Not built yet](#decided) | The VM, GitHub, a paid Tailscale plan and usage |
+| **A company with strict data rules** | A, as a pilot without real data | API of a cloud provider under your own contract. No personal plan. Not tested in this kit | Azure OpenAI. [Built, with offline tests only](#decided) | The VM, GitHub, a paid Tailscale plan and usage |
 | **You have your own Ubuntu machine** | B, later | As above | As above | Your machine |
 
 Plan prices are list prices from the vendors' pages. We did not confirm whether the prices in pounds include VAT. The Azure prices do not include it, so the totals are only a guide.
@@ -34,7 +35,7 @@ The operator decided this on 2026-12-25:
 1. **Support option A now.** It is the way to install release v0.10.1.
 2. **Support option B later.** B is your own Ubuntu machine with only the kit. Its first backup without Azure is an encrypted local folder, with a clear warning to copy it elsewhere. Tailscale stays required, because it keeps every port closed to the internet.
 3. **The budget webhook of option A becomes optional, and stays on by default.** It is the only part that needs the Entra Application Administrator role. Without it, a stop because of cost depends on GitHub Actions alone. A host with `always_on` must keep it: `ph-plan` and `ph-deploy` refuse the setting without the webhook application, because that host has no daily stop by Azure.
-4. **Hermes supports more than one way to pay, and the operator chooses:** an OpenAI API key, Azure OpenAI, an Anthropic API key (also one that the monthly [API credit](#plans-that-include-api-credit) of a Claude plan pays for), and a ChatGPT plan for heavy coding work through OpenAI's Codex program. Today only the OpenAI API key is built. The Claude plan itself was also asked for. We found no way that Anthropic allows ([why](#hermes)), so this part cannot be built today.
+4. **Hermes supports more than one way to pay, and the operator chooses:** an OpenAI API key, Azure OpenAI, an Anthropic API key (also one that the monthly [API credit](#plans-that-include-api-credit) of a Claude plan pays for), and a ChatGPT plan for heavy coding work through OpenAI's Codex program. The three API keys are built. Azure OpenAI and Anthropic have offline tests only, and come after release v0.10.1. The Codex program is not built. The Claude plan itself was also asked for. We found no way that Anthropic allows ([why](#hermes)), so this part cannot be built today.
 5. **Heavy work goes to a plan where the vendor allows it.** API keys are for limited work.
 6. **Option C is not built now.** The condition was that it is cheaper and easy to manage, and by list prices it is not cheaper ([Cost](#cost)). It gets a [one-day test](#a-one-day-test-of-option-c) for about £5, after option A works. The test answers what documents cannot.
 7. **Make the VM cheaper and quieter instead.** Measure the real memory use. If both applications fit into 8 GiB, the smaller VM costs £25 instead of £40 at 8 hours a day. A VM with 2 vCPU and 16 GiB (E2as_v5) costs £33. Automate the updates of Docker and Tailscale. Until that is built, the operator does it [by hand once a month](../operator/first-deploy.md#update-docker-and-tailscale-once-a-month).
@@ -136,8 +137,8 @@ Three more points on Codex:
 
 | Sign-in | What the vendor says | In the kit |
 | --- | --- | --- |
-| **OpenAI API key** | **Documented.** The credit of a ChatGPT Pro or Business plan pays first | Yes. It is the only choice today |
-| **Azure OpenAI, or an Anthropic API key** | **Documented** | Decided, not built. Hermes supports both at the pinned version |
+| **OpenAI API key** | **Documented.** The credit of a ChatGPT Pro or Business plan pays first | Yes. It is the default |
+| **Azure OpenAI, or an Anthropic API key** | **Documented** | Built, with offline tests only, after v0.10.1 ([how to choose](../../hosting/paperclip-hermes/kit/README.md#choose-the-provider-of-hermes)) |
 | **Heavy coding work through the Codex program, on a ChatGPT plan.** Hermes starts `codex exec` | **Documented** for scripts, with the same conditions as in Paperclip. Hermes has a [skill](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/skills/autonomous-ai-agents/codex/SKILL.md) for it. OpenAI does not name Hermes. If other people can write to Hermes, their work must not use your plan | [Decided](#decided), not built. The tool sandbox has no Codex and no login. A login there can be read by commands that Hermes runs |
 | **The whole conversation through the Codex program,** with the [Codex runtime](https://github.com/NousResearch/hermes-agent/blob/v0.23.4/website/docs/user-guide/features/codex-app-server-runtime.md) of Hermes | **Allowed for local and open-source applications that already use it,** and never ["for commercial or hosted services"](https://learn.chatgpt.com/docs/app-server). OpenAI does not say what a private server of your own is | Refused. Its commands would run beside the keys of Hermes, outside the tool sandbox. Memory and subagents do not work in it |
 | **ChatGPT plan through Nous Portal** | **Documented:** OpenAI [lists Hermes Agent](https://learn.chatgpt.com/docs/sign-in-with-chatgpt), with a link to Nous Portal. But Nous also gets ["the responses, usage information"](https://portal.nousresearch.com/privacy), and it [may train on data](https://portal.nousresearch.com/terms) unless its Privacy Mode is on | Refused. Not a good default for company data |
@@ -150,7 +151,7 @@ So today Hermes does the light work, and you give heavy work to a Paperclip agen
 
 ### Plans that include API credit
 
-This is the cheapest clean way to pay for Hermes, and it works with the OpenAI key that the kit already supports.
+This is the cheapest clean way to pay for Hermes, and it works with the API keys that the kit supports.
 
 | Plan | Price a month | API credit a month |
 | --- | --- | --- |

@@ -120,7 +120,7 @@ Write these down before you start. Every command uses these placeholders.
 | `<state-account>` | Storage account name for Terraform state, 3-24 lowercase letters and digits | You choose; unique in the whole of Azure, like the names above |
 | `<instance-dir>` | Absolute path of your private instance directory, outside the public checkout | Step A2 |
 | `<fixture-repository>` | The one GitHub repository that the agents work in, as `owner/name` | You create it; see [Application accounts](#application-accounts) |
-| `<hermes-model>` | The OpenAI model that Hermes uses, for example `gpt-5-mini` | You choose; see [Application accounts](#application-accounts) |
+| `<hermes-model>` | The model that Hermes uses, for example `gpt-5-mini`. For Azure OpenAI, the name of your deployment | You choose; see [Application accounts](#application-accounts) |
 | `<tailnet-login>` | Your Tailscale login as it appears in the policy file, in lowercase, for example `<name>@github` or `<name>@example.com` | Tailscale admin console, Users page |
 
 ### Choose the region
@@ -202,12 +202,30 @@ command argument, an issue or a workflow input.
    - access to only `<fixture-repository>`;
    - the repository permissions **Contents**, **Issues** and **Pull requests**: read and write.
      **Metadata**: read is added for you.
-4. **An OpenAI API key**, only if you install Hermes. Create an OpenAI API project with a monthly
-   spend limit, and a key in that project. Turn on **Enforce a hard limit**: without it, the limit only
-   warns, and [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). A ChatGPT subscription is not an API key.
-5. **A model name**, `<hermes-model>`, that this project may use. The install needs a name even without
-   Hermes. It checks only the form of the name, so a model that the project cannot use fails later, when
-   Hermes answers.
+4. **An API key for Hermes**, only if you install Hermes. Choose one provider. If you are not sure, take
+   OpenAI. Azure OpenAI and Anthropic need a release later than v0.10.1. They have offline tests only: no
+   live call is recorded yet.
+   - **OpenAI.** Create an OpenAI API project with a monthly
+     spend limit, and a key in that project. Turn on **Enforce a hard limit**: without it, the limit only
+     warns, and [requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). A ChatGPT subscription is not an API key.
+   - **Azure OpenAI.** You need a resource whose address has the form `https://<name>.openai.azure.com`.
+     Other forms of the address are not possible. Deploy a model there, and give the deployment the **same
+     name as the model**: Hermes reads this name to choose the API. Copy one of the two keys of the
+     resource. The [deployment type](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types)
+     (Global, Data Zone or regional) decides where Azure processes your prompts. With a Global type, this
+     can be any Azure region. The region of the server does not matter. Read [Cost](cost.md) too: this use can stop the server.
+   - **Anthropic.** Prices depend on the model and can depend on the length of the prompt:
+     [Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) costs five times as
+     much above 100,000 tokens. In the Claude Console, create a workspace with a monthly
+     [spend limit](https://platform.claude.com/docs/en/manage-claude/workspaces#setting-workspace-limits). Then create an
+     [API key that is scoped to this one workspace](https://platform.claude.com/docs/en/manage-claude/api-keys#scope).
+     A key for the whole organization does not work, because Hermes does not name a workspace in its
+     requests. An admin key or the login of a Claude plan is refused. The monthly
+     [API credit](../adr/0003-hosting-options.md#plans-that-include-api-credit) of some Claude plans can
+     pay for this key.
+5. **A model name**, `<hermes-model>`, that this key may use. For Azure OpenAI, it is the name of your
+   deployment. The install needs a name even without Hermes. It checks only the form of the name, so a
+   model that the key cannot use fails later, when Hermes answers.
 
 ### Local tools
 
@@ -583,6 +601,25 @@ What each value means:
   file: `ph-deploy` does not read them from the host file. The first install writes them to the host
   and refuses `instance-setting-missing` while one is absent or has another form. Later runs do not
   change them on the host.
+- `hermes_provider`, `hermes_azure_resource`: optional, and not in the example above. **Leave both out for
+  OpenAI.** For Azure OpenAI, add both. `hermes_azure_resource` is only the `<name>` in
+  `https://<name>.openai.azure.com`, not the address:
+
+  ```json
+  "hermes_provider": "azure-openai",
+  "hermes_azure_resource": "example-ai",
+  "hermes_model": "gpt-5-mini",
+  ```
+
+  For Anthropic, add only the first one:
+
+  ```json
+  "hermes_provider": "anthropic",
+  "hermes_model": "claude-haiku-5-5",
+  ```
+
+  They follow the same rules as `hermes_model`. **Releases up to v0.10.1 do not know these two keys.** They
+  ignore them and install Hermes for OpenAI. Never write the API key in this file.
 - `workflow_refs`: the exact reusable workflows Azure will trust, at full SHAs. Entry names must
   start with a letter and contain only letters, digits, `_` and `-`. In `plan` and `deploy`, use no `_`
   and at most 36 characters, because Tailscale does not allow more. The ops refs come later
