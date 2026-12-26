@@ -260,11 +260,12 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
 3. Make a new backup now: dispatch [`ph-power` with `action=start`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), also when the
    server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, close it. An issue `dead-man`
    closes after the next time a workflow stops the server.
-4. If your server has both applications, this step also switches on the memory limits of the new release: each application may use at
-   most 70 % of the memory of the server. If one needs more, Linux stops a process of that application, for example a build. This
-   number is not measured yet. If the limits cannot be written, the upgrade still completes. To check or change them, read
-   [Memory limits](../../hosting/paperclip-hermes/kit/README.md#memory-limits).
-   With one application there is no limit.
+4. If your server has both applications, this step should also switch on the memory limits of the new release: each application may use
+   at most 70 % of the memory of the server. If one needs more, Linux stops a process of that application, for example a build. This
+   number is not measured yet. **Check the limits,** because the upgrade also completes when they cannot be written: after the next
+   `ph-ops` run, the pinned Status issue has a line that starts with `memory:`. Expected: `limit:` with a number of MiB for each application. If
+   not, run `sudo /opt/software-factory/current/sfctl configure-host` on the server. To change them, read
+   [Memory limits](../../hosting/paperclip-hermes/kit/README.md#memory-limits). With one application there is no limit.
 
 With more than one target, do steps 4 to 7 for each target before step 8.
 

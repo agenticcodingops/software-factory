@@ -2,13 +2,13 @@
   "ci-tests": {"floor": 83, "must_run": []},
   "risk-map": {"floor": 27, "must_run": []},
   "sf-required": {"floor": 30, "must_run": []},
-  "tools": {"floor": 1547, "must_run": []},
+  "tools": {"floor": 1554, "must_run": []},
   "journal-compat": {
     "floor": 6,
     "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]
   },
   "kit": {
-    "floor": 722,
+    "floor": 723,
     "must_run": [
       "hosting.paperclip-hermes.kit.tests.test_backup_restore.RootPathTests",
       "hosting.paperclip-hermes.kit.tests.test_backup_restore.SasTests.test_settings_refuse_a_link_to_a_valid_private_file",

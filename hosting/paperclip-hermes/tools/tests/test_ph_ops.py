@@ -940,6 +940,117 @@ class OpsTests(Fixture, unittest.TestCase):
                 self.assertEqual(union,expected);self.assertEqual(table[file],expected)
 
 
+class MemoryTests(Fixture, unittest.TestCase):
+    """Issue 213: the memory line of every run with a running host, and the alert memory-kill."""
+
+    def setUp(self):
+        self.setup_fixture()
+
+    def observe(self, memory):
+        """(memory lines, memory-kill alerts, whether it was closed) of a run that must stay green and leave the VM on."""
+        self.log.clear()
+        self.kit["memory"] = memory
+        self.assertIsNotNone(self.run_ops())
+        self.assertNotIn(("deallocate",), self.log)
+        return self.seen()
+
+    def seen(self):
+        return ([line for line in self.status_text().splitlines() if line.startswith("memory: ")],
+                [entry[1] for entry in self.log if entry[0] == "alert" and entry[1][0] == "memory-kill"],
+                ("resolve", ("memory-kill", "primary", "ops")) in self.log)
+
+    @staticmethod
+    def report(paperclip=0, hermes=0, other=0, limit=5552):
+        return {"paperclip": {"killed_7d": paperclip, "limit_mib": limit}, "hermes": {"killed_7d": hermes, "limit_mib": limit},
+                "other": {"killed_7d": other}}
+
+    def test_a_count_above_zero_opens_the_alert(self):
+        application, whole = "The other application, if it is installed, kept running.", "the whole server ran out of memory."
+        for counts, names, present, absent in (((2, 0, 0), "Paperclip 2.", application, whole), ((0, 1, 0), "Hermes 1.", application, whole),
+                                               ((2, 1, 0), "Paperclip 2, Hermes 1.", "a job of that application was stopped", application),
+                                               ((2, 0, 1), "Paperclip 2, outside the two applications 1.", whole, application),
+                                               ((0, 0, 3), "outside the two applications 3.", whole, application),
+                                               ((2, 1, 3), "Paperclip 2, Hermes 1, outside the two applications 3.", whole, application)):
+            with self.subTest(counts=counts):
+                lines, alerted, closed = self.observe(self.report(*counts))
+                self.assertEqual(lines, ["memory: processes stopped in the last 7 days: paperclip {}, hermes {}, other {}; ".format(*counts)
+                                         + "limit: paperclip 5552 MiB, hermes 5552 MiB"])
+                ((kind, target, key, title, text),) = alerted
+                self.assertEqual((target, key, title, closed), ("primary", "ops", "memory-kill: primary", False))
+                self.assertIn(": " + names + "\n", text)
+                self.assertIn(present, text)
+                self.assertNotIn(absent, text)
+                self.assertEqual("from before the upgrade" in text, counts[2] > 0)
+                for part in ('docs/operator/first-deploy.md, "Change the size"', "docs/operator/alerts.md, memory-kill"):
+                    self.assertIn(part, text)
+
+    def test_no_stopped_process_closes_the_alert(self):
+        lines, alerted, closed = self.observe(self.report(limit=None))
+        self.assertEqual(lines, ["memory: processes stopped in the last 7 days: paperclip 0, hermes 0, other 0; limit: "
+                                 "paperclip none or not running, hermes none or not running"])
+        self.assertEqual((alerted, closed), ([], True))
+
+    def test_a_host_without_a_report_changes_no_alert(self):
+        self.assertEqual(self.observe(None), (["memory: not reported by the kit"], [], False))
+        del self.kit["memory"]
+        self.log.clear()
+        self.assertIsNotNone(self.run_ops())
+        self.assertEqual(self.seen(), (["memory: not reported by the kit"], [], False))
+        self.kit = None
+        self.log.clear(); self.run_ops()
+        self.assertEqual(self.seen(), (["memory: no status from the host"], [], False))
+        self.power_state = "deallocated"
+        self.log.clear(); self.run_ops()
+        self.assertEqual(self.seen(), ([], [], False))
+
+    def test_a_vm_that_is_gone_closes_the_alert(self):
+        with mock.patch.object(azure, "vm_show", return_value=None):
+            self.log.clear(); self.run_ops()
+            self.assertEqual(self.seen(), ([], [], True))
+            with mock.patch.object(alerts, "resolve", side_effect=lambda kind, *args: self.assertNotEqual(kind, "memory-kill")):
+                self.assertIsNotNone(self.run_ops())  # GitHub refuses it: the run stays green
+            self.assertIn("memory alert: notification unavailable", self.status_text())
+        with mock.patch.object(azure, "vm_show", side_effect=RuntimeError):
+            self.log.clear(); self.run_ops()
+            self.assertEqual(self.seen(), ([], [], False))
+
+    def test_wrong_values_from_the_host_change_nothing(self):
+        for value in (None, True, -1, 10**7 + 1, 10**400, 1.0, float("inf"), float("nan"), "2 <!-- free text -->", ["free text"], {"free text": 1}):
+            with self.subTest(value=repr(value)[:20]):
+                lines, alerted, closed = self.observe(self.report(value, value, value, value))
+                limit = "none or not running" if value is None else "unknown"
+                self.assertEqual(lines, ["memory: processes stopped in the last 7 days: paperclip unknown, hermes unknown, other unknown; "
+                                         f"limit: paperclip {limit}, hermes {limit}"])
+                self.assertEqual((alerted, closed), ([], False))
+                self.assertNotIn("free text", self.status_text())
+                # One wrong value hides no right one, and does not count as zero.
+                _, alerted, closed = self.observe(self.report(value, 1, 0))
+                self.assertIn(": Hermes 1.\n", alerted[0][4])
+                self.assertNotIn("kept running", alerted[0][4])
+                self.assertEqual(self.observe(self.report(0, value, 0))[1:], ([], False))
+        for report in ("free text", 7, [], True, {}, {"paperclip": "free text", "hermes": 1, "other": None}, {"free text": {"killed_7d": 5}}):
+            with self.subTest(report=report):
+                lines, alerted, closed = self.observe(report)
+                self.assertEqual((len(lines), alerted, closed), (1, [], False))
+                self.assertNotIn("free text", self.status_text())
+
+    def test_the_alert_fails_no_run_and_blocks_no_duty(self):
+        def refuse(kind, *args, **kwargs):
+            if kind == "memory-kill":
+                raise RuntimeError("fixture")
+        for name, count in (("open_or_update", 1), ("resolve", 0)):
+            with self.subTest(name), mock.patch.object(alerts, name, side_effect=refuse):
+                self.observe(self.report(count))
+                self.assertIn("memory alert: notification unavailable", self.status_text())
+                self.assertIn("handoff: checked", self.status_text())
+        # A host that is due still stops, and the alert of that run is not lost.
+        self.log.clear()
+        self.kit["memory"], self.started = self.report(1), self.now - timedelta(hours=15)
+        self.run_ops()
+        self.assertIn(("deallocate",), self.log)
+        self.assertEqual(len(self.seen()[1]), 1)
+
+
 class Round3OpsTests(Fixture, unittest.TestCase):
     def setUp(self):
         self.setup_fixture()
@@ -1255,6 +1366,31 @@ class ReceiptAlertAPITests(FakeAPITestCase):
         patches=[(path,body) for method,path,body,_ in self.calls if method=="PATCH"]
         self.assertEqual(len(patches),1)
         self.assertEqual(patches[0][1]["state"],"open")
+
+    def test_the_memory_alert_writes_only_when_something_changes(self):
+        issues=[]
+        def respond(method,path,body):
+            if method=="GET":return 200,copy.deepcopy(issues)
+            if method=="POST":
+                self.assertTrue(path.endswith("/issues"))  # no comment
+                issues.append(dict(body,number=1,user={"login":"github-actions[bot]"}));return 201,issues[0]
+            issues[0].update(body);return 200,issues[0]
+        self.respond=respond
+        def writes(count):
+            self.calls.clear()
+            run=ops.Run("primary","ph-ops.yml",lambda:NOW)
+            run.vm={"id":RESOURCE}
+            run.kit={"memory":{name:{"killed_7d":count if name=="hermes" else 0} for name in ("paperclip","hermes","other")}}
+            ops.memory(run)
+            self.assertFalse(run.failed)
+            return [method for method,*_ in self.calls if method!="GET"]
+        self.assertEqual((writes(2),issues[0]["state"]),(["POST"],"open"))
+        self.assertEqual(writes(2),[])
+        self.assertEqual(writes(3),["PATCH"]);self.assertIn("Hermes 3.",issues[0]["body"])
+        issues[0]["state"]="closed"  # by hand: the count cannot tell an old stop from a new one
+        self.assertEqual((writes(3),issues[0]["state"]),(["PATCH"],"open"))
+        self.assertEqual((writes(0),issues[0]["state"]),(["PATCH"],"closed"))
+        self.assertEqual(writes(0),[])
 
     def test_r3_notifications_reopen_canonical_before_closing_duplicate(self):
         marker=alerts._marker("dead-man","primary","runtime")

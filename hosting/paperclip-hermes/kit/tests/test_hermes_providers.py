@@ -22,6 +22,11 @@ class ProviderTests(unittest.TestCase):
             'provider': 'azure-foundry', 'base_url': 'https://demo-1.openai.azure.com/openai/v1', 'api_mode': 'chat_completions'})
         self.assertEqual(providers.model('anthropic', ''), {'provider': 'anthropic', 'base_url': 'https://api.anthropic.com'})
 
+    def test_the_table_was_checked_against_the_pinned_hermes(self):
+        pin = re.search(r'^FROM nousresearch/hermes-agent:(v[\d.]+)@', (KIT / 'Dockerfile.hermes').read_text(), re.M)[1]
+        named = set(re.findall(r'Hermes (v\d+\.\d+\.\d+)', (KIT / 'container/hermes-providers.py').read_text()))
+        self.assertEqual(named, {pin}, 'Check the names and the key forms in the new Hermes, then change the version in hermes-providers.py')
+
     def test_every_provider_has_the_key_file_that_compose_mounts(self):
         source = '  provider_api_key: {file: "./.secrets/${HERMES_PROVIDER:-openai}-api-key"}\n'
         self.assertIn(source, (KIT / 'compose.yaml').read_text())

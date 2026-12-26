@@ -226,8 +226,8 @@ def drop_op_env_keys(home):
 
 
 def drop_plan_logins(home):
-    # Hermes takes a login in auth.json before ANTHROPIC_API_KEY, also one that 'hermes auth add' stored. With every
-    # provider, a session can select the login of a Claude or ChatGPT plan.
+    # Hermes takes a login in auth.json before ANTHROPIC_API_KEY, also one that 'hermes auth add' stored. A session
+    # can also select such a login itself. main() calls this for every provider except OpenAI.
     providers = validator().providers
 
     def plan_login(row):
