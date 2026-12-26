@@ -325,7 +325,7 @@ So you give Azure one new rule for the whole account.
 Microsoft writes about these rules: "The delete action of a lifecycle management policy won't work with any blob in an
 immutable container" ([known issues](https://learn.microsoft.com/en-us/azure/storage/blobs/lifecycle-management-overview#known-issues-and-limitations)).
 The container `backups` is such a container. Microsoft does not say if this is still true for a file whose 30 days are over,
-and nobody has tried it here. The rule of 45 days has the same question.
+and nobody has tried it here. The rule of 45 days has the same question ([issue 248](https://github.com/agenticcodingops/software-factory/issues/248)).
 
 Try it when you no longer need the backups. If the rule does not work, nothing is deleted, and part 3 tells you
 [what to do then](#if-the-number-does-not-fall).

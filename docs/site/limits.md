@@ -25,7 +25,7 @@ What this means for you:
 - **Backups are made and checked, but no workflow can restore one yet.** The kit README describes a [restore by hand](../../hosting/paperclip-hermes/kit/README.md#restore-on-a-prepared-fresh-host) on a prepared fresh host. CI tests the kit's restore commands in containers. Nobody has done it on a real host.
 - **Do not park a host that you want back.** A parked host cannot be brought back into service in this release ([Park instead of destroy](../operator/teardown.md#park-instead-of-destroy)).
 - **A destroy is final.** After you destroy a host that has a backup, the same target cannot be installed again in this release ([Destroy the host](../operator/teardown.md#destroy-the-host)).
-- **Backups do not stay for ever.** Azure deletes each backup 45 days after it was made, also when the host is gone and no newer backup exists ([storage.tf](../../hosting/paperclip-hermes/terraform/modules/trust/storage.tf), rule `expire-backups`).
+- **Backups do not stay for ever.** Azure deletes each backup 45 days after it was made, also when the host is gone and no newer backup exists ([storage.tf](../../hosting/paperclip-hermes/terraform/modules/trust/storage.tf), rule `expire-backups`). Nobody has checked yet that this rule works on protected files, and the documentation of Microsoft leaves it open. If it does not, the backups stay longer and cost a little more ([issue 248](https://github.com/agenticcodingops/software-factory/issues/248)).
 
 Also missing:
 
