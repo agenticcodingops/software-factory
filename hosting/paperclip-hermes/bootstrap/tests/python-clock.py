@@ -13,6 +13,7 @@ if len(sys.argv) < 2 or Path(sys.argv[1]).name != 'bootstrap.py':
 from datetime import datetime, timezone
 import importlib.util
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 script = sys.argv.pop(1)
 sys.argv[0] = script
@@ -32,6 +33,18 @@ def frozen_tool(name):
     return module
 
 
+def price_list(url, **_options):
+    """The price list of Azure for `check`: PRICE an hour, in the currency of the request. No test reads the real one."""
+    query = parse_qs(urlsplit(url).query)
+    with open(os.environ['CALLS'], 'a', encoding='utf-8') as log:
+        log.write('HTTP GET ' + url + '\n')
+    if os.environ.get('NO_PRICE'):
+        raise OSError('fixture: no network')
+    return {'Items': [{'retailPrice': float(os.environ.get('PRICE', '0.2')), 'unitOfMeasure': '1 Hour',
+                       'currencyCode': query.get('currencyCode', ['USD'])[0]}]}
+
+
 with patch.object(bootstrap, '_utcnow', return_value=now), \
-     patch.object(bootstrap, 'tool', side_effect=frozen_tool):
+     patch.object(bootstrap, 'tool', side_effect=frozen_tool), \
+     patch('sfwf.cost._request', side_effect=price_list):
     bootstrap.cli()
