@@ -46,6 +46,7 @@ The cost is our calculation from list prices for both applications in UK South, 
 
 **Company data:** you choose the region of the database, the files and the backups. The contract with the AI provider decides
 where the prompts are processed and whether they are used for training. This project does not make you compliant with GDPR.
+[Company data and AI providers](docs/site/company-data.md) compares the providers and lists the weak points and your own tasks.
 
 [ADR 0003](docs/adr/0003-hosting-options.md) has the recommendation, the calculations, the terms with their sources, and what
 is decided and what is only proposed. Azure is the only cloud with automation today. There is no date for AWS.

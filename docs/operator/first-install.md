@@ -140,6 +140,9 @@ step A8. You can make it after `az login` ([Local tools](#local-tools)).
 
 ## Prerequisites
 
+**For a company, or with personal data:** first read [Company data and AI providers](../site/company-data.md). It says which
+contract, plan and region you need.
+
 ### Accounts and permissions
 
 1. **GitHub.** An organization on **GitHub Enterprise**. `init` refuses Free, Pro and Team plans.
