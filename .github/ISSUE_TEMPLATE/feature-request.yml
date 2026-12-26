@@ -1,0 +1,33 @@
+name: Feature request
+description: Suggest something the project should do, or do differently.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Never post credentials, subscription or tenant IDs, personal e-mail addresses or real tailnet names.
+        Please wait for the maintainer to agree the change here before you start on a pull request. [CONTRIBUTING.md](https://github.com/agenticcodingops/software-factory/blob/main/CONTRIBUTING.md) explains why.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would this solve?
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would you like to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What do you do today instead?
+      description: Any workaround or alternative you have tried.
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Would you like to work on it?
+      options:
+        - label: I would like to open a pull request if this is agreed.

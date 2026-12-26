@@ -1,0 +1,15 @@
+name: Question
+description: Ask a question, or raise anything the other forms do not cover.
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue is public. Never post credentials, subscription or tenant IDs, personal e-mail addresses or real tailnet names.
+  - type: textarea
+    id: question
+    attributes:
+      label: What would you like to ask?
+      description: Say what you have read or tried already.
+    validations:
+      required: true
