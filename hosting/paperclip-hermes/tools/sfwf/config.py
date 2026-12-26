@@ -250,6 +250,82 @@ def load_host_variables(name):
     return host_variables(values, name, instance(), target(name)) if "always_on" in values else values
 
 
+# The sizes that this host can run on: AMD x64 with a SCSI disk controller and at least 8 GiB, without a local disk. The host
+# schema and the vm_size validations of the host stack and the host module hold the same pattern.
+# https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/basv2-series
+# https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/general-purpose/dasv5-series
+# https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/memory-optimized/easv5-series
+VM_SIZE = "^Standard_(B(2|4|8|16|32)as_v2|D(2|4|8|16|32|48|64|96)as_v5|E(2|4|8|16|20|32|48|64|96)as_v5)$"
+VM_SIZE_FAMILIES = ("allowed are the families Basv2 (such as Standard_B4as_v2), Dasv5 (such as Standard_D4as_v5) and Easv5 "
+                    "(such as Standard_E4as_v5)")
+
+
+def vm_size_valid(value):
+    return isinstance(value, str) and re.fullmatch(VM_SIZE, value) is not None
+
+
+def base_size(values):
+    """The size without a live VM or an input: vm_size, else the default of modules/host/main.tf for the selected apps."""
+    size = values.get("vm_size")
+    if size is None:
+        apps = values.get("apps")
+        return "Standard_B4as_v2" if apps is None or isinstance(apps, list) and len(set(map(str, apps))) == 2 else "Standard_B2as_v2"
+    if not vm_size_valid(size):
+        raise ConfigError("vm_size in the host file is not a size that this host can use: " + VM_SIZE_FAMILIES)
+    return size
+
+
+def allowed_sizes(values):
+    """allowed_vm_sizes of the host file, or None when the file has no such list."""
+    if "allowed_vm_sizes" not in values:
+        return None
+    allowed = values["allowed_vm_sizes"]
+    if not isinstance(allowed, list) or not allowed or not all(map(vm_size_valid, allowed)):
+        raise ConfigError("allowed_vm_sizes in the host file must be a list with at least one VM size: " + VM_SIZE_FAMILIES)
+    return allowed
+
+
+def wanted_size(values, live=None, requested=""):
+    """(size, reason): the one decision about the VM size for every plan and apply of the host stack.
+
+    values is the host file, live the size of the VM now or None without a VM, requested the vm_size input of a ph-deploy
+    run. reason is one line for the run log, or "" when there is nothing to say.
+    """
+    base, allowed = base_size(values), allowed_sizes(values)
+    if requested:
+        if not vm_size_valid(requested):
+            raise ConfigError("the input vm_size is not a size that this host can use: " + VM_SIZE_FAMILIES)
+        if allowed is None or requested not in allowed:
+            raise ConfigError("the input vm_size is not in allowed_vm_sizes of the host file on main")
+        return requested, "VM size: " + requested + ", from the input vm_size of this run"
+    if live is None:
+        return base, ""
+    # The same name in another spelling is not another size.
+    kept = next((size for size in allowed or () if size.lower() == live.lower()), None)
+    if kept is not None:
+        return kept, "" if kept == base else (
+            "VM size: " + kept + " is kept, because the server has it now and allowed_vm_sizes lists it; the configured size is " + base)
+    if live.lower() == base.lower():
+        return base, ""
+    return base, "VM size: the server has " + live + (", which is not in allowed_vm_sizes" if allowed else "") + (
+        "; ph-deploy changes it to the configured size " + base)
+
+
+def sized_variables(values, vm, requested=""):
+    """The host variables with the decided size, for a plan of a target whose VM is vm (azure.vm_show) or None.
+
+    Without allowed_vm_sizes and without an input they stay as they are, and vm_size alone decides. allowed_vm_sizes is no
+    Terraform variable. Like every other undeclared key of the host file, Terraform reports it with a warning only.
+    https://developer.hashicorp.com/terraform/language/values/variables#undeclared-variables
+    """
+    if "allowed_vm_sizes" not in values and not requested:
+        return values
+    live = None if vm is None else vm.get("vm_size")
+    if vm is not None and live is None:
+        raise ConfigError("Azure did not return the size of the VM")
+    return dict(values, vm_size=wanted_size(values, live, requested)[0])
+
+
 PLACEHOLDER = re.compile(r"[<>]|0{8}-0{4}-0{4}-0{4}-0{12}|example|placeholder|change-?me|replace|todo", re.I)
 
 

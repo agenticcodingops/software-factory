@@ -761,12 +761,28 @@ class PrepareTests(MoveTestCase):
             self.assertIsNone(self.run_phase("prepare"), self.stdout)
             self.assertFalse([p for p in self.http_requests if p.startswith("/prices")])
 
+    def test_the_drill_estimate_uses_the_default_size(self):
+        for values, size in (({}, "Standard_B4as_v2"), ({"vm_size": None, "apps": ["hermes"]}, "Standard_B2as_v2")):
+            with self.subTest(size), mock.patch.object(move.cost, "retail_prices", return_value=[
+                    dict(retailPrice=0.1, currencyCode="USD", unitOfMeasure="1 Hour")]) as prices:
+                self.assertAlmostEqual(move.drill_estimate(dict(values, location="eastus")), 0.1 * move.DRILL_HOURS)
+                self.assertIn("armSkuName eq '" + size + "'", prices.call_args.args[0])
+
     def test_prepare_interrupted_after_create_resumes(self):
         self.interrupted("ABSENT")
         self.join_writer()
         self.assertIsNone(self.run_phase("prepare"), self.stdout)
         self.assertIn(("pin-outcome", "pinned-resume"), self.log)
         self.assertIn("prepare: VM " + w.vm_id() + " before apply", self.stdout)
+
+    def test_a_resumed_prepare_keeps_the_live_size(self):
+        self.interrupted("ABSENT")
+        self.join_writer()
+        self.vm["vm_size"] = "Standard_B4as_v2"
+        values = dict(deploy.config.load_host_variables("demo"), allowed_vm_sizes=["Standard_B2as_v2", "Standard_B4as_v2"])
+        with mock.patch.object(deploy.config, "load_host_variables", return_value=values):
+            self.assertIsNone(self.run_phase("prepare"), self.stdout)
+        self.assertEqual(set(self.planned_sizes), {"Standard_B4as_v2"})
 
     def test_prepare_cross_tenant_twin_provenance(self):
         twin = rw.guid(55)

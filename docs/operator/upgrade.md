@@ -65,6 +65,15 @@ the issues `backup-failed` and `dead-man`. So do steps 4 to 7 on one day, while 
    but keep your own values, and keep each `uses:` line as it is. For a changed workflow file, `ph-plan` is then red and opens the
    issue `Workflow shape suspect`. Compare the file with the template, and close the issue if they are the same.
 
+   **One exception: a new input of `ph-deploy.yml`, such as `vm_size`.** Add it only after [step 7](#7-finalize). Until then, GitHub refuses every
+   `ph-deploy` run whose file passes an input that the release in its `uses:` line does not know. The steps are in
+   [Add the input to an existing installation](first-deploy.md#add-the-input-to-an-existing-installation).
+7. If you come from v0.10.1 or earlier, look at `vm_size` in `config/host-<target>.tfvars.json`. The new release refuses every size that is not in the
+   families Basv2, Dasv5 and Easv5 ([Change the size](first-deploy.md#change-the-size)). `null` and no `vm_size` are fine. If yours is another
+   size, stop here and report it: nobody has tried an upgrade that also changes the family.
+   If somebody changed the size of the server in the Azure portal, set `vm_size` to that size first. Otherwise the run of the upgrade changes it back,
+   and the server is off for some minutes. `ph-plan` shows this in a line that begins with `VM size:`.
+
 ## 2. Let Azure and Tailscale trust the new release
 
 Azure and Tailscale trust each workflow only at the exact release that you authorized. So this step comes before you

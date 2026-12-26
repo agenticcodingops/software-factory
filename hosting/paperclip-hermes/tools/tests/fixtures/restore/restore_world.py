@@ -566,6 +566,7 @@ class TeardownWorld(RestoreWorld):
                 return super().tf(working_dir, *args, target=target, identity=identity, side=side)
             out = next(a.split("=", 1)[1] for a in args if a.startswith("-out="))
             variables = json.loads(Path(next(a.split("=", 1)[1] for a in args if a.startswith("-var-file="))).read_text())
+            self.planned_sizes.append(variables.get("vm_size"))
             kind = ("destroy" if "-destroy" in args else "prep" if where == "rendered" else
                     "park" if variables.get("parked") and self.vm_present else "protect")
             self.log.append(("tf-plan", where, kind, variables.get("allow_disk_destroy"), variables.get("parked"),

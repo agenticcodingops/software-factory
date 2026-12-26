@@ -243,6 +243,14 @@ class RebuildTests(RestoreTestCase):
         self.assertIn(("pin-outcome", "kept"), self.log)
         self.assertTrue(self.has_command("sf-host-agent", "fetch", w.NEW, "--prepare-only"))
 
+    def test_a_resumed_rebuild_keeps_the_live_size(self):
+        self.interrupted("CURRENT")
+        self.join_path = rw.JOIN_RECEIPT
+        self.host_values["allowed_vm_sizes"] = ["Standard_B2as_v2", "Standard_B4as_v2"]
+        self.vm["vm_size"] = "Standard_B4as_v2"
+        self.assertIsNone(self.run_deploy(restore.rebuild), self.stdout)
+        self.assertEqual(set(self.planned_sizes), {"Standard_B4as_v2"})
+
     def test_rebuild_interrupted_after_fetch_keeps(self):
         self.interrupted("CURRENT")
         self.agent_current = self.sha

@@ -627,6 +627,14 @@ class DestroyTests(TeardownTestCase):
                 self.assertTrue(self.data_disk_present)
                 self.assertEqual(self.written("destroy-" + KEY + ".json"), -1)
 
+    def test_the_preparatory_apply_keeps_the_live_size(self):
+        self.destroy_inputs()
+        self.host_values["allowed_vm_sizes"] = ["Standard_B2as_v2", "Standard_B4as_v2"]
+        self.vm["vm_size"] = "Standard_B4as_v2"
+        self.assertIsNone(self.run_teardown(), self.stdout)
+        self.assertEqual(self.planned_sizes[0], "Standard_B4as_v2")
+        self.assertNotIn("Standard_B2as_v2", self.planned_sizes)
+
     def test_destroy_order(self):
         for initial in ("running", "deallocated"):
             with self.subTest(initial=initial):

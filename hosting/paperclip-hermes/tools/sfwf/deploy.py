@@ -59,6 +59,12 @@ FIRST_BACKUP_REASON = "nightly"  # kit/backup.sh: the scheduled full backup; pre
 PIN_POLLS = 45  # one a minute: on the first boot cloud-init may check the whole data disk
 SECRETS = ("github-token", "openai-api-key")  # the names sfctl configure-install may report as missing
 HEALTH_POLLS = 10  # 30 seconds apart, as long as the kit waits for its services (backup-restore.py restart_services)
+# After a VM size change the host may not answer yet. These limits keep the change and its way back within MAINTENANCE_CAP each.
+BOOT_WAIT, BOOT_COMMAND_SECONDS = timedelta(minutes=20), 300
+RESIZE_ADVICE = ("Set vm_size back on main, or leave out the input vm_size. Or check the vCPU quota of the subscription and the free "
+                 "capacity of the region, and dispatch ph-deploy again")
+THEN_START = ("A host that is off when ph-deploy begins is off again when it ends. So when that run is green, start the host, if it is "
+              "off: ")
 SAS_MARGIN = timedelta(hours=72)  # a resumed first install delivers a new SAS when the last one ends sooner
 ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-failed", "public-ip-unavailable": "deploy-failed",
           "join-key-encrypt-failed": "deploy-failed", "run-command-transport": "deploy-failed", "tags-changed": "deploy-failed",
@@ -68,7 +74,8 @@ ALERTS = {"deploy-failed": "deploy-failed", "port-scan-incomplete": "deploy-fail
           "rollback-handoff-pending": "deploy-failed", "handoff-finalized": "deploy-failed",
           "tailnet-policy-unverified": "deploy-failed", "tailnet-join-receipt-unavailable": "deploy-failed",
           "reauthorize-release-mismatch": "deploy-failed", "install-settings-refused": "deploy-failed",
-          "tailnet-hostname-unknown": "deploy-failed", "source-mismatch": "deploy-failed"}
+          "tailnet-hostname-unknown": "deploy-failed", "source-mismatch": "deploy-failed",
+          "resize-failed": "deploy-failed"}
 # Issue 83 P-E: only the verified ph-deploy deploy job ends an upgrade's rollback window (runcmd is caller-blind).
 COMPLETION_JOBS = frozenset({("ph-deploy.yml", "deploy", "production")})
 # Issue 83 P-F: how the applied tailnet policy is read back (Q-D live probe, tailscale provider 0.30.0). "bytes" requires
@@ -137,12 +144,64 @@ def read_inputs():
     if not parts or any(part not in STACKS for part in parts) or len(set(parts)) != len(parts):
         raise refused("invalid-input", "stacks")
     values["stacks"] = tuple(stack for stack in STACKS if stack in parts)
+    size = ops.event_input("vm_size")
+    if size not in (None, ""):
+        if not config.vm_size_valid(size):
+            raise refused("invalid-input", "vm_size: " + config.VM_SIZE_FAMILIES)
+        if values["finalize_handoff"] or "host" not in values["stacks"]:
+            raise refused("invalid-input", "vm_size needs the stack host and no finalize_handoff")
+    values["vm_size"] = size or ""
     return values
+
+
+def host_size(values, vm, requested=""):
+    """config.wanted_size, with a refusal that says whether the host file or the input is wrong."""
+    live = None if vm is None else vm.get("vm_size")
+    try:
+        config.wanted_size(values, live)
+    except config.ConfigError as exc:
+        raise refused("vm-size-settings", str(exc)) from None
+    try:
+        return config.wanted_size(values, live, requested)
+    except config.ConfigError as exc:
+        raise refused("invalid-input", str(exc)) from None
+
+
+def sized(values, vm, requested=""):
+    """config.sized_variables for a job that plans the host stack while the target may have a VM."""
+    try:
+        return config.sized_variables(values, vm, requested)
+    except config.ConfigError as exc:
+        raise refused("vm-size-settings", str(exc)) from None
+
+
+def resolve_size(target, value):
+    """The input vm_size, checked by the resolve job before anyone approves the run, with what the new size costs.
+
+    That job has no Azure login: it knows the configured size, not the size of the server now.
+    """
+    opts = read_inputs()
+    if value != opts["vm_size"]:
+        raise refused("invalid-input", "vm_size must be the input of the person who starts this run")
+    if not value:
+        return
+    values = config.load_host_variables(target)
+    size, reason = host_size(values, None, value)
+    lines = [reason] + plan.size_costs(target, [("configured size", config.base_size(values)), ("requested size", size)],
+                                       values.get("location"), always_on=config.always_on(target), host=values)
+    print("\n".join(lines))
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
+        stream.write("\n\n".join(lines) + "\n")
 
 
 # ---------------------------------------------------------------- job state
 
 class Job:
+    wanted_size = None  # set by main when this run may change the size of the VM
+    resizing, off_since, backed_up_before_resize = False, None, False  # the state of resize()
+    start_retry = False  # start_on_wanted_size is at work: nothing ran before, so its stop needs no backup and no receipt
+    started_on_wanted_size = False  # start_on_wanted_size changed the size, because the VM did not start without that
+
     def __init__(self, target, workflow):
         if not isinstance(target, str) or not re.fullmatch(NAME, target):
             raise context.WorkflowError("invalid-request", "target")
@@ -177,7 +236,8 @@ class Job:
         if kind == "recipient-unproven":
             self.alert(kind, "Recipient pinning could not prove the host; nothing was delivered.", reason=exc.reason or name)
         elif kind:
-            self.alert(kind, self.workflow + " stopped with " + name + "; see the run's job summary.")
+            self.alert(kind, self.workflow + " stopped with " + name + (": " + exc.guidance if name == "resize-failed" else
+                                                                       "; see the run's job summary."))
         self.line("refused: " + str(exc))
 
     def finish(self):
@@ -235,10 +295,15 @@ def cleanup(job):
         run, attempt = job.stamp()
         try:
             alerts.open_or_update("host-run-cancelled", t, run + "-" + attempt, "host-run-cancelled: " + t,
-                                  job.workflow + " was cancelled; maintenance was cleared. The run did not stop the VM (a "
-                                  "cancelled step has seconds, not minutes). If the VM is on: " + later_stop(t) + ".")
+                                  job.workflow + " was cancelled; maintenance was cleared. " + (
+                                      "The run was changing the VM size, so the host may be off. NEXT: dispatch ph-deploy again with "
+                                      "the same inputs. " + THEN_START + start_command(t) if job.resizing else
+                                      "The run did not stop the VM (a cancelled step has seconds, not minutes). If the VM is on: "
+                                      + later_stop(t) + "."))
         except Exception:
             job.line("host-run-cancelled notification failed")
+        if job.resizing and not job.start_retry and job.off_since is not None:
+            resize_stop_receipt(job)
         return
     if job.power in ("deallocated", "stopped") and job.vm is not None:
         try:
@@ -297,7 +362,7 @@ def restore_power(job):
         job.line(text)
     if stopped is False:
         raise context.WorkflowError("stop-failed", "deallocation not confirmed")
-    if stopped and before == job.power:
+    if stopped and before in (job.power, "deallocated"):
         # The start failed, or a step before it. Nothing ran, so a stop receipt would report a missing backup that no stop
         # needed. The request above is sent all the same: a start that timed out here can still be under way in Azure.
         job.line("power restored: the VM had not started; no stop receipt")
@@ -327,7 +392,14 @@ def prepare(job, vm):
     azure.set_maintenance(t, now() + timeguard.MAINTENANCE_CAP, now=now())
     job.maintenance = True
     if job.power in ("deallocated", "stopped"):
-        azure.start(t)
+        try:
+            azure.start(t)
+        except context.WorkflowError:
+            # A VM that cannot start on its size could never reach resize(), which needs the host for its backup.
+            if job.wanted_size is None or job.wanted_size.lower() == vm["vm_size"].lower():
+                raise
+            if not runs(t, start_failed=True):
+                start_on_wanted_size(job, vm)
 
 
 def start_services(job, vm, *, fenced=False, rolled_back=False):
@@ -1216,12 +1288,17 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     tags = vm["tags"]
     approved, rs = tags.get("sf-approved-sha"), tags.get("sf-recovery-sha")
     entries = caller_entries(t, source)
+    requested = opts.get("vm_size", "")
+    if requested and rs and sha == rs:
+        raise refused("invalid-input", "vm_size is refused at the recovery SHA: this run can only roll back")
     if (not opts["finalize_handoff"] and rs and sha == rs
             and not (approved == rs and all(value == rs for value in entries.values()))):
         # Before any run command. With sf-approved-sha and every caller entry back at the recovery SHA, the run
         # may only remove authority, which is allowed after expiry; rollback() checks the journal (issue 83 P-L).
         live_recovery_until(tags, rs=rs)
     prepare(job, vm)
+    if job.started_on_wanted_size:
+        requested = ""  # the input has done its work, so no mode refuses it any more
     status_value, health, state, proof = host_guard(job, vm)
     if proof == "restore" and opts["allow_stale_backup"]:
         raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
@@ -1229,10 +1306,14 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
     if interrupted_install(job, vm, names, status_value, proof):
         if all(value == sha for value in entries.values()):
             record_complete(job, vm)  # the handoff is merged: only the record is missing, so this run goes on
+        elif requested:
+            raise refused("invalid-input", "vm_size: the first install is not finished; dispatch ph-deploy without vm_size first")
         elif not opts["finalize_handoff"]:
             return finish_install(job, vm, names, source, tag)
     mode = decide(job, opts, tags, entries, last)
     job.line("mode: " + mode)
+    if requested and mode not in ("upgrade", "reapply"):
+        raise refused("invalid-input", "vm_size is refused in the mode " + mode + "; dispatch ph-deploy without it first")
     if mode == "finalize":
         return finalize(job, entries, approved, source)
     if mode == "rollback":
@@ -1248,6 +1329,8 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         if "tailnet" in opts["stacks"]:
             apply_tailnet(job)
         if "host" in opts["stacks"]:
+            if job.wanted_size is not None and job.wanted_size.lower() != vm["vm_size"].lower():
+                resize(job, vm, upgrade=mode == "upgrade")
             receipt = step3_receipt(t, vm["vmId"])
             try:
                 terraform.host_apply(t, receipt_custom_data=(receipt or {}).get("custom_data"), render_records=render_records(t),
@@ -1263,7 +1346,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
         alerts.from_kit_stderr(t, result.stderr, key=sha)
         check_health(job, failed=bool(result.exit_code))
     elif mode == "reapply":
-        check_health(job)
+        # A host apply can restart the VM, and its services then need some minutes.
+        if "host" in opts["stacks"] and settled_health(t):
+            job.line("health: healthy")
+        else:
+            check_health(job)
     elif not settled_health(t):  # resume: the run that upgraded the host may have stopped before its check
         if rs:
             live_recovery_until(tags, rs=rs)  # after the window a run at the recovery SHA is refused too
@@ -1303,6 +1390,190 @@ def refresh_maintenance(job):
     azure.set_maintenance(job.target, now() + timeguard.MAINTENANCE_CAP, now=now())
 
 
+def power_off(job):
+    """Deallocate the VM and confirm it."""
+    stop = SimpleNamespace(target=job.target, lines=[], sleep=sleep, now=now)
+    stopped, at = ops.deallocate(stop)
+    for text in stop.lines:
+        job.line(text)
+    if stopped is not True:
+        raise context.WorkflowError("stop-failed", "deallocation not confirmed")
+    job.off_since = at
+
+
+def power_on(job):
+    """Start the VM and wait until Azure shows that it runs.
+
+    As in ops.deallocate, a failed request is no evidence: the CLI call can time out before Azure has started the VM.
+    """
+    job.off_since, failed = None, False
+    try:
+        azure.start(job.target)
+    except context.WorkflowError:
+        failed = True
+    if not runs(job.target, start_failed=failed):
+        raise context.WorkflowError("start-failed", "the VM does not run")
+    job.backed_up_before_resize = False  # from now on the apps can write, so the backup of this run covers no later stop
+
+
+def runs(target, *, start_failed=False):
+    """True when Azure shows the VM running within five minutes. After a failed start request, a VM that is still off at
+    the second look or later is not starting."""
+    for attempt in range(HEALTH_POLLS):
+        if attempt:
+            sleep(30)
+        try:
+            state = azure.power_state(target)
+        except context.WorkflowError:
+            continue
+        if state == "running":
+            return True
+        if start_failed and attempt and state in ("deallocated", "stopped"):
+            break
+    return False
+
+
+def error_line(job, exc):
+    job.line("VM size: " + (str(exc) if isinstance(exc, context.WorkflowError) else type(exc).__name__))
+
+
+def start_command(target):
+    return "gh workflow run ph-power.yml --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + target + " -f action=start"
+
+
+def resize(job, vm, *, upgrade):
+    """Give the VM its new size while it is deallocated, or bring the host back on the old one and refuse.
+
+    Runs after the pre-upgrade backup. Azure restarts a VM for a new size anyway, and some sizes need a deallocated VM.
+    https://learn.microsoft.com/en-us/azure/virtual-machines/sizes/resize-vm
+    A run that is cancelled in here leaves the VM on the old or the new size, on or off: the next run starts it and goes on.
+    """
+    t, old, wanted = job.target, vm["vm_size"], job.wanted_size
+    # The upgrade can be the repair, so an unhealthy host gets it first. In a re-apply the new size itself can be the repair.
+    was_well = settled_health(t)
+    if upgrade and not was_well:
+        raise refused("resize-failed", "the host was not healthy before the size change, so this run did not change the size "
+                      + old + " and did not switch the host off. Do the upgrade first, without a size change: "
+                      "leave out the input vm_size, or set vm_size on main to " + old)
+    refresh_maintenance(job)
+    job.line("VM size: changing " + old + " to " + wanted + "; the host is off for some minutes")
+    job.resizing, written, done = True, False, False
+    cause = "Azure did not confirm that the server is off"
+    try:
+        power_off(job)
+        cause = "Azure did not tell which sizes this server can use"
+        if wanted.lower() in {size.lower() for size in azure.resize_options(t)}:
+            cause, written = "Azure refused the size " + wanted, True
+            azure.set_size(t, wanted)
+            cause = "the server did not start with the size " + wanted
+            power_on(job)
+            cause = "the host was not healthy with the size " + wanted + ("" if was_well else ", and it was not healthy before the change")
+            done = settled_health(t, booting=True)
+        else:
+            cause = "Azure does not offer the size " + wanted + " for this server now"
+    except Exception as exc:
+        error_line(job, exc)
+    if not done:
+        go_back(job, old, written, cause)
+    vm["vm_size"], job.resizing = wanted, False
+    refresh_maintenance(job)
+    job.line("VM size: " + wanted + "; the host is healthy")
+
+
+def go_back(job, old, written, cause):
+    """Always refuses: the host runs on the old size again, or it is off and the refusal, which is also the alert, says so."""
+    t, on = job.target, False
+    job.line("VM size: " + cause + "; going back to " + old)
+    try:
+        refresh_maintenance(job)
+    except Exception:
+        job.line("maintenance not renewed")
+    try:
+        if written:
+            # Azure can show the new size after a change that failed, so the old one is written again whatever it shows.
+            power_off(job)
+            azure.set_size(t, old)
+        power_on(job)
+        on = True
+        well = settled_health(t, booting=True)
+    except Exception as exc:
+        error_line(job, exc)
+        well = False
+    if not on:
+        left_off(job, cause + ", and going back to the size " + old + " failed too")
+    job.resizing = False
+    text = cause + ". The host runs on the old size " + old + (". " if well else
+        ", but it is not healthy: to see why, run on the host: sudo " + runcmd.KIT + "/sfctl health. ")
+    if job.power in ("deallocated", "stopped"):
+        text += "It was off before this run, so the run stops it again. "
+    raise refused("resize-failed", text + RESIZE_ADVICE)
+
+
+def left_off(job, cause, *, receipt=True):
+    """Refuse with the host off: the size that Azure shows, and the command that starts the host again."""
+    t, size, known = job.target, None, True
+    try:
+        if job.off_since is None:
+            power_off(job)
+    except Exception:
+        known = False
+    if receipt and job.off_since is not None:
+        resize_stop_receipt(job)
+        job.power = None  # the host is off and its stop is recorded: nothing is left for restore_power
+    try:
+        size = (azure.vm_show(t) or {}).get("vm_size")
+    except Exception:
+        pass
+    job.resizing = False
+    raise refused("resize-failed", cause + (". THE HOST IS OFF." if known else ". THE HOST DOES NOT RUN, and Azure did not confirm that it is off.")
+                  + " Azure shows the size " + (size or "unknown") + " for it. The data disk was not touched. "
+                  "NEXT: check the vCPU quota of the subscription and the free capacity of the region. Then start the host: "
+                  + start_command(t) + " . "
+                  "If it does not start, dispatch ph-deploy with another size in the input vm_size, or change vm_size on main if the "
+                  "host file has no allowed_vm_sizes. " + THEN_START + "use the same command")
+
+
+def resize_stop_receipt(job):
+    """Record the stop of a resize that ended with the host off. Without a receipt, ph-ops would report a stop without a
+    backup, although the pre-upgrade backup of this run ended just before. When the VM has run again since that backup,
+    the receipt asks for one, and ph-ops reports that it is missing. A resize that brings the host back writes none:
+    the session of the last ph-power start goes on, with its deadline (ops.session_state, "restarted").
+    """
+    t = job.target
+    op = "-".join(job.stamp())
+    try:
+        write_record(t, "stop", op, dict(target=t, vm_id=job.vm["id"], stop_operation_id=op, stopped_at=job.off_since.isoformat(),
+                                         initialized=not job.backed_up_before_resize, mode="normal"), create_only=True)
+    except Exception:
+        job.line("stop: the receipt was not written")
+
+
+def start_on_wanted_size(job, vm):
+    """The VM did not start on the size that it has. Try the size that this run wants, once. The data disk is not touched."""
+    t, old, wanted = job.target, vm["vm_size"], job.wanted_size
+    job.line("VM size: the server did not start with the size " + old + "; trying " + wanted + " once")
+    job.resizing = job.start_retry = True
+    try:
+        power_off(job)
+        azure.set_size(t, wanted)
+        power_on(job)
+    except Exception as exc:
+        error_line(job, exc)
+        started = False
+    else:
+        started = True
+    if not started:
+        try:
+            power_off(job)
+            azure.set_size(t, old)
+        except Exception:
+            job.line("VM size: the old size " + old + " was not written again")
+        left_off(job, "the server did not start with the size " + old + " and not with the size " + wanted, receipt=False)
+    job.resizing = job.start_retry = False
+    vm["vm_size"], job.started_on_wanted_size = wanted, True
+    job.line("VM size: " + wanted + "; the server started")
+
+
 def check_health(job, *, failed=False):
     health = runcmd.health(job.target)
     if not failed and isinstance(health, dict) and health.get("healthy") is True:
@@ -1329,6 +1600,7 @@ def pre_upgrade_backup(job, opts, vm, proof):
             if runcmd.host_initialized(again, vm["id"], vm["timeCreated"]) != "backup":
                 raise refused("deploy-failed", "restored host is not backed up")
             job.proof = "backup"
+        job.backed_up_before_resize = True
         job.line("pre-upgrade backup: ok")
         return
     if not opts["allow_stale_backup"] or proof == "restore" or not recent_backup(t, vm):
@@ -1397,14 +1669,28 @@ def healthy(health):
     return isinstance(health, dict) and health.get("healthy") is True
 
 
-def settled_health(target):
+def settled_health(target, *, booting=False):
     """Healthy now or within five minutes. Docker starts the services of an unresolved upgrade with the VM, because the kit
-    takes no pre-stop backup then, and nothing waits for them."""
+    takes no pre-stop backup then, and nothing waits for them.
+
+    booting: the VM has just started, so a look without an answer, from the host or from Azure, counts as not healthy yet,
+    within BOOT_WAIT."""
+    end = now() + BOOT_WAIT
     for attempt in range(HEALTH_POLLS):
         if attempt:
             sleep(30)
-        if healthy(runcmd.health(target)):
-            return True
+        if not booting:
+            if healthy(runcmd.health(target)):
+                return True
+            continue
+        try:
+            with runcmd.limited(lambda seconds: min(seconds, BOOT_COMMAND_SECONDS)):
+                if healthy(runcmd.health(target)):
+                    return True
+        except (runcmd.RunCommandTransportError, context.WorkflowError):
+            pass
+        if now() >= end:
+            break
     return False
 
 
@@ -2092,6 +2378,16 @@ def main():
                 raise refused("invalid-input", "allow_stale_backup is refused for a restored host")
             if path not in ("upgrade", "reauthorize") and opts["stacks"] != STACKS:
                 raise refused("invalid-input", "first install requires stacks=tailnet,host")
+            size, reason = host_size(variables, vm, opts["vm_size"])
+            if opts["vm_size"] and path != "upgrade":
+                raise refused("invalid-input", "vm_size is only for a host that is installed and approved; here the host file sets the size")
+            variables = sized(variables, vm, opts["vm_size"])
+            if path == "upgrade" and "host" in opts["stacks"] and not opts["finalize_handoff"]:
+                if "vm_size" not in vm:
+                    raise context.WorkflowError("invalid-state", "VM size", "Azure did not return the size of the server; dispatch again")
+                job.wanted_size = size
+            if reason:
+                job.line(reason)
             guard_always_on_ready(job.target, variables, path, source)
             settings = install_settings(job.target, variables) if path in ("fresh", "resume") else None
             guard_plan(job, opts, vm, names, directory, variables, path)

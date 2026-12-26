@@ -987,6 +987,8 @@ def _destroy(job, receipt, confirm_destroy, expected_vm=None):
     except (ValueError, KeyError, TypeError, AttributeError):
         raise deploy.refused("backup-receipt-invalid", "render-host refused the authorization") from None
     variables = config.load_host_variables(t)
+    if vm is not None:
+        variables = deploy.sized(variables, vm)  # the preparatory apply keeps this VM until the destroy
     with deploy.host_stack(t) as directory:
         disk, state = disk_id(directory, t)
         data, source = custom_data_bytes(t, guid, directory, variables, state)

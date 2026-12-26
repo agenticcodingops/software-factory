@@ -14,6 +14,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -29,7 +30,7 @@ FIXTURES = TOOLS / "tests" / "fixtures" / "deploy"
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(FIXTURES))
 
-from sfwf import alerts, config, context  # noqa: E402
+from sfwf import alerts, config, context, plan  # noqa: E402
 import child  # noqa: E402
 import workflow_policy as policy  # noqa: E402
 
@@ -2228,6 +2229,17 @@ class InstallStateTests(DeployTestCase):
         self.refused(self.run_deploy(), "handoff-unresolved")
         self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
 
+    def test_the_input_vm_size_waits_for_the_end_of_the_install(self):
+        self.dies_in("emit_manifest")
+        self.next_run()
+        self.host_values["allowed_vm_sizes"] = [B2, B4]
+        self.inputs["vm_size"] = B4
+        error = self.run_deploy()
+        self.refused(error, "invalid-input")
+        self.assertIn("the first install is not finished", str(error))
+        self.absent("size")
+        self.assertNotIn("install-complete-" + w.NEW_GUID + ".json", self.records)
+
     def test_finishing_renews_a_sas_that_ends_soon(self):
         for hours, deliveries in ((73, 1), (-1, 2)):
             with self.subTest(hours=hours):
@@ -2667,6 +2679,614 @@ class RestorePowerTests(DeployTestCase):
             self.at("alert", "stop-outstanding", "ops")  # the key that ph-ops closes
 
 
+B2, B4, D4 = "Standard_B2as_v2", "Standard_B4as_v2", "Standard_D4as_v5"
+
+
+class ResizeTests(DeployTestCase):
+    """A run changes the size of the VM after its backup, and it leaves a host that runs or an alert that says it is off."""
+
+    def setUp(self):
+        super().setUp()
+        self.reapply()
+
+    def reapply(self):
+        self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+
+    def world(self, wanted=B4, live=B2, **more):
+        self.fresh()
+        self.reapply()
+        self.host_values.update(vm_size=B2, allowed_vm_sizes=[B2, B4, D4], **more)
+        self.vm["vm_size"] = live
+        self.inputs["vm_size"] = wanted
+
+    def steps(self):
+        """The calls of the run that touch the VM, in order."""
+        names = {"deallocate": "deallocate", "resize-options": "options", "start": "start"}
+        found = []
+        for entry in self.log:
+            if entry[0] in names:
+                found.append(names[entry[0]])
+            elif entry[0] == "size":
+                found.append(entry[1])
+            elif entry[0] == "apply" and entry[1] == "host":
+                found.append("apply")
+            elif entry[0] == "command" and entry[1][:2] == ("backup.sh", "--reason"):
+                found.append(entry[1][2])
+            elif entry[0] == "command" and entry[1] == ("sfctl", "health") and found[-1:] != ["health"]:
+                found.append("health")
+        return found
+
+    def alert_text(self):
+        return self.alerts[("deploy-failed", w.TARGET, self.sha)]["text"]
+
+    def fails(self, name, times=None):
+        """The next calls of a kind fail (all of them without times), with the state that Azure would leave."""
+        left = [times]
+
+        def action():
+            if left[0] is None or left[0] > 0:
+                left[0] = None if left[0] is None else left[0] - 1
+                raise context.WorkflowError("azure-error", "CLI request failed")
+        self.hooks[name] = action
+
+    def maintenance_after(self, start):
+        position = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1], start)
+        self.assertNotEqual(position, -1, self.log)
+        return position
+
+    def test_the_same_size_makes_the_same_calls_as_before(self):
+        def calls(**values):
+            self.fresh()
+            self.reapply()
+            self.host_values.update(values)
+            self.ok(self.run_deploy())
+            return self.log
+        before = calls()
+        self.assertEqual(calls(allowed_vm_sizes=[B2, B4]), before)
+        for name in ("deallocate", "start", "size", "resize-options"):
+            self.absent(name)
+        self.world(wanted=B2)
+        self.ok(self.run_deploy())
+        self.assertEqual(self.log, before)
+
+    def test_bigger_and_smaller_in_the_exact_order(self):
+        for name, wanted, live in (("bigger", B4, B2), ("smaller", B2, B4), ("another family", D4, B2)):
+            with self.subTest(name):
+                self.world(wanted=wanted, live=live)
+                self.ok(self.run_deploy())
+                self.assertEqual(self.steps(), ["health", "pre-upgrade", "health", "deallocate", "options", wanted, "start", "health", "apply", "health"])
+                self.assertEqual((self.power, self.vm["vm_size"]), ("running", wanted))
+                # Every plan and the apply name the new size, so Terraform finds no difference after the resize.
+                self.assertEqual(set(self.planned_sizes), {wanted})
+                self.assertLess(self.at("apply", "tailnet"), self.at("deallocate"))
+                maintenance = self.index(lambda e: e[0] == "tags" and "sf-maintenance-until" in e[1], self.at("apply", "tailnet"))
+                self.assertLess(maintenance, self.at("deallocate"))
+                renewed = self.maintenance_after(self.at("command", "sfctl", "health", start=self.at("start")))
+                self.assertLess(renewed, self.at("apply", "host"))
+                self.assertFalse([n for n in self.records if n.startswith("stop-")])  # the session of the host goes on
+                self.assertEqual(self.alerts, {})
+                self.maintenance_cleared()
+
+    def test_an_upgrade_resizes_before_the_apply_and_the_upgrade(self):
+        self.world()
+        self.sha, self.deploy_pin = w.NEW, (w.NEW, "v0.2.0")
+        self.ok(self.run_deploy())
+        self.assertLess(self.at("size", B4), self.at("apply", "host"))
+        self.assertLess(self.at("apply", "host"), self.at("command", "sfctl", "upgrade"))
+        self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
+
+    def test_a_changed_vm_size_on_main_resizes_without_an_input(self):
+        self.host_values["vm_size"] = B4
+        self.ok(self.run_deploy())
+        self.assertEqual(self.vm["vm_size"], B4)
+        self.assertIn("VM size: the server has " + B2 + "; ph-deploy changes it to the configured size " + B4, self.stdout)
+        self.at("size", B4)
+
+    def test_a_tailnet_run_does_not_resize(self):
+        self.host_values["vm_size"] = B4
+        self.inputs["stacks"] = "tailnet"
+        self.ok(self.run_deploy())
+        self.absent("size")
+        self.absent("deallocate")
+
+    def test_the_next_run_keeps_the_live_size_and_restarts_nothing(self):
+        self.world()
+        self.ok(self.run_deploy())
+        del self.inputs["vm_size"]
+        self.new_run()
+        self.log.clear()
+        self.planned_sizes.clear()
+        self.ok(self.run_deploy())
+        for name in ("deallocate", "start", "size", "resize-options"):
+            self.absent(name)
+        self.assertEqual(set(self.planned_sizes), {B4})
+        self.assertIn("VM size: " + B4 + " is kept", self.stdout)
+
+    def test_a_live_size_that_left_the_list_goes_back_to_vm_size(self):
+        self.world(wanted="", live=D4)
+        self.host_values["allowed_vm_sizes"] = [B2, B4]
+        self.ok(self.run_deploy())
+        self.assertEqual(self.vm["vm_size"], B2)
+        self.assertIn("VM size: the server has " + D4 + ", which is not in allowed_vm_sizes", self.stdout)
+
+    def test_a_failed_backup_changes_nothing(self):
+        self.world()
+        self.failing.add("backup")
+        self.refused(self.run_deploy(), "deploy-failed")
+        self.assertEqual(self.steps(), ["health", "pre-upgrade"])
+        self.assertEqual((self.power, self.vm["vm_size"]), ("running", B2))
+
+    def test_a_size_that_azure_does_not_offer_starts_the_host_again(self):
+        self.world()
+        self.offered = {B2}
+        error = self.run_deploy()
+        self.refused(error, "resize-failed")
+        self.assertEqual(self.steps(), ["health", "pre-upgrade", "health", "deallocate", "options", "start", "health"])  # no size was written
+        self.assertEqual((self.power, self.vm["vm_size"]), ("running", B2))
+        self.assertIn("Azure does not offer the size " + B4, str(error))
+        self.assertIn("The host runs on the old size " + B2 + ".", self.alert_text())
+        self.assertIn("Set vm_size back on main", self.alert_text())
+        self.maintenance_cleared()
+
+    def test_every_failure_brings_the_old_size_back(self):
+        back = ["deallocate", B2, "start", "health"]
+        cases = {"the size is refused": ("size", 1, ["deallocate", "options", B4] + back, "Azure refused the size " + B4),
+                 "the VM does not start": ("start", 1, ["deallocate", "options", B4, "start"] + back, "did not start with the size " + B4),
+                 "the list is not readable": ("resize-options", 1, ["deallocate", "options", "start", "health"], "which sizes")}
+        for name, (call, times, expected, cause) in cases.items():
+            with self.subTest(name):
+                self.world()
+                self.fails(call, times)
+                error = self.run_deploy()
+                self.refused(error, "resize-failed")
+                self.assertEqual(self.steps(), ["health", "pre-upgrade", "health"] + expected)
+                self.assertEqual((self.power, self.vm["vm_size"]), ("running", B2))
+                self.assertIn(cause, str(error))
+                self.assertIn("The host runs on the old size " + B2, self.alert_text())
+                self.absent("apply", "host")
+                self.maintenance_cleared()
+        with self.subTest("not healthy on the new size"):
+            self.world()
+            self.hooks["health"] = lambda: self.health.update(healthy=self.vm["vm_size"] == B2)
+            error = self.run_deploy()
+            self.refused(error, "resize-failed")
+            self.assertEqual(self.steps(), ["health", "pre-upgrade", "health", "deallocate", "options", B4, "start", "health"] + back)
+            # The way back gets its own two hours of maintenance.
+            deallocations = [at for at, entry in enumerate(self.log) if entry == ("deallocate",)]
+            self.assertLess(self.maintenance_after(self.at("start")), deallocations[1])
+            self.assertIn("not healthy with the size " + B4 + ". The host runs on the old size " + B2 + ". ", str(error))
+        with self.subTest("not healthy on the old size either"):
+            self.world()
+            self.hooks["health"] = lambda: self.health.update(healthy=not self.names().count("size"))
+            error = self.run_deploy()
+            self.refused(error, "resize-failed")
+            self.assertIn("but it is not healthy", self.alert_text())
+            self.assertEqual((self.power, self.vm["vm_size"]), ("running", B2))
+
+    def test_a_host_that_needs_two_minutes_is_not_a_failure(self):
+        self.world()
+        real, polls = self.host_command, []
+
+        def booting(argv, protected):
+            if argv == ["sfctl", "health"] and self.vm["vm_size"] == B4 and len(polls) < 5:
+                polls.append(1)
+                if len(polls) < 3:
+                    raise w.runcmd.RunCommandTransportError("fixture")  # the VM agent does not answer yet
+                return self.result(0, json.dumps({"healthy": False}) + "\n")
+            return real(argv, protected)
+        with mock.patch.object(self, "host_command", booting):
+            self.ok(self.run_deploy())
+        self.assertEqual((self.vm["vm_size"], len(polls)), (B4, 5))
+        self.assertNotIn(("size", B2), self.log)
+
+    def test_a_start_request_that_failed_is_no_proof(self):
+        def times_out(count=100):
+            left = [count]
+
+            def action():
+                left[0] -= 1
+                if left[0] >= 0:
+                    self.power = "running"  # Azure starts the VM, but the CLI call ends with an error
+                    raise context.WorkflowError("azure-error", "CLI request timed out")
+            self.hooks["start"] = action
+        for name, count in (("once", 1), ("every start", 100)):
+            with self.subTest(name):
+                self.world()
+                times_out(count)
+                self.ok(self.run_deploy())
+                self.assertEqual((self.power, self.vm["vm_size"], self.names().count("deallocate")), ("running", B4, 1))
+        with self.subTest("on the way back"):
+            self.world()
+            times_out()
+            self.hooks["health"] = lambda: self.health.update(healthy=self.vm["vm_size"] == B2)
+            error = self.run_deploy()
+            self.refused(error, "resize-failed")
+            self.assertIn("The host runs on the old size " + B2 + ". ", str(error))
+            self.assertEqual((self.power, self.vm["vm_size"], self.names().count("deallocate")), ("running", B2, 2))
+        with self.subTest("the first start of the run"):
+            self.world()
+            self.power = "deallocated"
+            times_out(1)
+            self.ok(self.run_deploy())
+            self.assertEqual(self.steps()[:3], ["start", "health", "pre-upgrade"])  # no size change before the backup
+            self.assertEqual((self.power, self.vm["vm_size"]), ("deallocated", B4))
+
+    def test_the_run_waits_until_azure_shows_that_the_vm_runs(self):
+        def slow(looks):
+            def state(target):
+                value = self.power_state(target)
+                starts = [at for at, entry in enumerate(self.log) if entry == ("start",)]
+                if value == "running" and starts and self.vm["vm_size"] == B4 and self.names()[starts[-1]:].count("power_state") <= looks:
+                    return "starting"
+                return value
+            return mock.patch.object(w.azure, "power_state", state)
+        with self.subTest("after four looks"):
+            self.world()
+            with slow(3):
+                self.ok(self.run_deploy())
+            begin = self.at("start")
+            looks = self.names()[begin:self.at("command", "sfctl", "health", start=begin)].count("power_state")
+            self.assertEqual((looks, self.vm["vm_size"]), (4, B4))
+        with self.subTest("never"):
+            self.world()
+            with slow(1000):
+                error = self.run_deploy()
+            self.refused(error, "resize-failed")
+            self.assertIn("did not start with the size " + B4, str(error))
+            self.assertEqual((self.power, self.vm["vm_size"]), ("running", B2))
+
+    def test_a_failed_look_at_a_booting_host_is_not_a_failure(self):
+        self.world()
+
+        def once():
+            if self.vm["vm_size"] == B4:
+                del self.hooks["health"]
+                raise context.WorkflowError("azure-error", "CLI request failed")  # runcmd lists the VM before each command
+        self.hooks["health"] = once
+        self.ok(self.run_deploy())
+        self.assertNotIn("health", self.hooks)
+        self.assertEqual((self.vm["vm_size"], self.names().count("deallocate")), (B4, 1))
+
+    def test_a_host_that_never_answers_ends_the_wait(self):
+        self.world()
+        looks = []
+
+        def silent():
+            if self.vm["vm_size"] == B4:
+                looks.append(self.now)
+                self.now += timedelta(minutes=5)
+                raise w.runcmd.RunCommandTransportError("fixture")
+        self.hooks["health"] = silent
+        self.refused(self.run_deploy(), "resize-failed")
+        self.assertEqual(len(looks), 4)  # 20 minutes, not ten commands of 5 minutes
+        self.assertEqual((self.power, self.vm["vm_size"]), ("running", B2))
+
+    def test_a_host_that_was_not_healthy_before_the_change(self):
+        with self.subTest("an upgrade goes first"):
+            self.world()
+            self.sha, self.deploy_pin = w.NEW, (w.NEW, "v0.2.0")
+            self.hooks["health"] = lambda: self.health.update(healthy=("sfctl", "upgrade") in [c[:2] for c in self.commands()])
+            error = self.run_deploy()
+            self.refused(error, "resize-failed")
+            self.assertIn("not healthy before the size change, so this run did not change the size " + B2, str(error))
+            self.assertIn("Do the upgrade first, without a size change", self.alert_text())
+            for name in ("deallocate", "size"):
+                self.absent(name)
+            self.absent("command", "sfctl", "upgrade")
+        with self.subTest("and then it works"):
+            self.inputs["vm_size"], hook = "", self.hooks["health"]
+            self.new_run()
+            self.hooks["health"] = hook
+            self.ok(self.run_deploy())
+            self.at("command", "sfctl", "upgrade")
+        with self.subTest("the new size is the repair"):
+            self.world()
+            self.hooks["health"] = lambda: self.health.update(healthy=self.vm["vm_size"] == B4)
+            self.ok(self.run_deploy())
+            self.assertEqual((self.power, self.vm["vm_size"]), ("running", B4))
+        with self.subTest("the new size does not help"):
+            self.world()
+            self.health["healthy"] = False
+            error = self.run_deploy()
+            self.refused(error, "resize-failed")
+            self.assertIn("not healthy with the size " + B4 + ", and it was not healthy before the change. The host runs on the old size "
+                          + B2 + ", but it is not healthy", str(error))
+
+    def test_a_restart_by_the_host_apply_gets_time_too(self):
+        applied = []
+        self.hooks["applied-host"] = lambda: applied.append(self.now)
+        self.hooks["health"] = lambda: self.health.update(healthy=not applied or self.now >= applied[0] + timedelta(minutes=2))
+        self.ok(self.run_deploy())
+        self.assertIn("health: healthy", self.stdout)
+
+    def test_a_failed_way_back_says_that_the_host_is_off(self):
+        for name, call in (("no start", "start"), ("no size write", "size")):
+            with self.subTest(name):
+                self.world()
+                self.fails(call)
+                self.refused(self.run_deploy(), "resize-failed")
+                self.assertEqual(self.power, "deallocated")
+                text = self.alert_text()
+                self.assertIn("THE HOST IS OFF. Azure shows the size " + B2, text)
+                self.assertIn("gh workflow run ph-power.yml --repo " + w.REPO + " --ref main -f target=" + w.TARGET + " -f action=start", text)
+                self.assertIn("A host that is off when ph-deploy begins is off again when it ends", text)
+                # Its stop is recorded with the backup of this run, so ph-ops reports no stop without a backup.
+                receipt = self.records["stop-200-1.json"]
+                self.assertEqual((receipt["initialized"], receipt["mode"], receipt["vm_id"]), (False, "normal", w.vm_id()))
+                self.maintenance_cleared()
+
+    def test_a_host_that_was_off_is_off_again(self):
+        with self.subTest("resized"):
+            self.world()
+            self.power = "deallocated"
+            self.ok(self.run_deploy())
+            self.assertEqual((self.power, self.vm["vm_size"]), ("deallocated", B4))
+            self.assertEqual(self.steps()[-2:], ["pre-stop", "deallocate"])
+            self.assertIs(self.records["stop-200-1.json"]["initialized"], True)
+        with self.subTest("back on the old size"):
+            self.world()
+            self.power, self.offered = "deallocated", {B2}
+            error = self.run_deploy()
+            self.refused(error, "resize-failed")
+            self.assertIn("It was off before this run, so the run stops it again.", str(error))
+            self.assertEqual((self.power, self.vm["vm_size"]), ("deallocated", B2))
+            self.assertEqual(self.steps()[-2:], ["pre-stop", "deallocate"])
+        with self.subTest("the way back failed"):
+            self.world()
+            self.power = "deallocated"
+            self.hooks["size"] = lambda: self.fails("start")
+            self.refused(self.run_deploy(), "resize-failed")
+            self.assertEqual(self.power, "deallocated")
+            self.absent("command", "backup.sh", "--reason", "pre-stop")  # nothing runs on a host that is off
+            self.assertIs(self.records["stop-200-1.json"]["initialized"], False)
+
+    def test_a_cancelled_resize_clears_maintenance_and_the_next_run_goes_on(self):
+        # (the call that is cut, the power and the size it leaves, whether the stop is recorded)
+        cases = (("deallocate", "running", B2, False), ("resize-options", "deallocated", B2, True), ("size", "deallocated", B4, True),
+                 ("start", "deallocated", B4, False), ("health", "running", B4, False))
+        for call, power, size, recorded in cases:
+            with self.subTest(call):
+                self.world()
+
+                def cut(call=call):
+                    if call != "health" or self.vm["vm_size"] == B4:
+                        self.hooks.clear()
+                        raise KeyboardInterrupt()
+                self.hooks[call] = cut
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+                self.assertEqual((self.power, self.vm["vm_size"]), (power, size))
+                self.assertEqual("stop-200-1.json" in self.records, recorded)
+                self.assert_lapse()
+                text = self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"]
+                self.assertIn("The run was changing the VM size", text)
+                self.assertIn("A host that is off when ph-deploy begins is off again when it ends", text)
+                self.assertTrue(text.endswith("gh workflow run ph-power.yml --repo " + w.REPO + " --ref main -f target=" + w.TARGET
+                                              + " -f action=start"), text)
+                self.new_run()
+                self.ok(self.run_deploy())
+                self.assertEqual((self.power, self.vm["vm_size"]), (power, B4))  # so the alert must name ph-power
+
+    def test_a_stop_after_the_new_size_ran_needs_its_own_backup(self):
+        self.world()
+        starts = []
+
+        def start():
+            starts.append(self.vm["vm_size"])
+            if len(starts) > 1:
+                raise context.WorkflowError("azure-error", "CLI request failed")
+        self.hooks["start"] = start
+        with mock.patch.object(deploy, "settled_health", side_effect=lambda t, booting=False: not booting):
+            self.refused(self.run_deploy(), "resize-failed")
+        self.assertEqual((starts, self.power), ([B4, B2], "deallocated"))
+        self.assertIn("THE HOST IS OFF", self.alert_text())
+        self.assertIs(self.records["stop-200-1.json"]["initialized"], True)
+        self.assertIn("VM size: start-failed: the VM does not run", self.stdout)  # the log names the error behind the cause
+
+    def test_a_cancelled_start_retry_says_how_to_go_on(self):
+        for when, size in (("during the retry", B4), ("after the retry", B4)):
+            with self.subTest(when):
+                self.world()
+                self.power, retry = "deallocated", when == "during the retry"
+
+                def start():
+                    if self.vm["vm_size"] != B4:
+                        raise context.WorkflowError("azure-error", "CLI request failed")
+                    if retry:
+                        self.hooks.clear()
+                        raise KeyboardInterrupt()
+                self.hooks["start"] = start
+                if not retry:
+                    self.patch(mock.patch.object(deploy, "host_guard", side_effect=KeyboardInterrupt()))
+                with self.assertRaises(KeyboardInterrupt):
+                    self.run_deploy()
+                self.assertEqual(self.vm["vm_size"], size)
+                text = self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"]
+                (self.assertIn if retry else self.assertNotIn)("The run was changing the VM size", text)
+                self.assertNotIn("stop-200-1.json", self.records)
+
+    def test_a_vm_that_does_not_start_gets_the_wanted_size_once(self):
+        def start_only_on(size):
+            def action():
+                if self.vm["vm_size"] != size:
+                    raise context.WorkflowError("azure-error", "CLI request failed")
+            return action
+        for name, wanted, live in (("the input", B2, B4), ("the configured size", "", D4)):
+            with self.subTest(name):
+                self.world(wanted=wanted, live=live)
+                self.host_values["allowed_vm_sizes"] = [B2, B4]
+                self.power, self.hooks["start"] = "deallocated", start_only_on(B2)
+                self.ok(self.run_deploy())
+                self.assertEqual(self.steps()[:4], ["start", "deallocate", B2, "start"])
+                self.assertEqual(self.names().count("size"), 1)
+                self.assertIn("did not start with the size " + live + "; trying " + B2 + " once", self.stdout)
+                self.assertEqual((self.vm["vm_size"], self.power), (B2, "deallocated"))
+        with self.subTest("it fails too"):
+            self.world()
+            self.power = "deallocated"
+            self.fails("start")
+            self.refused(self.run_deploy(), "resize-failed")
+            self.assertEqual(self.steps()[:5], ["start", "deallocate", B4, "start", "deallocate"])
+            self.assertEqual((self.names().count("start"), self.vm["vm_size"], self.power), (2, B2, "deallocated"))
+            self.assertIn("THE HOST IS OFF. Azure shows the size " + B2, self.alert_text())
+            self.assertFalse([n for n in self.records if n.startswith("stop-")])  # nothing ran, so no backup is missing
+        with self.subTest("a stopped VM that fails too"):
+            self.world()
+            self.power = "stopped"
+            self.fails("start")
+            self.refused(self.run_deploy(), "resize-failed")
+            self.assertEqual(self.power, "deallocated")
+            self.assertFalse([n for n in self.records if n.startswith("stop-")])
+        with self.subTest("the same size"):
+            self.world(wanted=B2)
+            self.power = "deallocated"
+            self.fails("start")
+            self.assertEqual(self.run_deploy().outcome, "azure-error")
+            self.absent("size")
+            self.assertEqual(self.names().count("start"), 1)
+        with self.subTest("an upgrade that waits for its handoff goes on"):
+            self.world(wanted=B2, live=B4)
+            self.sha, self.deploy_pin = w.NEW, (w.NEW, "v0.2.0")
+            self.pending()
+            self.power, self.hooks["start"] = "deallocated", start_only_on(B2)
+            self.ok(self.run_deploy())
+            self.assertIn("mode: resume", self.stdout)
+            self.assertEqual((self.vm["vm_size"], self.tags["sf-approved-sha"]), (B2, w.NEW))
+
+    def test_the_input_is_refused_where_it_cannot_work(self):
+        cases = {"a wrong name": dict(vm_size="Standard_B4ms"), "an Arm size": dict(vm_size="Standard_B4ps_v2"),
+                 "a v6 size": dict(vm_size="Standard_D4as_v6"), "no text": dict(vm_size=4), "not in the list": dict(vm_size="Standard_E4as_v5"),
+                 "with finalize_handoff": dict(vm_size=B4, finalize_handoff=True), "without the host stack": dict(vm_size=B4, stacks="tailnet")}
+        for name, inputs in cases.items():
+            with self.subTest(name):
+                self.world()
+                self.inputs.update(inputs)
+                self.refused(self.run_deploy(), "invalid-input")
+                self.assert_untouched()
+        with self.subTest("no list"):
+            self.world()
+            del self.host_values["allowed_vm_sizes"]
+            self.refused(self.run_deploy(), "invalid-input")
+            self.assert_untouched()
+        with self.subTest("a first install"):
+            self.world()
+            self.first_install_world()
+            self.refused(self.run_deploy(), "invalid-input")
+            self.assert_untouched()
+        with self.subTest("a rollback"):
+            self.world()
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(4)})
+            self.refused(self.run_deploy(), "invalid-input")
+            self.assert_untouched()
+        with self.subTest("a resume"):
+            self.world()
+            self.sha, self.deploy_pin = w.NEW, (w.NEW, "v0.2.0")
+            self.pending()
+            self.refused(self.run_deploy(), "invalid-input")
+            self.absent("deallocate")
+            self.absent("size")
+
+    def test_wrong_settings_and_a_missing_live_size_are_named(self):
+        for bad in ([], None, "Standard_B4as_v2", ["Standard_B4as_v2", "Standard_D4as_v6"]):
+            with self.subTest(allowed=bad):
+                self.world(wanted="")
+                self.host_values["allowed_vm_sizes"] = bad
+                error = self.run_deploy()
+                self.refused(error, "vm-size-settings")
+                self.assertIn("allowed_vm_sizes in the host file must be a list", str(error))
+                self.assert_untouched()
+        with self.subTest("vm_size"):
+            self.fresh()
+            self.host_values["vm_size"] = "Standard_B4ms"
+            self.refused(self.run_deploy(), "vm-size-settings")
+            self.assert_untouched()
+        with self.subTest("no live size"):
+            self.fresh()
+            del self.vm["vm_size"]
+            self.refused(self.run_deploy(), "VM size")
+            self.assert_untouched()
+            self.fresh()
+            del self.vm["vm_size"]
+            self.pending(**{"sf-approved-sha": w.NEW, "sf-recovery-sha": w.OLD, "sf-recovery-until": self.until(4)})
+            self.inputs["finalize_handoff"] = True
+            self.assertNotEqual(deploy.reason_of(self.run_deploy() or context.WorkflowError("ok")), "VM size")
+
+
+class ResolveSizeTests(DeployTestCase):
+    """The resolve job checks the input vm_size and prints its cost before anyone approves the run."""
+
+    def setUp(self):
+        super().setUp()
+        self.host_values.update(vm_size=B2, allowed_vm_sizes=[B2, B4], location="uksouth", daily_run_hours=10,
+                                headroom=100, monthly_credit=1000, pilot_monthly_cap=100)
+        self.values.update(pilot_monthly_cap=100)
+        self.prices = {B2: .1, B4: .2}
+        self.patch(mock.patch.object(plan.cost, "retail_prices", self.retail))
+
+    def retail(self, filter_text, *, endpoint):
+        size = re.search("armSkuName eq '([^']+)'", filter_text)[1]
+        if size not in self.prices:
+            raise RuntimeError("fixture")
+        return [dict(retailPrice=self.prices[size], currencyCode="USD", unitOfMeasure="1 Hour")]
+
+    def check(self, value, event=None):
+        self.inputs["vm_size"] = value if event is None else event
+        self.write_event()
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            deploy.resolve_size(w.TARGET, value)
+        return output.getvalue()
+
+    def test_the_cost_is_printed_before_the_approval(self):
+        output = self.check(B4)
+        self.assertIn("configured size " + B2 + ": USD 0.1000 an hour, USD 30.00 for 30 days with 10 hours a day", output)
+        self.assertIn("requested size " + B4 + ": USD 0.2000 an hour, USD 60.00 for 30 days with 10 hours a day", output)
+        self.assertIn("budget of the host 100.00, monthly_credit 1000.00", output)
+        self.assertIn("if your currency is not USD, convert them first", output)
+        self.assertNotIn("WARNING", output)
+        self.assertIn("requested size " + B4, Path(os.environ["GITHUB_STEP_SUMMARY"]).read_text())
+        self.absent("vm_show")  # no Azure login in this job
+
+    def test_the_warnings_and_an_unavailable_price(self):
+        for values, expected in ((dict(pilot_monthly_cap=70), "80 % of the budget"), (dict(monthly_credit=70), "85 % of monthly_credit")):
+            with self.subTest(values):
+                self.values.update(pilot_monthly_cap=100, monthly_credit=1000)
+                self.values.update(values)
+                self.assertIn("WARNING: " + B4 + " costs more than " + expected, self.check(B4))
+        self.values.update(pilot_monthly_cap=100, monthly_credit=1000)
+        for change, budget in ((dict(pilot_monthly_cap=70), "70.00"), (dict(headroom=70), "70.00"), (dict(headroom=70, override_cost=True), "100.00"),
+                               (dict(pilot_monthly_cap=70.9, override_cost=True), "70.00"), (dict(pilot_monthly_cap=None), "35.00")):
+            with self.subTest("the Azure budget follows the host file", change=change), mock.patch.dict(self.host_values, change):
+                if self.host_values["pilot_monthly_cap"] is None:
+                    del self.host_values["pilot_monthly_cap"]
+                output = self.check(B4)
+                self.assertIn("budget of the host " + budget, output)
+                (self.assertNotIn if budget == "100.00" else self.assertIn)("WARNING: " + B4 + " costs more than 80 % of the budget", output)
+        self.prices.clear()
+        output = self.check(B4)
+        self.assertIn("requested size " + B4 + ": price unavailable", output)
+        self.assertNotIn("WARNING", output)
+        del self.values["monthly_credit"], self.host_values["monthly_credit"]
+        self.assertIn("budget and monthly_credit unavailable", self.check(B4))
+
+    def test_a_wrong_size_is_refused_before_the_approval(self):
+        for value in ("Standard_E4as_v5", "Standard_B4ms", "Standard_D4as_v6", "$(id)"):
+            with self.subTest(value), self.assertRaises(context.WorkflowError) as caught:
+                self.check(value)
+            self.assertEqual(deploy.reason_of(caught.exception), "invalid-input")
+        with self.subTest("a value that the event does not have"), self.assertRaises(context.WorkflowError):
+            self.check(B4, event="")
+        self.assertEqual(self.check(""), "")
+
+    def test_the_resolve_command_fails_for_a_wrong_size(self):
+        self.inputs["vm_size"] = "Standard_E4as_v5"
+        self.write_event()
+        with (mock.patch.dict(os.environ, SF_JOB_KIND="hostless"), contextlib.redirect_stdout(io.StringIO()),
+              contextlib.redirect_stderr(io.StringIO()) as err):
+            code = load_cli().main(["resolve", "--target", w.TARGET, "--push", "--vm-size", "Standard_E4as_v5"])
+        self.assertEqual(code, 1)
+        self.assertIn("allowed_vm_sizes", err.getvalue())
+
+
 class StartServicesTests(DeployTestCase):
     """A deploy path starts what a pre-stop backup stopped, after its refusals: Docker keeps those containers stopped after a boot."""
 
@@ -2821,6 +3441,15 @@ class ReauthorizeTests(DeployTestCase):
             self.restored_world()
             self.assertEqual(deploy.select_path(deploy.Job(w.TARGET, "ph-deploy.yml"), self.current_vm(), self.directory)[0],
                              "reauthorize")
+
+    def test_the_input_vm_size_is_refused(self):
+        self.restored_world()
+        self.host_values["allowed_vm_sizes"] = [B2, B4]
+        self.inputs["vm_size"] = B4
+        error = self.run_deploy()
+        self.refused(error, "invalid-input")
+        self.assertIn("vm_size is only for a host that is installed and approved", str(error))
+        self.assert_untouched()
 
     def test_stopped_services_run_before_the_backup(self):
         for messaging_off in (False, True):  # True: restored without unfence, and the kit's start-services refuses
@@ -3788,7 +4417,8 @@ class HandoffStateTests(DeployTestCase):
         self.assertEqual(data["permissions"], {})
         inputs = data["on"]["workflow_call"]["inputs"]
         self.assertEqual(list(inputs), ["environment", "nonce", "probe_only", "target", "stacks", "allow_stale_backup",
-                                        "override_replace", "override_cost", "finalize_handoff"])
+                                        "override_replace", "override_cost", "finalize_handoff", "vm_size"])
+        self.assertEqual((inputs["vm_size"]["type"], inputs["vm_size"]["required"], inputs["vm_size"]["default"]), ("string", "false", ""))
         self.assertEqual((inputs["target"]["type"], inputs["target"]["default"]), ("string", ""))
         self.assertEqual((inputs["stacks"]["type"], inputs["stacks"]["default"]), ("string", "tailnet,host"))
         for name in ("allow_stale_backup", "override_replace", "override_cost", "finalize_handoff"):
@@ -3797,7 +4427,8 @@ class HandoffStateTests(DeployTestCase):
         self.assertEqual(list(jobs), ["probe", "resolve", "push-check", "deploy"])
         self.assertEqual(jobs["probe"]["env"]["SF_IDENTITIES"], "deploy mint")
         self.assertEqual(jobs["resolve"]["env"]["SF_TARGET"], "${{ inputs.target }}")
-        self.assertEqual(jobs["resolve"]["steps"][-1], {"id": "target", "run": policy.CLI + 'resolve --target "$SF_TARGET" --push'})
+        self.assertEqual(jobs["resolve"]["steps"][-1], {"id": "target", "run": policy.CLI + 'resolve --target "$SF_TARGET" --push --vm-size "$SF_VM_SIZE"'})
+        self.assertEqual(jobs["resolve"]["env"]["SF_VM_SIZE"], "${{ inputs.vm_size }}")
         check = jobs["push-check"]
         self.assertEqual(check["permissions"], {"contents": "read", "issues": "write"})
         self.assertEqual(check["env"], {"SF_JOB_KIND": "hostless", "SF_IDENTITIES": "", "SF_WORKFLOW": "ph-deploy.yml",
