@@ -16,7 +16,7 @@ cloud CLIs, and this repository contains no evidence of a live Azure deployment.
 **What you need** to install it on Azure: an organization on GitHub Enterprise where you are an owner,
 an Azure subscription where you have the Owner role (two are recommended), the Application Administrator role
 in Microsoft Entra ID, a Tailscale network that you administer, a second GitHub account for the agents, and a Linux
-shell such as WSL. Hermes also needs an OpenAI API key. The exact list is in
+shell such as WSL. Hermes also needs an API key. The exact list is in
 [Prerequisites](docs/operator/first-install.md#prerequisites).
 
 **Start here:** [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md).
@@ -41,7 +41,7 @@ The cost is our calculation from list prices for both applications in UK South, 
 
 - **Heavy coding work:** Codex in Paperclip, on your own ChatGPT plan. OpenAI documents this for trusted private automation, one run at a time and not on public repositories. It still prefers an API key for automation.
 - **Claude Code in Paperclip:** on your own Claude plan, only for runs that you start and watch. For work without a person, use an API key or Anthropic's own scheduled tasks. In the UK, the EEA and Switzerland, Claude Pro, Max and Ultra are not for business use: take Claude Team, Claude Enterprise or an API key.
-- **Hermes:** an OpenAI API key only, today. ChatGPT Pro and Business include a monthly API credit that can pay for it. Azure OpenAI, an Anthropic API key (which the monthly API credit of a Claude plan can pay for) and heavy work through Codex on a ChatGPT plan are decided, not built. We found no way that Anthropic allows for a Claude plan in Hermes.
+- **Hermes:** an OpenAI API key. ChatGPT Pro and Business include a monthly API credit that can pay for it. After v0.10.1, also Azure OpenAI or an Anthropic API key, which the monthly API credit of a Claude plan can pay for. Both have offline tests only. Heavy work through Codex on a ChatGPT plan is decided, not built. We found no way that Anthropic allows for a Claude plan in Hermes.
 - One plan serves one person. No sign-in has been recorded on a real host yet.
 
 **Company data:** you choose the region of the database, the files and the backups. The contract with the AI provider decides

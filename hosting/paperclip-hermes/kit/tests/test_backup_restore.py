@@ -1308,6 +1308,80 @@ class RestoreConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(recovery.RecoveryError, 'secrets'):
             self.restore(omit=('.secrets/github-token',))
 
+    AZURE = 'HERMES_PROVIDER=azure-openai\nHERMES_AZURE_RESOURCE=demo\n'
+
+    def settings_with(self, provider):
+        # A complete compose.env. The key files of the archive are random bytes, so every generated secret is here instead.
+        names = [name for name in recovery.SECRET_NAMES if name != 'openai-api-key']
+        self.generated = {'.secrets/' + name: secrets.token_hex(32).encode() for name in names}
+        return ('COMPOSE_PROFILES=paperclip,hermes\nTAILSCALE_HOSTNAME=demo.example.ts.net\nFIXTURE_REPOSITORY=example/fixture\n'
+                'HERMES_MODEL=example-model\n' + provider).encode()
+
+    def restore_provider(self, provider, keys):
+        settings = self.settings_with(provider)
+        files = {'.secrets/compose.env': settings, **self.generated, **{'.secrets/' + name: value for name, value in keys.items()}}
+        return self.restore(omit=tuple(files), extra=files)
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'requires root ownership checks on POSIX')
+    def test_each_provider_is_restored_with_its_setting_and_key(self):
+        openai, azure = secrets.token_hex(32).encode(), secrets.token_hex(32).encode()
+        anthropic = ('sk-ant-' + 'api03-' + secrets.token_hex(8)).encode()
+        for provider, keys in (('', {'openai-api-key': openai}),
+                               (self.AZURE, {'openai-api-key': b'', 'azure-openai-api-key': azure}),
+                               ('HERMES_PROVIDER=anthropic\n', {'openai-api-key': openai, 'anthropic-api-key': anthropic})):
+            with self.subTest(provider=provider):
+                target = self.restore_provider(provider, keys)
+                recovery.validate_config(target)
+                self.assertTrue((target / '.secrets/compose.env').read_text().endswith('example-model\n' + provider))
+                for name in ('openai-api-key', *recovery.providers.EXTRA_SECRETS):
+                    path = target / '.secrets' / name
+                    self.assertEqual(path.read_bytes() if path.exists() else None, keys.get(name))
+                    if path.exists():
+                        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        for provider, name in ((self.AZURE, 'azure-openai-api-key'), ('HERMES_PROVIDER=anthropic\n', 'anthropic-api-key')):
+            with self.subTest(missing=name), self.assertRaisesRegex(SystemExit, name + ' is required'):
+                recovery.validate_config(self.restore_provider(provider, {'openai-api-key': openai}))
+
+    def test_another_secret_name_is_refused(self):
+        with self.assertRaisesRegex(recovery.RecoveryError, 'Unsafe configuration archive'):
+            self.restore(extra={'.secrets/other-api-key': b'x'})
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'requires root ownership checks on POSIX')
+    def test_backup_holds_only_the_key_of_the_chosen_provider(self):
+        openai = secrets.token_hex(32).encode()
+        anthropic = ('sk-ant-' + 'api03-' + secrets.token_hex(8)).encode()
+        both = {'azure-openai-api-key': secrets.token_hex(32).encode(), 'anthropic-api-key': anthropic}
+        # The second host is one that was upgraded from a release without the new files.
+        for provider, stored, extra in (('', both, set()), ('', {}, set()), ('HERMES_PROVIDER=anthropic\n', both, {'anthropic-api-key'}),
+                                        (self.AZURE, both, {'azure-openai-api-key'})):
+            with self.subTest(provider=provider, stored=len(stored)), tempfile.TemporaryDirectory() as directory:
+                kit = self.restore_provider(provider, {'openai-api-key': openai})
+                for name, value in stored.items():
+                    recovery.write_private(kit / '.secrets' / name, value, 0o600)
+                with patch.object(recovery, 'KIT', kit):
+                    recovery.validate_config(kit)
+                    recovery.config_backup(Path(directory))
+                with tarfile.open(Path(directory) / 'config.tar') as archive:
+                    names = [name.removeprefix('.secrets/') for name in archive.getnames() if name.startswith('.secrets/')]
+                # A list: a restore refuses an archive that has a name twice.
+                self.assertEqual(sorted(names), sorted([*recovery.SECRET_FILES, *extra]))
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'requires root ownership checks on POSIX')
+    def test_a_host_without_hermes_needs_no_api_key(self):
+        settings = self.settings_with('').replace(b'paperclip,hermes', b'paperclip')
+        # prepare-config makes an empty file.
+        files = {'.secrets/compose.env': settings, **self.generated, '.secrets/openai-api-key': b''}
+        kit = self.restore(omit=tuple(files), extra=files)
+        recovery.validate_config(kit)
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(recovery, 'KIT', kit):
+                recovery.config_backup(Path(directory))
+            target = Path(directory) / 'target'
+            target.mkdir()
+            recovery.restore_config(Path(directory) / 'config.tar', target)
+            recovery.validate_config(target)
+            self.assertEqual((target / '.secrets/openai-api-key').read_bytes(), b'')
+
     def test_validation_uses_this_kits_host_config_without_bytecode(self):
         self.assertTrue(recovery.sys.dont_write_bytecode)
         with tempfile.TemporaryDirectory() as directory:

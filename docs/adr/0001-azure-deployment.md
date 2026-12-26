@@ -702,7 +702,7 @@ Acceptance (Open): copies succeed with exactly the temporary roles above in each
 | Paperclip first administrator | On a new install, the operator creates the account and claims the instance in a browser over the tailnet. `tailscale ssh admin@<host> -t sudo /opt/software-factory/current/sfctl claim-url` prints a claim URL only when Paperclip logged one, for an instance that ran in `local_trusted` mode before |
 | Claude subscription sign-in | Interactive in the unmodified CLI through `claude-subscription`; never stored by the kit or backed up; never through a Paperclip AI connection, which stores it in the database and backups. Operator-managed setup-token exposure is documented in the kit. |
 | Codex device code | Paperclip's OpenAI connector in the browser, approved on the operator's phone |
-| OpenAI API key (hard limit) | `sfctl secret set openai-api-key`, by TTY or `--stdin` pipe; only Hermes receives it |
+| API key of Hermes: OpenAI (hard limit), Azure OpenAI or Anthropic | `sfctl secret set openai-api-key`, `azure-openai-api-key` or `anthropic-api-key`, by TTY or `--stdin` pipe; only Hermes receives the key of the chosen provider |
 | Worker GitHub token (fine-grained, one repository, 30 days, owned by a machine user) | `sfctl secret set github-token` (records the real expiry header), plus the Paperclip connector in the browser. A GitHub App with 1-hour tokens replaces it later (issue 149) |
 | SAS, join key | Workflows only, as ciphertext encrypted to the host delivery key |
 
@@ -787,7 +787,7 @@ Each item is allowed by R11 or reserved to the operator by R12 and the operator'
 5. Approving `production` and `restore` runs, and running `sf restore-assist` during a restore under operator custody.
 6. Claiming Paperclip.
 7. Codex device-code sign-in.
-8. Creating the OpenAI key with a hard limit and delivering it.
+8. Creating the API key of Hermes, with a spend limit where the provider has one, and delivering it.
 9. Creating the worker token and delivering it.
 10. Claude subscription sign-in through the wrapper, and re-sign-in after restore.
 

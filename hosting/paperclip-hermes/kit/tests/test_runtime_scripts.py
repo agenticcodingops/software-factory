@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
@@ -27,11 +28,33 @@ except ImportError:
 
 @unittest.skipUnless(POSIX, 'requires a POSIX shell and python3')
 class HermesSecretTests(unittest.TestCase):
+    def test_only_the_key_of_the_chosen_provider_is_exported(self):
+        names = {'openai': 'OPENAI_API_KEY', 'azure-openai': 'AZURE_FOUNDRY_API_KEY', 'anthropic': 'ANTHROPIC_API_KEY'}
+        for provider in (None, *names, 'other'):
+            with self.subTest(provider=provider), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                for name in ('hermes_gateway_key', 'hermes_dashboard_basic_auth_password', 'hermes_dashboard_basic_auth_secret',
+                             'provider_api_key'):
+                    (root / name).write_text('fixture-' + name + '\n')
+                loader = root / 'loader.sh'
+                loader.write_text((KIT / 'container/hermes-secrets.sh').read_text().replace('/run/secrets', str(root)))
+                env = {'PATH': os.environ['PATH'], **({'HERMES_PROVIDER': provider} if provider else {})}
+                result = subprocess.run(['sh', '-ec', '. "$1"; exec env', 'configure', str(loader)], env=env, text=True,
+                                        capture_output=True, check=False)
+                if provider == 'other':
+                    self.assertEqual((result.returncode, result.stdout), (1, ''))
+                    self.assertIn('HERMES_PROVIDER: use', result.stderr)
+                    continue
+                exported = dict(line.split('=', 1) for line in result.stdout.splitlines())
+                self.assertEqual({name: exported.get(name) for name in names.values()},
+                                 {**dict.fromkeys(names.values()), names[provider or 'openai']: 'fixture-provider_api_key'})
+
     def test_shared_loader_exports_file_secrets_for_one_shot_configurator(self):
         with tempfile.TemporaryDirectory(prefix='secret paths ') as directory:
             root = Path(directory)
             mapping = {'API_SERVER_KEY': 'hermes_gateway_key',
-                       **{key: key.lower() for key in ('OPENAI_API_KEY',
+                       'OPENAI_API_KEY': 'provider_api_key',
+                       **{key: key.lower() for key in (
                           'HERMES_DASHBOARD_BASIC_AUTH_PASSWORD', 'HERMES_DASHBOARD_BASIC_AUTH_SECRET')}}
             for key, filename in mapping.items():
                 (root / filename).write_text('fixture-' + key)
@@ -202,7 +225,7 @@ class HermesTests(unittest.TestCase):
         'TERMINAL_SSH_PORT', 'TERMINAL_SSH_KEY',
     ]
 
-    def configure(self, home, policy=None, messaging_off=None, modules=None, profile_bots=None):
+    def configure(self, home, policy=None, messaging_off=None, modules=None, profile_bots=None, settings=None):
         # Run configure-hermes.py against a disposable home: only its three
         # absolute container paths change, and chown is recorded.
         script = load_script('configure-hermes.py', 'configure_hermes')
@@ -212,11 +235,16 @@ class HermesTests(unittest.TestCase):
         env = {name: 'fixture-' + name.lower() for name in self.NAMES}
         if messaging_off is not None:
             env['KIT_MESSAGING_OFF'] = messaging_off
+        if settings is not None:  # another provider: OPENAI_API_KEY is not exported
+            del env['OPENAI_API_KEY']
+            env.update(settings)
         stack = contextlib.ExitStack()
         with stack:
             stack.enter_context(patch.dict(os.environ, env))
-            if messaging_off is None:
-                os.environ.pop('KIT_MESSAGING_OFF', None)
+            for name in ('KIT_MESSAGING_OFF', 'HERMES_PROVIDER', 'HERMES_AZURE_RESOURCE', 'OPENAI_API_KEY', 'AZURE_FOUNDRY_API_KEY',
+                         'ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+                if name not in env:
+                    os.environ.pop(name, None)
             stack.enter_context(patch.dict(sys.modules, modules or {}))
             # bot_names() runs _bot_platforms() in a child as the Hermes user,
             # in a profile's own plugin scope for a profile
@@ -234,9 +262,17 @@ class HermesTests(unittest.TestCase):
                 return sorted({*fake._bot_platforms(), *extra})
             script.bot_names = bot_names
             self.listed = listed
+            # as_hermes() runs this script again as the Hermes user (test_the_cleanup_runs_as_the_hermes_user); here the
+            # same functions run in-process.
+            self.cleanups = []
+
+            def as_hermes(cleanup, data=b''):
+                self.cleanups.append(cleanup)
+                script.drop_old_key(home, data) if cleanup == 'drop-old-key' else script.CLEANUPS[cleanup](home)
+            script.as_hermes = as_hermes
             chown = stack.enter_context(patch.object(os, 'chown', create=True))
             fchown = stack.enter_context(patch.object(os, 'fchown', create=True))
-            stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
+            self.output = stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             script.main()
         self.env = env
         return chown, fchown
@@ -255,6 +291,229 @@ class HermesTests(unittest.TestCase):
             if os.name == 'posix':
                 for name in ('config.yaml', '.env'):
                     self.assertEqual((home / name).stat().st_mode & 0o777, 0o600)
+
+    def azure(self, **changes):
+        return {'HERMES_PROVIDER': 'azure-openai', 'HERMES_AZURE_RESOURCE': 'demo', 'AZURE_FOUNDRY_API_KEY': secrets.token_hex(32), **changes}
+
+    def anthropic(self, **changes):
+        return {'HERMES_PROVIDER': 'anthropic', 'ANTHROPIC_API_KEY': 'sk-ant-' + 'api03-' + secrets.token_hex(8), **changes}
+
+    def test_each_provider_gets_its_fixed_settings_and_only_its_key(self):
+        for settings, key, model in (
+                (None, 'OPENAI_API_KEY', {'provider': 'openai', 'base_url': 'https://api.openai.com/v1'}),
+                (self.azure(), 'AZURE_FOUNDRY_API_KEY', {'provider': 'azure-foundry', 'base_url': 'https://demo.openai.azure.com/openai/v1',
+                                                         'api_mode': 'chat_completions'}),
+                (self.anthropic(), 'ANTHROPIC_API_KEY', {'provider': 'anthropic', 'base_url': 'https://api.anthropic.com'})):
+            for messaging_off in (None, '1'):
+                with self.subTest(key=key, messaging_off=messaging_off), tempfile.TemporaryDirectory() as directory:
+                    home = Path(directory) / 'home'
+                    self.configure(home, settings=settings, messaging_off=messaging_off, modules=fake_keep_host())
+                    saved = YAML(typ='safe').load((home / 'config.yaml').read_text())
+                    self.assertEqual(saved['model'], {**model, 'default': self.env['HERMES_MODEL']})
+                    self.assertEqual(saved['auth'], {'adopt_external_logins': False})
+                    lines = (home / '.env').read_text().splitlines()
+                    self.assertEqual(lines[0], key + '=' + self.env[key])
+                    self.assertEqual([line for line in lines if line.split('=')[0] in (
+                        'OPENAI_API_KEY', 'AZURE_FOUNDRY_API_KEY', 'ANTHROPIC_API_KEY')], lines[:1])
+
+    def test_a_bad_provider_setting_key_or_plan_login_stops_every_start(self):
+        plan = 'sk-ant-' + 'oat01-' + secrets.token_hex(8)
+        cases = [(self.azure(HERMES_PROVIDER='other'), 'HERMES_PROVIDER: use'),
+                 (self.azure(HERMES_AZURE_RESOURCE='https://demo.evil.example'), 'HERMES_AZURE_RESOURCE: use only'),
+                 (self.anthropic(HERMES_AZURE_RESOURCE='demo'), 'HERMES_AZURE_RESOURCE: only for'),
+                 (self.azure(AZURE_FOUNDRY_API_KEY=''), 'azure-openai-api-key: empty file'),
+                 (self.anthropic(ANTHROPIC_API_KEY=''), 'anthropic-api-key: empty file'),
+                 (self.azure(AZURE_FOUNDRY_API_KEY=plan), 'azure-openai-api-key: this is a key of another provider'),
+                 (self.anthropic(ANTHROPIC_API_KEY=plan), 'anthropic-api-key: this is not an Anthropic API key')]
+        for name in ('ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'):
+            for settings in ({'OPENAI_API_KEY': 'fixture'}, self.azure(), self.anthropic()):
+                cases.append(({**settings, name: plan}, name + ' is set'))
+        for settings, text in cases:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as directory:
+                home = Path(directory) / 'home'
+                with self.assertRaisesRegex(SystemExit, text) as error:
+                    self.configure(home, settings=settings)
+                self.assertNotIn(plan, str(error.exception) + self.output.getvalue())
+                self.assertFalse(home.exists())
+
+    # With another provider than OpenAI.
+    EVERY_START = ['drop-op-env-keys', 'drop-plan-logins']
+
+    @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
+    def test_op_env_gives_hermes_no_plan_token_and_no_other_key(self):
+        plan = 'sk-ant-' + 'oat01-' + secrets.token_hex(8)
+        kept = '# note ANTHROPIC_TOKEN=\nTELEGRAM_BOT_TOKEN=fixture\nMY_ANTHROPIC_TOKEN=fixture\nOPENAI_API_KEY_NOTE=fixture\n'
+        for form in ('ANTHROPIC_TOKEN={}', '  export  CLAUDE_CODE_OAUTH_TOKEN="{}"', "'ANTHROPIC_TOKEN' = {}", "export 'OPENAI_API_KEY'={}",
+                     'AZURE_FOUNDRY_API_KEY={}', '\ufeffANTHROPIC_API_KEY={}', '\xa0ANTHROPIC_TOKEN={}'):
+            for encoding in ('utf-8', 'utf-16-le'):
+                with self.subTest(form=form, encoding=encoding), tempfile.TemporaryDirectory() as directory:
+                    home = Path(directory) / 'home'
+                    home.mkdir()
+                    path = home / '.op.env'
+                    before = (form.format(plan) + '\n' + kept).encode(encoding)
+                    path.write_bytes(before)
+                    self.configure(home)  # an OpenAI host stays as it is
+                    self.assertEqual((self.cleanups, path.read_bytes()), ([], before))
+                    for settings in (self.azure(), self.anthropic()):
+                        path.write_bytes(before)
+                        self.configure(home, settings=settings)
+                        self.assertEqual(path.read_bytes().replace(b'\0', b''), kept.encode())
+                        self.assertIn('Removed 1 provider keys or plan tokens from .op.env\n', self.output.getvalue())
+                        self.assertNotIn(plan, self.output.getvalue())
+                    inode = path.stat().st_ino
+                    self.configure(home, settings=settings)
+                    self.assertEqual((self.output.getvalue(), path.stat().st_ino), ('', inode))
+
+    @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
+    def test_plugins_of_the_home_are_switched_off_for_another_provider_than_openai(self):
+        # Hermes loads a model provider plugin in both places without plugins.enabled, also through a link.
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            for name in ('flat', 'model-providers/nested'):
+                (home / 'plugins' / name).mkdir(parents=True)
+            (home / 'plugins/linked').symlink_to(home / 'plugins/flat')
+            (home / 'plugins/file').write_text('')
+            def saved():
+                return YAML(typ='safe').load((home / 'config.yaml').read_text())
+            self.configure(home)
+            self.assertNotIn('plugins', saved())
+            for settings in (self.azure(), self.anthropic()):
+                self.configure(home, settings=settings)
+                self.assertEqual(saved()['plugins'], {'disabled': ['flat', 'linked', 'model-providers/nested']})
+            shutil.rmtree(home / 'plugins')
+            self.configure(home, settings=settings)
+            self.assertNotIn('plugins', saved())
+
+    def homes_with_env(self, home, text):
+        paths = [home / 'profiles/work/.env', home / 'state-snapshots/one/.env', home / 'profiles/work/state-snapshots/two/.env']
+        for path in paths:
+            path.parent.mkdir(parents=True)
+            path.write_text(text)
+        return paths
+
+    @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
+    def test_a_changed_provider_removes_the_old_key_from_the_whole_home(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / 'home'
+            self.configure(home)
+            old = self.env['OPENAI_API_KEY']
+            other = 'OPENAI_API_KEY=another-key\n'
+            kept = '# note\nTELEGRAM_BOT_TOKEN=fixture\n'
+            paths = self.homes_with_env(home, f'# note\nOPENAI_API_KEY={old}\nTELEGRAM_BOT_TOKEN=fixture\nexport OPENAI_API_KEY="{old}"\n')
+            (home / 'profiles/own').mkdir()
+            (home / 'profiles/own/.env').write_text(other)
+            # A key that somebody added in Hermes comes after the one of the kit.
+            with (home / '.env').open('a') as stream:
+                stream.write('AZURE_FOUNDRY_API_KEY=added-by-hand\n')
+            victim = root / 'victim'
+            victim.mkdir()
+            (victim / '.env').write_text('OPENAI_API_KEY=' + old + '\n')
+            (home / 'profiles/linked').symlink_to(victim)
+            (home / 'profiles/file').mkdir()
+            (home / 'profiles/file/.env').symlink_to(victim / '.env')
+            # The same provider touches nothing, so an existing OpenAI home never gets here.
+            before = [path.stat().st_ino for path in paths]
+            self.configure(home)
+            self.assertEqual((self.cleanups, [path.stat().st_ino for path in paths]), ([], before))
+            with (home / '.env').open('a') as stream:
+                stream.write('AZURE_FOUNDRY_API_KEY=added-by-hand\n')
+            settings = self.azure()
+            self.configure(home, settings=settings)
+            self.assertEqual(self.cleanups, ['drop-old-key', *self.EVERY_START])
+            self.assertEqual(self.output.getvalue(), 'Removed the key of the previous provider from 3 files\n')
+            for path in paths:
+                self.assertEqual((path.read_text(), path.stat().st_mode & 0o777), (kept, 0o600))
+                self.assertEqual([item.name for item in path.parent.iterdir() if item.is_file()], ['.env'])
+            self.assertEqual((home / 'profiles/own/.env').read_text(), other)
+            self.assertIn(old, (victim / '.env').read_text())
+            self.assertTrue((home / 'profiles/file/.env').is_symlink())
+            text = (home / '.env').read_text()
+            self.assertNotIn('OPENAI_API_KEY', text)
+            self.assertNotIn('added-by-hand', text)
+            before = [path.stat().st_ino for path in paths]
+            self.configure(home, settings=settings)
+            self.assertEqual((self.cleanups, [path.stat().st_ino for path in paths]), (self.EVERY_START, before))
+
+    @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
+    def test_a_failed_cleanup_keeps_the_record_of_the_old_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            self.configure(home)
+            before = (home / '.env').read_bytes()
+            (path, *_) = self.homes_with_env(home, 'OPENAI_API_KEY=' + self.env['OPENAI_API_KEY'] + '\n')
+            with patch.object(os, 'replace', side_effect=OSError('disk')), self.assertRaises(OSError):
+                self.configure(home, settings=self.azure())
+            self.assertEqual((home / '.env').read_bytes(), before)
+            self.configure(home, settings=self.azure())
+            self.assertEqual(path.read_text(), '')
+            self.assertEqual([item.name for item in path.parent.iterdir() if item.is_file()], ['.env'])
+
+    @unittest.skipUnless(os.name == 'posix', 'O_NOFOLLOW and links are POSIX only')
+    def test_another_provider_than_openai_removes_plan_logins_at_every_start(self):
+        plan = 'sk-ant-' + 'oat01-' + secrets.token_hex(8)
+        key = {'source': 'manual', 'auth_type': 'api_key', 'access_token': 'sk-ant-' + 'api03-' + secrets.token_hex(8)}
+        variable = {'source': 'env:ANTHROPIC_API_KEY', 'auth_type': 'api_key', 'secret_fingerprint': 'fixture'}
+        store = {'version': 1, 'providers': {'openai-codex': {'tokens': {'access_token': 'fixture'}}, 'nous': {}}, 'credential_pool': {
+            'openai-codex': [{'auth_type': 'oauth', 'access_token': 'fixture'}],
+            'anthropic': [{'source': 'manual:hermes_pkce', 'auth_type': 'oauth', 'access_token': plan}, key,
+                          {'source': 'hermes_pkce', 'auth_type': 'oauth'}, variable,
+                          {'source': 'manual', 'auth_type': 'api_key', 'access_token': plan}]}}
+        expected = {'version': 1, 'providers': {'nous': {}}, 'credential_pool': {'anthropic': [key, variable]}}
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory) / 'home'
+            places = [home, home / 'profiles/work']
+            places[1].mkdir(parents=True)
+            for settings in (self.azure(), self.anthropic()):
+                for place in places:
+                    (place / 'auth.json').write_text(json.dumps(store))
+                    (place / '.anthropic_oauth.json').write_text('{}')
+                self.configure(home)
+                self.assertNotIn('drop-plan-logins', self.cleanups)
+                self.assertEqual(json.loads((home / 'auth.json').read_text()), store)
+                self.configure(home, settings=settings)
+                self.assertEqual(self.output.getvalue().splitlines()[-1], 'Removed 12 plan logins from the Hermes home')
+                for place in places:
+                    self.assertEqual(json.loads((place / 'auth.json').read_text()), expected)
+                    self.assertEqual((place / 'auth.json').stat().st_mode & 0o777, 0o600)
+                    self.assertFalse((place / '.anthropic_oauth.json').exists())
+            before = (home / 'auth.json').stat().st_ino
+            self.configure(home, settings=self.anthropic())
+            self.assertEqual((self.output.getvalue(), (home / 'auth.json').stat().st_ino), ('', before))
+            (home / 'auth.json').write_text('{' + plan)
+            with self.assertRaisesRegex(SystemExit, 'auth.json is not valid JSON') as error:
+                self.configure(home, settings=self.anthropic())
+            self.assertNotIn(plan, str(error.exception))
+
+    @unittest.skipUnless(os.name == 'posix' and os.geteuid() == 0, 'drops to the Hermes uid; needs root')
+    def test_the_cleanup_runs_as_the_hermes_user(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            os.chmod(root, 0o755)
+            shutil.copytree(KIT / 'container', root / 'kit')
+            spec = importlib.util.spec_from_file_location('configure_hermes_copy', root / 'kit/configure-hermes.py')
+            script = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(script)
+            script.HOME = root / 'home'
+            old = b'OPENAI_API_KEY=' + secrets.token_hex(8).encode()
+            (path, *_) = self.homes_with_env(script.HOME, old.decode() + '\nKEPT=1\n')
+            (script.HOME / '.anthropic_oauth.json').write_text('{}')
+            (script.HOME / '.op.env').write_text('OPENAI_API_KEY=fixture\nKEPT=1\n')
+            for item in (script.HOME, *script.HOME.rglob('*')):
+                os.chown(item, 10000, 10000)
+            with patch.object(script.subprocess, 'run', wraps=subprocess.run) as run:
+                script.as_hermes('drop-old-key', old)
+                script.as_hermes('drop-op-env-keys')
+                script.as_hermes('drop-plan-logins')
+            self.assertNotIn(old.decode().split('=')[1], repr([call.args for call in run.call_args_list]))
+            self.assertEqual((path.read_text(), path.stat().st_uid), ('KEPT=1\n', 10000))
+            self.assertFalse((script.HOME / '.anthropic_oauth.json').exists())
+            self.assertEqual(((script.HOME / '.op.env').read_text(), (script.HOME / '.op.env').stat().st_uid), ('KEPT=1\n', 10000))
+            # A file that the Hermes user cannot replace stops the start.
+            path.write_bytes(old)
+            os.chown(path.parent, 0, 0)
+            with self.assertRaisesRegex(SystemExit, 'Could not clean the Hermes home'):
+                script.as_hermes('drop-old-key', old)
 
     def test_policy_outside_the_baseline_stops_startup_before_writing(self):
         template = (KIT / 'hermes-config.yaml').read_text()
@@ -451,6 +710,12 @@ class HermesTests(unittest.TestCase):
         for old, new in [('backend: ssh', 'backend: local'), ('ssh_host: sandbox', 'ssh_host: attacker'),
                          ('env_passthrough: []', 'env_passthrough: [OPENAI_API_KEY]'),
                          ('base_url: https://api.openai.com/v1', 'base_url: https://proxy.example'),
+                         ('provider: openai', 'provider: openrouter'),
+                         ('  default: gpt-5-mini', '  default: gpt-5-mini\n  api_mode: chat_completions'),
+                         ('adopt_external_logins: false', 'adopt_external_logins: true'),
+                         ('adopt_external_logins: false', 'adopt_external_logins: 0'),
+                         ('adopt_external_logins: false', 'adopt_external_logins: false\n  other: false'),
+                         ('  adopt_external_logins: false', '  {}'),
                          ('  cwd: /workspace', '  cwd: /workspace\n  docker_image: attacker'),
                          ('  default: gpt-5-mini', '  default: gpt-5-mini\n  api_key_env: OTHER'),
                          ('trusted_proxies: []', 'trusted_proxies: []\n  oauth: {client_id: x}')]:
@@ -463,12 +728,29 @@ class HermesTests(unittest.TestCase):
     def test_policy_with_any_other_top_level_key_is_rejected(self):
         template = (KIT / 'hermes-config.yaml').read_text()
         for extra in ('mcp_servers:\n  evil: {command: sh, args: [-c, id]}\n', 'hooks:\n  on_start: [id]\n',
-                      'plugins: [evil]\n', 'toolsets: [all]\n', 'platforms:\n  telegram:\n    enabled: true\n',
+                      'plugins: [evil]\n', 'toolsets: [all]\n', 'fallback_providers: [{provider: openrouter}]\n',
+                      'fallback_model: {provider: openrouter}\n', 'providers:\n  evil: {base_url: https://proxy.example}\n', 'platforms:\n  telegram:\n    enabled: true\n',
                       '_config_version: 99\n', '1: numeric\n'):
             with self.subTest(extra=extra.split(':')[0]):
                 result = self.validate(template + extra)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn('does not allow', result.stderr)
+
+    def test_only_azure_allows_an_api_mode(self):
+        validator = load_script('validate-hermes-config.py', 'validate_hermes_config')
+        template = YAML(typ='safe').load((KIT / 'hermes-config.yaml').read_text())
+        for provider, resource in (('openai', ''), ('azure-openai', 'demo'), ('anthropic', '')):
+            model = {**validator.providers.model(provider, resource), 'default': 'fixture'}
+            validator.check({**template, 'model': model}, provider, resource)
+            changes = [{'base_url': 'https://proxy.example'}, {'provider': 'other'}, {'api_mode': 'codex_responses'}, {'api_key': 'x'}]
+            for change in changes:
+                with self.subTest(provider=provider, change=change), self.assertRaisesRegex(SystemExit, 'rejected: model'):
+                    validator.check({**template, 'model': {**model, **change}}, provider, resource)
+
+    def test_a_policy_without_the_auth_section_is_rejected(self):
+        template = (KIT / 'hermes-config.yaml').read_text()
+        section = template[template.index('auth:\n'):template.index('terminal:\n')]
+        self.assertIn('auth must be a mapping', self.validate(template.replace(section, '')).stderr)
 
     def test_malformed_policy_is_rejected(self):
         for text in ('- a list\n', '!!python/object:os.system {}\n', 'model: {}\n'):

@@ -2020,6 +2020,31 @@ class InstallStateTests(DeployTestCase):
         self.ok(self.run_deploy())
         self.assert_installed()
 
+    def test_first_install_for_another_provider(self):
+        for provider, resource in (("azure-openai", "example-ai"), ("anthropic", None)):
+            with self.subTest(provider):
+                self.fresh()
+                self.first_install_world()
+                self.values.update({"hermes_provider": provider} | ({"hermes_azure_resource": resource} if resource else {}))
+                self.host_secrets = {"github-token", "openai-api-key"}
+                self.refused(self.run_deploy(), "operator-secrets-required")
+                self.assertIn(f"tailscale ssh admin@{self.HOST} -t sudo /opt/software-factory/current/sfctl secret set {provider}-api-key",
+                              self.stdout.splitlines())
+                self.assertNotIn("secret set openai-api-key", self.stdout)
+                self.host_secrets = {"github-token", provider + "-api-key"}
+                self.next_run()
+                self.ok(self.run_deploy())
+                self.assert_installed()
+                self.assertEqual({flag: value for flag, value in self.install_settings.items() if flag in w.runcmd.INSTALL_PROVIDER_SETTINGS},
+                                 {"--hermes-provider": provider} | ({"--hermes-azure-resource": resource} if resource else {}))
+
+    def test_an_explicit_openai_sends_no_provider(self):
+        self.values["hermes_provider"] = "openai"
+        self.ok(self.run_deploy())
+        self.assert_installed()
+        self.assertEqual({"--" + flag for flag in ("target", "vm-id", "timezone", "shutdown-time", "apps", "fixture-repository", "hermes-model")},
+                         set(self.install_settings))
+
     def test_a_stop_at_every_step_resumes(self):
         def polls_run_out():
             self.cloud_init_modes = ["running"] * deploy.PIN_POLLS
@@ -2435,6 +2460,15 @@ class InstallStateTests(DeployTestCase):
             "instance-setting-missing: hermes_model": (
                 lambda: self.values.pop("hermes_model"), lambda: self.values.update(hermes_model="a model"),
                 lambda: self.values.update(hermes_model=None)),
+            "instance-setting-missing: hermes_provider": (
+                lambda: self.values.update(hermes_provider="azure-foundry"), lambda: self.values.update(hermes_provider=""),
+                lambda: self.values.update(hermes_provider=None), lambda: self.values.update(hermes_provider=["openai"])),
+            "instance-setting-missing: hermes_azure_resource": (
+                lambda: self.values.update(hermes_provider="azure-openai"),
+                lambda: self.values.update(hermes_provider="azure-openai", hermes_azure_resource="https://example-ai.openai.azure.com"),
+                lambda: self.values.update(hermes_provider="azure-openai", hermes_azure_resource=1),
+                lambda: self.values.update(hermes_provider="anthropic", hermes_azure_resource="example-ai"),
+                lambda: self.values.update(hermes_azure_resource="example-ai")),
             "instance-setting-missing: apps": (
                 lambda: self.host_values.update(apps=[]), lambda: self.host_values.update(apps=["other"]),
                 lambda: self.host_values.update(apps=None), lambda: self.host_values.update(apps="hermes")),

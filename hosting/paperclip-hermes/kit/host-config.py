@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bootstrap validation and conservative Docker/containerd configuration edits."""
 from datetime import datetime, timezone
+import importlib.util
 import ipaddress
 import json
 import os
@@ -9,6 +10,9 @@ import re
 import stat
 import sys
 import tomllib
+
+# Loading hermes-providers.py as root must leave no root-owned __pycache__.
+sys.dont_write_bytecode = True
 
 
 def fail(message):
@@ -27,7 +31,16 @@ def private_file(path):
 ENV_FILE = Path('.secrets/compose.env')
 
 
+def load_providers():
+    # Beside this file, never below the current directory: that can be a restored kit.
+    spec = importlib.util.spec_from_file_location('hermes_providers', Path(__file__).resolve().parent / 'container/hermes-providers.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def validate_env():
+    providers = load_providers()
     private_file(ENV_FILE)
     private_file('.secrets/github-token')
     secrets = [
@@ -38,7 +51,7 @@ def validate_env():
     ]
     allowed = set(secrets) | {'OPENAI_API_KEY', 'TAILSCALE_HOSTNAME',
         'FIXTURE_REPOSITORY', 'HERMES_MODEL', 'DASHBOARD_SUBNET', 'DASHBOARD_GATEWAY',
-        'KIT_MESSAGING_OFF', 'KIT_IMAGE_TAG', 'COMPOSE_PROFILES'}
+        'KIT_MESSAGING_OFF', 'KIT_IMAGE_TAG', 'COMPOSE_PROFILES', 'HERMES_PROVIDER', 'HERMES_AZURE_RESOURCE'}
     values = {}
     for line in ENV_FILE.read_text().splitlines():
         line = line.strip()
@@ -67,12 +80,26 @@ def validate_env():
             fail(f'{name}: supply an independently generated 32-byte hex value')
     if len({values[name] for name in secrets}) != len(secrets):
         fail('Every signing key, password and master key must be different')
-    api_file = Path('.secrets/openai-api-key')
-    if api_file.exists() and 'hermes' in values.get('COMPOSE_PROFILES', 'paperclip,hermes').split(','):
+    provider = values.get('HERMES_PROVIDER', 'openai')
+    problem = providers.problem(provider, values.get('HERMES_AZURE_RESOURCE', ''))
+    if problem:
+        fail(problem)
+    secret = providers.PROVIDERS[provider]['secret']
+    api_file = Path('.secrets') / secret
+    hermes = 'hermes' in values.get('COMPOSE_PROFILES', 'paperclip,hermes').split(',')
+    if hermes and provider == 'openai':
+        if api_file.exists():
+            private_file(api_file)
+            values['OPENAI_API_KEY'] = api_file.read_text().strip()
+        if not values.get('OPENAI_API_KEY'):
+            fail('OPENAI_API_KEY is required; API project key only')
+    elif hermes:
+        if not api_file.exists() or not api_file.stat().st_size:
+            fail(f'{secret} is required; run sfctl secret set {secret}')
         private_file(api_file)
-        values['OPENAI_API_KEY'] = api_file.read_text().strip()
-    if not values.get('OPENAI_API_KEY') and 'hermes' in values.get('COMPOSE_PROFILES', 'paperclip,hermes').split(','):
-        fail('OPENAI_API_KEY is required; API project key only')
+        problem = providers.key_problem(provider, api_file.read_text().strip())
+        if problem:
+            fail(problem)
     host = values.get('TAILSCALE_HOSTNAME', '')
     if not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net', host):
         fail('TAILSCALE_HOSTNAME must be the actual MagicDNS FQDN ending .ts.net')

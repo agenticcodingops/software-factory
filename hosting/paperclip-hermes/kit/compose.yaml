@@ -113,6 +113,8 @@ services:
       HERMES_DASHBOARD_PORT: "9119"
       HERMES_DASHBOARD_PUBLIC_URL: https://${TAILSCALE_HOSTNAME:-pilot.tailnet.example}:9443
       HERMES_DASHBOARD_BASIC_AUTH_USERNAME: operator
+      HERMES_PROVIDER: ${HERMES_PROVIDER:-openai}
+      HERMES_AZURE_RESOURCE: ${HERMES_AZURE_RESOURCE:-}
       HERMES_MODEL: ${HERMES_MODEL:-gpt-5-mini}
       DASHBOARD_GATEWAY: ${DASHBOARD_GATEWAY:-172.30.99.1}
       TERMINAL_ENV: ssh
@@ -123,7 +125,7 @@ services:
       FIXTURE_REPOSITORY: ${FIXTURE_REPOSITORY:-owner/fixture-repository}
       # Set by restore: configure-hermes.py switches every messaging platform off.
       KIT_MESSAGING_OFF: ${KIT_MESSAGING_OFF:-}
-    secrets: [fixture_github_token, sandbox_ssh_key, hermes_gateway_key, hermes_dashboard_basic_auth_password, hermes_dashboard_basic_auth_secret, openai_api_key]
+    secrets: [fixture_github_token, sandbox_ssh_key, hermes_gateway_key, hermes_dashboard_basic_auth_password, hermes_dashboard_basic_auth_secret, provider_api_key]
     tmpfs: [/run/kit:mode=0755]
     volumes:
       - hermes:/opt/data
@@ -215,7 +217,8 @@ secrets:
   hermes_gateway_key: {file: ./.secrets/hermes-gateway-key}
   hermes_dashboard_basic_auth_password: {file: ./.secrets/hermes-dashboard-basic-auth-password}
   hermes_dashboard_basic_auth_secret: {file: ./.secrets/hermes-dashboard-basic-auth-secret}
-  openai_api_key: {file: ./.secrets/openai-api-key}
+  # Only the key of the chosen provider reaches Hermes.
+  provider_api_key: {file: "./.secrets/${HERMES_PROVIDER:-openai}-api-key"}
 
 networks:
   database: {internal: true}

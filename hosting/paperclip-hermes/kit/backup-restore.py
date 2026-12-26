@@ -33,6 +33,9 @@ import uuid
 sys.dont_write_bytecode = True
 
 KIT = Path(__file__).resolve().parent
+spec = importlib.util.spec_from_file_location('hermes_providers', KIT / 'container/hermes-providers.py')
+providers = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(providers)
 LOCK_DIR = Path('/run/paperclip-hermes')
 BACKUP_ENV_FILE = Path('/etc/paperclip-hermes/backup.env')
 # The Compose project sfctl, the backups and upgrades manage.
@@ -72,6 +75,8 @@ SECRET_NAMES = {
     'hermes-dashboard-basic-auth-secret': 'HERMES_DASHBOARD_BASIC_AUTH_SECRET',
     'openai-api-key': 'OPENAI_API_KEY',
 }
+# Every backup and every start require all of these. The key files of the other providers (providers.EXTRA_SECRETS) are
+# not here: a host that was upgraded from an older release does not have them.
 SECRET_FILES = ('compose.env', 'github-token', 'sandbox_ed25519', 'sandbox_ed25519.pub', *SECRET_NAMES)
 PAYLOADS = {'config.tar', 'database.dump', 'hermes.zip',
             *(name + '.tar' for name in VOLUMES)}
@@ -895,6 +900,15 @@ def locked():
         os.close(descriptor)
 
 
+def provider_secret(kit):
+    # The key file of the chosen provider of Hermes. validate_env() refuses an unknown provider.
+    provider = 'openai'
+    for line in (kit / '.secrets/compose.env').read_text().splitlines():
+        if line.strip().startswith('HERMES_PROVIDER='):
+            provider = line.strip().split('=', 1)[1]
+    return providers.PROVIDERS[provider]['secret']
+
+
 def validate_config(kit):
     # Always this kit's validator, never host code from a restored directory.
     spec = importlib.util.spec_from_file_location('host_config', KIT / 'host-config.py')
@@ -908,9 +922,8 @@ def validate_config(kit):
         os.chdir(previous)
     private_directory(kit / '.secrets')
     profiles = Compose(kit, 'paperclip-hermes').profiles
-    for name in SECRET_FILES:
-        if name == 'openai-api-key' and 'hermes' not in profiles:
-            continue
+    required = [name for name in SECRET_FILES if name != 'openai-api-key']
+    for name in [*required, provider_secret(kit)] if 'hermes' in profiles else required:
         if name.endswith('.pub'):
             continue
         private_file(kit / '.secrets' / name)
@@ -919,6 +932,9 @@ def validate_config(kit):
 def config_backup(stage):
     # Fixed source set, never .git, runtime state, the host SAS, or an age identity.
     names = [*CONFIG, *('.secrets/' + name for name in SECRET_FILES)]
+    chosen = provider_secret(KIT)
+    if chosen in providers.EXTRA_SECRETS and (KIT / '.secrets' / chosen).exists():
+        names.append('.secrets/' + chosen)
     for name in names:
         source = KIT / name
         entries = [source, *source.rglob('*')] if source.is_dir() else [source]
@@ -1430,7 +1446,7 @@ def restore_config(archive, destination, commit='unknown', modified=False):
             if (not parts or member_path.is_absolute() or '..' in parts
                     or not (member.isfile() or member.isdir())
                     or (parts[0] not in CONFIG and member.name not in
-                        ('.secrets', *('.secrets/' + name for name in SECRET_FILES)))):
+                        ('.secrets', *('.secrets/' + name for name in (*SECRET_FILES, *providers.EXTRA_SECRETS))))):
                 fail('Unsafe configuration archive')
             if member.isfile():
                 if member.name in contents or member.issparse() or member.size > MEMBER_LIMIT:
@@ -1448,6 +1464,8 @@ def restore_config(archive, destination, commit='unknown', modified=False):
     secrets = {name: contents.get('.secrets/' + name) for name in SECRET_FILES}
     if any(value is None for value in secrets.values()):
         fail('Configuration archive lacks the kit secrets')
+    # Only the archive of a host with another provider has one. validate_config() refuses a missing key of the chosen one.
+    secrets.update({name: contents['.secrets/' + name] for name in providers.EXTRA_SECRETS if '.secrets/' + name in contents})
     install_kit(destination)
     # Provenance comes from the trusted restore code's checkout, never the
     # untrusted archive's claimed commit. Hashes detect later local code edits.

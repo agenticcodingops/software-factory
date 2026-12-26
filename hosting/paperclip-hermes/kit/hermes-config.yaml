@@ -1,8 +1,12 @@
 # Startup reapplies this policy; set operator model choices (HERMES_MODEL) in the host .secrets/compose.env.
+# HERMES_PROVIDER there selects the provider: configure-hermes.py then writes its fixed address below.
 model:
   provider: openai
   base_url: https://api.openai.com/v1
   default: gpt-5-mini
+auth:
+  # Never use a login of Claude Code or Codex.
+  adopt_external_logins: false
 terminal:
   backend: ssh
   cwd: /workspace

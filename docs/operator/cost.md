@@ -27,9 +27,14 @@ total, and 12 hours every day about £67. [ADR 0003](../adr/0003-hosting-options
 for 8 hours. Plan with the higher number until your first real bill. A server that runs 24 hours a day costs about £57 a
 month with one app and £105 with both ([the budget for it](#budget-for-a-server-that-runs-24-hours-a-day)).
 
-These costs are **not** in the Azure budgets: OpenAI, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
+These costs are **not** in the Azure budgets: OpenAI, Anthropic, your Claude and ChatGPT plans, GitHub and Tailscale. Set a
 limit at OpenAI yourself, and turn on **Enforce a hard limit** there. Without it, the limit only warns, and
-[requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform).
+[requests continue](https://help.openai.com/en/articles/9186755-managing-projects-in-the-api-platform). At Anthropic, set a monthly
+[spend limit for the workspace](https://platform.claude.com/docs/en/manage-claude/workspaces#setting-workspace-limits) of the key.
+
+**Azure OpenAI is different.** If its resource is in the subscription of the server, its cost counts against `monthly_credit`, and a
+high use can stop the server. Do not put it in `<target-rg>`: there it also uses up the budget of the server. An Azure budget
+does not stop Azure OpenAI itself: [your consumption isn't stopped](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/tutorial-acm-create-budgets).
 
 **GitHub Actions costs money too in a private repository.** `ph-host-monitor` runs two jobs every 15 minutes, day and night, and GitHub
 [counts at least one minute for each job](https://docs.github.com/en/billing/reference/actions-runner-pricing). That is about

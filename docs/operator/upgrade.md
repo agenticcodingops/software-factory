@@ -23,6 +23,11 @@ with [`always_on`](first-deploy.md#run-the-server-24-hours-a-day)).
 **From step 4 until step 7 is done, the server makes no backup.** The last one is from just before the upgrade. A stop in that time opens
 the issues `backup-failed` and `dead-man`. So do steps 4 to 7 on one day, while the server is on, and do no important work before step 7 is done.
 
+**Do not change the provider of Hermes between step 4 and step 7.** v0.10.1 and older releases know only OpenAI. If Hermes uses
+Azure OpenAI or Anthropic, the host refuses a rollback to them until you
+[go back to OpenAI](first-deploy.md#change-the-provider-of-hermes), steps 3 and 4. It refuses an upgrade to them too. Before
+such an upgrade, also do step 5: v0.10.1 and older releases do not remove the old key from the files of Hermes.
+
 ## 1. Get the new release
 
 1. Read the [release notes](https://github.com/agenticcodingops/software-factory/releases) of every release after yours.

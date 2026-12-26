@@ -55,6 +55,11 @@ INSTALL_SETTINGS = {
     'fixture_repository': r'(?!owner/fixture-repository$)[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\.{1,2}$)[A-Za-z0-9_.-]{1,100}',
     'hermes_model': r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',
 }
+# Two optional settings beside them. Without --hermes-provider, Hermes uses OpenAI.
+INSTALL_PROVIDER_SETTINGS = {
+    'hermes_provider': r'openai|azure-openai|anthropic',
+    'hermes_azure_resource': r'[a-z0-9][a-z0-9-]{0,61}[a-z0-9]',
+}
 RECOVERY_PHASES = ('installing', 'healthy-awaiting-handoff', 'rollback-failed', 'creating-rollback-point', 'restored-services-started', 'preparation-restarting')
 
 
@@ -491,6 +496,18 @@ def require_recovery_support(kit):
                'Follow the pre-WP3 migration in the kit README before upgrading')
 
 
+def names_provider():
+    # v0.10.1 and older kits refuse these names in compose.env, so they are there only for another provider than OpenAI.
+    return any(name.strip() in ('HERMES_PROVIDER', 'HERMES_AZURE_RESOURCE') for name in settings())
+
+
+def require_provider_support(kit, start=''):
+    if names_provider() and not (kit / 'container/hermes-providers.py').is_file():
+        r.fail('That release supports only OpenAI for Hermes, and this host uses another provider. Remove HERMES_PROVIDER '
+               'and HERMES_AZURE_RESOURCE from .secrets/compose.env, set HERMES_MODEL to an OpenAI model, run '
+               'sfctl secret set openai-api-key, ' + start + 'then repeat')
+
+
 def upgrade(sha, run_id, lock_fd):
     r.require_no_service_operation()
     if not re.fullmatch(r'[a-f0-9]{40}', sha):
@@ -518,6 +535,10 @@ def upgrade(sha, run_id, lock_fd):
         r.fail('Previous kit must match its recorded commit before upgrade')
     previous_kit = checkout(previous)
     require_recovery_support(previous_kit)
+    if names_provider():
+        # Here nothing has stopped yet. Only this kit can remove the old key: a rollback restores a home without it instead.
+        require_provider_support(checkout(sha), 'run sudo ./bootstrap.sh /data (this start removes the old key from the '
+                                 'Hermes home), ')
     compose.preserve_build_images()
     fields = {'previous_sha': previous, 'candidate_sha': sha, 'rollback_point': str(point), 'run_id': run_id,
               'previous_running': compose('ps', '--services', '--status', 'running').split(),
@@ -645,18 +666,23 @@ def health(expected=None):
 
 
 def secret_set(name, stdin=False):
-    if name not in (*r.SECRET_NAMES, 'github-token'):
+    provider = next((key for key, item in r.providers.PROVIDERS.items() if item['secret'] == name), None)
+    if name not in (*r.SECRET_NAMES, *r.providers.EXTRA_SECRETS, 'github-token'):
         r.fail('Unknown secret name')
     if not stdin and not sys.stdin.isatty():
         r.fail('Non-TTY stdin requires --stdin')
-    if name in r.SECRET_NAMES and name != 'openai-api-key':
+    if name in r.SECRET_NAMES and not provider:
         # Rollback data remains tied to the installed application key material.
         require_resolved_upgrade_for_startup()
     value = sys.stdin.buffer.read().rstrip(b'\n') if stdin else getpass.getpass('Secret: ').encode()
     if not value or b'\n' in value or b'\x00' in value:
         r.fail('Secret must be a nonempty single line')
-    if name in r.SECRET_NAMES and name != 'openai-api-key' and not re.fullmatch(rb'[a-fA-F0-9]{64}', value):
+    if name in r.SECRET_NAMES and not provider and not re.fullmatch(rb'[a-fA-F0-9]{64}', value):
         r.fail('Application secrets require a 32-byte hexadecimal value')
+    if provider:
+        problem = r.providers.key_problem(provider, value.decode(errors='replace'))
+        if problem:
+            r.fail(problem)
     if name == 'github-token':
         request = urllib.request.Request('https://api.github.com/', headers={
             'Authorization': 'Bearer ' + value.decode(), 'User-Agent': 'software-factory'})
@@ -1022,9 +1048,13 @@ def prepare_config():
             if value:
                 atomic_secret(path, value.encode() + b'\n')
         values.pop(legacy, None)
+    # An older kit refuses this name, so OpenAI stays without it.
+    if values.get('HERMES_PROVIDER') == 'openai':
+        del values['HERMES_PROVIDER']
+    provider = r.providers.PROVIDERS.get(values.get('HERMES_PROVIDER', 'openai'))  # validate-env refuses another name
     # Missing optional service credentials still need files for Compose config.
     # They remain empty until sfctl delivers the human secret for that service.
-    for name in r.SECRET_NAMES:
+    for name in (*r.SECRET_NAMES, *([provider['secret']] if provider else [])):
         path = KIT / '.secrets' / name
         if not path.exists():
             atomic_secret(path, b'')
@@ -1133,13 +1163,22 @@ def configure_install(args):
     for name, pattern in INSTALL_SETTINGS.items():
         if not re.fullmatch(pattern, values[name]):
             r.fail('Invalid --' + name.replace('_', '-'))
+    chosen = {name: getattr(args, name) for name in INSTALL_PROVIDER_SETTINGS}
+    for name, pattern in INSTALL_PROVIDER_SETTINGS.items():
+        if chosen[name] is not None and not re.fullmatch(pattern, chosen[name]):
+            r.fail('Invalid --' + name.replace('_', '-'))
+    provider = chosen['hermes_provider'] or 'openai'
+    problem = r.providers.problem(provider, chosen['hermes_azure_resource'] or '')
+    if problem:
+        r.fail(problem)
     # bootstrap.sh follows and starts the applications: 'sfctl recover' needs the containers of a backup that was cut off.
     if r.interrupted_operation(STATE / 'service-op.json') is not None:
         r.fail('A backup or restore was cut off; run sfctl recover first')
     config = {name: values[name] for name in ('target', 'vm_id', 'timezone', 'shutdown_time')}
     atomic_secret(HOST / 'config.json', json.dumps(config, separators=(',', ':')).encode() + b'\n')
     update_settings(COMPOSE_PROFILES=values['apps'], FIXTURE_REPOSITORY=values['fixture_repository'],
-                    HERMES_MODEL=values['hermes_model'])
+                    HERMES_MODEL=values['hermes_model'], HERMES_PROVIDER=provider if provider != 'openai' else None,
+                    HERMES_AZURE_RESOURCE=chosen['hermes_azure_resource'])
     # Proves the time zone. bootstrap.sh turns the backup timer on; on a host where it already did, the timer stays on,
     # because this run can still stop before it reaches bootstrap.sh.
     configure_host(keep_timer=True)
@@ -1150,10 +1189,15 @@ def configure_install(args):
         # A join that was cut off after 'tailscale up' leaves its single-use receipt.
         (r.LOCK_DIR / JOIN_RECEIPT).unlink(missing_ok=True)
     missing = []
-    for name in ('github-token', *(['openai-api-key'] if 'hermes' in values['apps'] else [])):
+    api_key = r.providers.PROVIDERS[provider]['secret']
+    for name in ('github-token', *([api_key] if 'hermes' in values['apps'] else [])):
         try:
-            r.private_file(KIT / '.secrets' / name)
+            value = r.read_private(KIT / '.secrets' / name).decode(errors='replace').strip()
         except r.RecoveryError:
+            missing.append(name)
+            continue
+        # bootstrap.sh refuses such a key as well, but not for OpenAI.
+        if name == api_key and provider != 'openai' and r.providers.key_problem(provider, value):
             missing.append(name)
     if 'github-token' not in missing and not github_token_usable():
         missing.insert(0, 'github-token')
@@ -1208,6 +1252,8 @@ def main():
     cmd = sub.add_parser('configure-install')
     for name in INSTALL_SETTINGS:
         cmd.add_argument('--' + name.replace('_', '-'), required=True)
+    for name in INSTALL_PROVIDER_SETTINGS:
+        cmd.add_argument('--' + name.replace('_', '-'))
     cmd = sub.add_parser('join-tailnet')
     cmd.add_argument('--policy-receipt', type=Path, required=True)
     args = parser.parse_args()
@@ -1275,6 +1321,7 @@ def main():
             validate_point(point, record, 'paperclip-hermes')
             record['rollback_point'] = str(point)
             previous = checkout(record['previous_sha'])
+            require_provider_support(previous)
             copy_secrets(KIT, previous)
             activate(previous)
             r.run(['python3', previous / 'kit-control.py', 'recover-locked', '--point', record['rollback_point'], '--lock-fd', str(lock_fd)], pass_fds=(lock_fd,))

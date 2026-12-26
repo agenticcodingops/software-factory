@@ -111,9 +111,20 @@
       "pattern": "^(?!owner/fixture-repository$)[A-Za-z0-9][A-Za-z0-9_-]{0,38}/(?!\\.{1,2}$)[A-Za-z0-9_.-]{1,100}$"
     },
     "hermes_model": {
-      "description": "The OpenAI model that Hermes uses. A first install needs it.",
+      "description": "The model that Hermes uses. For Azure OpenAI, the name of your deployment. A first install needs it.",
       "type": "string",
       "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
+    },
+    "hermes_provider": {
+      "description": "Who runs the model of Hermes. Without it, OpenAI. A first install writes it to the host; later runs do not change it.",
+      "type": "string",
+      "enum": ["openai", "azure-openai", "anthropic"],
+      "default": "openai"
+    },
+    "hermes_azure_resource": {
+      "description": "Only for azure-openai, which needs it: the name before .openai.azure.com, not an address.",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$"
     },
     "mode": {
       "description": "baseline until the tailnet hardening pull request, then hardening.",
@@ -321,7 +332,8 @@
       "non_operator_login", "isolation_destinations", "mode", "hardening_applied"
     ],
     "tailnet_hostname": ["tailnet_domain"],
-    "tailnet_domain": ["tailnet_hostname"]
+    "tailnet_domain": ["tailnet_hostname"],
+    "hermes_azure_resource": ["hermes_provider"]
   },
   "definitions": {
     "guid": {

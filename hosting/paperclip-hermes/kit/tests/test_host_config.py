@@ -5,7 +5,10 @@ These do not substitute for the Ubuntu bootstrap/reboot acceptance checks.
 """
 import copy
 import importlib.util
+import os
 from pathlib import Path
+import secrets
+import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -113,13 +116,68 @@ class InputTests(unittest.TestCase):
         read.assert_called_once_with(Path('.secrets/compose.env'))
 
     def test_claude_auth_names_are_unknown_settings_without_value_disclosure(self):
-        for name in ('ANTHROPIC_API_KEY', 'ACPX_AUTH_X', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR'):
+        for name in ('ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'ACPX_AUTH_X', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CONFIG_DIR'):
             values = self.valid_values()
             values[name] = 'fixture-not-a-key-1'
             with self.subTest(name=name), self.assertRaises(SystemExit) as error:
                 self.validate(values)
             self.assertIn('Unknown setting ' + name, str(error.exception))
             self.assertNotIn('fixture-not-a-key-1', str(error.exception))
+
+    AZURE = {'HERMES_PROVIDER': 'azure-openai', 'HERMES_AZURE_RESOURCE': 'demo'}
+    ANTHROPIC = {'HERMES_PROVIDER': 'anthropic'}
+
+    def validate_files(self, settings, keys):
+        # Real files in a kit's .secrets, without the OpenAI key of valid_values().
+        values = {**self.valid_values(), **settings}
+        del values['OPENAI_API_KEY']
+        with tempfile.TemporaryDirectory() as directory:
+            private = Path(directory) / '.secrets'
+            private.mkdir()
+            keys = {'compose.env': ''.join(f'{name}={value}\n' for name, value in values.items()), 'github-token': 'fixture', **keys}
+            for name, value in keys.items():
+                (private / name).write_text(value)
+                (private / name).chmod(0o600)
+            previous = os.getcwd()
+            os.chdir(directory)
+            try:
+                with patch.object(host, 'private_file') as checked:  # the ownership check needs root
+                    host.validate_env()
+            finally:
+                os.chdir(previous)
+        return [str(call.args[0]) for call in checked.call_args_list]
+
+    def test_another_provider_needs_only_its_own_key(self):
+        plan = 'sk-ant-' + 'oat01-' + secrets.token_hex(8)
+        for settings, name, good, wrong in (
+                (self.AZURE, 'azure-openai-api-key', secrets.token_hex(32), 'sk-proj-' + secrets.token_hex(8)),
+                (self.ANTHROPIC, 'anthropic-api-key', 'sk-ant-' + 'api03-' + secrets.token_hex(8), plan)):
+            with self.subTest(name=name):
+                self.assertIn(os.path.join('.secrets', name), self.validate_files(settings, {name: good + '\n'}))
+                for keys in ({}, {name: ''}, {'openai-api-key': secrets.token_hex(32)}):
+                    with self.assertRaisesRegex(SystemExit, f'^{name} is required; run sfctl secret set {name}$'):
+                        self.validate_files(settings, keys)
+                with self.assertRaisesRegex(SystemExit, f'^{name}: this is ') as error:
+                    self.validate_files(settings, {name: wrong})
+                self.assertNotIn(wrong, str(error.exception))
+                self.validate_files({**settings, 'COMPOSE_PROFILES': 'paperclip'}, {})
+
+    def test_openai_needs_no_new_setting_or_file(self):
+        with self.assertRaisesRegex(SystemExit, '^OPENAI_API_KEY is required; API project key only$'):
+            self.validate_files({}, {})
+        for settings in ({}, {'HERMES_PROVIDER': 'openai'}):
+            self.validate_files(settings, {'openai-api-key': secrets.token_hex(32)})
+        self.validate_files({'COMPOSE_PROFILES': 'paperclip'}, {})
+
+    def test_rejects_an_unknown_provider_or_another_address(self):
+        for settings, text in (({'HERMES_PROVIDER': ''}, 'HERMES_PROVIDER: use'), ({'HERMES_PROVIDER': 'openrouter'}, 'HERMES_PROVIDER: use'),
+                               ({'HERMES_PROVIDER': 'azure-openai'}, 'HERMES_AZURE_RESOURCE: use only the name'),
+                               ({**self.AZURE, 'HERMES_AZURE_RESOURCE': 'https://demo.evil.example'}, 'HERMES_AZURE_RESOURCE: use only the name'),
+                               ({**self.ANTHROPIC, 'HERMES_AZURE_RESOURCE': 'demo'}, 'HERMES_AZURE_RESOURCE: only for'),
+                               ({'HERMES_AZURE_RESOURCE': 'demo'}, 'HERMES_AZURE_RESOURCE: only for')):
+            for profiles in ({}, {'COMPOSE_PROFILES': 'paperclip'}):
+                with self.subTest(settings=settings, profiles=profiles), self.assertRaisesRegex(SystemExit, text):
+                    self.validate({**self.valid_values(), **settings, **profiles})
 
     def test_accepts_literal_independent_inputs(self):
         self.validate(self.valid_values())
