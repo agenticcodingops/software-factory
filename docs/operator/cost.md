@@ -117,7 +117,7 @@ month of 31 days (744 hours). **They are right only if nothing else in the subsc
 
 | Who | When | Tries a backup first? | What you see |
 | --- | --- | --- | --- |
-| `ph-host-monitor` through `ph-power`, or `ph-ops` every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours`. Not with `always_on` | yes | nothing: this is the normal stop |
+| `ph-host-monitor` through `ph-power`, or `ph-ops` every two hours from 07:00 to 23:00 UTC | the VM ran for `daily_run_hours`. Not with `always_on`, unless a `ph-ops` run cannot read your settings from GitHub | yes | nothing: this is the normal stop |
 | `ph-ops`, at the same times | **30 days after the last `ph-deploy` run that ended well**: the date in the VM's `expires` tag has passed | yes | the issue `expires: <target>`, from three days before. See [below](#the-issue-expires-target) |
 | `ph-ops`, at the same times | the cost forecast is above 95 % of `monthly_credit` | yes | the issue `cost-forecast: <target>` |
 | `ph-cost-guard`, every day at 07:00 UTC | the forecast is above 95 %, or a limit below is near | yes | for the forecast, the issue. For a limit, only the line `cost thresholds: ...` in the run |

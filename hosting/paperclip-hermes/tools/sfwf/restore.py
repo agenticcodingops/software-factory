@@ -385,7 +385,7 @@ def _rebuild(job):
             # A deallocated VM cannot answer a run command: start it under maintenance first (recorded deviation).
             prepare(job, vm)
             wait_ready(t, sleep, "re-run the approved rebuild")
-            job.line("power left as is after a refusal; ph-ops stops the VM with its own pre-stop backup")
+            job.line("power left as is after a refusal; " + deploy.later_stop(t))
         status, _ = runcmd.agent(t, "status")
         if rebuild_finished(vm, status, job.sha, t):
             raise deploy.refused("phase-finished", FINISHED.format(t=t, rg=rg))

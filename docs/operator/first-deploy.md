@@ -534,7 +534,7 @@ runs for more than 120 hours without a break, or that is used for production.
 
 | | With `always_on` |
 | --- | --- |
-| Daily stop | none. `daily_run_hours`, the limit of 14 hours and `shutdown_time` do not stop the server |
+| Daily stop | none. `daily_run_hours`, the limit of 14 hours and `shutdown_time` do not stop the server. **One exception:** if a `ph-ops` run cannot read your settings from GitHub, it uses the daily stop. It can then stop a server that has run for more than `daily_run_hours`, and you start it again |
 | **The apps pause every night** | the nightly backup starts 45 minutes before `shutdown_time`. It stops the apps, copies the data and starts them again. Expect some minutes. Nobody has measured it |
 | **The server stops after 30 days without a renewal** | somebody must approve a `ph-deploy` run at least every 30 days ([how](#renew-the-servers-expiry-date)). Otherwise `ph-ops` stops the server, and it stays off |
 | Cost stops | all stay: the forecast, `ph-cost-guard` and the Azure budgets. After such a stop the server stays off |
@@ -594,8 +594,11 @@ setting with `always-on-too-early`. Do the steps in this order.
    run as in [B2](#b2-dispatch-and-approve). Approve more than 150 minutes before `shutdown_time`.
 
    Expected: the run is green, with `host applied`, `health: healthy` and `expires: renewed to <date>`. Do this on the day of the
-   merge. The workflows follow the new setting as soon as it is on `main`, but until this run is green, Azure still turns the
-   server off at `shutdown_time`.
+   merge. The workflows follow the new setting as soon as it is on `main`, but until this run has the line `host applied`, Azure
+   still turns the server off at `shutdown_time`.
+
+   **If the run is red after `host applied`,** Azure's daily stop is off already, and going back to an older release does not turn it
+   on again. Dispatch `ph-deploy` again. If you want the daily stop back instead, do [Switch it off](#switch-it-off).
 6. **Run this once.** It gives the server its [reboot time](#the-server-can-reboot-at-night), which an upgrade does not do:
 
    ```sh
@@ -627,6 +630,8 @@ and start again by themselves. Nobody has tested this on a real server yet.
 - A server that is off at 04:00 does not reboot. Its next start loads the update.
 - If the nightly backup starts between 01:01 and 04:15, the reboot comes 3 hours after the start of the backup.
 - To cancel a planned reboot, run `tailscale ssh admin@<host-dns-name> -t sudo shutdown -c`.
+- The reboot does not wait for a backup, a restore or an upgrade that you started by hand near that time. If it cuts one off, the apps
+  can stay off. Then run `tailscale ssh admin@<host-dns-name> -t sudo /opt/software-factory/current/sfctl recover`.
 - A server that was installed with v0.10.1 or earlier does this only after you upgrade it and then run step 6 of
   [Switch it on](#switch-it-on) once. You can do that without `always_on`.
 

@@ -1046,6 +1046,15 @@ def open_starts(run, starts, stops):
     return [v for v in starts if of_this_vm(run, v) and (stopped is None or timeguard.instant(v["started_at"]) > stopped)]
 
 
+def running_since(start):
+    """The start of the run that a receipt belongs to: an observed one can name an earlier start (observe_start)."""
+    begin = timeguard.instant(start["started_at"])
+    try:
+        return min(begin, timeguard.instant(start["running_since"])) if start.get("observed") is True else begin
+    except (KeyError, ValueError, TypeError):
+        return begin
+
+
 def newest_start(starts):
     """The newest ph-power start, else the earliest observed one, else None.
 
@@ -1090,8 +1099,12 @@ def observe_start(run):
         hours = session_hours(run)
     except Exception:
         hours = 14
-    run.save_receipt("start", operation(), dict(target=run.target, vm_id=run.vm["id"], started_at=begin.isoformat(),
-        stop_due_at=(begin + timedelta(hours=hours)).isoformat(), observed=True))
+    receipt = dict(target=run.target, vm_id=run.vm["id"], started_at=begin.isoformat(),
+                   stop_due_at=(begin + timedelta(hours=hours)).isoformat(), observed=True)
+    if opened:
+        # The older receipts leave the horizon before the backups of their days leave the weekly check.
+        receipt["running_since"] = min(map(running_since, opened)).isoformat()
+    run.save_receipt("start", operation(), receipt)
     run.lines.append("uptime: start receipt written: always-on, and the newest one was missing or over 30 days old" if run.always_on else
                      "uptime: start receipt written at first sight; the runtime limits count from now")
 

@@ -317,9 +317,9 @@ def after_failure(job):
                 deallocate(job)
                 job.line("deallocated after the final backup; no further backup")
         except Exception:
-            job.line("deallocation after the final backup failed; ph-ops stops the VM with its own pre-stop backup")
+            job.line("deallocation after the final backup failed; " + deploy.later_stop(job.target))
     elif job.started:
-        job.line("power left as is; ph-ops stops the VM with its own pre-stop backup")
+        job.line("power left as is; " + deploy.later_stop(job.target))
 
 
 # ---------------------------------------------------------------- custom_data (6.6 step 4)

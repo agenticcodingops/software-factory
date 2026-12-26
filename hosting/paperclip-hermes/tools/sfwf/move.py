@@ -1008,7 +1008,7 @@ def _fence(job):
             job.power = None  # deploy.restore_power would write a stop record with mint
             azure.deallocate(f)
             if azure.power_state(f) != "deallocated":
-                job.line("power restore failed; ph-ops stops the VM on its next run")
+                job.line("power restore failed; " + deploy.later_stop(f))
         raise
     # PR15 (issue 99): the move restore runs the fence backup's kit, which must record restore evidence. Refused before
     # messaging changes; cleanup restores the source's power state.

@@ -415,6 +415,7 @@ class PlanTests(ReadonlyTestCase):
                 self.always_on(value)
                 self.assertEqual(self.run_cli(), 0, self.output)
                 self.assertIs(self.host_variables()["always_on"], expected)
+                self.assertEqual("always_on has no effect: write true without quotes" in self.output, type(value) is not bool)
                 self.assertIn("Retail Prices estimate USD " + estimate, self.output)
                 self.assertNotIn(config.ALWAYS_ON_IGNORED, self.output)
         instance = self.value("config/instance.tfvars.json")

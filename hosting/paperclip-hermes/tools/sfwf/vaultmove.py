@@ -235,7 +235,7 @@ def _fence(job):
             job.power = None  # deploy.restore_power would write a stop record with mint
             azure.deallocate(t)
             if azure.power_state(t) != "deallocated":
-                job.line("power restore failed; ph-ops stops the VM on its next run")
+                job.line("power restore failed; " + deploy.later_stop(t))
         raise
     # Step 6 (rule 18): the VM identity and the recipient tag again, immediately before delivery.
     live = azure.vm_show(t)
@@ -252,7 +252,7 @@ def _fence(job):
         except Exception:
             job.power = None
             job.alert("stop-outstanding", WORKFLOW + " could not restore the deallocated state.")
-            raise deploy.refused("deploy-failed", "power restore failed; ph-ops stops the VM on its next run") from None
+            raise deploy.refused("deploy-failed", "power restore failed; " + deploy.later_stop(t)) from None
         job.power = None
         restored = True
     # Step 10: the fence receipt blob, create-only, in the destination.

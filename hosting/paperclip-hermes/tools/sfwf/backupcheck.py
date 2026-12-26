@@ -56,7 +56,7 @@ def running_days(starts, stops, now):
     """The UTC days the VM ran in the 45-day backup lifecycle window; a receipt can name a much older start."""
     result, oldest = set(), now - timedelta(days=45)
     # Pair every start with its own stop first: a start that is moved into the window can meet a later stop.
-    for begin, end in ops.intervals(starts, stops, now):
+    for begin, end in ops.intervals([dict(v, started_at=ops.running_since(v).isoformat()) for v in starts], stops, now):
         if end <= oldest:
             continue
         day = max(begin, oldest).date()

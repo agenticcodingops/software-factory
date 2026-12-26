@@ -616,6 +616,10 @@ def main():
         lines.extend(release_lines(base, head, files, inputs, targets))
         if "always_on" in inputs["config/instance.tfvars.json"]:
             lines.append(config.ALWAYS_ON_IGNORED)
+        for target in targets:
+            values = inputs[f"config/host-{target}.tfvars.json"]
+            if isinstance(values, dict) and type(values.get("always_on", False)) is not bool:
+                lines.append(target + ": always_on has no effect: write true without quotes; the daily stop stays")
     except Exception as exc:
         failure("head configuration refused", exc)
         summary("ph-plan.yml", lines)

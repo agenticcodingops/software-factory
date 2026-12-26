@@ -223,11 +223,23 @@ class ReceiptTests(AlwaysOnFixture, unittest.TestCase):
                     self.assertIs(receipt["observed"], True)
                     self.assertEqual(timeguard.instant(receipt["started_at"]), self.now)
                     self.assertEqual(timeguard.instant(receipt["stop_due_at"]), self.now + timedelta(days=30))
+                    since = self.now - timedelta(days=31) if case == "31 days" else None
+                    self.assertEqual("running_since" in receipt and timeguard.instant(receipt["running_since"]) or None, since)
         with self.subTest("a daily-stop host with a start that Azure knows"):
             self.clear()
             self.host_values, self.started = {}, self.now - timedelta(hours=2)
             self.run_ops()
             self.assertEqual(self.starts(), [])
+
+
+    def test_only_an_observed_receipt_names_an_earlier_start(self):
+        begin, early = self.now, self.now - timedelta(days=31)
+        for value, expected in ((early.isoformat(), early), ((begin + timedelta(hours=1)).isoformat(), begin), ("bad", begin),
+                                (None, begin), (7, begin)):
+            with self.subTest(value=value):
+                receipt = dict(started_at=begin.isoformat(), running_since=value)
+                self.assertEqual(ops.running_since(dict(receipt, observed=True)), expected)
+                self.assertEqual(ops.running_since(receipt), begin)
 
 
 class CatchUpTests(AlwaysOnFixture, unittest.TestCase):
@@ -509,14 +521,29 @@ class LongRunTests(AlwaysOnFixture, unittest.TestCase):
                 with self.subTest(days=number):
                     self.step(day.replace(hour=22), lambda: backupcheck.verify("primary"))
                     self.assertFalse(self.alerts("backup-verify-failed"))
+                with self.subTest("a day before the oldest start receipt that is still read", days=number):
+                    kept, lost = self.records, (midnight + timedelta(days=number - 40)).date()
+                    self.records = [(n, v) for n, v in kept
+                                    if "completed_at" not in v or timeguard.instant(v["completed_at"]).date() != lost]
+                    self.log.clear()
+                    self.assertIsNone(self.verify_status())
+                    self.assertIn("No data backup for a day the VM ran: " + lost.isoformat(), self.status_text())
+                    self.records = kept
         observed = [v for n, v in self.records if n.startswith("start-") and v.get("observed")]
         self.assertEqual(len(observed), 3)
+        self.assertEqual({timeguard.instant(v["running_since"]) for v in observed}, {begin})
         # Turned off after 100 days, also when Azure does not tell the start time.
         with mock.patch.object(azure, "start_time", side_effect=RuntimeError), mock.patch.dict(os.environ, GITHUB_RUN_ID="9000"):
             self.host_values = {}
             self.log.clear()
             self.run_ops()
         self.assertIn(("deallocate",), self.log)
+
+    def verify_status(self):
+        try:
+            return backupcheck.verify("primary")
+        except context.WorkflowError:
+            return None
 
     def verify_backups(self, *stamps, now):
         self.records, self.created = [], {}

@@ -215,6 +215,14 @@ def run_job(job, body):
         job.finish()
 
 
+def later_stop(target):
+    """Who stops a VM that this run leaves running. ph-ops never stops an always_on host for its running time."""
+    if config.always_on(target):
+        return ("this always_on server stays on until its expiry date or a cost limit; if it must be off, stop it with ph-power "
+                "action=stop")
+    return "ph-ops stops the VM on its next run"
+
+
 def cleanup(job):
     t = job.target
     if job.maintenance:
@@ -227,8 +235,8 @@ def cleanup(job):
         run, attempt = job.stamp()
         try:
             alerts.open_or_update("host-run-cancelled", t, run + "-" + attempt, "host-run-cancelled: " + t,
-                                  job.workflow + " was cancelled; maintenance was cleared. The stop and its pre-stop "
-                                  "backup are left to ph-ops (a cancelled step has seconds, not minutes).")
+                                  job.workflow + " was cancelled; maintenance was cleared. The run did not stop the VM (a "
+                                  "cancelled step has seconds, not minutes). If the VM is on: " + later_stop(t) + ".")
         except Exception:
             job.line("host-run-cancelled notification failed")
         return
@@ -236,7 +244,7 @@ def cleanup(job):
         try:
             restore_power(job)
         except Exception:
-            job.line("power restore failed; ph-ops stops the VM on its next run")
+            job.line("power restore failed; " + later_stop(t))
             try:
                 # Key "ops": ph-ops closes this alert on its first run that finds the VM deallocated.
                 alerts.open_or_update("stop-outstanding", t, "ops", "stop-outstanding: " + t,
@@ -948,7 +956,7 @@ def keep_daily_stop(job, variables):
     """The variables for a VM that a restore or a move makes: ph-ops may be paused, and only a later ph-deploy approves it."""
     if variables.get("always_on") is not True:
         return variables
-    job.line("always_on: not for this VM yet; Azure stops it at shutdown_time until a ph-deploy run applies the setting")
+    job.line("always_on: not for this VM yet; Azure stops it at shutdown_time until a ph-deploy run of the approved server applies the setting")
     return dict(variables, always_on=False)
 
 
@@ -2094,6 +2102,8 @@ def main():
                 existing(job, opts, vm, names, directory, variables, source, tag)
             elif path == "reauthorize":
                 reauthorize(job, opts, vm, names, source, tag)
+                if variables.get("always_on") is True:
+                    job.line("always_on: this run did not change Azure's daily shutdown; dispatch ph-deploy once more to turn it off")
             else:
                 first_install(job, opts, vm, names, directory, variables, source, tag, path, settings)
             renew_expiry(job)

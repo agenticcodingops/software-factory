@@ -725,6 +725,20 @@ class UpgradeTests(DeployTestCase):
         self.assertEqual(self.tags["sf-approved-sha"], w.NEW)
         self.assertEqual(len(self.manifests()), 1)
 
+    def test_who_stops_a_vm_that_a_cancelled_run_leaves_on(self):
+        for always_on in (False, True):
+            with self.subTest(always_on=always_on):
+                self.power = "deallocated"
+                with mock.patch.object(deploy.config, "always_on", return_value=always_on):
+                    text = deploy.later_stop(w.TARGET)
+                    self.interrupt_on("nmap")
+                    with self.assertRaises(KeyboardInterrupt):
+                        self.run_deploy()
+                self.assertIn(text, self.alerts[("host-run-cancelled", w.TARGET, "200-1")]["text"])
+                self.assertEqual("ph-power action=stop" in text, always_on)
+                self.assertEqual("ph-ops stops the VM" in text, not always_on)
+                self.setUp()
+
     def test_resume_cases(self):
         with self.subTest("(ii) between the recovery-tag and approved-tag writes"):
             deadline = self.until(10)
@@ -2932,6 +2946,17 @@ class ReauthorizeTests(DeployTestCase):
                 if reason == "reauthorize-release-mismatch":
                     self.assertIn(("alert", "deploy-failed", w.NEW), self.log)
                     self.absent("command")
+
+    def test_always_on_needs_one_more_run(self):
+        for value in (True, False):
+            with self.subTest(always_on=value):
+                self.fresh()
+                self.restored_world()
+                self.host_values.update(always_on=value, operator_email="operator@example.com", alert_application={
+                    "object_id": w.GUID, "identifier_uri": "api://budget", "monitor_application_id": w.GUID})
+                self.ok(self.run_deploy())
+                self.assertIn("re-authorization complete", self.stdout)
+                self.assertEqual("dispatch ph-deploy once more to turn it off" in self.stdout, value)
 
     def test_moved_callers_recover_by_naming_the_first_release_again(self):
         """Issue 124: the recovery in docs/operator/before-flags.md, after main moved past an unfinished re-authorization."""
