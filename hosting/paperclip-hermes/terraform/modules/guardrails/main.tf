@@ -7,16 +7,16 @@ locals {
 }
 module "action_group" {
   #checkov:skip=CKV_TF_1:ADR 0001 requires exact registry releases; test_terraform_contract.py verifies every source/version.
-  for_each        = toset(local.action_groups)
-  source          = "Azure/avm-res-insights-actiongroup/azurerm"
-  version         = "0.3.0"
-  parent_id       = var.resource_group_id
-  location        = "global"
-  name            = "${var.name}-${each.key}"
-  short_name      = each.key
-  email_receivers = each.key == "email" ? { operator = { name = "operator", email_address = var.operator_email } } : {}
+  for_each          = toset(local.action_groups)
+  source            = "Azure/avm-res-insights-actiongroup/azurerm"
+  version           = "0.3.0"
+  parent_id         = var.resource_group_id
+  location          = "global"
+  name              = "${var.name}-${each.key}"
+  short_name        = each.key
+  email_receivers   = each.key == "email" ? { operator = { name = "operator", email_address = var.operator_email } } : {}
   webhook_receivers = each.key == "deallocate" ? local.webhook_receivers : {}
-  enable_telemetry = false
+  enable_telemetry  = false
 }
 resource "azurerm_consumption_budget_resource_group" "pilot" {
   depends_on        = [local.webhook_ready]
