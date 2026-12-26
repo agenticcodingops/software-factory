@@ -1295,9 +1295,9 @@ pull request makes the new person a code owner, and you still need the bypass to
 
    Take `<vault-tenant-id>` and `<target-tenant-id>` from `vault_tenant_id` and
    `target_tenant_id` in `config/instance.tfvars.json` (`trust` wrote them). The workflows
-   (`plan.init` in `hosting/paperclip-hermes/tools/sfwf/plan.py`, used by `ph-plan`,
+   (`plan.backend_settings` in `hosting/paperclip-hermes/tools/sfwf/plan.py`, used by `ph-plan`,
    `ph-tailnet-import` and `ph-deploy`) check each entry and refuse
-   `instance-setting-missing: backends.<name>` unless:
+   `instance-setting-missing` unless:
    - it has exactly the keys `storage_account_name`, `resource_group_name`, `subscription_id`,
      `tenant_id` and `key`, all non-empty strings (`container_name` may be added, and must then be
      `tfstate`);
@@ -1305,8 +1305,8 @@ pull request makes the new person a code owner, and you still need the bypass to
    - `host-<target>` names the **target** subscription and tenant, even though its state lives in
      the vault's state account.
 
-   `ph-deploy` also names the file and the setting that is wrong, for example `backends.tailnet.key in bootstrap.json`.
-   It names two settings if their values must be the same but are different. Releases up to v0.11.0 name only
+   They also name the file and the setting that is wrong, for example `backends.tailnet.key in bootstrap.json`.
+   They name two settings if their values must be the same but are different. Releases up to v0.11.0 name only
    `backends.<name>`. The new text has offline tests only.
 
    The `key` is the blob name in the `tfstate` container. Any unique name works; use the names
