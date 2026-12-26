@@ -90,6 +90,14 @@ class CommentGuardTests(ReviewTestCase):
         self.assertEqual(hooks["PreToolUse"][0]["hooks"], hooks["PostToolUse"][0]["hooks"])
 
 
+class PromptTests(unittest.TestCase):
+    def test_an_automated_or_trivial_change_is_no_reason_to_stop(self):
+        prompt = STEPS["Run Claude Code Review"]["with"]["prompt"]
+        self.assertIn('drop step 1\'s conditions "Claude has already commented on this PR" and '
+                      '"The pull request does not need code review"', prompt)
+        self.assertIn("If the step 1 agent finds that the pull request is closed or a draft, end the run", prompt)
+
+
 class FullReviewCheckTests(ReviewTestCase):
     def check(self, log, *bodies, login="claude[bot]"):
         """Run the step and return its exit code, its output and the calls that change something."""

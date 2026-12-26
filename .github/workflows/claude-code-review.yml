@@ -209,7 +209,7 @@ jobs:
               if (ctx.agents >= MIN_AGENTS) return null;
               return "this is not a full review yet: " + ctx.agents + " agents have finished, and steps 1 to 4 of the code-review " +
                 "command need at least " + MIN_AGENTS + ". Launch the missing agents of these steps now, with the Agent tool. " +
-                "Then write the summary again from their results and post it. Only if the step 1 agent said to stop, post nothing.";
+                "Then write the summary again from their results and post it. Only if the pull request is closed or a draft, post nothing.";
             }
             // One line, and no control character, so a quoted string cannot hide a second command.
             if (!/[\x00-\x1f\x7f]/.test(command) && READ.test(command)) {
@@ -382,14 +382,15 @@ jobs:
             /code-review:code-review ${{ github.repository }}/pull/${{ github.event.pull_request.number }} --comment
             REVIEWED HEAD (follow exactly):
             this run reviews commit ${{ steps.head.outputs.sha }}; call it the reviewed SHA.
-            A workflow step has already checked that no earlier review names this commit, so drop step 1's condition
-            "Claude has already commented on this PR", and tell the step 1 agent so; keep step 1's other conditions.
+            A workflow step has already checked that no earlier review names this commit, and this workflow reviews automated and
+            trivial pull requests too. So drop step 1's conditions "Claude has already commented on this PR" and "The pull request does
+            not need code review", and tell the step 1 agent so; keep step 1's other conditions (closed, draft).
             The diff of the reviewed commit is in ${{ runner.temp }}/review.diff, and the checkout is that commit.
             Read the diff from that file with the Read tool, never with gh pr diff, which shows a later push if one lands,
             and tell every agent you launch to do the same.
             Launch every agent of the plugin's steps 1 to 4 with the Agent tool, however small the change is, and never review
             the change yourself in place of an agent. The summary comment is refused until at least five of them have finished.
-            If the step 1 agent finds a condition to stop, end the run and post nothing: the job then reports that this was no full review.
+            If the step 1 agent finds that the pull request is closed or a draft, end the run and post nothing: the job then reports that this was no full review.
             Pass commit_id set to the reviewed SHA on every inline comment, and use the reviewed SHA in every code link.
             Unless you stopped at step 1, always post exactly one summary comment, after any inline comments, whether or not issues were found.
             Its first line is exactly `Reviewed head: ${{ steps.head.outputs.sha }}`, followed by the plugin's summary;
@@ -436,8 +437,10 @@ jobs:
           # or https://code.claude.com/docs/en/cli-reference for available options
 
       # The job is green only after a full review (#253). It is red when the review posted no summary for
-      # this head, which is also how a right stop at the plugin's step 1 ends (a trivial change, for
-      # example): nothing was reviewed, so nothing may look like a pass. The execution log is a second
+      # this head, which is also how a right stop at the plugin's step 1 ends (the pull request was closed
+      # or made a draft): nothing was reviewed, so nothing may look like a pass. The prompt drops the
+      # plugin's stop for an automated or trivial change. A user account opens the release pull requests
+      # here, so the job's `if` lets them in, and that stop would leave them red. The execution log is a second
       # check, independent of the guard: it counts the agents that the main model started. If a summary
       # got out without them, its text is replaced. If it stayed, a re-run would skip this head.
       - name: Check that a full review was posted
@@ -456,7 +459,7 @@ jobs:
           echo "Head $SHA; review agents started: $agents; summary comments: ${found:-none}"
           if [ -n "$found" ] && [ "$agents" -ge 5 ]; then exit 0; fi
           why="No full review of $SHA: this is not a pass. Review agents started: $agents (a full review needs at least 5)."
-          echo "::error title=No full review::$why Summary comment: ${found:-none}. Either the model did not finish the review, or the plugin decided that this change needs no review. Re-run this job to try again."
+          echo "::error title=No full review::$why Summary comment: ${found:-none}. Either the model did not finish the review, or the pull request was closed or made a draft. Re-run this job to try again."
           for id in $found; do
             gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$why" > /dev/null
           done
