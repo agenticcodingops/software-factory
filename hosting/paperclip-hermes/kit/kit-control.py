@@ -1061,18 +1061,23 @@ def prepare_config():
     atomic_secret(KIT / '.secrets/compose.env', ''.join(f'{k}={v}\n' for k, v in values.items()).encode())
 
 
-def reboot_settings(backup_minute):
-    # Security updates install by themselves, but by default Ubuntu does not reboot for them:
-    # https://documentation.ubuntu.com/server/how-to/software/automatic-updates/#reboots
-    # The time is local. unattended-upgrades passes it to shutdown(8), only when an update asks for a reboot. A backup may
-    # run for 2 hours and 15 minutes (its service unit), and its timer does not catch up when the host is just starting.
-    # So a reboot at most 15 minutes before or 3 hours after the start of the backup moves to 3 hours after that start.
+# Security updates install by themselves, but by default Ubuntu does not reboot for them:
+# https://documentation.ubuntu.com/server/how-to/software/automatic-updates/#reboots
+# Its own reboot goes through shutdown(8) of root, which ignores the block inhibitors of systemd, so it can cut off a backup,
+# a restore or an upgrade (issue 222). paperclip-hermes-reboot.timer reboots instead. This file replaces the one of v0.11.0.
+REBOOT_SETTINGS = b'''// Written by sfctl configure-host. paperclip-hermes-reboot.timer reboots instead.
+Unattended-Upgrade::Automatic-Reboot "false";
+'''
+
+
+def reboot_minute(backup_minute):
+    # A nightly backup may run for 2 hours and 15 minutes (its service unit), and its timer does not catch up when the host
+    # is just starting. So a reboot at most 15 minutes before or 3 hours after the start of the backup moves to 3 hours
+    # after that start. Without this, a backup that always runs at 04:00 would stop every reboot.
     minute = 4 * 60
     if (minute + 15 - backup_minute) % 1440 < 195:
         minute = (backup_minute + 180) % 1440
-    return ('// Written by sfctl configure-host.\n'
-            'Unattended-Upgrade::Automatic-Reboot "true";\n'
-            f'Unattended-Upgrade::Automatic-Reboot-Time "{minute//60:02}:{minute%60:02}";\n')
+    return minute
 
 
 def install_slices():
@@ -1138,15 +1143,17 @@ def configure_host(prepare_only=False, keep_timer=False):
         r.fail('Invalid shutdown_time')
     hours, minutes = map(int, shutdown.split(':'))
     backup_minute = (hours * 60 + minutes - 45) % 1440
-    timer = (KIT / 'systemd/paperclip-hermes-backup.timer').read_text()
-    timer = re.sub(r'OnCalendar=.*', f'OnCalendar=*-*-* {backup_minute//60:02}:{backup_minute%60:02}:00 {zone}', timer)
-    for name, text in [('paperclip-hermes-backup.timer', timer),
-                       ('paperclip-hermes-backup.service', (KIT / 'systemd/paperclip-hermes-backup.service').read_text())]:
-        destination = UNITS / name
-        destination.write_text(text)
-        destination.chmod(0o644)
-    atomic_write(APT_CONF / REBOOT_CONF, reboot_settings(backup_minute).encode(), 0o644)
-    install_slices()  # also loads the two units above
+    for unit, minute in (('paperclip-hermes-backup', backup_minute), ('paperclip-hermes-reboot', reboot_minute(backup_minute))):
+        timer = (KIT / f'systemd/{unit}.timer').read_text()
+        timer = re.sub(r'OnCalendar=.*', f'OnCalendar=*-*-* {minute//60:02}:{minute%60:02}:00 {zone}', timer)
+        for name, text in ((unit + '.timer', timer), (unit + '.service', (KIT / f'systemd/{unit}.service').read_text())):
+            destination = UNITS / name
+            destination.write_text(text)
+            destination.chmod(0o644)
+    install_slices()  # also loads the units above
+    # The timer comes first: a run that stops in between leaves both ways to reboot, never none.
+    r.run(['systemctl', 'enable', '--now', 'paperclip-hermes-reboot.timer'])
+    atomic_write(APT_CONF / REBOOT_CONF, REBOOT_SETTINGS, 0o644)
     if keep_timer:
         return
     if not prepare_only and (HOST / 'backup.env').exists():

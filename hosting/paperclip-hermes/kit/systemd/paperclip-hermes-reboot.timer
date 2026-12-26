@@ -1,0 +1,11 @@
+[Unit]
+Description=Nightly check for a reboot that an update needs
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+Persistent=false
+RandomizedDelaySec=0
+Unit=paperclip-hermes-reboot.service
+
+[Install]
+WantedBy=timers.target

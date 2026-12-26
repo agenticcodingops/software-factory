@@ -12,6 +12,7 @@ import os
 import re
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -662,12 +663,93 @@ def test_a_host_reboots_for_updates_away_from_the_backup(tmp_path, shutdown, reb
     with patch.object(c, 'HOST', host), patch.object(c, 'UNITS', units), patch.object(c.r, 'run'):
         for _ in range(2):  # a second run replaces the file
             c.configure_host()
+    timer = (units / 'paperclip-hermes-reboot.timer').read_text()
+    assert f'\nOnCalendar=*-*-* {reboot}:00 Europe/London\n' in timer and 'Persistent=false' in timer
+    # Ubuntu's own reboot does not look at op.lock, so it is off. The file has the name of the one that v0.11.0 wrote.
     path = c.APT_CONF / '52paperclip-hermes-reboot'
     assert [item.name for item in c.APT_CONF.iterdir()] == [path.name]
     assert path.name > '50unattended-upgrades'
     assert path.stat().st_mode & 0o777 == 0o644 and c.APT_CONF.stat().st_mode == directory_mode
     assert [line for line in path.read_text().splitlines() if not line.startswith('//')] == [
-        'Unattended-Upgrade::Automatic-Reboot "true";', f'Unattended-Upgrade::Automatic-Reboot-Time "{reboot}";']
+        'Unattended-Upgrade::Automatic-Reboot "false";']
+
+
+@pytest.mark.parametrize('prepare_only, keep_timer', [(False, False), (True, False), (False, True)])
+def test_the_reboot_of_ubuntu_goes_off_only_after_the_timer_is_on(prepare_only, keep_timer):
+    c.HOST.mkdir()
+    path = c.APT_CONF / c.REBOOT_CONF
+    enable = ['systemctl', 'enable', '--now', 'paperclip-hermes-reboot.timer']
+    path.write_text('old')
+
+    def fail(args, **kwargs):
+        if args == enable:
+            raise r.RecoveryError('no systemd')
+    with patch.object(r, 'run', side_effect=fail), pytest.raises(r.RecoveryError):
+        c.configure_host(prepare_only, keep_timer)
+    assert path.read_text() == 'old'
+    with patch.object(r, 'run') as run:
+        c.configure_host(prepare_only, keep_timer)
+    commands = [call.args[0] for call in run.call_args_list]
+    assert commands.index(['systemctl', 'daemon-reload']) < commands.index(enable)
+    assert 'Automatic-Reboot "false"' in path.read_text()
+
+
+# Issue 222: the command of the unit, with the lock of the kit, a systemctl that only writes a file, and no real sleep.
+@pytest.fixture
+def nightly_reboot(tmp_path):
+    unit = (KIT / 'systemd/paperclip-hermes-reboot.service').read_text()
+    assert '\nConditionPathExists=/run/reboot-required\n' in unit and '\nTimeoutStartSec=5min\n' in unit
+    line, = re.findall(r'(?m)^ExecStart=(.*)$', unit)
+    lock = str(r.LOCK_DIR / 'op.lock')
+    assert line.count('/run/paperclip-hermes/op.lock') == 1
+    command = shlex.split(line.replace('/run/paperclip-hermes/op.lock', lock))
+    tools, done = tmp_path / 'tools', tmp_path / 'done'
+    tools.mkdir()
+    for name in ('systemctl', 'sleep'):
+        # Each one also reports whether another process can take the lock.
+        (tools / name).write_text(f'#!/bin/sh\nflock --nonblock {lock} true && lock=free || lock=held\necho {name} "$@" $lock >> {done}\n')
+        (tools / name).chmod(0o755)
+
+    def start():
+        done.write_text('')
+        result = subprocess.run(command, env={'PATH': f'{tools}:/usr/bin:/bin'}, capture_output=True, text=True, timeout=30, check=True)
+        return done.read_text().splitlines(), result.stdout
+    return start
+
+
+REBOOTED = ['systemctl reboot held', 'sleep 60 held']  # no operation can start between the command and the reboot
+
+
+def test_no_reboot_while_a_host_operation_holds_the_lock(nightly_reboot):
+    with r.locked():
+        assert nightly_reboot() == ([], 'Another host operation is running: no reboot until tomorrow\n')
+        with pytest.raises(r.RecoveryError, match='Another host operation'), r.locked():
+            pass  # the check did not take the lock away
+
+
+def test_the_reboot_happens_without_a_host_operation(nightly_reboot):
+    r.LOCK_DIR.mkdir(mode=0o700)  # ExecStartPre makes it when nothing has run since the start of the host
+    assert nightly_reboot() == (REBOOTED, '')
+    with r.locked():  # a reboot that failed leaves the lock free
+        pass
+
+
+def test_a_lock_left_over_after_a_crash_does_not_stop_the_reboot(nightly_reboot):
+    code = f"""
+import importlib.util, pathlib, time
+spec = importlib.util.spec_from_file_location('r', {str(KIT / 'backup-restore.py')!r})
+r = importlib.util.module_from_spec(spec); spec.loader.exec_module(r)
+r.LOCK_DIR = pathlib.Path({str(r.LOCK_DIR)!r})
+with r.locked():
+    print('locked', flush=True)
+    time.sleep(60)
+"""
+    with subprocess.Popen([sys.executable, '-c', code], stdout=subprocess.PIPE, text=True) as operation:
+        assert operation.stdout.readline() == 'locked\n'
+        assert nightly_reboot()[0] == []
+        operation.kill()
+    assert (r.LOCK_DIR / 'op.lock').exists()
+    assert nightly_reboot()[0] == REBOOTED
 
 
 def test_a_backup_ends_before_the_reboot():
@@ -3778,7 +3860,7 @@ def test_configure_install_never_switches_the_backup_timer(fresh_host):
     with patch.object(r, 'backup_settings'):
         _, commands = fresh_host(JOINED)
     assert ['systemctl', 'daemon-reload'] in commands
-    assert not any('enable' in command or 'disable' in command for command in commands)
+    assert not any('paperclip-hermes-backup.timer' in command for command in commands)
 
 
 def test_configure_install_reports_missing_secrets_by_name_only(fresh_host):
