@@ -455,8 +455,8 @@ jobs:
           found=$(gh api --paginate "repos/$REPO/issues/$PR/comments" --jq '.[] | select(.user.type == "Bot" and .user.login == "claude[bot]") | select((.body | split("\n")[0] | rtrimstr("\r")) == "Reviewed head: " + env.SHA) | .id')
           echo "Head $SHA; review agents started: $agents; summary comments: ${found:-none}"
           if [ -n "$found" ] && [ "$agents" -ge 5 ]; then exit 0; fi
-          why="No full review of $SHA: the review started $agents agents, and a full review needs at least 5. This is not a pass."
-          echo "::error title=No full review::$why Either the model skipped the review agents, or the plugin decided that this change needs no review. Re-run this job to try again."
+          why="No full review of $SHA: this is not a pass. Review agents started: $agents (a full review needs at least 5)."
+          echo "::error title=No full review::$why Summary comment: ${found:-none}. Either the model did not finish the review, or the plugin decided that this change needs no review. Re-run this job to try again."
           for id in $found; do
             gh api -X PATCH "repos/$REPO/issues/comments/$id" -f body="$why" > /dev/null
           done
