@@ -807,8 +807,8 @@ runs for more than 120 hours without a break, or that is used for production.
 For a server that is already installed, with [B6](#b6-hand-off-the-ops-callers-owner-trust-step) done. Before that, `ph-deploy` refuses the
 setting with `always-on-too-early`. Do the steps in this order.
 
-1. **Upgrade.** The server must run a release later than v0.10.1. Do all of [Install a later release](upgrade.md), also its
-   finalize.
+1. **Check the release.** The server must run a release later than v0.10.1. If you installed it with a later one, you need no upgrade:
+   go on with step 2. If you installed it with v0.10.1 or earlier, do all of [Install a later release](upgrade.md), also its finalize.
 2. **Prepare.** Choose the [budget](cost.md#budget-for-a-server-that-runs-24-hours-a-day), and
    [set a GitHub usage alert](cost.md#set-a-github-usage-alert). Check that `operator_email` in
    `config/host-<target>.tfvars.json` is an inbox that you read, and that `alert_application` has its three values
@@ -847,9 +847,16 @@ setting with `always-on-too-early`. Do the steps in this order.
    Expected: `ph-plan` is green. The plan updates the daily shutdown schedule and the budgets, and it does not replace the VM.
    The cost line ends with `always_on: 24 hours a day`, or it says `unavailable` if the file has no `vm_size`. If the run
    is red with `always_on needs ...`, add the settings that it names. Then [review and merge](first-install.md#review-and-merge).
-5. **Deploy.** If the pull request changed only the host file, the merge starts a `ph-deploy` run: approve it. If it also changed
-   `config/instance.tfvars.json`, that run stops with `default-target-missing`: close its alert issue, and dispatch and approve a
-   run as in [B2](#b2-dispatch-and-approve). Approve more than 150 minutes before `shutdown_time`.
+5. **Deploy.** The merge starts a `ph-deploy` run. What you do with it depends on the pull request:
+
+   - **It changed only the host file, and Azure has a cost forecast:** approve the run.
+   - **It changed only the host file, and Azure has no cost forecast yet:** reject the run, because it would stop with `cost-authz`.
+     Dispatch and approve one as in [B2](#b2-dispatch-and-approve) with `-f override_cost=true`. The `override_cost` in the host file
+     changes only the budget, not this check.
+   - **It also changed `config/instance.tfvars.json`:** the run stops by itself with `default-target-missing`. Close its alert issue, and
+     dispatch and approve one as in [B2](#b2-dispatch-and-approve). Add `-f override_cost=true` if Azure has no cost forecast yet.
+
+   Approve more than 150 minutes before `shutdown_time`.
 
    Expected: the run is green, with `host applied`, `health: healthy` and `expires: renewed to <date>`. Do this on the day of the
    merge. The workflows follow the new setting as soon as it is on `main`, but until this run has the line `host applied`, Azure

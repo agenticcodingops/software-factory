@@ -143,7 +143,9 @@ You install the release that **made the backup**. A kit only restores a backup o
 
    If your instance is at another release now, do step 2 first. Then move the instance to this release
    ([how](first-deploy.md#b4-when-the-run-stops)), and go on with step 3. Delete the `"ops"` entry (step 4) in the same
-   pull request, before you run `trust`. Otherwise `trust` can refuse with `Stale ops SHAs`.
+   pull request, before you run `trust`. Otherwise `trust` can refuse with `Stale ops SHAs`. If the release is v0.10.1 or earlier and your
+   `.github/workflows/ph-deploy.yml` passes `vm_size`, remove both `vm_size` parts in that pull request too, or GitHub refuses the
+   first run. [Add them again](first-deploy.md#add-the-input-to-an-existing-installation) after the next finished upgrade.
 2. Make sure that the old server is off and stays off. **Two servers must never work on the same restored data:** the
    agents on both would do the same work, also when messaging is off. **On your computer:**
 
@@ -188,8 +190,8 @@ You install the release that **made the backup**. A kit only restores a backup o
 
    No schedule starts a VM. But `ph-power` with `action=start` does, for **every** server if you leave out `target`.
    `ph-deploy`, `ph-teardown` and other workflows can start it too. From now on, dispatch nothing for the old server, and
-   reject every run for it that waits for approval. Do not run the command in an issue `expires: <target>` either: it is a
-   `ph-deploy` run.
+   reject every run for it that waits for approval. Do not run the command in an issue `expires: <target>` or `host-off: <target>`
+   either: the first is a `ph-deploy` run, and the second starts the old server.
 
    If the old server was healthy, the `ph-power` run took one more backup. If you want that newest data,
    [find and download it](#find-and-download-the-backup) now, and do step 1 again for its `kit`.
@@ -228,7 +230,11 @@ You install the release that **made the backup**. A kit only restores a backup o
    - in item 1, check that `backends` in `bootstrap.json` has `host-<new-target>`, with the key
      `host-<new-target>.tfstate`. `trust` wrote it in step 6;
    - in item 2, copy `config/host-<target>.tfvars.json` to `config/host-<new-target>.tfvars.json`, and
-     change `name` and `resource_group_name`. Keep the other values, above all `apps`;
+     change `name` and `resource_group_name`. Keep the other values, above all `apps`. If the file has `"always_on": true`,
+     write `false` there in the new file. Otherwise the install stops with `always-on-too-early`.
+     [Switch it on](first-deploy.md#switch-it-on) again when the restore is finished, with a new branch name in place of
+     `chore/always-on` if you used that name before. Leave the old file as it is: an issue
+     `host-off` for the old server can stay open;
    - skip item 3;
    - do item 4 without its `git switch -c` line: you are already on the branch from step 3. In place of its last two
      commands, which name the branch of the first install, run:
