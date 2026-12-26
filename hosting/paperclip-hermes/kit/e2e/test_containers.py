@@ -344,13 +344,12 @@ def test_memory_limit_stops_a_process_of_the_same_application_only(installation)
         return (group / 'memory.max').read_text().strip()
 
     def install(apps):
-        with patch.object(c, 'KIT', old):
-            c.update_settings(COMPOSE_PROFILES=apps)
+        with patch.object(c, 'settings', return_value={'COMPOSE_PROFILES': apps}):
             c.install_slices()
 
     def started():
         ids = [*(compose.container(service) for service in compose.services()), neighbour]
-        return run('docker', 'inspect', '--format', '{{.Id}} {{.State.StartedAt}} {{.State.Running}}', *ids)
+        return set(run('docker', 'inspect', '--format', '{{.Id}} {{.State.StartedAt}} {{.State.Running}}', *ids).splitlines())
 
     def kills():
         run('journalctl', '--sync')
