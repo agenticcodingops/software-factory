@@ -246,9 +246,11 @@ Do this within the 24 hours.
    ```
 
    Expected: `PR <number> <url>`. [Review and merge](first-install.md#review-and-merge) it.
-6. Only if you have a server with `"status": "fenced"` whose VM still exists ([Restore](restore.md#cases-1-and-2-make-a-replacement-server),
-   step 2): move its four workflows too. An upgrade never does this. After step 8, Azure does not trust their old release any more. Then
-   `ph-power` cannot stop that server, and `ph-ops` cannot tell you that it runs. `<old-target>` is the name of that server:
+6. Only if you have a server that another one replaced ([Restore](restore.md#cases-1-and-2-make-a-replacement-server), step 2): move its four
+   workflows too. An upgrade never does this. After step 8, Azure does not trust their old release any more. Then `ph-power` cannot stop that
+   server, `ph-ops` cannot tell you that it runs, and `ph-backup-verify` cannot check its backups. So do this also when its VM is gone, until
+   Azure has deleted its last backup, 45 days after it was made. When the VM and all its backups are gone, you can skip this item. The
+   scheduled runs of that server then fail, but they have nothing useful left to do. `<old-target>` is the name of that server:
 
    ```sh
    gh run view <run-id> --repo <org>/<instance-repo> --log | grep -o 'SF_HANDOFF_MANIFEST={.*}' | tail -n 1 \
@@ -257,9 +259,10 @@ Do this within the 24 hours.
    python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/handoff-<old-target>.json" --apply
    ```
 
-   Expected: the same lines as in item 4, with the branch `sf/ops-ref-<old-target>-<new-sha>`. No workflow can check this pull request, because
-   the server is fenced. Check yourself that it changes only one `uses:` line of `target-<old-target>` in each of the four files,
-   to `<new-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Nobody has tried this item on a real installation yet.
+   Expected: the same lines as in item 4, with the branch `sf/ops-ref-<old-target>-<new-sha>`. If the last line is
+   `already handed off: <old-target> callers are at <new-tag>` instead, the four files name the new release already: there is no pull request,
+   and this item is done. No workflow can check the pull request, because the server is fenced or gone. Check yourself that it changes only one
+   `uses:` line of `target-<old-target>` in each of the four files, to `<new-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Nobody has tried this item on a real installation yet.
 
    After this, the workflows can stop and watch that server, but none can start or upgrade it: its VM still has the old release. If you want it
    back, [Go back to the old server](restore.md#go-back-to-the-old-server) first puts the four lines back.

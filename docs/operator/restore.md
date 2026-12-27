@@ -313,40 +313,79 @@ delete it by hand.
 
 ### Go back to the old server
 
-Use this if you give up the replacement and want the old server back. Only one of them may run. Nobody has tried this on a real server.
+Use this if you give up the replacement and want the old server back. Only one of them may run. `<old-target>` is the name of the old
+server. Nobody has tried this on a real server.
 
-1. If the **new** VM exists, do items 2 to 5 of [step 2](#cases-1-and-2-make-a-replacement-server) for it: stop it, check it, lock it and
-   fence it. Merge that pull request first.
-2. In a second pull request, change the `status` of the old server from `fenced` to `active` again in `config/targets/<target>.json`. After the
+1. **Check first that the way back works.** This only reads. In `<instance-dir>`:
+
+   ```sh
+   git switch main && git pull
+   az tag list --resource-id <old-vm-id> --query properties.tags -o json
+   grep uses: .github/workflows/ph-deploy.yml
+   for f in ops power cost-guard backup-verify; do
+     sed -n '/^  target-<old-target>:/,/uses:/p' ".github/workflows/ph-$f.yml" | grep uses:
+   done
+   for id in deploy mint ops; do
+     az identity federated-credential list --identity-name "id-sf-$id" --resource-group rg-<prefix>-vault \
+       --subscription <vault-subscription-id> --query "[].subject" -o tsv \
+       | grep -o 'ph-[a-z-]*\.yml@[0-9a-f]*' | sort -u | sed "s/^/$id /"
+   done
+   ```
+
+   Expected:
+
+   - The tags have `sf-approved-sha`, and no `sf-recovery-sha`. The value is `<old-sha>`, the release of the old server.
+   - One line for `ph-deploy.yml`. The 40 characters after `@` are `<now-sha>`, the release of your workflows now. Its tag is at the end.
+   - Four lines for the ops workflows of the old server. All four name one release.
+   - The last command shows what Azure trusts. These six lines must be there, each with `@<now-sha>`: `deploy ph-deploy.yml`,
+     `mint ph-deploy.yml`, `ops ph-ops.yml`, `ops ph-power.yml`, `ops ph-cost-guard.yml` and `ops ph-backup-verify.yml`. There can be more.
+
+   **If something is missing or different, stop here and report it.** You have changed nothing, so leave the new server as it is. The four
+   `ops` lines are missing, for example, when you have not done step 9 of the replacement yet.
+
+   In the public checkout, `git tag --points-at <old-sha>` prints `<old-tag>`. Compare it with the tag of `ph-deploy.yml`:
+
+   - **The same release, and the four lines name it too:** do items 2 to 7.
+   - **`<old-tag>` is older:** do items 2 to 6, then 8 and 9. They upgrade the old server, because `ph-power` cannot start it at its old
+     release. Look for `deploy ph-deploy.yml@<old-sha>` and `mint ph-deploy.yml@<old-sha>` in the last list. Without these two lines you cannot roll that
+     upgrade back. This is normal after step 8 of an earlier upgrade. If you do not want that risk, stop here and report it.
+   - **`<old-tag>` is later:** stop here and report it. No workflow can install an earlier release over it. Stop also when the release is the
+     same, but the four lines name another one.
+2. Stop and fence the **new** server. Look if its VM exists:
+
+   ```sh
+   az vm list --resource-group <new-target-rg> --subscription <target-subscription-id> --query "[].id" -o tsv
+   ```
+
+   - It prints a line: do items 2 to 5 of [step 2](#cases-1-and-2-make-a-replacement-server) for the new server.
+   - It prints nothing, or says that the resource group is not found: do only item 5 there. Do not skip it, because a first deploy that waits
+     for approval can still create the server. Only if `main` has no file `config/targets/<new-target>.json`, there is nothing to fence.
+
+   In those items, `<target>` and `<old-vm-id>` are now the name and the VM of the new server.
+3. End the runs that began before. List them:
+
+   ```sh
+   gh api --paginate "repos/<org>/<instance-repo>/actions/runs?per_page=100" \
+     --jq '.workflow_runs[] | select(.status != "completed") | [.id, .name, .status, .display_title] | @tsv'
+   ```
+
+   Reject every run that is `waiting` for your approval, and wait until every other run has ended. Repeat the command until it prints nothing.
+4. Run the `az vm list` command of item 2 again. Expected: the same as before, so nothing, or only the VM that you locked. If a VM is there now that was
+   not there before, do items 2 to 4 of step 2 for it. Do not go on before the new server is off and locked, or does not exist.
+5. In a second pull request, change the `status` of the old server from `fenced` to `active` again in `config/targets/<old-target>.json`. After the
    merge, a push run of `ph-deploy` can wait for your approval. Reject it.
-3. Remove the lock of the old server:
+6. Remove the lock of the old server:
 
    ```sh
    az lock delete --name sf-old-server-stays-off --resource <old-vm-id> --subscription <target-subscription-id>
    ```
 
-4. Look up which release the old server has, and which one its four ops workflows have. `<old-target>` is the name of the old server. In `<instance-dir>`:
-
-   ```sh
-   git switch main && git pull
-   az tag list --resource-id <old-vm-id> --query properties.tags -o json
-   for f in ops power cost-guard backup-verify; do
-     sed -n '/^  target-<old-target>:/,/uses:/p' ".github/workflows/ph-$f.yml" | grep uses:
-   done
-   ```
-
-   Expected: `sf-approved-sha`, which is `<old-sha>` below, no `sf-recovery-sha`, and four `uses:` lines that all name one
-   release. If you see something else, stop and report it. Then:
-
-   - **`<old-sha>` is the release that `ph-deploy.yml` has now, and the four lines name it too:** start the server with `ph-power`. If you did
-     step 4 of the replacement but not its step 9, that does not work until its ops workflows are handed off again
-     ([B6](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step)). Report before you do that.
-   - **`<old-sha>` is an older release:** `ph-power` cannot start it. Do not do B6 again: it does not change the four lines. Upgrade the
-     old server with items 5 and 6.
-   - **`<old-sha>` is a later release:** stop and report it. No workflow can install an earlier release over it.
-5. Only if the four lines do not name `<old-sha>`, because you moved them in an [upgrade](upgrade.md#6-hand-off-the-ops-workflows) (step 6, item 6):
-   put them back. Otherwise `ph-deploy` refuses with `handoff-unresolved`. In the public checkout, `git tag --points-at <old-sha>` prints
-   `<old-tag>`. Then:
+7. **Only for the same release:** start the old server with [`ph-power`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), and wait
+   until the run is green. Open Paperclip and Hermes, sign in, and look at your data. **Then you are finished.** Leave the new server off,
+   locked and fenced.
+8. **Only for an older release, and only if the four lines of item 1 do not name `<old-sha>`,** because you moved them in an
+   [upgrade](upgrade.md#6-hand-off-the-ops-workflows) (step 6, item 6): put them back. Otherwise `ph-deploy` refuses with
+   `handoff-unresolved`. In the public checkout:
 
    ```sh
    PYTHONPATH=hosting/paperclip-hermes/tools python3 -c 'import sys; from sfwf import handoff; sys.stdout.buffer.write(handoff.manifest(*sys.argv[1:]))' \
@@ -357,14 +396,14 @@ Use this if you give up the replacement and want the old server back. Only one o
 
    Expected: four `CHECK` lines, then `PR <number> <url>`. If it refuses with `main-moved` or `foreign-branch`, delete the old branch that it
    names on GitHub, and repeat. Check that the pull request changes only one `uses:` line of `target-<old-target>` in each of the four files, to
-   `<old-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Until item 6 is done, the scheduled runs of the old server fail.
-6. Do steps 4 to 7 of [Upgrade](upgrade.md#4-upgrade-the-server) for the old server, with these differences:
-   - in step 4, skip items 1 and 2: the server is off. `<new-sha>` is the release that `ph-deploy.yml` has now. The run starts the server, and turns
-     it off again at its end;
+   `<old-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Until item 9 is done, the scheduled runs of the old server fail.
+9. **Only for an older release:** do steps 4 to 7 of [Upgrade](upgrade.md#4-upgrade-the-server) for the old server. There, `<target>` is
+   `<old-target>`, `<release-sha>` is `<old-sha>` and `<new-sha>` is `<now-sha>`. The differences:
+   - in step 4, skip items 1 and 2: the server is off. The run starts the server, and turns it off again at its end;
    - in step 6, do only item 4: Azure trusts these ops workflows already;
    - then start the server with `ph-power`, check the applications as in step 5, and do step 7. The run of `ph-power` ends red until then.
 
-   A rollback is not possible when Azure no longer trusts `ph-deploy` at `<old-sha>`, which is so after step 8 of an earlier upgrade.
+   When step 7 is done, you are finished. Leave the new server off, locked and fenced.
 
 ### Why not `ph-restore phase=rebuild`
 
