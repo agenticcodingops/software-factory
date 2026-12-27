@@ -713,17 +713,18 @@ The command in [A5](#a5-fill-in-the-instance-configuration) has written `<instan
 billing period. Only `trust` reads it, also in its dry run, for the headroom line that it prints. The file stays local, and
 `ph-deploy` computes its own forecast.
 
-**Whenever you run `trust` in a new billing period, make the file again.** `"$B" settings` refuses to replace the old one,
-so delete it first:
+**Whenever you run `trust` in a new billing period, make the file again.** Releases up to v0.11.0 do not have the command
+`settings`. Then, or if you do not want to use it, do not delete the file. Change its two dates
+[by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand).
+
+With a later release, delete the file first, because `"$B" settings` refuses to replace it:
 
 ```sh
 rm "$SF_INSTANCE_DIR/cost-query.json"
 "$B" settings --apply
 ```
 
-If you do not use the command, change the two dates
-[by hand](../../hosting/paperclip-hermes/bootstrap/README.md#settings-by-hand). With a typing mistake, `trust` refuses
-`cost-query.json is not valid JSON: line <n>, column <n>. ...`.
+With a typing mistake in the file, `trust` refuses `cost-query.json is not valid JSON: line <n>, column <n>. ...`.
 
 ### A8. Create the vault and identities (`trust`)
 
@@ -735,9 +736,11 @@ If you do not use the command, change the two dates
    ```
 
    **If `<vault-subscription-id>` equals `<target-subscription-id>`**, `vault_mode` in `config/instance.tfvars.json` must be
-   `same-subscription`. The command in A5 has written it. Without it, `trust` refuses
+   `same-subscription`. The command in A5 has written it for a new install. Without it, `trust` refuses
    `vault_mode and selected subscriptions disagree`; with it and two different subscriptions it refuses the same way.
-   The option `--vault-mode` replaces the value of the file for one run. In that mode `trust` also reads the subscription's spending limit:
+   An instance that was installed with v0.11.0 or earlier still has `separate-subscription` there. Change it by hand, or add
+   `--vault-mode same-subscription` to this command and to every later `trust` command: the option replaces the value of
+   the file for one run only. With `same-subscription`, `trust` also reads the subscription's spending limit:
 
    ```sh
    az rest --method get --url "https://management.azure.com/subscriptions/<target-subscription-id>?api-version=2022-12-01" --query subscriptionPolicies.spendingLimit -o tsv
