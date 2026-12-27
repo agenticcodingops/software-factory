@@ -246,6 +246,10 @@ PYCODE
   export SPENDING=Off
   run boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example --location example-region --vault-mode same-subscription
   [ "$status" -eq 0 ]
+  # The value that `settings` writes in the file does the same as the option.
+  json_edit "$SF_INSTANCE_DIR/config/instance.tfvars.json" "d['vault_mode']='same-subscription'"
+  run boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example --location example-region
+  [ "$status" -eq 0 ]
   export SPENDING=
   run boot trust --target primary --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --resource-group rg-example --location example-region --vault-mode same-subscription
   [ "$status" -eq 1 ]
@@ -5617,4 +5621,171 @@ PAIRED='{"value": [{"name": "exampleregion", "metadata": {"pairedRegion": [{"nam
   run check_setup
   [ "$status" -eq 1 ]
   [[ "$output" == *'REFUSED: Interrupted by signal'* && "$output" != *'CHECK: '* ]]
+}
+
+# A new instance after init and step A5 of docs/operator/first-install.md. Its billing period starts on the 20th.
+new_instance() {
+  vault_edit "
+v = json.loads((Path(os.environ['WP6_CALLER_TOOLS']) / '../../../templates/instance/config/instance.tfvars.json').read_text())
+save('config/instance.tfvars.json', dict(v, prefix='example', state_account_name='examplestate', monthly_credit=150, headroom=80, billing_period_start_day=20))
+save('bootstrap.json', dict(load('bootstrap.json'), release_sha='a' * 40))"
+}
+# What trust --apply leaves behind for the host file.
+trusted_instance() {
+  new_instance
+  vault_edit "
+host = {'subscription_resource_id': '/subscriptions/' + os.environ['TARGET_SUB'], 'resource_group_name': 'rg-example', 'location': 'exampleregion', 'rg_managed_by': 'trust'}
+save('config/instance.tfvars.json', dict(load('config/instance.tfvars.json'), targets={'primary': host}))
+save('config/targets/primary.json', dict(host, status='active', tenant='example-tenant'))
+save('config/receipts/trust-deallocator-roles.json', {'examplestate': {'deallocator_role_id': 'example-role'}})"
+}
+settings() { boot settings --vault-subscription "$VAULT_SUB" --subscription "$TARGET_SUB" "$@"; }
+private_sum() { find "$SF_INSTANCE_DIR" -type f ! -name .bootstrap.lock ! -name last-bootstrap-operation.json -exec sha256sum {} + | sort; }
+
+@test 'settings shows the refs and the cost query first, writes them with --apply, and changes nothing on a repeat' {
+  local before
+  export SF_FAKE_NOW=2027-01-15T12:00:00Z
+  new_instance
+  before=$(private_sum)
+  run settings
+  [ "$status" -eq 0 ]
+  [ "$(grep -c '^SET config/instance.tfvars.json: workflow_refs\..* = "example-org/example-instance/.github/workflows/ph-.*@a\{40\}"$' <<<"$output")" -eq 6 ]
+  [[ "$output" == *'SET cost-query.json: timePeriod.from = "2026-12-20T00:00:00+00:00"'*'SET cost-query.json: timePeriod.to = "2027-01-19T23:59:59+00:00"'* ]]
+  [[ "$output" == *'DRY-RUN: nothing was written. Add --apply to write the SET lines'* && "$output" != *vault_mode* ]]
+  [ "$(private_sum)" = "$before" ]
+  run settings --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" != *DRY-RUN* ]]
+  vault_assert "
+v = load('config/instance.tfvars.json')
+assert {i: sorted(e) for i, e in v['workflow_refs'].items()} == {'plan': ['phPlanR1', 'phTailnetImportR1'], 'deploy': ['phDeployR1', 'phTeardownR1'], 'mint': ['phDeployR1', 'phTeardownR1']}
+assert (v['vault_mode'], v['prefix'], v['shutdown_time']) == ('separate-subscription', 'example', '2200')
+assert load('cost-query.json')['timePeriod'] == {'from': '2026-12-20T00:00:00+00:00', 'to': '2027-01-19T23:59:59+00:00'}"
+  before=$(private_sum)
+  run settings --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Nothing to write: '* && "$output" != *'SET '* ]]
+  [ "$(private_sum)" = "$before" ]
+  [ ! -s "$CALLS" ]
+}
+
+@test 'settings takes vault_mode from the two subscriptions, and refuses a mode that does not fit them' {
+  new_instance
+  run boot settings --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'NOTICE both subscriptions are the same'*'SET config/instance.tfvars.json: vault_mode = "same-subscription"'* ]]
+  vault_assert "assert load('config/instance.tfvars.json')['vault_mode'] == 'same-subscription'"
+  run settings --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'config/instance.tfvars.json: vault_mode is "same-subscription", expected "separate-subscription"'* ]]
+  run boot settings --vault-subscription "${VAULT_SUB^^}" --subscription "$TARGET_SUB"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'must be subscription IDs in lowercase'* ]]
+}
+
+@test 'settings refuses every value that differs, names both values and writes nothing' {
+  local before
+  new_instance
+  vault_edit "
+save('config/instance.tfvars.json', dict(load('config/instance.tfvars.json'), workflow_refs={'plan': {'phPlanR1': 'other-ref'}}))
+save('cost-query.json', {'timePeriod': {'from': '2026-10-20T00:00:00+00:00'}})"
+  before=$(private_sum)
+  run settings --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'REFUSED: Nothing was written, '*'workflow_refs.plan.phPlanR1 is "other-ref", expected "example-org/'*'cost-query.json: timePeriod.from is "2026-10-20T00:00:00+00:00", expected "2026-11-20T00:00:00+00:00"'* ]]
+  [[ "$output" != *'SET '* ]]
+  [ "$(private_sum)" = "$before" ]
+}
+
+@test 'settings leaves the refs and the vault mode alone after trust, and still writes the cost query' {
+  trusted_instance
+  vault_edit "save('config/instance.tfvars.json', dict(load('config/instance.tfvars.json'), workflow_refs={'plan': {'phPlanR2': 'later-ref'}}))"
+  run boot settings --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'KEEP config/instance.tfvars.json: '*'SET cost-query.json: '* ]]
+  vault_assert "assert load('config/instance.tfvars.json')['workflow_refs'] == {'plan': {'phPlanR2': 'later-ref'}}; assert load('cost-query.json')['type'] == 'Usage'"
+}
+
+@test 'settings says what to fill in when it does not know a value' {
+  new_instance
+  json_edit "$SF_INSTANCE_DIR/config/instance.tfvars.json" "del d['billing_period_start_day']"
+  run boot settings --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'FILL IN config/instance.tfvars.json: vault_mode: not compared. '*'FILL IN config/instance.tfvars.json: billing_period_start_day: '* ]]
+  [ ! -e "$SF_INSTANCE_DIR/cost-query.json" ]
+  json_edit "$SF_INSTANCE_DIR/config/instance.tfvars.json" "d['billing_period_start_day']=31"
+  run settings
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'billing_period_start_day must be a whole number from 1 to 28'* ]]
+  json_edit "$SF_INSTANCE_DIR/bootstrap.json" "del d['release_sha']"
+  run settings
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'bootstrap.json has no source_repo or no release_sha: run init first'* ]]
+}
+
+@test 'settings --target writes the host file and the receipt account only with --apply, and never guesses' {
+  local before
+  trusted_instance
+  before=$(private_sum)
+  run boot settings --target primary
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'SET config/host-primary.tfvars.json: headroom = 80'*'SET repository variable SF_RECEIPT_ACCOUNT = "examplebackups"'*'DRY-RUN: nothing was written'* ]]
+  [ "$(private_sum)" = "$before" ]
+  refute_match 'GH_BODY|--method POST' "$CALLS"
+  # The operator chose another backup time. It need not equal anything, so it stays.
+  vault_edit "save('config/host-primary.tfvars.json', {'operator_email': 'an-inbox', 'backup_time': '2000', 'budget_webhook': False})"
+  run boot settings --target primary --apply
+  [ "$status" -eq 0 ]
+  [ "$(grep -o '^FILL IN config/host-primary.tfvars.json: [a-z_]*' <<<"$output" | sed 's/.* //' | sort | tr '\n' ' ')" = 'pilot_monthly_cap ssh_public_key timezone ' ]
+  vault_assert "
+assert load('config/host-primary.tfvars.json') == {'operator_email': 'an-inbox', 'backup_time': '2000', 'budget_webhook': False,
+    '\$schema': '../schemas/host.tfvars.schema.json', 'name': 'primary', 'resource_group_name': 'rg-example', 'location': 'exampleregion',
+    'subscription_resource_id': '/subscriptions/' + os.environ['TARGET_SUB'], 'rg_managed_by': 'trust', 'deallocator_role_id': 'example-role',
+    'tenant_id': 'example-tenant', 'headroom': 80, 'monthly_credit': 150, 'shutdown_time': '2200'}
+assert cloud['variables']['SF_RECEIPT_ACCOUNT']['value'] == 'examplebackups'"
+  run boot settings --target primary --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Nothing to write: '* ]]
+  # The backup starts 45 minutes before the stop, also when the stop is just after midnight.
+  vault_edit "
+(home / 'config/host-primary.tfvars.json').unlink()
+save('config/instance.tfvars.json', dict(load('config/instance.tfvars.json'), shutdown_time='0030'))"
+  run boot settings --target primary
+  [[ "$output" == *'backup_time = "2345"'* ]]
+}
+
+@test 'settings --target replaces no value of the host file or of GitHub' {
+  local before
+  trusted_instance
+  vault_edit "
+save('config/host-primary.tfvars.json', {'headroom': 90})
+cloud['variables']['SF_RECEIPT_ACCOUNT'] = {'name': 'SF_RECEIPT_ACCOUNT', 'value': 'otherbackups'}"
+  before=$(private_sum)
+  run boot settings --target primary --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'config/host-primary.tfvars.json: headroom is 90, expected 80; repository variable SF_RECEIPT_ACCOUNT is "otherbackups", expected "examplebackups"'* ]]
+  [ "$(private_sum)" = "$before" ]
+  refute_match 'GH_BODY|--method (POST|PATCH)' "$CALLS"
+  # After the switch of a vault move, the receipts are in the other account.
+  vault_edit "
+v = load('config/instance.tfvars.json'); v['vault_move']['state'] = 'switched'; v['vault_move']['destination']['account'] = 'otherbackups'
+save('config/instance.tfvars.json', v); save('config/host-primary.tfvars.json', {})"
+  run boot settings --target primary
+  [ "$status" -eq 0 ]
+  [[ "$output" != *SF_RECEIPT_ACCOUNT* ]]
+}
+
+@test 'settings --target refuses before trust, for a drill, and together with the subscriptions' {
+  new_instance
+  run boot settings --target primary --apply
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'config/targets/primary.json names no active host: run trust --apply'* ]]
+  vault_edit "save('config/targets/drill.json', {'status': 'active', 'is_drill': True})"
+  run boot settings --target drill --apply
+  [ "$status" -eq 1 ]
+  run boot settings --target ../primary
+  [[ "$output" == *'REFUSED: Invalid target name'* ]]
+  run settings --target primary
+  [[ "$output" == *'REFUSED: settings takes --target alone'* ]]
+  [ ! -s "$CALLS" ]
 }
