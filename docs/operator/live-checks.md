@@ -730,7 +730,8 @@ not have this command. It compares Azure with the list of roles that `trust --ap
 that has `audit`.
 
 1. Sign in with `az login`. The role `Reader` on the vault subscription and on the target subscription is enough.
-2. Set `B` and `SF_INSTANCE_DIR` as in [A2](first-install.md#a2-create-the-instance-directory), and run no other bootstrap command:
+2. If your last `trust --apply` stopped early, run it again first. Until then, `audit` can report a new and correct role as `FOUND`.
+3. Set `B` and `SF_INSTANCE_DIR` as in [A2](first-install.md#a2-create-the-instance-directory), and run no other bootstrap command:
 
    ```sh
    "$B" audit

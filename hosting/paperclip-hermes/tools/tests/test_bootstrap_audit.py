@@ -138,6 +138,7 @@ class AuditTests(unittest.TestCase):
         line = self.found("Key Vault Secrets Officer for your own user on " + VAULT_GROUP, "created 2026-11-29T08:00:00+00:00",
                           f"az role assignment delete --ids {left['id']} --subscription {VAULT}")
         self.assertNotIn("operator", line)  # no ID of a person
+        self.assertIn("If the last trust --apply stopped early, run it again", self.audit()[1][-1])
 
     def test_a_role_that_the_design_does_not_have_is_found(self):
         cases = {"in a group, with another case": (TARGET, role("x", TARGET_GROUP.lower() + "/providers/p/t/n", "stranger", "Reader")),

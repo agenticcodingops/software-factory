@@ -4441,7 +4441,8 @@ class Bootstrap:
             progress(f"{status}: {label}: {text}")
         count = {status: sum(result[0] == status for result in results) for status in ("CLEAN", "FOUND", "NOT KNOWN")}
         progress(f"AUDIT: {count['CLEAN']} CLEAN, {count['FOUND']} FOUND, {count['NOT KNOWN']} NOT KNOWN. NOT KNOWN is not clean: read the line. Nothing was changed")
-        require(not count["FOUND"], "The audit found something that stayed behind. Read each line with FOUND before you run its command")
+        require(not count["FOUND"], "The audit found something that stayed behind. If the last trust --apply stopped early, run it again "
+                "before anything else, because its new roles are not recorded yet. Read each line with FOUND before you run its command")
         if count["NOT KNOWN"]:
             raise Unread("The audit could not read everything, so it cannot say that nothing stayed behind")
 
