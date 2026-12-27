@@ -375,11 +375,15 @@ class SelftestTestCase(World, unittest.TestCase):
         day, receipt = timedelta(days=1), self.transport.receipt
         old = receipt(self.now - 9 * day)
         other_vm = dict(receipt(self.now - 5 * day), vm_guid=w.NEW_GUID)
-        # The credential of a deployment is good for 7 days, and ph-ops renews one that has less than 3 days left.
+        # The credential of a deployment is good for 7 days, and ph-ops renews one that has less than 3 days left. The windows of
+        # ph-ops can leave 16 hours without a run that may do it, so test 8 waits 18 hours more.
+        overdue = 4 * day + timedelta(hours=18)
         for name, values, expected in (
                 ("a new install", [receipt(self.now - day, writer=None)], "unavailable"),
                 ("the last moment before the renewal", [old, receipt(self.now - 4 * day, writer=None)], "unavailable"),
-                ("the renewal is overdue", [old, receipt(self.now - 4 * day - timedelta(seconds=1), writer=None)], "fail"),
+                ("no run could renew it yet", [old, receipt(self.now - 4 * day - timedelta(hours=1), writer=None)], "unavailable"),
+                ("the last moment of the wait", [old, receipt(self.now - overdue, writer=None)], "unavailable"),
+                ("the renewal is overdue", [old, receipt(self.now - overdue - timedelta(seconds=1), writer=None)], "fail"),
                 ("a deployment after the delivery of a restore", [receipt(self.now - 2 * day, canary=False), receipt(self.now - day, writer=None)], "unavailable"),
                 ("ph-ops renews at once after a new VM", [other_vm, receipt(self.now - day, writer=None)], "fail"),
                 ("the old VM is longer ago", [dict(other_vm, minted_at=old["minted_at"]), receipt(self.now - day, writer=None)], "unavailable"),
@@ -390,7 +394,7 @@ class SelftestTestCase(World, unittest.TestCase):
                 result, reason = selftest.test8(self.transport)
                 self.assertEqual(result, expected, reason)
                 if expected == "unavailable":
-                    self.assertIn("does not have to renew it before " + (timeguard.instant(values[-1]["minted_at"]) + 4 * day).strftime("%Y-%m-%d %H:%M"), reason)
+                    self.assertIn("renews it in its first run after " + (timeguard.instant(values[-1]["minted_at"]) + 4 * day).strftime("%Y-%m-%d %H:%M"), reason)
 
     def test_test9_open_port_fails(self):
         self.open_ports = [22]

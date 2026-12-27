@@ -84,6 +84,7 @@ def backup_around(day, stamps, now, hours):
 
 # ops.catch_up needs at most this much longer than the dead-man limit: ph-ops runs every two hours from 07:00 to 23:00 UTC
 # and takes a backup from 07:00 to 23:00 local time, so east of UTC the two leave up to 16 hours a day without a try.
+# Self-test 8 allows the same time for the renewal of the backup credential, which has the same two windows.
 CATCH_UP = timedelta(hours=18)
 # Without a catch-up, two nightly backups around a missed one are 48 hours apart, and 47 when the clock goes forward.
 UNREPAIRED = timedelta(hours=46)

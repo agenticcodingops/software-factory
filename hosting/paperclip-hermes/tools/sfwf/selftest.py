@@ -32,7 +32,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-from . import alerts, azure, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, runcmd, selfref, status, terraform, timeguard
+from . import alerts, azure, backupcheck, config, context, deploy, envelope, ops, plan as planmod, push as pushmod, runcmd, selfref, status, terraform, timeguard
 
 # {test_number: (instance.tfvars.json key, value)}. No fallback key is documented anywhere (P-H).
 FALLBACKS = {}
@@ -232,10 +232,11 @@ def test7(transport):
 
 
 def _renewal_due(target, vm, values):
-    """When ph-ops first has to replace the credential of a deployment, while that is in the future; else None.
+    """From when on ph-ops renews the credential of a deployment, until it had time for a run that may do it; else None.
 
     The rule of ops.remint: it waits until the newest credential of this VM ends within REMINT_BELOW, but it replaces it at
-    once when a receipt of the last 7 days is not for this VM and recipient.
+    once when a receipt of the last 7 days is not for this VM and recipient. It does so only from 07:00 to 23:00 local time,
+    like the catch-up backup, so it can need CATCH_UP longer.
     """
     try:
         recent = [value for value in values if now() - timeguard.instant(value["minted_at"]) <= timedelta(days=7)]
@@ -244,7 +245,7 @@ def _renewal_due(target, vm, values):
     except (KeyError, TypeError, ValueError):
         return None
     due = expiry - ops.REMINT_BELOW
-    return due if newest.get("writer") != "ph-ops" and now() <= due else None
+    return due if newest.get("writer") != "ph-ops" and now() <= due + backupcheck.CATCH_UP else None
 
 
 def test8(transport):
@@ -258,8 +259,8 @@ def test8(transport):
     result, reason = _ops_canary(transport.target, vm, values)
     due = _renewal_due(transport.target, vm, values) if result == "fail" else None
     if due is not None:
-        return "unavailable", ("the newest backup credential is from a deployment or a move, and ph-ops does not have to renew it before "
-                               + due.strftime("%Y-%m-%d %H:%M") + " UTC; run this again after a ph-ops run later than that")
+        return "unavailable", ("the newest backup credential is from a deployment or a move; ph-ops renews it in its first run after "
+                               + due.strftime("%Y-%m-%d %H:%M") + " UTC that is between 07:00 and 23:00 server time; run this again after that run")
     return result, reason
 
 
