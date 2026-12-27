@@ -45,7 +45,7 @@ on:
         default: ''
     outputs:
       result:
-        description: pass, fail, unproven or not-applicable. Empty when the judge could not run
+        description: pass, fail, unproven, not-judged (no proof) or not-applicable. Empty when the judge could not run
         value: ${{ jobs.judge.outputs.result }}
       test_ids:
         description: Tests that failed on the base commit, one on each line

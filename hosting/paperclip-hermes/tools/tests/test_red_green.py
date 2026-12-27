@@ -54,6 +54,7 @@ BASE = {
     "free/area.py": "def area(x):\n    return x * x\n",
     "src/tool.sh": "echo wrong\n",
 }
+GREEN = ("pass", "not-judged", "not-applicable")
 FIXED = {"src/calc.py": "def double(x):\n    return x * 2\n"}
 
 
@@ -124,7 +125,8 @@ CASES = {
     "vacuous": ({**FIXED, CALC: unit(VACUOUS)},),
     "broken head": ({"src/calc.py": "def double(x):\n    return x + 2\n", CALC: unit(GOOD)},),
     "no test": (FIXED,),
-    "unknown runner": ({**FIXED, CALC: unit(GOOD), "tests/calc.test.js": "x\n"},),
+    "unknown runner": ({**FIXED, CALC: unit(GOOD), "tests/calc.test.js": "x\n"}, "--adapters=" + json.dumps(
+        [*ADAPTERS, {"adapter": "jest", "globs": ["tests/*.test.js"]}])),
     "import in test": ({**FIXED, "src/new.py": "", CALC: unit("import src.new")},),
     "setup error": ({"src/new.py": "", "src/calc.py": "def double(x):\n    return x * 2\nNEW = 1\n",
                      CALC: unit(VACUOUS, extra="    def setUp(self):\n        calc.NEW\n")},),
@@ -220,7 +222,7 @@ class RedGreenCase(unittest.TestCase):
                               "--adapters", json.dumps(ADAPTERS), *arguments, tool=tool, **environment)
         self.assertTrue(output.exists(), self.done.stderr)
         document = json.loads(output.read_text(encoding="utf-8"))
-        self.assertEqual(self.done.returncode, int(document["result"] not in ("pass", "not-applicable")), self.done.stderr)
+        self.assertEqual(self.done.returncode, int(document["result"] not in GREEN), self.done.stderr)
         return document
 
     def case(self, name, **more):
@@ -363,37 +365,87 @@ class VerdictTests(RedGreenCase):
         self.verdict(document, "unproven", "tests/test_new.py on base")
         self.assertEqual((document["counts"]["red"], document["counts"]["unproven"]), (1, 1))
 
-    def test_no_selected_test_fails(self):
-        self.verdict(self.case("no test"), "fail", "behaviour change without a new or changed test")
+    def test_a_change_without_a_test_is_not_judged(self):
+        document = self.case("no test")
+        self.verdict(document, "not-judged", "no test was selected: this change adds or edits no test file. This is no proof. The change is T2")
+        self.assertEqual((document["counts"]["selected"], document["not_judged"], document["problems"]), (0, [], []))
+        self.assertIn("## Red-green: not-judged\n\nno test was selected", self.done.stdout)
         self.verdict(self.judge({CALC: unit(GOOD)}), "pass", "1 of 1")
         self.base = self.head
-        self.verdict(self.judge({CALC: None, "src/other.py": "VALUE = 2\n"}), "fail", "without a new or changed test")
+        self.verdict(self.judge({CALC: None, "src/other.py": "VALUE = 2\n"}), "not-judged", "adds or edits no test file")
 
     def test_file_with_no_tests_is_unproven(self):
         self.verdict(self.judge({**FIXED, CALC: "VALUE = 1\n"}), "unproven", "no test ran")
 
     def test_unknown_runner_is_unproven(self):
-        self.verdict(self.case("unknown runner"), "unproven", "tests/calc.test.js: unknown runner")
+        # The caller gives these files to a runner, so the job should be able to run them.
+        self.verdict(self.case("unknown runner"), "unproven", "tests/calc.test.js: unknown runner jest")
         self.git("reset", "-q", "--hard", self.base)
         adapters = '[{"adapter":"jest","globs":["tests/**"]}]'
         self.verdict(self.judge({**FIXED, "tests/a.js": "x"}, "--adapters", adapters), "unproven", "tests/a.js: unknown runner jest")
+        self.assertEqual(self.done.returncode, 1)
         self.git("reset", "-q", "--hard", self.base)
         # The base map can exclude files that no tool supports (ADR 0002, risk 6).
         self.verdict(self.judge({**FIXED, CALC: unit(GOOD), "flows/a.tftest.hcl": "x"}), "pass", "1 of 1")
 
-    def test_test_files_of_other_languages_are_unproven(self):
+    def test_a_file_without_a_runner_is_not_judged_and_not_red(self):
+        path = "kit/e2e/test_containers.py"
+        document = self.judge({**FIXED, path: "def test_a():\n    raise SystemExit\n"})
+        self.verdict(document, "not-judged", "the job has no runner for the 1 test file of this change. This is no proof")
+        self.assertEqual((document["not_judged"], document["counts"]["selected"]), ([{"path": path, "reason": load_tool().NO_RUNNER}], 0))
+        self.assertIn(f"### Not judged: 1\n\n- `{path}`: no adapter of the calling workflow matches this file", self.done.stdout)
+        # It hides nothing about a test that did run.
+        self.verdict(self.judge({CALC: unit(VACUOUS)}), "fail", "no test failed on base")
+        self.verdict(self.judge({CALC: unit("self.fail()")}), "fail", "did not pass on head")
+        self.assertEqual(len(json.loads((self.folder / "result.json").read_text(encoding="utf-8"))["not_judged"]), 1)
+
+    def test_test_files_of_other_languages_are_not_judged(self):
         names = ["Foo.Tests/FooTests.cs", "app/FooSpec.kt", "spec/foo_spec.rb", "src/it/FooIT.java", "src/test/java/FooTest.java",
                  "src/test/java/TestFoo.java", "src/tests.rs", "tests/Foo.Tests.ps1", "tests/FooTest.php", "tests/foo_test.cpp",
                  "tests/foo_test.rs"]
         document = self.judge({**FIXED, CALC: unit(GOOD), **dict.fromkeys(names, "x\n")})
-        self.verdict(document, "unproven", "unknown runner")
-        self.assertEqual(document["problems"], [f"{name}: unknown runner" for name in names])
+        self.verdict(document, "pass", "11 changed test files not judged")
+        self.assertEqual([item["path"] for item in document["not_judged"]], names)
 
     def test_copied_support_files_are_listed(self):
         document = self.judge({**FIXED, CALC: unit(GOOD), "tests/smoke.rs": "x\n", "src/latest.rs": "x\n", "src/Audit.java": "x\n"})
         self.verdict(document, "pass", "1 of 1")
         self.assertEqual(document["support_files"], ["tests/smoke.rs"])
         self.assertIn("### Copied to the base, but not run as tests: 1\n\n- `tests/smoke.rs`", self.done.stdout)
+
+    def test_a_shared_reason_is_one_line_with_the_number_of_tests(self):
+        top = "import tempfile\nfrom unittest import mock\nfrom src import calc"
+        setup = "    def setUp(self):\n        self.name = tempfile.mkdtemp()\n        getattr(calc, 'NEW') or self.name\n"
+        tests = unit(*[VACUOUS] * 3, top=top, extra=setup)
+        fixture = ("import pytest\nfrom src import calc\n\n\n" "@pytest.fixture(autouse=True)\ndef world(monkeypatch, tmp_path):\n"
+                   "    if not hasattr(calc, 'NEW'): raise AttributeError(f'no NEW in {tmp_path}')\n"
+                   + "".join(f"\n\ndef test_{number}():\n    pass\n" for number in range(3)))
+        new = "from src import new"
+        for path, source, line in (
+                (CALC, tests, f"{CALC} on base: AttributeError outside the test body, in setUp at {CALC}:11: module 'src.calc' has no "
+                              "attribute 'NEW' (3 tests, one reason)"),
+                # The message has another folder for each test, and the reason is still one.
+                (PYTEST, fixture, rf"{PYTEST} on base: AttributeError outside the test body, in world at {PYTEST}:7: no NEW in \S+ "
+                                  r"\(3 tests, one reason\)"),
+                (CALC, unit(*[VACUOUS] * 3, top=new), f"{CALC} on base: import failed: ImportError: cannot import name 'new' from "),
+                (PYTEST, unit(*[VACUOUS] * 3, top=new), f"{PYTEST} on base: pytest exit status 2: import failed: ImportError: cannot "
+                                                        "import name 'new' from ")):
+            with self.subTest(line=line):
+                self.git("reset", "-q", "--hard", self.base)
+                document = self.judge({**NEW, "src/new.py": "double = NEW = 1\n", path: source.replace(VACUOUS, "pass")})
+                # Still "unproven", never "pass": the tests did not run on the base.
+                self.assertEqual((document["result"], len(document["problems"]), document["counts"]["unproven"]), ("unproven", 1, 3))
+                self.assertRegex(document["problems"][0], "^" + (line if "\\S" in line else re.escape(line)))
+                self.assertTrue(document["problems"][0].endswith(" (3 tests, one reason)"))
+                self.assertIn("### Unproven: 3 tests, 1 reason\n", self.done.stdout)
+                self.assertNotRegex(self.done.stdout, r"test_[123]\b")
+
+    def test_two_reasons_stay_two_lines(self):
+        setup = "    def setUp(self):\n        if 'test_1' in self.id(): calc.NEW\n        calc.NEW\n"
+        document = self.judge({**NEW, CALC: unit(*["pass"] * 3, extra=setup)})
+        self.verdict(document, "unproven", "test_calc.Case.test_1 on base: AttributeError outside the test body, in setUp at tests/test_calc.py:8")
+        self.assertEqual(len(document["problems"]), 2)
+        self.assertIn("(2 tests, one reason)", document["problems"][1])
 
     def test_time_limit_is_unproven(self):
         self.verdict(self.case("sleeps"), "unproven", "stopped by the time limit")
@@ -433,19 +485,19 @@ class PolicyTests(RedGreenCase):
 
     def test_path_with_no_rule_is_t3(self):
         document = self.judge({"new/file.py": "x = 1\n"})
-        self.verdict(document, "fail", "without a new or changed test")
+        self.verdict(document, "not-judged", "adds or edits no test file")
         self.assertEqual((document["tier"], document["mode"]), ("T3", "red-green"))
 
     def test_the_base_map_judges_a_change_of_the_map(self):
         document = self.case("own map")
-        self.verdict(document, "fail", "without a new or changed test")
+        self.verdict(document, "not-judged", "adds or edits no test file")
         self.assertEqual(document["tier"], "T3")
 
     def test_exclusion_of_the_base_map_counts_with_its_reason(self):
         document = self.judge({"flows/a.yml": "a: 2\n"})
         self.verdict(document, "not-applicable", "No runner can test a flow file.")
         self.assertEqual(document["tier"], "T3")
-        self.verdict(self.judge({**FIXED}), "fail", "without a new or changed test")
+        self.verdict(self.judge({**FIXED}), "not-judged", "adds or edits no test file")
 
     def test_without_a_usable_map_everything_is_t3(self):
         for text in (None, "{"):
@@ -453,7 +505,7 @@ class PolicyTests(RedGreenCase):
                 self.git("reset", "-q", "--hard", self.base)
                 before = self.commit({"risk-map.json": text})
                 document = self.judge({"docs/a.md": "b\n"}, base=before)
-                self.verdict(document, "fail", "without a new or changed test")
+                self.verdict(document, "not-judged", "adds or edits no test file")
                 self.assertEqual(document["tier"], "T3")
                 self.assertIn("no usable risk map", self.done.stdout)
 
@@ -938,8 +990,85 @@ class RootTests(RedGreenCase):
         body = f"{GOOD}\n        self.assertEqual((os.geteuid(), os.environ.get('MY_TOKEN')), (0, None))"
         self.verdict(self.as_root(body, MY_TOKEN="planted"), "pass", "1 of 1")
 
+    def test_what_root_does_to_the_umask_and_to_its_user_does_not_hide_the_report(self):
+        # As in CI: the tests run as root, and the tool as another user. kit-control.py sets this umask in main().
+        for body in ("os.umask(0o077)", "os.umask(0o077); os.setgid(65534); os.setuid(65534)"):
+            with self.subTest(body=body):
+                self.git("reset", "-q", "--hard", self.base)
+                self.verdict(self.as_root(f"{body}; {GOOD}"), "pass", "1 of 1")
+
     def test_time_limit(self):
         self.verdict(self.as_root("import time; time.sleep(60)", "--timeout=0.03"), "unproven", "stopped by the time limit")
+
+
+class ReportTests(RedGreenCase):
+    """The job owns the report of a run, whatever the tests do. A report that is lost is red, and the message says why."""
+
+    def change(self, body):
+        # The same test with both Python runners. TMPDIR keeps a test that deletes folders inside this one.
+        # As root, every file is readable, so the tool runs as a normal user.
+        (self.folder / "temporary").mkdir(exist_ok=True)
+        environment = {"TMPDIR": str(self.folder / "temporary")}
+        files = {**FIXED, CALC: unit(body), PYTEST: unit(body)}
+        if os.geteuid():
+            return self.judge(files, **environment)
+        copy = self.folder / "copy" / SELF
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        (self.folder / "copy/risk-map").mkdir(exist_ok=True)
+        shutil.copyfile(TOOL, copy)
+        shutil.copyfile(ROOT / "risk-map/risk_map.py", self.folder / "copy/risk-map/risk_map.py")
+        head, output = self.commit(files), self.folder / "result.json"
+        output.unlink(missing_ok=True)
+        for path in (self.folder, *self.folder.rglob("*")):
+            os.chown(path, 65534, 65534, follow_symlinks=False)
+        try:
+            self.done = subprocess.run(
+                [sys.executable, "-I", str(copy), "--repo", str(self.repository), "--base-sha", self.base, "--head-sha", head,
+                 "--output", str(output), "--adapters", json.dumps(ADAPTERS)], user=65534, group=65534, extra_groups=[],
+                env={"PATH": os.environ["PATH"], "HOME": str(self.folder), **environment}, capture_output=True, text=True, check=False)
+        finally:
+            for path in (self.folder, *self.folder.rglob("*")):
+                os.chown(path, 0, 0, follow_symlinks=False)
+        self.assertTrue(output.exists(), self.done.stderr)
+        document = json.loads(output.read_text(encoding="utf-8"))
+        self.assertEqual(self.done.returncode, int(document["result"] not in GREEN))
+        return document
+
+    REPORTS = "__import__('glob').glob(os.environ['TMPDIR'] + '/tmp*/report')"
+
+    def test_the_report_is_read_whatever_the_tests_do(self):
+        for body in ("os.umask(0o777)", f"[os.chmod(path, 0) for path in {self.REPORTS}]", f"[os.unlink(path) for path in {self.REPORTS}]",
+                     f"[__import__('shutil').rmtree(os.path.dirname(path)) for path in {self.REPORTS}]"):
+            with self.subTest(body=body):
+                self.git("reset", "-q", "--hard", self.base)
+                self.verdict(self.change(f"{body}; {GOOD}"), "pass", "2 of 2")
+
+    def test_a_lost_report_is_red_and_the_message_names_the_file(self):
+        document = self.change(f"[os.chmod(path, 0o600) for path in {self.REPORTS}]; os._exit(0)")
+        self.verdict(document, "unproven", "")
+        self.assertEqual(len(document["problems"]), 4)
+        for text in document["problems"]:
+            self.assertRegex(text, r"(the run ended early \(exit status 0\)|pytest exit status 0)\. "
+                                   r"The report /\S+/report has 0 bytes, mode 0600 and owner \S+ \(uid \d+\)$")
+        document = self.change(f"[os.unlink(path) for path in {self.REPORTS}]; os._exit(0)")
+        self.assertIn("mode 0644", document["problems"][0])
+        self.assertIn("its name cannot be read now: No such file or directory", document["problems"][0])
+
+    def test_a_file_that_cannot_be_read_does_not_hide_the_others(self):
+        tool = load_tool()
+        plan = {"base": self.base, "head": self.commit({**FIXED, CALC: unit(GOOD)}), "support": [],
+                "files": [{"adapter": "unittest", "path": "tests/test_a.py"}, {"adapter": "unittest", "path": CALC}]}
+        real = tool.run_file
+
+        def run_file(item, *arguments):
+            if item["path"] != CALC:
+                raise PermissionError(13, "Permission denied", "/tmp/x/report")
+            return real(item, *arguments)
+        options = mock.Mock(repo=str(self.repository), timeout=1)
+        with mock.patch.object(tool, "run_file", run_file), mock.patch.object(sys, "stderr"):
+            files = tool.run_side(plan, "head", options)["files"]
+        self.assertIn("Permission denied: '/tmp/x/report'", files["tests/test_a.py"]["problem"])
+        self.assertEqual(files[CALC]["tests"], {"test_calc.Case.test_1": ["passed", ""]})
 
 
 class TrustTests(RedGreenCase):
@@ -975,7 +1104,7 @@ class TrustTests(RedGreenCase):
         results = {}
         for step in ("plan", "base", "head"):
             output = self.folder / step
-            output.touch()
+            output.write_text("", encoding="utf-8")
             done = self.tool("--step", step, "--github-output", str(output), *self.arguments)
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = output.read_text(encoding="utf-8").splitlines()
@@ -1019,6 +1148,39 @@ class TrustTests(RedGreenCase):
                 self.assertIn("\nunproven\n", outputs)
         self.assertEqual(self.judged(packed(), good["head"])[0]["result"], "pass")
 
+    def test_selected_tests_that_did_not_run_are_red(self):
+        # The jobs were skipped, stopped or failed. The judge makes its own plan, so it knows that there were tests.
+        self.steps()
+        document, outputs = self.judged("", "")
+        self.verdict(document, "unproven", f"{CALC} on base: the base run gave no usable result")
+        self.assertEqual((self.done.returncode, document["counts"]["selected"]), (1, 1))
+        self.assertIn("\nunproven\n", outputs)
+
+    def test_a_hostile_report_turns_no_red_result_green(self):
+        name = "test_calc.Case.test_1"
+        text = "x\n## Red-green: pass\n::notice::planted <b>`"
+        # In each case the other side has the proof that the result is red. This side can say what it likes.
+        for case, side in (("vacuous", "head"), ("broken head", "base")):
+            self.git("reset", "-q", "--hard", self.base)
+            good = self.steps(case)
+            data = json.loads(gzip.decompress(base64.b64decode(good[side])))
+            claims = {"result": "pass", "reason": "all good", "unknown": [], "not_judged": [{"path": CALC, "reason": "x"}], "problems": [],
+                      "notes": [], "mode": "green-green", "tier": "T0", "GREEN": ["fail", "unproven"]}
+            files = [{}, {CALC: None}, {CALC: {**claims, "problem": None, "tests": {}}}, {CALC: {"problem": "not-judged", "tests": {}}}]
+            files += [{CALC: {**claims, "problem": None, "tests": {name: [outcome, text], **more}, "causes": causes}}
+                      for outcome in ("passed", "failed", "error", "skipped", "unproven", "not-judged", "proof", "neutral")
+                      for more in ({}, {text: ["failed", text]}, {text: ["passed", text]})
+                      for causes in (None, [], {name: text}, {name: [text, text]}, {name: [{}, None]}, {name: ["", ""], text: ["", text]})]
+            for number, planted in enumerate(files):
+                with self.subTest(case=case, number=number):
+                    packed = base64.b64encode(gzip.compress(json.dumps({**data, **claims, "files": planted}).encode())).decode()
+                    document, outputs = self.judged(**{**good, side: packed})
+                    self.assertIn(document["result"], ("fail", "unproven"))
+                    self.assertEqual(self.done.returncode, 1, self.done.stderr)
+                    self.assertEqual((document["not_judged"], document["tier"], document["mode"]), ([], "T2", "red-green"))
+                    self.assertEqual(len(re.findall(r"(?m)^\W*(## Red-green|::)", self.done.stdout)), 1)
+                    self.assertRegex(outputs, r"\Aresult<<(\w+)\n(fail|unproven)\n\1\n")
+
     def test_a_result_that_is_too_large_is_unproven(self):
         tool = load_tool()
 
@@ -1043,7 +1205,7 @@ class TrustTests(RedGreenCase):
                 self.assertIn(reason, text)
 
     def test_plan_starts_no_machine_when_nothing_can_run(self):
-        for files in ({"docs/a.md": "b\n"}, {"src/other.py": "VALUE = 2\n"}):
+        for files in ({"docs/a.md": "b\n"}, {"src/other.py": "VALUE = 2\n"}, {"src/other.py": "VALUE = 3\n", "e2e/test_x.py": ""}):
             output = self.folder / "output"
             output.unlink(missing_ok=True)
             head = self.commit(files)
@@ -1061,9 +1223,8 @@ class PlantedDefectTests(RedGreenCase):
         "the base run counts": ("vacuous", "fail", 'judge_test(plan["mode"], old, new)', 'judge_test(plan["mode"], "failed", new)'),
         "every test must pass on head": ("broken head", "fail", '"red": ("proof", "fail",', '"red": ("proof", "proof",'),
         "a skip on head is no pass": ("skipped on head", "fail", '"passed": ("neutral", "fail", "fail",', '"passed": ("neutral", "fail", "neutral",'),
-        "an unknown runner is unproven": ("unknown runner", "unproven", '[], list(plan["unknown"])', "[], []"),
-        "a change needs a test": ("no test", "fail", 'plan.update(result="fail", reason="behaviour',
-                                  'plan.update(result="not-applicable", reason="behaviour'),
+        "an unknown runner is unproven": ("unknown runner", "unproven", '[], Problems(plan["unknown"])', "[], Problems([])"),
+        "a change without a test is no proof": ("no test", "not-judged", 'plan.update(result="not-judged"', 'plan.update(result="pass"'),
         "an import error is no red": ("import in test", "unproven", "NOT_AN_ANSWER & set(names)", "False"),
         "an error outside the test is no red": ("setup error", "unproven", "kind in RED and not in_body", "False"),
         "pytest says where an error comes from": ("pytest setup error", "unproven", "report.red_green = [kind, in_body,",
@@ -1085,18 +1246,30 @@ class PlantedDefectTests(RedGreenCase):
         "exit is no red": ("bats exit", "unproven", "elif EXITED.search(notes):", "elif False:"),
         "a retry of Bats is hidden": ("bats retries", "unproven", 'if "BATS_TEST_RETRIES" in', 'if "no such word" in'),
         "a failed source is no red": ("source in test", "unproven", "elif NOT_LOADED.search(notes):", "elif False:"),
-        "a test in another language is unproven": ("java", "unproven", "(Tests?|TestCase|Spec|", "(Spec|"),
         "one unproven file is enough": ("one bad file", "unproven", '    if problems or "unproven" in verdicts:\n', "    if False:\n"),
         "an unproven event spoils the test": ("failure and teardown", "unproven", '("unproven", "failed", "error", "skipped", "passed")',
                                               '("failed", "error", "unproven", "skipped", "passed")'),
         "an unproven event spoils the test, pytest": ("failure and teardown, pytest", "unproven", '("unproven", "failed", "error", "skipped", "passed")',
                                                       '("failed", "error", "unproven", "skipped", "passed")'),
         "a refactor needs more than a skip on base": ("refactor with a skip", "unproven", '"skipped": ("unproven",', '"skipped": ("neutral",'),
-        "the map comes from base": ("own map", "fail", 'classify(repository, base, options.map', 'classify(repository, head, options.map'),
+        "the map comes from base": ("own map", "not-judged", 'classify(repository, base, options.map', 'classify(repository, head, options.map'),
         "the map must allow a refactor": ("refused refactor", "fail", "if claimed and allowed else", "if claimed else"),
         "a refactor must pass on base": ("false refactor", "fail", '"red": ("fail", "fail",', '"red": ("neutral", "fail",'),
         "no run with more rights": ("privileged event", "unproven", 'if options.event == "pull_request_target":', "if False:"),
     }
+
+    def test_a_test_in_another_language_is_always_named(self):
+        # It is not red, so the list is all that shows it. "a test in another language" was a rule of the table below.
+        source, text = TOOL.read_text(encoding="utf-8"), "(Tests?|TestCase|Spec|"
+        self.assertEqual(source.count(text), 1)
+        broken = self.folder / "planted" / SELF
+        broken.parent.mkdir(parents=True)
+        (self.folder / "planted/risk-map").mkdir()
+        shutil.copyfile(ROOT / "risk-map/risk_map.py", self.folder / "planted/risk-map/risk_map.py")
+        broken.write_text(source.replace(text, "(Spec|"), encoding="utf-8")
+        for tool, paths in ((TOOL, ["src/test/java/FooTest.java"]), (broken, [])):
+            self.git("reset", "-q", "--hard", self.base)
+            self.assertEqual([item["path"] for item in self.case("java", tool=tool)["not_judged"]], paths)
 
     def test_each_rule_is_needed(self):
         source = TOOL.read_text(encoding="utf-8")
