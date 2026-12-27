@@ -340,6 +340,14 @@ shared format_clearance, parse_clearance and latch_statuses. Publish the changed
 receipt through init's bootstrap PR promptly; until it merges the monitor may
 latch the anchor, and the Owner then needs gate-clear.
 
+One overlap stays: a latch job that got the old clearance before the refresh, and
+posts after the refresh read the statuses again, latches the old anchor only. The job
+cannot read the variable again, because GITHUB_TOKEN has no variables scope (see
+below). The effect is small. The refresh proved gate coverage up to the new anchor,
+decision 11 checks every later caller or CODEOWNERS change, and logins refuse while
+the gate is missing. If the gate is still missing, the next latch job that gets the new
+clearance latches the new anchor.
+
 GITHUB_TOKEN cannot write variables: its
 [permissions table](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)
 has no variables scope, and
@@ -419,6 +427,14 @@ No live probe was performed in local tests.
   attempt during evaluation refuses. Recheck the listing and jobs before approval. The
   [jobs API](https://docs.github.com/en/rest/actions/workflow-jobs) names the
   successful job `gate`. Decision 11 refuses until this evidence matches.
+  Runs in public repositories, read on 2026-12-27, show another form for a workflow
+  that a ruleset requires: path is only `.github/workflows/<file>`, without source and
+  SHA, referenced_workflows lists only the workflows that the file calls, and
+  workflow_url contains `/actions/required_workflows/`. Those rules follow a branch;
+  a rule with a `sha` was not seen. If the gate's runs have this form too, the collector,
+  sf-approve and decision 11 refuse every one of them: no machine approval, and no
+  login after a caller change until gate-clear. Do this probe before you rely on
+  carve-out mode. One shared matcher waits for its result (issue 82).
 - P16: [vars](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)
   supplies SF_MERGE_GATE_CLEARANCE to a ruleset run. An empty value refuses
   logins and appends no latch status.
