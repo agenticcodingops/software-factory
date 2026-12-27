@@ -56,7 +56,8 @@ Every tailnet lint and plan takes the operator from `tailnet_operator_login` in
 Run names follow `ph-<op> <target|all|push> <action|run>`, and an automatic
 ph-power stop appends a space and `session-<start run id>`; displayed job names
 follow `<caller job> / <called job>`, for example `target-demo / host`,
-`run / host` and `target-demo / rebuild`.
+`run / host` and `target-demo / rebuild`. The resolve job of ph-move also names its
+two targets: `run / resolve demo to sample`.
 
 `callers.parse(text, caller, source=callers.SOURCE)` accepts only the four basenames below and returns
 CallerJob objects containing target, pinned uses, permissions and zero-based,
@@ -984,26 +985,32 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
 - Release (issue 97). Release-source prints the RELEASE manifest
   `config/receipts/move-release-<from>.json` (`move.RELEASE_KEYS`,
   `release_manifest_valid`: the fence's run, attempt, backup ID, `fenced_at` and
-  source SHA, the device outcome `deleted` or `absent`, and a `released_at` at
-  least `ACTIVITY_LAG` after `fenced_at`), only after a normal fence and a device
-  step. Cutover reads it before any host change and again just before the first
+  source SHA, and a `checked_at` at least `ACTIVITY_LAG` after `fenced_at`), only
+  after a normal fence. That run deletes nothing. The next run finds the manifest
+  on main (`_names_fence`), makes the checks again and deletes the device, so a
+  run that dies after the deletion loses no proof (issue 139). Cutover reads it before any host change and again just before the first
   one; it refuses `move-manifest-missing` or `move-manifest-invalid` like any
   manifest and `move-release-invalid` when it does not name the committed fence
   or comes from the fence's own run. Cutover logs a destination that already
-  holds the hostname and refuses `old-device-present` when two devices name it.
+  holds the hostname and refuses `old-device-present` when two devices name it or
+  when the source still owns a device.
 - Fence receipts (issue 98). `_trusted_fence_receipts` lists
   `receipts/<from>/move-fence-<run>-<attempt>.json`, reads each one's oldest blob
   version (`az storage blob list --include v`, then `download --version-id`),
   requires a complete non-skipped fence record of the source whose stamp is its
   name's, and a run attempt that the GitHub API shows as a ph-move run whose job
   `run / fence` concluded `success` across `fenced_at` (`move.FENCE_JOB`, a
-  live-probe assumption). Untrusted receipts are logged and alerted
+  live-probe assumption) and whose job `run / resolve <from> to <to>` names the
+  receipt's two targets (`move.RESOLVE_JOB`). A successful fence run of an older
+  release does not name them, so its receipt cannot be checked. A fence run that skips or re-prints creates its
+  own receipt name too, with `fenced: false` (`move._no_fence`), so a host cannot
+  fill the name of a successful run. Untrusted receipts are logged and alerted
   (`deploy-failed`, key `fence-receipt-untrusted-<name>`) and ignored; two
   trusted receipts that disagree refuse `fence-receipts-invalid`. A receipt
   that cannot be checked (blob or run unreadable, or content invalid) refuses
   `fence-receipts-invalid` too, because it may be the newest one (issue 139). It
-  is ignored when GitHub answers that its run is no successful fence (a 404
-  included), when Azure wrote the blob outside the time of that fence job, when
+  is ignored when GitHub answers that its run is no successful fence of this
+  source (a 404 included), when Azure wrote the blob outside the time of that fence job, when
   a trusted fence is newer, or, in the fence, when the source runs. The fence
   re-prints the newest trusted receipt only while the source is deallocated and
   `_logged_start` finds no start since its final backup; otherwise a fresh fence

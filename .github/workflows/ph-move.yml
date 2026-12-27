@@ -113,6 +113,8 @@ jobs:
       - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py self-verify
       - run: python3 -I sf/hosting/paperclip-hermes/tools/sf-workflow.py print-claims
   resolve:
+    # move.py reads the source and the destination of a fence from this name (move.RESOLVE_JOB). A server cannot write it.
+    name: resolve ${{ inputs.from_target }} to ${{ inputs.to_target }}
     if: ${{ !inputs.probe_only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
