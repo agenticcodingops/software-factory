@@ -132,6 +132,11 @@ class ReviewedTrustPlanTests(unittest.TestCase):
                 self.assertEqual(inspector.role_definition_findings(plan), [])
                 self.assertEqual(inspector.inspect_plan(plan, trust_plan=True), [])
 
+    def test_the_table_of_target_roles_has_only_the_reviewed_roles(self):
+        # The plans above show that no role is missing. An added role would let a wider grant pass.
+        self.assertEqual({(identity, role) for identity, roles in inspector.TARGET_ROLES.items() for role in roles},
+                         {(identity, role) for identity, role, _ in TARGET_GRANTS})
+
     def test_inputs_come_from_the_audit_outputs_without_variables(self):
         plan = trust_plan()
         inputs = {key: entry["value"] for key, entry in plan.pop("variables").items()}
