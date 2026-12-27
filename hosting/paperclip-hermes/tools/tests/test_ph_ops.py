@@ -1521,7 +1521,7 @@ class ReceiptAlertAPITests(FakeAPITestCase):
             """The state of the issue after a ph-ops run that read this backup."""
             run=ops.Run("primary","ph-ops.yml",lambda:NOW,always_on_cache=False,power="deallocated")
             run.vm={"id":RESOURCE,"timeCreated":created.isoformat()}
-            backups=[dict(completed_at=at.isoformat(),backup_id=uuid.uuid4().hex) for at in (failed-timedelta(days=1),backup)]
+            backups=[dict(target="primary",vm_id=RESOURCE,completed_at=at.isoformat(),backup_id=uuid.uuid4().hex) for at in (failed-timedelta(days=1),backup)]
             with (mock.patch.object(ops.Run,"groups",return_value=(backups,[],[])),mock.patch.object(ops,"configured",return_value=24),
                   mock.patch.object(ops.receipts,"migration_map",return_value=None)):
                 ops.dead_man(run)
