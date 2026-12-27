@@ -64,7 +64,7 @@ step gave it that right.
    az storage blob list --auth-mode login --subscription <vault-subscription-id> \
      --account-name <prefix>backups --container-name backups \
      --prefix backups/paperclip-hermes- --include m \
-     --query "sort_by([].{completed:metadata.completed_at, reason:metadata.reason, target:metadata.target, kit:metadata.kit_commit, modified:metadata.kit_modified, name:name}, &name)" \
+     --query "sort_by([].{completed:metadata.completed_at, reason:metadata.reason, target:metadata.target, kit:metadata.kit_commit, modified:metadata.kit_modified || 'missing', name:name}, &name)" \
      -o table
    ```
 
@@ -75,8 +75,8 @@ step gave it that right.
    - the data is bad: the newest one that is **older** than the bad change.
 
    Its `modified` must be `false`. With `true` or `unknown`, somebody may have changed the kit files on the server that
-   made it, and a restore can refuse it: choose another one. If there is none, stop and report, and delete nothing. If
-   `modified` is empty, the backup is from v0.11.0 or earlier: item 7 looks inside it.
+   made it, and a restore can refuse it: choose another one. If there is none, stop and report, and delete nothing.
+   `missing` is normal for a backup from v0.11.0 or earlier: item 7 looks inside it.
 
 3. Write down its `name` and its `kit`. Set the name:
 
@@ -111,7 +111,7 @@ step gave it that right.
    `age` asks for the passphrase of the key file. Expected: `OPENS`. A message that no identity
    matched the recipients means that another key made this backup: look for the older key file.
 
-7. Only if `modified` was empty in item 1: look for the same value inside the backup. This writes nothing to the disk
+7. Only if `modified` was `missing` in item 1: look for the same value inside the backup. This writes nothing to the disk
    either:
 
    ```sh
@@ -437,6 +437,10 @@ it.
 If it fails, because a service is not healthy for example, **stop**. If you go on without this copy, the
 present data is gone for good. Report first, unless you are sure that you do not need it.
 
+**If `recover` failed in part 1**, you cannot make this copy: the kit refuses every new backup while the interrupted one
+is open. Everything that is newer than the backup you restore is then lost. Go on to part 3 only if you are sure that you
+do not need it. Otherwise stop and report.
+
 ### 3. Encrypt the backup again for this server
 
 The server never gets your backup key. It makes a key for one use, and you encrypt the backup again for that
@@ -490,7 +494,7 @@ key.
    ```sh
    sudo bash /opt/software-factory/current/restore.sh --fenced --verify-only \
      --archive /var/tmp/recovery.tar.age --identity /run/paperclip-hermes/restore.key \
-     --target /opt/software-factory/restored --work-dir /data
+     --target /opt/software-factory/restored --hostname <host-dns-name> --work-dir /data
    ```
 
    Expected: `Verified recovery bundle hashes and manifest`, and then `This kit can restore this backup`. It changes
@@ -500,17 +504,21 @@ key.
      [make a replacement server](#cases-1-and-2-make-a-replacement-server) at the release of the backup. Do not switch
      the kit of a running server by hand. If the message also says `with local changes`, no release has this kit: choose
      another backup;
-   - `--activate requires an unmodified kit at a known commit`: somebody changed the kit on this server. Stop and report.
+   - `--activate requires an unmodified kit at a known commit`: somebody changed the kit on this server. Stop and report;
+   - `Restore target must be a new or empty directory`: an earlier restore left files there. Do not delete them: the
+     applications may use them. Write `/opt/software-factory/restored-2` as `--target`, here and in part 6.
 
-   **If the second line is missing**, this server has a kit of v0.11.0 or earlier, which does not compare the kit files.
-   Do it yourself:
+   **If the second line is missing**, this server has a kit of v0.11.0 or earlier, which does not compare the kit files or
+   look at the target. Do it yourself:
 
    ```sh
    sudo git -C /opt/software-factory/current/ rev-parse HEAD
    sudo git -C /opt/software-factory/current/ status --porcelain -- .
+   sudo ls -A /opt/software-factory/restored
    ```
 
-   Go on only if the first command prints the `kit_commit` of your backup and the second prints nothing.
+   Go on only if the first command prints the `kit_commit` of your backup and the second prints nothing. The third must
+   print nothing, or `No such file or directory`. If it prints names, use `/opt/software-factory/restored-2` as above.
 2. **On your computer**, only if you made a replacement and the old VM still exists: run the check of
    [step 2, item 3](#cases-1-and-2-make-a-replacement-server) there again. It must still print `PowerState/deallocated`.
    `--fenced` in the commands is only your promise that no other server runs with this data. The kit cannot check it.
@@ -532,7 +540,7 @@ The commands of parts 5 and 6 come from the code and have never run on a real se
 first run. Try it once while the server holds only test data.
 
 **From here on the applications are down, and the present data is deleted.** Go on only if every check of part 4 is
-good and you have the copy of part 2.
+good, and you have the copy of part 2 or, as part 2 says, are sure that you do not need it.
 
 1. **On the server**, look at the state once more with `sudo /opt/software-factory/current/sfctl status`. `service-op`
    must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
