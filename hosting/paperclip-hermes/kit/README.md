@@ -39,7 +39,7 @@ Accepted pilot exposure: Hermes binds its API (8642) and dashboard (9119) to
 `0.0.0.0`, including its shared sandbox-network interface. Code in the SSH
 sandbox can reach both over plain HTTP, bypassing Caddy; API endpoints other
 than the health check require the bearer key, and the dashboard requires its
-separate login. Treat code in
+separate login. The `kit-e2e` job checks both with the real image. Treat code in
 this pilot as trusted and keep it confined to the fixture repository. Bridge-only
 listener binding is deferred until a live Docker test proves both the Caddy
 upstream and the `127.0.0.1:9119` publish/Serve route still work; this revision
