@@ -2,7 +2,7 @@
 Description=Update Docker and Tailscale, unless a host operation is running
 Wants=network-online.target
 # Not after Ubuntu's own updates (apt-daily-upgrade.service): they can take long, and after a start the applications wait for this unit.
-# apt waits 5 minutes for their lock. Then the next run tries again.
+# The update waits 5 minutes for their lock. Then the next run tries again.
 After=network-online.target docker.service
 RequiresMountsFor=/data
 

@@ -30,8 +30,12 @@ cd -- "$kit"
 install -d -m 0700 -o root -g root /run/paperclip-hermes
 exec 9>>/run/paperclip-hermes/bootstrap.lock
 # The daily update of Docker holds this lock for at most 50 minutes: wait for it, but not for another bootstrap.
-while state=$(systemctl show --property=ActiveState --value paperclip-hermes-update.service); ! flock -n 9; do
-    [[ $state == activating ]] || die 'Another bootstrap is running.'
+update_state() {
+    systemctl show --property=ActiveState --value paperclip-hermes-update.service
+    cat /run/paperclip-hermes/update-phase 2>/dev/null || true
+}
+while state=$(update_state); ! flock -n 9; do
+    [[ $state == $'activating\nlocked' ]] || die 'Another bootstrap is running.'
     sleep 2
 done
 if [[ $prepare_only == no ]]; then

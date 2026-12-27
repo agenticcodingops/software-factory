@@ -16,7 +16,9 @@ import tempfile
 import time
 
 LOCKS = Path('/run/paperclip-hermes')
-DONE = 'update-done'  # in LOCKS: this run restarts nothing any more. 'sfctl start-services' waits for it.
+# In LOCKS, for the commands of the kit: 'locked' while this run holds the locks, 'done' when it restarts nothing any more.
+PHASE = 'update-phase'
+DPKG = Path('/var/lib/dpkg')
 STATE = Path('/data/paperclip-hermes')
 CONFIG = Path('/etc/paperclip-hermes/config.json')
 HEALTH = ['/opt/software-factory/current/sfctl', 'health']
@@ -67,7 +69,22 @@ def locks():
             fcntl.flock(bootstrap, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise Postponed('bootstrap.sh is running') from None
+        (LOCKS / PHASE).write_text('locked')
         yield
+
+
+def package_lock():
+    """Wait until no other program installs packages: then an unfinished package was cut off."""
+    with (DPKG / 'lock-frontend').open('a') as lock:
+        end = time.monotonic() + WAIT / 2
+        while True:
+            try:
+                fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return
+            except OSError:
+                if time.monotonic() >= end:
+                    raise Postponed('another program installs packages') from None
+                time.sleep(1)
 
 
 def installed(names):
@@ -88,7 +105,14 @@ def update(started):
     config = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
     wanted = (*(DOCKER if config.get('docker_updates', True) else ()), 'tailscale')
     before = installed(wanted)
-    run('dpkg', '--force-confold', '--configure', '-a')  # finishes an update that was cut off
+    package_lock()
+    # apt refuses to work while dpkg has files in 'updates'.
+    repair = any((DPKG / 'updates').iterdir()) or bool(
+        subprocess.run(['dpkg', '--audit'], env=ENVIRONMENT, stdout=subprocess.PIPE, check=False).stdout.strip())
+    if repair:  # An update was cut off. Its end can restart services too.
+        started()
+        if not run('dpkg', '--force-confold', '--configure', '-a'):
+            raise RuntimeError('dpkg could not finish an update that was cut off')
     held = subprocess.run(['apt-mark', 'showhold'], env=ENVIRONMENT, stdout=subprocess.PIPE, text=True, check=True).stdout.split()
     names = [name for name in before if name not in held]
     if names:
@@ -103,7 +127,7 @@ def update(started):
         # The packages restart containerd, Docker with all containers, and Tailscale. They ignore a restart that fails.
         if not run(*install, *names):
             raise RuntimeError('apt could not install the new versions')
-    return installed(wanted) != before, names, [name for name in before if name in held]
+    return repair or installed(wanted) != before, names, [name for name in before if name in held]
 
 
 def healthy():
@@ -119,29 +143,49 @@ def main():
     os.umask(0o077)
     record = read(STATE / 'last-update.json')
     settled = record.get('result', 'ok') in ('ok', 'postponed')
-    (LOCKS / DONE).unlink(missing_ok=True)
+    postponed = None
+    (LOCKS / PHASE).unlink(missing_ok=True)
 
     def write(result, **changes):
         record.update(result=result, at=datetime.now(timezone.utc).isoformat(timespec='seconds'), **changes)
         STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile('w', prefix='.status-', dir=STATE, delete=False) as stream:
             json.dump(record, stream)
+            stream.flush()
+            os.fsync(stream.fileno())
         os.replace(stream.name, STATE / 'last-update.json')
+        # Without this, a power cut during the update could bring back the older record.
+        directory = os.open(STATE, os.O_RDONLY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+    started = []
+
+    def start():
+        started.append(1)
+        write('running')
 
     try:
         with locks():
-            changed, names, held = update(lambda: write('running'))
+            changed, names, held = update(start)
     except Postponed as reason:
+        postponed = reason
         print('Postponed to the next run:', reason)
-        if settled:  # An older failure stays visible until a run ends well.
-            write('postponed')
-        return 0
     except Exception as failure:
         write('failed')
         print('The update failed:', failure, file=sys.stderr)
         return 1
     finally:
-        (LOCKS / DONE).touch()
+        (LOCKS / PHASE).write_text('done')
+    if postponed:
+        if started and not healthy():  # A repair came before it.
+            write('unhealthy')
+            return 1
+        if settled or started:  # An older failure stays visible until a run ends well.
+            write('postponed' if settled else 'failed')
+        return 0
     current = datetime.now(timezone.utc).isoformat(timespec='seconds')
     # Without the lock: after a start of the host, 'sfctl start-services' now starts the applications.
     if (changed or not settled) and not healthy():

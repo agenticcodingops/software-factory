@@ -411,6 +411,8 @@ class Run:
     state: str = "uninitialized"
     proof: object = None
     kit: object = None
+    kit_at: object = None  # when the host gave its first status of this run
+    healthy: object = None  # True, False, or None when the host gave no answer
     gate: bool = True
     slots: int = 0
     transport_failed: bool = False
@@ -504,8 +506,9 @@ class Run:
     def observe_host(self):
         if self.power == "running" and self.mode != "refuse" and not self.transport_failed:
             try:
-                self.kit = runcmd.kit_status(self.target)
+                self.kit, self.kit_at = runcmd.kit_status(self.target), self.now()
                 health = runcmd.health(self.target)
+                self.healthy = health.get("healthy") if isinstance(health, dict) else None
                 self.state, self.proof = host_state(self.kit, health, self.vm["id"], self.vm["timeCreated"])
             except runcmd.RunCommandTransportError:
                 self.transport()
@@ -1573,10 +1576,12 @@ def updates(run):
     if result == "failed":
         problem = "The update did not end well."
     elif result == "running":
-        if run.now() - last < timedelta(hours=1):
-            return  # It still runs.
+        if (run.kit_at or run.now()) - last < timedelta(hours=1):
+            return  # It still ran when the host answered. This run can be much longer.
         problem = "The update was cut off, for example because the server stopped."
-    elif result == "unhealthy" and run.state == "unhealthy":
+    elif result == "unhealthy" and run.healthy is not True:
+        if run.healthy is not False:
+            return  # Nobody knows if it is healthy again.
         problem = "The health check failed after the update, and the server is still not healthy."
     elif result is None:
         return

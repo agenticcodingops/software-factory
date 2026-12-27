@@ -881,9 +881,18 @@ def clear_stale(parent):
             print('Removed stale private staging ' + path.name, file=sys.stderr)
 
 
+def update_phase():
+    try:
+        return (LOCK_DIR / 'update-phase').read_text()
+    except OSError:
+        return None
+
+
 def update_runs():
     # The update of Docker and Tailscale often runs just after the start of the host, when a workflow sends its first
-    # commands. They wait for it. The unit is 'activating' until it ends, for at most 50 minutes.
+    # commands. They wait while it holds the lock, for at most 50 minutes. The file alone can be left from a run that was killed.
+    if update_phase() != 'locked':
+        return False
     try:
         return run(['systemctl', 'show', '--property=ActiveState', '--value', UPDATE_UNIT]).strip() == 'activating'
     except Interrupted:
@@ -898,7 +907,7 @@ def wait_for_update():
     It can still wait for the network, or for the lock that this command would take, and restart Docker just after the start
     of the applications. This does not wait for the end of the unit: its health check needs the applications.
     """
-    while not (LOCK_DIR / 'update-done').exists():
+    while update_phase() != 'done':
         try:
             state = dict(line.split('=', 1) for line in run(['systemctl', 'show', '--property=ActiveState,Job', UPDATE_UNIT]).splitlines())
         except Interrupted:

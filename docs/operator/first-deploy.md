@@ -802,7 +802,7 @@ runs for more than 120 hours without a break, or that is used for production.
 | A missed nightly backup | after more than 26 hours without a backup, `ph-ops` takes one by day. This is one more pause. It opens an issue if that backup fails |
 | **GitHub Actions does not run** | no check of the backups, no stop at the expiry date, no alerts. `shutdown_time` does not protect you any more: **only the Azure budgets still act** ([details](cost.md#when-github-actions-does-not-run)) |
 | Reboots | about 04:00, only when an update needs it, as on every server ([details](#the-server-can-reboot-at-night)) |
-| Updates of Docker and Tailscale | about 03:00. A new Docker version restarts the apps ([details](#docker-and-tailscale-update-by-themselves)) |
+| Updates of Docker and Tailscale | normally 03:00, always one hour before the time of the reboot. A new Docker version restarts the apps ([details](#docker-and-tailscale-update-by-themselves)) |
 | Deploys | still not in the 150 minutes before `shutdown_time`, because of the nightly backup |
 
 ### Switch it on
@@ -918,7 +918,7 @@ Ubuntu's automatic updates
 and Docker and Tailscale come from their own. So the server updates these two itself, once a day. **Nobody has tested this on a real Azure
 server yet**, and a new Docker version can be newer than the one that we tested.
 
-- **When:** at 03:00 in its `timezone`, always one hour before [the time of the reboot](#the-server-can-reboot-at-night). A server that is off at
+- **When:** normally at 03:00 in its `timezone`, and always one hour before [the time of the reboot](#the-server-can-reboot-at-night). A server that is off at
   that time does it at its next start, before `ph-power` starts the apps. So `ph-power` can take some minutes longer.
 - **What restarts:** nothing on a day without a new version. A new Docker version restarts all apps, and work that runs in them at that
   moment stops. A new Tailscale version closes your open connections.

@@ -229,13 +229,14 @@ rollback. Its steps:
    `bootstrap.sh` runs. While the update holds the locks, other `sfctl` commands, backups and `bootstrap.sh` wait for it instead of refusing. So
    the first commands of `ph-power` after a start do not fail. A kit from before this unit does not wait: after a rollback, such a command can
    refuse once.
-2. `dpkg --configure -a` finishes an update that was cut off. Then `apt-get` reads the package sources and downloads the new versions. When
-   that fails, nothing has changed, and the next run tries again.
+2. If an update was cut off, `dpkg --configure -a` finishes it, and step 4 checks the health in any case. Then
+   `apt-get` reads the package sources and downloads the new versions. When that fails, no new version is installed, and the next run tries again.
 3. `apt-get install --only-upgrade` installs them. It keeps held packages and the configuration files of the kit, and it refuses to remove a
    package. The packages of Docker restart `containerd` and Docker with all containers, because the kit does not allow `live-restore`. The package of
    Tailscale restarts `tailscaled`. They ignore a restart that fails, so only the health check finds it.
-4. It gives the lock back and writes `/run/paperclip-hermes/update-done`. After a start of the host, `sfctl start-services` waits for this
-   file, also while the update still waits for the network or the lock. So Docker does not restart just after the applications have started. When something changed, or the last run did not end well, it runs `sfctl health` for up to 10 minutes.
+4. It gives the lock back and writes `done` to `/run/paperclip-hermes/update-phase`. After a start of the host, `sfctl start-services` waits for
+   this, also while the update still waits for the network or the lock. So Docker does not restart just after the applications have
+   started. When something changed, or the last run did not end well, the update runs `sfctl health` for up to 10 minutes.
 
 `/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`, the time of the last complete
 run (`current_at`: the packages were current, also when the health check failed then) and the number of packages that it left out because they
@@ -875,7 +876,7 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/paperclip-hermes/delivery.key` (0600 root) | **Never mounted** | Host delivery identity for encrypted join and backup-credential envelopes; not the long-term backup decryption identity |
 | `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,last-update,join-started,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence, the time a tailnet join last started (written just before the join; teardown uses it) and fixture-token expiry; excluded from application recovery payloads |
 | `/data/rollback/<run>` (0700 root) | Host only | Local upgrade rollback point; sensitive plaintext, separate from encrypted off-site recovery |
-| `/run/paperclip-hermes/{op.lock,restore.key}` | Host only, volatile | Shared operation lock and one-use staged-restore identity |
+| `/run/paperclip-hermes/{op.lock,restore.key,update-phase}` | Host only, volatile | Shared operation lock, one-use staged-restore identity, and what the daily update does now |
 | `/opt/software-factory/current` | Host only | Active kit symlink; project name stays stable across checkouts |
 | `/etc/paperclip-hermes/backup.env` (0600 root; parent 0700 root) | **Never mounted** | Backup destination SAS and public age recipient; exclude from every service and sandbox; long-term backup decryption identity must never be stored on this host |
 

@@ -24,12 +24,13 @@ def update():
         root = Path(directory)
         tools = root / 'tools'
         tools.mkdir()
+        (root / 'dpkg/updates').mkdir(parents=True)
         for name, rest in (('apt-get', 'sleep 3'), ('dpkg', ''), ('apt-mark', ''), ('dpkg-query', 'echo "tailscale installed 1"')):
             (tools / name).write_text(f'#!/bin/sh\necho {name} >> {root}/calls\n{rest}\n')
             (tools / name).chmod(0o755)
         script = (SOURCE / 'systemd/paperclip-hermes-update.py').read_text()
         for real, fixture in (('/run/paperclip-hermes', f'{root}/lock'), ('/data/paperclip-hermes', f'{root}/state'),
-                              ('/etc/paperclip-hermes', f'{root}/etc'), ('/opt/software-factory/current/sfctl', '/bin/true')):
+                              ('/etc/paperclip-hermes', f'{root}/etc'), ('/opt/software-factory/current/sfctl', '/bin/true'), ('/var/lib/dpkg', f'{root}/dpkg')):
             assert script.count(f"'{real}") == 1
             script = script.replace(f"'{real}", f"'{fixture}")
         (root / 'update').write_text(script)
@@ -75,7 +76,7 @@ def test_a_missed_update_runs_at_the_next_start_and_a_command_waits_for_it(updat
             break
         time.sleep(0.1)
     record = json.loads((update / 'state/last-update.json').read_text())
-    assert (record['result'], record['at']) == ('ok', record['current_at'])
+    assert record['result'] == 'ok' and record['at'] >= record['current_at']
 
 
 def test_the_applications_wait_for_an_update_that_still_waits_for_another_unit(update):

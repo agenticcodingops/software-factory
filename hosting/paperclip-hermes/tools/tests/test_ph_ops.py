@@ -982,6 +982,24 @@ class UpdateTests(Fixture, unittest.TestCase):
                 if problem:
                     self.assertIn(problem, alerted[0])
 
+    def test_the_health_counts_also_without_a_backup_or_restore_proof(self):
+        for health, expected in (({"healthy": False, "checks": {}}, (1, False)), (self.health, (0, True)), (None, (0, False))):
+            with self.subTest(health=health), mock.patch.object(ops, "host_state", return_value=("uninitialized", None)):
+                self.health = health
+                _, alerted, closed = self.observe("unhealthy")
+                self.assertEqual((len(alerted), closed), expected)
+
+    def test_a_long_run_does_not_take_an_ended_update_for_a_cut_off_one(self):
+        self.kit["updates"] = {"result": "running", "at": self.now.isoformat()}
+        run = ops.Run("primary", "ph-ops.yml", lambda: self.now + timedelta(hours=3))
+        run.vm, run.kit, run.kit_at = {"id": "vm"}, self.kit, self.now + timedelta(minutes=5)
+        with mock.patch.object(ops, "update_alert") as alert:
+            ops.updates(run)
+            alert.assert_not_called()
+            run.kit_at = self.now + timedelta(hours=2)
+            ops.updates(run)
+            alert.assert_called_once()
+
     def test_an_old_run_changes_no_alert_just_after_a_start(self):
         # The server was off for long, or nobody knows since when it runs.
         self.started = self.now - timedelta(minutes=119)
