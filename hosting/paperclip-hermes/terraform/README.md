@@ -300,7 +300,7 @@ Its unsigned runtime invoke URL comes from Azure
 must pass self-test before budgets authorize deallocation. The authoritative real-billing-period cost
 workflow remains a later package. Code never changes the subscription's spending limit.
 
-`budget_webhook = false` in the host file leaves out the Logic App, its role assignment and the action group that calls it,
+`"budget_webhook": false` in the host file leaves out the Logic App, its role assignment and the action group that calls it,
 and needs no `alert_application`. All thresholds stay and only send mails. The setting selects the source of
 `module.guardrails`: `modules/guardrails`, or `modules/guardrails-mail`, whose `main.tf` and `variables.tf` are links to the
 first. So the resources of an existing host keep their addresses, which `count` would change. Terraform needs a
