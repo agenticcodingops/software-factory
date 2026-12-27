@@ -998,6 +998,8 @@ Real move, in order:
    (`last-restore.json`, PR15) before its fence. The move restore runs the fence
    backup's own kit, so the fence refuses `restore-evidence-unsupported` before it
    changes messaging when the old host's `sfctl status` has no `last-restore` key.
+   That kit must also know `restore-activate`, else the fence refuses
+   `restore-activate-unsupported` at the same point.
 1. `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`.
    A real target may add at most one foreign tenant: a second refuses
    (`Multiple foreign target tenants require an Owner-reviewed root composition`).
@@ -1029,10 +1031,11 @@ Real move, in order:
 5. `dispatch ph-move phase=authorize from_target=OLD to_target=NEW` (production),
    from a caller pinned at the old target's approved release. It refuses
    `move-manifest-invalid` unless the committed fence manifest names the newest
-   trusted fence receipt, and `move-restore-unproven` unless the new host's
-   `last-restore.json` names the fence backup on this VM; then rebuild the new
-   target (`ph-teardown mode=destroy`, prepare and restore again). Within 24 h of the
-   new target's `sf-approved-sha`, do the decision-4 Owner step for its four ops
+   trusted fence receipt, `fence-receipts-invalid` when a fence receipt cannot be
+   checked (see "Only trusted receipts count" below), and `move-restore-unproven`
+   unless the new host's `last-restore.json` names the fence backup on this VM;
+   then rebuild the new target (`ph-teardown mode=destroy`, prepare and restore
+   again). Within 24 h of the new target's `sf-approved-sha`, do the decision-4 Owner step for its four ops
    refs: `sf-bootstrap.sh oidc-probe --apply`, then
    `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`
    (it stages the callers), then `sf-handoff.py` with the manifest, review and
@@ -1110,13 +1113,26 @@ host is running or a start is logged. To retry:
 
 Only trusted receipts count: one whose oldest blob version is a complete fence
 record of the old target and whose run GitHub shows as a successful ph-move
-fence job. Hosts can write receipts (the backups SAS), so any other receipt is
-ignored, stays in the vault and raises a `deploy-failed` alert keyed
-`fence-receipt-untrusted-<name>`: investigate it as a possible host compromise.
-Two trusted receipts that disagree refuse `fence-receipts-invalid`: stop and
-investigate both receipts and their runs with the operator, since a real fence
-needs a running old host. A receipt for another destination refuses
+fence job. Hosts can write receipts (the backups SAS), so a receipt that is
+shown to be false or out of date is ignored, stays in the vault and raises a
+`deploy-failed` alert keyed `fence-receipt-untrusted-<name>`: investigate it as
+a possible host compromise. A receipt for another destination refuses
 `phase-finished`: finish or abort that move first.
+
+The fence, authorize and decommission refuse `fence-receipts-invalid` in two
+cases. The text of the refusal says which one it is:
+
+- **A receipt cannot be checked** ("may be the newest one and cannot be
+  checked"): its blob or its GitHub run is unreadable, or its content is invalid.
+  Dispatch the phase again, because GitHub or Azure may have been unreachable for
+  a moment. If it refuses again, investigate that receipt as a possible host
+  compromise. To continue without it, give up the earlier fences: do the steps of
+  "Retrying the move after an abort", with the hostname check before the old host
+  starts, and fence again. The fence ignores that receipt when the old host runs,
+  and every phase ignores it when a trusted fence is newer. After release-source
+  there is no abort: raise it with the operator.
+- **Two trusted receipts disagree**: stop and investigate both receipts and their
+  runs with the operator, since a real fence needs a running old host.
 
 Drill, in order. Drill targets are config only: they live in the vault
 subscription in `rg-<prefix>-drill`, never enter `trust` and never count as a

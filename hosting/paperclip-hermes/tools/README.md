@@ -997,7 +997,12 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
   `run / fence` concluded `success` across `fenced_at` (`move.FENCE_JOB`, a
   live-probe assumption). Untrusted receipts are logged and alerted
   (`deploy-failed`, key `fence-receipt-untrusted-<name>`) and ignored; two
-  trusted receipts that disagree refuse `fence-receipts-invalid`. The fence
+  trusted receipts that disagree refuse `fence-receipts-invalid`. A receipt
+  that cannot be checked (blob or run unreadable, or content invalid) refuses
+  `fence-receipts-invalid` too, because it may be the newest one (issue 139). It
+  is ignored when GitHub answers that its run is no successful fence (a 404
+  included), when Azure wrote the blob outside the time of that fence job, when
+  a trusted fence is newer, or, in the fence, when the source runs. The fence
   re-prints the newest trusted receipt only while the source is deallocated and
   `_logged_start` finds no start since its final backup; otherwise a fresh fence
   runs. Inside `ACTIVITY_LAG` of `fenced_at` it refuses `source-state-unknown`,
@@ -1013,7 +1018,8 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
   on every non-drill path (proof `restore` or `backup`, the re-emission of a
   published SHA, and the final pass) unless the record names the fence backup on
   this VM after its creation. The fence refuses `restore-evidence-unsupported`
-  before messaging off when the source's kit lacks the key.
+  before messaging off when the source's kit lacks the key, and
+  `restore-activate-unsupported` when that kit lacks `restore-activate` (issue 139).
 
 The run order is in the bootstrap README, under
 [Moving a target](../bootstrap/README.md#moving-a-target).
