@@ -2,7 +2,7 @@
 # names a script in hosting/paperclip-hermes/tools, the tests that must kill its mutants, and the accepted survivors.
 # See ci/guard-mutation.md for the reviewed survivors and for what is not covered.
 [mutmut]
-also_copy = ["hosting/paperclip-hermes/tools", "hosting/paperclip-hermes/terraform", "docs/adr"]
+also_copy = ["hosting/paperclip-hermes/tools", "hosting/paperclip-hermes/bootstrap", "hosting/paperclip-hermes/terraform", "docs/adr"]
 pytest_add_cli_args = ["-p", "no:cacheprovider"]
 
 [guards.plan-guard]
@@ -68,3 +68,88 @@ tests = ["hosting/paperclip-hermes/tools/tests/test_deny_list.py"]
 "hosting.paperclip-hermes.tools.deny-list.x_line_findings__mutmut_18" = "The e-mail pattern matches exactly one `@`, so every way to split at it gives the same domain."
 "hosting.paperclip-hermes.tools.deny-list.x_line_findings__mutmut_19" = "The e-mail pattern matches exactly one `@`, so every way to split at it gives the same domain."
 "hosting.paperclip-hermes.tools.deny-list.x_line_findings__mutmut_21" = "The e-mail pattern matches exactly one `@`, so every way to split at it gives the same domain."
+
+[guards.check-mock-plans]
+tests = [
+    "hosting/paperclip-hermes/tools/tests/test_check_mock_plans.py",
+    "hosting/paperclip-hermes/tools/tests/test_terraform_contract.py::MockPlanTests",
+    "hosting/paperclip-hermes/tools/tests/test_terraform_contract.py::ToolReaderTests::test_an_address_that_the_modules_do_not_have_fails",
+    "hosting/paperclip-hermes/tools/tests/test_terraform_contract.py::ToolReaderTests::test_every_reader_notices_a_changed_shape",
+    "hosting/paperclip-hermes/tools/tests/test_terraform_contract.py::ToolReaderTests::test_trust_readers",
+]
+
+[guards.check-mock-plans.accepted_survivors]
+"hosting.paperclip-hermes.tools.check-mock-plans.x_indirect_resource_findings__mutmut_15" = "The default for a missing type is not a type that the rule looks for."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_indirect_resource_findings__mutmut_47" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_indirect_resource_findings__mutmut_50" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_indirect_resource_findings__mutmut_118" = "The default replaces a missing path or action, and neither text names Microsoft.ManagedIdentity."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_indirect_resource_findings__mutmut_121" = "The default replaces a missing path or action, and neither text names Microsoft.ManagedIdentity."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_indirect_resource_findings__mutmut_123" = "Each part of the joined path is also a part of one of the selectors, which the rule checks alone."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_indirect_resource_findings__mutmut_126" = "Each part of the joined path is also a part of one of the selectors, which the rule checks alone."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_resource_findings__mutmut_46" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_resource_findings__mutmut_49" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_231" = "The part after the last `/` stays the same with a larger or no split limit."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_234" = "The part after the last `/` stays the same with a larger or no split limit."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_252" = "The part after the last `/` stays the same with a larger or no split limit."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_256" = "The part after the last `/` stays the same with a larger or no split limit."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_235" = "An Azure role ID has a `/`, so the second of the two parts is also the last one."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_237" = "Without the deallocator role, only a condition that names the role `XXXX` could pass."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_320" = "The default for a missing scope does not name Microsoft.ManagedIdentity."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_322" = "The default for a missing scope does not name Microsoft.ManagedIdentity."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_325" = "The default for a missing scope does not name Microsoft.ManagedIdentity."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_346" = "The rule reads this start value only as true or false, and both values are false."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_347" = "The rule reads this start value only as true or false, and both values are false."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_483" = "Without a role ID the rule does not read this list."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_grant_findings__mutmut_542" = "The default for a missing condition also differs from the reviewed condition."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_role_definition_findings__mutmut_51" = "This default replaces a missing address, and neither text is an address that the rule looks for."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_8" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_33" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_35" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_38" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_52" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_54" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_57" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_74" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_76" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_79" = "The default for a missing type or action names no credential."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_48" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_is_federated_credential__mutmut_59" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_federated_credential_values__mutmut_51" = "The pattern ignores case."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_federated_credential_values__mutmut_52" = "The pattern ignores case."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_tool_addresses__mutmut_3" = "Python looks up encoding names without regard to case, and the runner reads UTF-8 by default."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_tool_addresses__mutmut_5" = "Python looks up encoding names without regard to case, and the runner reads UTF-8 by default."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_host_reader_checks__mutmut_151" = "`stored_custom_data` reads `vm_required` only as true or false, and `None` is false."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_reader_checks__mutmut_5" = "Python looks up encoding names without regard to case, and the runner reads UTF-8 by default."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_reader_checks__mutmut_11" = "Python looks up encoding names without regard to case, and the runner reads UTF-8 by default."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_reader_findings__mutmut_18" = "No tool names a stack without a name, so an empty name in the set adds no finding."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_credential_findings__mutmut_29" = "The default for a missing action is not an action that lists keys."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_credential_findings__mutmut_31" = "The default for a missing action is not an action that lists keys."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_credential_findings__mutmut_34" = "The default for a missing action is not an action that lists keys."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_21" = "This default replaces a missing address, and neither text is an address that the rule looks for."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_91" = "The default for a missing name or scope does not match the pattern either."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_116" = "The default for a missing name or scope does not match the pattern either."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_304" = "The pattern ignores case."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_305" = "The pattern ignores case."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_348" = "The default for a missing subject does not match the pattern either."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_359" = "The allowlist has an entry for each of the five identities, so the default is never used."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_361" = "The allowlist has an entry for each of the five identities, so the default is never used."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_464" = "The default for a missing scope also differs from the expected scope."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_466" = "The default for a missing scope also differs from the expected scope."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_mint_boundary_findings__mutmut_469" = "The default for a missing scope also differs from the expected scope."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_inspect_plan__mutmut_11" = "This default replaces a missing address, and neither text is an address that the rule looks for."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_inspect_plan__mutmut_155" = "This default replaces a missing address, and neither text is an address that the rule looks for."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_inspect_plan__mutmut_130" = "The default for a missing subject does not match the pattern and names no environment either."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_inspect_plan__mutmut_160" = "The default for a missing scope is not in a storage account either."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_inspect_plan__mutmut_231" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_inspect_plan__mutmut_240" = "A larger or no split limit leaves the part before the first `@` unchanged."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_inspect_plan__mutmut_238" = "The default for a missing type is not a type that the rule looks for."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_read_findings__mutmut_16" = "This default replaces a missing address, and neither text is an address that the rule looks for."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_read_findings__mutmut_47" = "No resource has a scope that starts with this default for a missing scope."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_read_findings__mutmut_95" = "The default for a missing type does not start with `azurerm_` or `azapi_` either."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_read_findings__mutmut_140" = "The default for a missing type is not the type of a resource group."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_read_findings__mutmut_142" = "The default for a missing type is not the type of a resource group."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_trust_read_findings__mutmut_145" = "The default for a missing type is not the type of a resource group."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_main__mutmut_2" = "This text is only the description in `--help`."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_main__mutmut_116" = "The default for a missing file name is not the name of the trust test file."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_main__mutmut_152" = "Nothing looks up the loaded plan guard by its module name."
+"hosting.paperclip-hermes.tools.check-mock-plans.x_main__mutmut_153" = "Nothing looks up the loaded plan guard by its module name."
