@@ -23,6 +23,7 @@ CI = Path(__file__).resolve().parents[1]
 sys.path.append(str(CI))
 
 import diff_mutation_fixture as fixture  # noqa: E402
+import diff_mutation_share  # noqa: E402
 from diff_mutation import GateError, cli  # noqa: E402
 
 WORKFLOW = CI.parent / ".github/workflows/sf-diff-mutation.yml"
@@ -793,6 +794,35 @@ class IsolationTests(GateTestCase):
                 continue
             for name in re.findall(r"^\s*(?:from|import) (\w+)", path.read_text(encoding="utf-8"), re.MULTILINE):
                 self.assertTrue(name in sys.stdlib_module_names or name == "diff_mutation", f"{path.name}: {name}")
+
+
+class ShareTests(unittest.TestCase):
+    """The script that counts the functions of the repository that would fail at T3."""
+
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.repo = Path(folder.name, "repo")
+        fixture.make("strong", self.repo)
+        for target in (patch.object(diff_mutation_share, "ROOT", self.repo),
+                       patch.object(diff_mutation_share.mutmut_adapter.Mutmut, "plan", side_effect=InterruptedError)):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def test_it_counts_only_files_that_are_the_same_as_in_the_commit(self):
+        path = "src/shop/price.py"
+        with self.assertRaises(InterruptedError):  # it gets as far as mutmut
+            diff_mutation_share.main("", "", path)
+        (self.repo / "src/shop/new.py").write_text("def new():\n    return 1\n", encoding="utf-8")
+        with (self.repo / path).open("a", encoding="utf-8") as file:
+            file.write("# changed\n")
+        for other in (path, "src/shop/new.py"):
+            with self.subTest(path=other), self.assertRaisesRegex(SystemExit, f"Commit these files first.*\\n.*{other}"):
+                diff_mutation_share.main("", "", other)
+
+    def test_files_without_a_function_give_a_message(self):
+        with self.assertRaisesRegex(SystemExit, "no function to count"):
+            diff_mutation_share.main("", "", "src/shop/__init__.py")
 
 
 class WorkflowTests(unittest.TestCase):

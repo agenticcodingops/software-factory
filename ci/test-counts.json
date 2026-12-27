@@ -1,5 +1,5 @@
 {
-  "ci-tests": {"floor": 318, "must_run": []},
+  "ci-tests": {"floor": 320, "must_run": []},
   "risk-map": {"floor": 27, "must_run": []},
   "sf-required": {"floor": 30, "must_run": []},
   "tools": {"floor": 1945, "must_run": []},

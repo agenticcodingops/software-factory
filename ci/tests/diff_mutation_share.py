@@ -27,13 +27,19 @@ def execute(command, cwd, name, stdin=""):
 
 
 def main(tool_env, data, *paths):
-    adapter = mutmut_adapter.Mutmut()
+    adapter, repository = mutmut_adapter.Mutmut(), changes.Repository(ROOT)
     found = [mutmut_adapter.inspect(path, None, (ROOT / path).read_bytes()) for path in paths]
+    units = {(file.path, mutmut_adapter.display(unit)) for file in found for unit in file.changed}
+    if not units:
+        raise SystemExit("There is no function to count in these files.")
+    # The coverage data is about the files here, and mutmut gets those of the commit. So they must be the same.
+    if other := repository.git("--literal-pathspecs", "status", "--porcelain", "--ignored", "--", *paths).decode("utf-8", "replace"):
+        raise SystemExit(f"Commit these files first, and record the coverage data again:\n{other.rstrip()}")
     with TemporaryDirectory() as folder:
         context = SimpleNamespace(python=str(Path(tool_env).resolve() / "bin/python"), workspace=Path(folder, "workspace"),
                                   folder=Path(folder), execute=execute, config=config.Config())
         context.workspace.mkdir()
-        changes.Repository(ROOT).export("HEAD", context.workspace)
+        repository.export("HEAD", context.workspace)
         gaps = adapter.plan(context, found)[1]
     context.workspace = ROOT
     answer = adapter._ask(context, "record of lines", record=str(Path(data).resolve()), paths=list(paths))
@@ -49,7 +55,6 @@ def main(tool_env, data, *paths):
         names = {(gap.path, gap.name.partition("#")[0]) for gap in gaps}
         return {unit for unit in units if any(path == unit[0] and (name == unit[1] or name.startswith(unit[1] + ".")) for path, name in names)}
 
-    units = {(file.path, mutmut_adapter.display(unit)) for file in found for unit in file.changed}
     blocked = functions(gap for gap in gaps if "T2" in gap.fails)
     skipped = functions(gap for gap in settled if "mutmut skips" in gap.code)
     unrun = functions(gap for gap in settled if "no test runs" in gap.code)
