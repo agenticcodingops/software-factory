@@ -269,7 +269,10 @@ def evaluate(options, result, folder, adapters=ADAPTERS, execute=None):
         mutants, more = adapter.plan(context, wanted)
         result["selection"][adapter.language] = adapter.level
         planned += mutants
-        gaps += more
+        strict = [gap for gap in more if gap.lines and tiers[gap.path] == "T3"]
+        gaps += [gap for gap in more if gap not in strict]
+        if strict:
+            gaps += adapter.settle(context, strict)
         contexts.append((adapter, context))
     problems += judge_gaps(result, gaps, targets, planned, config)
     if problems:

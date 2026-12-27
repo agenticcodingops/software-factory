@@ -1,0 +1,12 @@
+version = 1
+test_files = ["tests/**"]
+
+[floors]
+T2 = 70
+T3 = 85
+
+[python]
+tests = ["tests"]
+
+[accepted_unmutated]
+"src/access/delete.py::may_delete#6cbaa2cb" = "The log only counts its own entries. The delete tests compare it."
