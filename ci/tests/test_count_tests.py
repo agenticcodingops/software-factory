@@ -311,9 +311,10 @@ class RepositoryTests(unittest.TestCase):
         counts = json.loads(count_tests.COUNTS.read_text(encoding="utf-8"))
         used = re.findall(r"-m ci\.count_tests ([a-z-]+) ", CHECK + CI + PACKAGE)
         used += re.findall(r"^ *bats_suite ([a-z-]+) ", CHECK, re.MULTILINE)
-        # ci/check-terraform.sh checks every stack in one loop.
+        # ci/check-terraform.sh checks every stack in one loop, and the host once more without the budget webhook.
         terraform = (ROOT / "ci/check-terraform.sh").read_text(encoding="utf-8")
-        self.assertIn('  suite=terraform-$(basename "$stack")\n', terraform)
+        self.assertIn('  mock_test "$stack" "terraform-$(basename "$stack")"\n', terraform)
+        used += re.findall(r'^ *mock_test "\$stack" ([a-z-]+) ', terraform, re.MULTILINE)
         self.assertIn('  python3 -m ci.count_tests "$suite" ', terraform)
         used += [f"terraform-{path.parent.name}" for path in
                  (ROOT / "hosting/paperclip-hermes/terraform/stacks").glob("*/main.tf")]

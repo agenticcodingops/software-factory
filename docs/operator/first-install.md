@@ -1546,9 +1546,11 @@ Expected in `ph-plan`: `<target>: budget_webhook is false: no Azure budget stops
 
 **To turn it off on a server that exists**, or on again later:
 
-1. Change the line in a pull request. To turn the webhook on, remove the line, run `alert-app.py` again
+1. If the server has `always_on`, turn that off first, and let `ph-deploy` finish. Then Azure stops the server every day before
+   the webhook goes. Do not make both changes at once.
+   Change the line in a pull request. To turn the webhook on, remove the line, run `alert-app.py` again
    ([A12](#a12-commit-the-instance-configuration), item 2) and replace `alert_application` with the line that it prints. Do
-   not keep an old value: it can name an app that you deleted, and no check finds that.
+   not keep an old value: it can name an app that somebody deleted, and no check finds that.
 2. Read the output of `ph-plan`. When you turn the webhook off, exactly three lines that start with `module.guardrails` end
    with `delete`: `module.deallocator...`, `azurerm_role_assignment.deallocator` and `module.action_group["deallocate"]...`.
    The two budgets have `update`, because their mails lose one receiver. If anything else has `delete`, do not merge, and
@@ -1557,16 +1559,9 @@ Expected in `ph-plan`: `<target>: budget_webhook is false: no Azure budget stops
    disk and the mails stay.
 4. Do not [park or destroy](teardown.md) the server between the merge and the end of that run: `ph-teardown` refuses a plan
    that also has this change. Do not change the setting while the server is parked.
-5. You can keep the Entra app `sf-<prefix>-budget-webhook`: it has no credential. **All servers of this instance
-   in the same tenant share it.** If you delete it while another server uses it, no Azure budget stops that server, and no
-   check reports it. To delete it, first look at all servers, in `<instance-dir>` on the newest `main`:
-
-   ```sh
-   jq -r '[input_filename, .tenant_id, if .budget_webhook == false then "off" else "on" end] | @tsv' config/host-*.tfvars.json
-   ```
-
-   Delete the app only if every line with this tenant ends with `off`. Then follow
-   [Remove everything](remove-everything.md#6-the-app-registration-for-the-budget-alert), step 6.
+5. Keep the Entra app `sf-<prefix>-budget-webhook`. It has no credential, and all servers of this instance in the same tenant
+   share it. If you delete it while another server uses it, no Azure budget stops that server, and no check reports it.
+   Delete it only when you [remove everything](remove-everything.md#6-the-app-registration-for-the-budget-alert).
 
 This has offline tests only: nobody has done it on a real server.
 
