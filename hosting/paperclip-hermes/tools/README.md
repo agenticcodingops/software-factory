@@ -1014,7 +1014,7 @@ No ph-* or gate decision reads an issue, label or comment as input. Closing,
 editing or deleting an alert grants nothing. Only alerts.py and status.py call
 the issues API; public notification functions return None. Alert markers are
 `<!-- sf-alert kind= target= key= -->`, labeled ops-alert.
-Ops kinds include `dead-man`, `backup-failed`, `backup-verify-failed`, `host-off` and `memory-kill`, and the
+Ops kinds include `dead-man`, `backup-failed`, `backup-verify-failed`, `host-off`, `memory-kill` and `host-update`, and the
 ph-deploy and ph-selftest kinds are `push-target-ambiguous`, `deploy-failed`,
 `port-scan-open` and `selftest-failed`, and the ph-restore and ph-teardown kinds
 are `restore-failed`, `restore-pending`, `teardown-failed` and
@@ -1023,7 +1023,7 @@ are `restore-failed`, `restore-pending`, `teardown-failed` and
 are listed state=all, the lowest number is updated and reopened before duplicates
 are closed with fixed text. A failed reopen leaves the open duplicate visible. Title/body/labels are rewritten, never merged with edited
 notification text. Recipient-unproven requires a reason. Kit stderr generates
-fixed text to avoid echoing possible host secrets. KINDS lists all 43 protocol
+fixed text to avoid echoing possible host secrets. KINDS lists all 44 protocol
 notification kinds, including display-only merge-gate-missing.
 
 `memory-kill` comes from the key `memory` of `sfctl status`, which older kits do not have. `ph-ops` opens it while a count of
@@ -1031,6 +1031,11 @@ the last 7 days is above 0, and closes it when all three are 0 or when the VM is
 comments: a new count rewrites the text, the same count writes nothing, and an issue closed by hand opens again. The count alone
 cannot tell an old stop from a new one, so a closed issue is no answer to it. A count that is `null` or not a whole number in
 range changes nothing. The check is not a duty: it never fails the run, also when the issue cannot be written.
+
+`host-update` comes from the key `updates` of `sfctl status` in the same way. It opens for the results `failed` and `running` (older than one
+hour, so cut off), for `unhealthy` while the host is still unhealthy, and for every other result when the last complete run is more than 14 days
+old. The last rule needs a VM that has run for 2 hours: before that, or when the start is unknown, it changes nothing. A newer `ok` or
+`postponed`, and a newer `unhealthy` on a host that is healthy again, close it. Everything else changes nothing.
 
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).

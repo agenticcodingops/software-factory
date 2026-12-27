@@ -411,6 +411,8 @@ class Run:
     state: str = "uninitialized"
     proof: object = None
     kit: object = None
+    kit_at: object = None  # when the host gave its first status of this run
+    healthy: object = None  # True, False, or None when the host gave no answer
     gate: bool = True
     slots: int = 0
     transport_failed: bool = False
@@ -504,8 +506,9 @@ class Run:
     def observe_host(self):
         if self.power == "running" and self.mode != "refuse" and not self.transport_failed:
             try:
-                self.kit = runcmd.kit_status(self.target)
-                health = runcmd.health(self.target)
+                self.kit, self.kit_at = runcmd.kit_status(self.target), self.now()
+                health = runcmd.health(self.target, unhealthy=True)
+                self.healthy = health.get("healthy") if isinstance(health, dict) else None
                 self.state, self.proof = host_state(self.kit, health, self.vm["id"], self.vm["timeCreated"])
             except runcmd.RunCommandTransportError:
                 self.transport()
@@ -1033,7 +1036,8 @@ def duty_window(run):
         return False
 
 
-def running_start(run, starts=None, stops=None):
+def known_start(run, starts=None, stops=None):
+    """The start of the running VM from ARM, else from its receipts, else None."""
     try:
         return azure.start_time(run.target)
     except Exception:
@@ -1043,9 +1047,15 @@ def running_start(run, starts=None, stops=None):
         if record is not None:
             run.lines.append("uptime: using newest current-VM start receipt")
             return timeguard.instant(record["started_at"])
+        return None
+
+
+def running_start(run, starts=None, stops=None):
+    started = known_start(run, starts, stops)
+    if started is None:
         run.failed = True
         run.lines.append("uptime unavailable: no ARM time or current start receipt; unmatched stops still checked")
-        return None
+    return started
 
 
 def open_starts(run, starts, stops):
@@ -1529,6 +1539,78 @@ def memory_text(counts):
                    "Linux stopped nothing for 7 days. If you close it earlier, the next run opens it again.")
 
 
+UPDATE_AGE = timedelta(days=14)
+UPDATE_START = timedelta(hours=2)  # after a start of the server, its update has ended by then
+
+
+def updates(run):
+    """Show the update report of the kit (Docker, Tailscale, Ubuntu), and alert when an update went wrong or none works.
+
+    As for memory: only known words and dates of the host leave this function, and it is no duty.
+    """
+    if run.vm is None:
+        update_alert(run, "")
+        return
+    report = (run.kit or {}).get("updates")
+    if not isinstance(report, dict):
+        if run.kit is not None:
+            run.lines.append("updates: not reported by the kit")
+        return
+    def date(key):
+        try:
+            return timeguard.instant(report[key])
+        except (KeyError, ValueError):
+            return None
+    def word(key, yes, no):
+        return yes if report.get(key) is True else no if report.get(key) is False else "unknown"
+    last, current, held = date("at"), date("current_at"), report.get("held")
+    result = report.get("result")
+    if result not in ("ok", "postponed", "running", "failed", "unhealthy") or last is None:
+        result = None
+    def day(value):
+        return "never" if value is None else value.strftime("%Y-%m-%d %H:%M UTC")
+    run.lines.append(f"updates: last complete run for Docker and Tailscale: {day(current)}; last run: {result or 'none'}"
+                     + (f" at {day(last)}" if result else "") + f"; Docker updates: {word('docker', 'on', 'off')}; held packages: "
+                     + (str(held) if type(held) is int and 0 <= held <= 99 else "unknown") + "; security updates of Ubuntu: "
+                     + word("security_updates", "on", "OFF") + "; restart: " + word("reboot_waits", "waiting", "not needed"))
+    if result == "failed":
+        problem = "The update did not end well."
+    elif result == "running":
+        if (run.kit_at or run.now()) - last < timedelta(hours=1):
+            return  # It still ran when the host answered. This run can be much longer.
+        problem = "The update was cut off, for example because the server stopped."
+    elif result == "unhealthy" and run.healthy is not True:
+        if run.healthy is not False:
+            return  # Nobody knows if it is healthy again.
+        problem = "The health check failed after the update, and the server is still not healthy."
+    elif result is None:
+        return
+    elif current is None or run.now() - current > UPDATE_AGE:
+        # Also after "ok": then the update does not run any more. A server that was off for long first gets time for it.
+        try:
+            started = known_start(run)
+        except Exception:
+            started = None
+        if started is None or run.now() - started < UPDATE_START:
+            return
+        problem = "No update worked in the last 14 days or longer."
+    else:
+        problem = ""
+    update_alert(run, problem and f"Docker and Tailscale on this server update by themselves. The last run was at {day(last)}. " + problem)
+
+
+def update_alert(run, text):
+    try:
+        if text:
+            run.finding("host-update", text + " The next run tries again: at night, or at the next start of the server.\n\n"
+                        "NEXT: check that the applications open. Then follow docs/operator/first-deploy.md, \"If an update of Docker or "
+                        "Tailscale fails\".\n\nYou do not have to close this issue. A ph-ops run closes it when the server is good again.")
+        else:
+            run.clear("host-update")
+    except Exception:
+        run.lines.append("update alert: notification unavailable; the next run tries again")
+
+
 def worm(run):
     value = config.instance().get("pilot_end_date")
     if value is None or timeguard.instant(value) > run.now():
@@ -1660,8 +1742,10 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
                 recovery()
             run.lines.append("disk usage: not reported by the kit")
             memory(run)
+            updates(run)
         elif absent:
             memory(run)
+            updates(run)
         else:
             run.duty("dead-man", lambda: dead_man(run))
         if run.vm_observed:

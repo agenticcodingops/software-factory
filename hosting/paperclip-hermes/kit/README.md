@@ -202,8 +202,8 @@ the Compose file mounts each only into its intended services. The database
 password is shared by PostgreSQL and Paperclip. The fixture token is shared by
 the coding services; the sandbox never receives a model or application key.
 
-`/etc/paperclip-hermes/config.json` accepts `timezone` (default `Etc/UTC`) and
-`shutdown_time` (default `22:00`), plus the non-secret `target` and `vm_id`
+`/etc/paperclip-hermes/config.json` accepts `timezone` (default `Etc/UTC`),
+`shutdown_time` (default `22:00`) and `docker_updates` (default `true`), plus the non-secret `target` and `vm_id`
 used by unattended backup receipts. Keep this file root-owned 0600. Bootstrap sets the host timezone and renders the
 nightly timer 45 minutes before shutdown, without catch-up persistence. It also lets the
 host reboot at 04:00 local time, only on a day when an installed update needs it. If the nightly
@@ -217,6 +217,37 @@ another `sfctl` mutation holds it, there is no reboot until the next night, and 
 The kernel frees the lock when its process ends, so a crash cannot block the reboots. The unit uses only system commands: after a
 rollback to an older release it still works. If you then run `sfctl configure-host` of v0.11.0, Ubuntu's own reboot is on again, without
 this check. The units ran on systemd 255 in a container. Nobody has tried them on a real server.
+
+### Updates of Docker and Tailscale
+
+`paperclip-hermes-update.timer` updates the five Docker packages of `bootstrap.sh` and `tailscale` once a day, one hour before the time of the
+reboot. A host that was off at that time does it at its next start (`Persistent=true`). When `configure-host` turns the timer on for the first
+time, that starts no update. The unit runs `/usr/local/sbin/paperclip-hermes-update`, a copy that `configure-host` writes, so it still works after a
+rollback. Its steps:
+
+1. It takes `op.lock`, and waits for it for at most 10 minutes. Then it stops when an upgrade, a backup or a restore is not finished, or when
+   `bootstrap.sh` runs. While the update holds the locks, other `sfctl` commands, backups and `bootstrap.sh` wait for it instead of refusing. So
+   the first commands of `ph-power` after a start do not fail. A kit from before this unit does not wait: after a rollback, such a command can
+   refuse once.
+2. If an update was cut off, `dpkg --configure -a` finishes it, and step 4 checks the health in any case. Then
+   `apt-get` reads the package sources and downloads the new versions. When that fails, no new version is installed, and the next run tries again.
+3. `apt-get install --only-upgrade` installs them. It keeps held packages and the configuration files of the kit, and it refuses to remove a
+   package. The packages of Docker restart `containerd` and Docker with all containers, because the kit does not allow `live-restore`. The package of
+   Tailscale restarts `tailscaled`. They ignore a restart that fails, so only the health check finds it.
+4. It gives the lock back and writes `done` to `/run/paperclip-hermes/update-phase`. After a start of the host, `sfctl start-services` waits for
+   this, also while the update still waits for the network or the lock. So Docker does not restart just after the applications have
+   started. When something changed, or the last run did not end well, the update runs `sfctl health` for up to 10 minutes.
+
+`/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`, the time of the last complete
+run (`current_at`: the packages were current, also when the health check failed then) and the number of packages that it left out because they
+are held (`held`). After a failure nothing goes back to the old version. A restart is safe: the next run does the same steps again. `sfctl
+status` shows the record under `updates`, with `reboot_waits` (Ubuntu asks for a reboot) and `security_updates` (Ubuntu's automatic updates are
+on). `health` shows `security_updates` too, but it does not make the host unhealthy. `configure-host`, and so `bootstrap.sh`, warns when they are
+off.
+
+`sfctl docker-updates off` turns the Docker part off, and `on` turns it on again. The setting is `docker_updates` in `config.json`. It is on by default:
+without it, a fix for Docker or `runc` waits until a person remembers it. The units ran in a container with systemd 255 and the real packages.
+Nobody has tried them on a real server.
 
 Bootstrap enables the backup timer only when validated `backup.env` exists; prepare-only
 always leaves it disabled. On a first install `ph-deploy` writes `config.json`, and the settings in `compose.env`, with
@@ -838,13 +869,14 @@ state and original secret values, not just Docker's live directories. The host-o
 | `/etc/systemd/system/{docker,containerd}.service.d/paperclip-hermes.conf`, `/usr/local/sbin/paperclip-hermes-block-metadata` | Host only | Mount dependencies and persistent metadata block |
 | `/etc/apt/keyrings/docker.asc`, `/etc/apt/sources.list.d/docker.sources` | Host only | Docker package source |
 | `/etc/systemd/system/paperclip-hermes-reboot.{service,timer}`, `/etc/apt/apt.conf.d/52paperclip-hermes-reboot` | Host only | Reboot after updates that need it, and Ubuntu's own reboot off; `sfctl configure-host` writes them again, and no backup contains them |
+| `/etc/systemd/system/paperclip-hermes-update.{service,timer}`, `/usr/local/sbin/paperclip-hermes-update` | Host only | [Updates of Docker and Tailscale](#updates-of-docker-and-tailscale); `sfctl configure-host` writes them again |
 | `/etc/systemd/system/sfkit*.slice` | Host only | [Memory limits](#memory-limits); `sfctl configure-host` writes them again |
 | `/etc/fstab`, `/var/lib/tailscale` | Host only | Operator-managed mount and tailnet state; handle node re-enrolment deliberately on restore |
 | `/etc/paperclip-hermes/config.json` (0600 root) | Host only | Timezone, shutdown time, backup target and VM resource identity |
 | `/etc/paperclip-hermes/delivery.key` (0600 root) | **Never mounted** | Host delivery identity for encrypted join and backup-credential envelopes; not the long-term backup decryption identity |
-| `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,join-started,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence, the time a tailnet join last started (written just before the join; teardown uses it) and fixture-token expiry; excluded from application recovery payloads |
+| `/data/paperclip-hermes/{last-backup,last-canary,last-op,last-restore,last-update,join-started,github-token}.json` | Host only | Durable receipts, operation journal, restore evidence, the time a tailnet join last started (written just before the join; teardown uses it) and fixture-token expiry; excluded from application recovery payloads |
 | `/data/rollback/<run>` (0700 root) | Host only | Local upgrade rollback point; sensitive plaintext, separate from encrypted off-site recovery |
-| `/run/paperclip-hermes/{op.lock,restore.key}` | Host only, volatile | Shared operation lock and one-use staged-restore identity |
+| `/run/paperclip-hermes/{op.lock,restore.key,update-phase}` | Host only, volatile | Shared operation lock, one-use staged-restore identity, and what the daily update does now |
 | `/opt/software-factory/current` | Host only | Active kit symlink; project name stays stable across checkouts |
 | `/etc/paperclip-hermes/backup.env` (0600 root; parent 0700 root) | **Never mounted** | Backup destination SAS and public age recipient; exclude from every service and sandbox; long-term backup decryption identity must never be stored on this host |
 
@@ -1260,7 +1292,7 @@ separate read credential, not the host's SAS.
 
 `sudo ./sfctl configure-host` installs the supplied units, renders the timer
 from `config.json` and enables it only with validated `backup.env`; prepare-only
-leaves it disabled. It also writes the reboot setting and the memory limits described above. An upgrade does not run it, so
+leaves it disabled. It also writes the reboot setting, the daily update and the memory limits described above. An upgrade does not run it, so
 run it once after an upgrade from v0.11.0 or earlier. The service uses `/opt/software-factory/current` for both
 WorkingDirectory and ExecStart. If installing manually, set both in the
 **installed** service to the **absolute checkout path** and render the timer
