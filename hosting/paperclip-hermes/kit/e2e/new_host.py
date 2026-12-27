@@ -89,7 +89,7 @@ def state(kit):
         'files': files,
         'packages': run('dpkg-query', '-W'),
         'daemons': run('systemctl', 'show', '--property=Id,MainPID,UnitFileState', 'docker.service', 'containerd.service',
-                       'paperclip-hermes-reboot.timer', 'paperclip-hermes-backup.timer'),
+                       'paperclip-hermes-reboot.timer', 'paperclip-hermes-update.timer', 'paperclip-hermes-backup.timer'),
         'containers': sorted(run('docker', 'container', 'inspect', '--format', '{{.Id}} {{.State.StartedAt}}', *containers).splitlines()),
         'networks': sorted(run('docker', 'network', 'ls', '--quiet').split()),
         'volumes': sorted(run('docker', 'volume', 'ls', '--quiet').split()),
