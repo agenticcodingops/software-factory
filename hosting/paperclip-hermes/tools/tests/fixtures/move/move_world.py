@@ -19,6 +19,7 @@ from pathlib import Path
 import sys
 import threading
 import time
+import urllib.error
 import uuid
 
 HERE = Path(__file__).resolve().parent
@@ -153,7 +154,7 @@ class MoveMixin:
         self.activity, self.deallocated_at, self.provisioned_at = [], FENCED_AT, FENCED_AT
         self.renamed = False
         # PR15 (issue 98): GitHub run attempts and their jobs ({(run, attempt): {"run": ..., "jobs": [...]}}), and receipt
-        # blob versions ({short name: [(version ID, content)]}; default: one version, the current record).
+        # blob versions ({short name: [(version ID, content)]}; content None cannot be downloaded; default: the current record).
         self.fence_runs, self.receipt_versions = {}, {}
         self.endpoint = self.start_http()
 
@@ -250,7 +251,7 @@ class MoveMixin:
             attempt, _, jobs = attempt.partition("/")
             entry = self.fence_runs.get((run, attempt))
             if entry is None:
-                raise RuntimeError("fixture 404")
+                raise urllib.error.HTTPError(path, 404, "fixture", None, None)
             return copy.deepcopy({"jobs": entry["jobs"], "total_count": len(entry["jobs"])} if jobs else entry["run"])
         if path.endswith("/git/ref/heads/main"):
             self.log.append(("github", path))
@@ -320,6 +321,8 @@ class MoveMixin:
             name, version = rw.option(a, "--name"), rw.option(a, "--version-id")
             self.log.append(("read-version", name, version))
             content = dict(self.versions(name.split("/", 2)[2]))[version]
+            if content is None:
+                raise context.WorkflowError("azure-error", "CLI request failed")
             Path(rw.option(a, "--file")).write_bytes(content if isinstance(content, bytes) else json.dumps(content).encode())
             return None
         if a[:2] == ["vm", "get-instance-view"]:

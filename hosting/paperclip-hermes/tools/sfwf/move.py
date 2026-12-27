@@ -822,6 +822,10 @@ RUN_JOB_PAGES = 10
 UNTRUSTED = ("fence receipt {name} is not trusted and is ignored (unreadable, malformed, or no successful ph-move fence "
              "run made it); it stays in the vault. Hosts can write receipts (the backups SAS), so investigate it as a "
              "possible host compromise.")
+UNCHECKED = ("fence receipt {name} may be the newest one and cannot be checked (the blob or its GitHub run is unreadable, or its "
+             "content is invalid); nothing was changed. Dispatch the phase again")
+UNCHECKED_FENCE = (". If it refuses again, investigate that receipt. To give up every earlier fence of this source, start it with "
+                   "ph-power and dispatch the fence again")
 
 
 def _prefix(target):
@@ -833,24 +837,28 @@ def _version_key(version):
     return stamp, fraction.ljust(7, "0")
 
 
-def _oldest_receipt(login, f, short):
-    """The oldest blob version of receipts/<f>/<short> (M-G): a later overwrite by a host only adds a current version.
+def _oldest_version(login, f, name):
+    """The ID of the oldest version of a receipt blob (M-G): a later overwrite by a host only adds a current version.
 
-    Read with the mint session of the job's own target (login), which lists and reads the shared backups container.
-    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list (--include v)
-    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (--version-id)"""
-    name = receipts.resolve(_prefix(f) + short, receipts.migration_map(f))
-    account = ops.account(f)
-    items = azure.az("storage", "blob", "list", "--account-name", account, "--container-name", "backups", "--prefix", name,
+    Azure sets the ID: it is the time of the write. Read with the mint session of the job's own target (login), which lists
+    and reads the shared backups container.
+    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list (--include v)"""
+    items = azure.az("storage", "blob", "list", "--account-name", ops.account(f), "--container-name", "backups", "--prefix", name,
                      "--include", "v", "--auth-mode", "login", target=login, identity="mint", side="vault")
     versions = [item.get("versionId") for item in items if isinstance(item, dict) and item.get("name") == name]
     if not versions or any(not isinstance(v, str) or not re.fullmatch(restore.VERSION, v) for v in versions):
         raise ValueError("receipt versions unreadable")
-    oldest = min(versions, key=_version_key)
+    return min(versions, key=_version_key)
+
+
+def _read_receipt(login, f, name, version):
+    """The content of one receipt blob version.
+
+    https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-download (--version-id)"""
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "receipt.json"
-        azure.az("storage", "blob", "download", "--account-name", account, "--container-name", "backups", "--name", name,
-                 "--version-id", oldest, "--file", str(path), "--auth-mode", "login", target=login, identity="mint",
+        azure.az("storage", "blob", "download", "--account-name", ops.account(f), "--container-name", "backups", "--name", name,
+                 "--version-id", version, "--file", str(path), "--auth-mode", "login", target=login, identity="mint",
                  side="vault")
         if path.stat().st_size > 1048576:
             raise ValueError("oversized receipt")
@@ -874,66 +882,96 @@ def _receipt_valid(f, short, value):
         return False
 
 
-def _fence_run_real(run, attempt, fenced_at):
-    """A ph-move run attempt of this instance whose fence job concluded success and ran across fenced_at (M-F).
+def _fence_run_real(run, attempt, at):
+    """A ph-move run attempt of this instance whose fence job concluded success and ran across at (M-F); at None: any time.
 
     https://docs.github.com/en/rest/actions/workflow-runs#get-a-workflow-run-attempt
     https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt
-    Any read failure makes the receipt untrusted (fail toward a fresh fence)."""
-    try:
-        base = context.repo_path() + "/actions/runs/" + run + "/attempts/" + attempt
-        value = context.github(base)
-        if (not isinstance(value, dict) or str(value.get("id")) != run or str(value.get("run_attempt")) != attempt
-                or not isinstance(value.get("path"), str) or value["path"].split("@", 1)[0] != WORKFLOW_PATH):
-            return False
-        jobs = []
-        for page in range(1, RUN_JOB_PAGES + 1):
-            items = context.github(base + "/jobs?per_page=100&page=" + str(page))["jobs"]
-            if not isinstance(items, list):
-                return False
-            jobs.extend(items)
-            if len(items) < 100:
-                break
-        else:
-            return False
-        fences = [item for item in jobs if isinstance(item, dict) and item.get("name") == FENCE_JOB]
-        if len(fences) != 1 or fences[0].get("conclusion") != "success":
-            return False
-        at = timeguard.instant(fenced_at)
-        return timeguard.instant(fences[0]["started_at"]) < at < timeguard.instant(fences[0]["completed_at"])
-    except Exception:
+    Only an answer of GitHub, a 404 included, makes it False. Every other failure raises: the run stays unknown."""
+    if not re.fullmatch(RUN, run) or not re.fullmatch(RUN, attempt):
         return False
+    base = context.repo_path() + "/actions/runs/" + run + "/attempts/" + attempt
+    try:
+        value = context.github(base)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+    if str(value["id"]) != run or str(value["run_attempt"]) != attempt:
+        raise ValueError("another run attempt")
+    if value["path"].split("@", 1)[0] != WORKFLOW_PATH:
+        return False
+    jobs = []
+    for page in range(1, RUN_JOB_PAGES + 1):
+        items = context.github(base + "/jobs?per_page=100&page=" + str(page))["jobs"]
+        jobs.extend(items)
+        if len(items) < 100:
+            break
+    else:
+        raise ValueError("too many jobs")
+    fences = [item for item in jobs if item["name"] == FENCE_JOB]
+    if len(fences) != 1 or fences[0]["conclusion"] != "success":
+        return False
+    return at is None or (timeguard.instant(fences[0]["started_at"]) < timeguard.instant(at)
+                          < timeguard.instant(fences[0]["completed_at"]))
 
 
-def _trusted_fence_receipts(job, f):
+def _trusted_fence_receipts(job, f, running=None):
     """[(name, oldest-version content)] of f's trusted fence receipts, oldest fence first (6.2.2).
 
     Untrusted receipts are listed, alerted once per name and ignored; they never block a fence. Two trusted receipts
-    must agree: each older fence ended before the next one's final backup (a later fence needed a running source)."""
+    must agree: each older fence ended before the next one's final backup (a later fence needed a running source).
+
+    Issue 139: a receipt that cannot be checked refuses, because it may be the newest one. A host can write such a blob, so
+    it refuses only when GitHub does not disprove its run, Azure wrote it while that run's fence job ran, and no trusted
+    fence is newer. running (the fence only) tells that the source runs: then every earlier fence is over."""
     prefix = _prefix(f)
     try:
         items = azure.blob_list(job.target, ops.account(f), "backups", prefix, identity="mint")
         names = sorted({item["name"][len(prefix):] for item in items if item["name"].startswith(prefix)})
     except Exception:
         raise context.WorkflowError("invalid-state", "install-state-unreadable") from None
-    trusted = []
+    migrated = receipts.migration_map(f) or {}
+    trusted, unchecked, ignored = [], [], []
     for short in names:
-        if not re.fullmatch(FENCE_RECEIPT, short):
+        match = re.fullmatch(FENCE_RECEIPT, short)
+        if not match:
             continue
+        written = value = None
         try:
-            value = _oldest_receipt(job.target, f, short)
+            name = receipts.resolve(prefix + short, migrated)
+            version = _oldest_version(job.target, f, name)
+            written = timeguard.instant(version[:19] + "Z")
+            value = _read_receipt(job.target, f, name, version)
         except Exception:
-            value = None
-        if _receipt_valid(f, short, value) and _fence_run_real(value["run_id"], value["attempt"], value["fenced_at"]):
+            pass  # value stays None, which is not a valid receipt
+        valid = _receipt_valid(f, short, value)
+        # A vault move copied a migrated receipt later than its run, so the time of that write proves nothing.
+        at = value["fenced_at"] if valid else None if prefix + short in migrated else written
+        try:
+            real = _fence_run_real(match[1], match[2], at)
+        except Exception:
+            real = None
+        if valid and real:
             trusted.append((short, value))
-            continue
-        job.line("fence receipt " + short + ": untrusted, ignored")
-        job.alert("deploy-failed", UNTRUSTED.format(name=prefix + short), key="fence-receipt-untrusted-" + short)
+        elif real is False:
+            ignored.append(short)
+        else:
+            unchecked.append((short, written))
     trusted.sort(key=lambda entry: (timeguard.instant(entry[1]["fenced_at"]), int(entry[1]["run_id"]), int(entry[1]["attempt"])))
     for (older_name, older), (newer_name, newer) in zip(trusted, trusted[1:]):
         if timeguard.instant(older["fenced_at"]) >= timeguard.instant(newer["backup"]["completed_at"]):
             raise deploy.refused("fence-receipts-invalid", "trusted fence receipts " + older_name + " and " + newer_name
                                  + " disagree: the newer fence's backup is not after the older fence; nothing was changed")
+    for short, written in unchecked:
+        older = trusted and written is not None and written < timeguard.instant(trusted[-1][1]["fenced_at"])
+        if not older and not (running is not None and running()):
+            raise deploy.refused("fence-receipts-invalid", UNCHECKED.format(name=prefix + short)
+                                 + (UNCHECKED_FENCE if running is not None else ""))
+        ignored.append(short)
+    for short in ignored:
+        job.line("fence receipt " + short + ": untrusted, ignored")
+        job.alert("deploy-failed", UNTRUSTED.format(name=prefix + short), key="fence-receipt-untrusted-" + short)
     return trusted
 
 
@@ -985,7 +1023,7 @@ def _fence(job):
     # PR15 (issue 98): only trusted receipts count; the newest one is the fence of record unless Azure shows the source
     # started after it (an aborted fence), and then a fresh fence runs. Read before deploy.prepare starts anything, so
     # this run's own start cannot supersede the receipt it resumes.
-    trusted = _trusted_fence_receipts(job, f)
+    trusted = _trusted_fence_receipts(job, f, running=lambda: azure.power_state(f) != "deallocated")
     if trusted:
         short, candidate = trusted[-1]
         if _superseded(f, candidate):

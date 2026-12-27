@@ -1492,15 +1492,66 @@ class FenceTests(MoveTestCase):
         self.assertIsNone(self.run_phase("fence"), self.stdout)
         self.assert_reprinted()
 
-    def test_github_unreadable_makes_receipts_untrusted(self):
-        self.ready_fence()
-        self.old_receipt()
-        self.power = "deallocated"
-        self.failing.add("runs-unreadable")
-        self.assertIsNone(self.run_phase("fence"), self.stdout)
-        self.assertIn(("deploy-failed", "demo", "fence-receipt-untrusted-" + self.OLD), self.alerts)
-        self.assert_fresh()
-        self.assertNotIn("re-printing", self.stdout)
+    def test_receipt_that_cannot_be_checked_refuses_until_the_source_runs(self):
+        """Issue 139: an unreadable or invalid receipt or run may hide the newest fence, so the fence never ignores it."""
+        def versions(short, when, content):
+            return lambda: self.receipt_versions.update({short: [(when, content)]})
+
+        def newer():
+            short, _ = self.newer_receipt()
+            versions(short, "2026-11-30T11:00:01Z", None)()
+
+        def migrated():
+            name = "receipts/demo/" + self.OLD
+            self.patch(mock.patch.object(move.receipts, "migration_map", return_value={name: name}))
+            versions(self.OLD, "2026-11-30T18:00:00Z", None)()
+        for name, change, short in (
+                ("the GitHub run", lambda: self.failing.add("runs-unreadable"), self.OLD),
+                ("the blob", versions(self.OLD, "2026-11-30T10:30:01.5Z", None), self.OLD),
+                ("its versions", lambda: self.receipt_versions.update({self.OLD: []}), self.OLD),
+                ("its content", versions(self.OLD, "2026-11-30T10:30:01.5Z", b"not json"), self.OLD),
+                ("a newer receipt than the trusted one", newer, "move-fence-5-1.json"),
+                ("a receipt that a vault move copied after its run", migrated, self.OLD)):
+            for power in ("deallocated", "running"):
+                with self.subTest(name, power=power):
+                    self.setup_world()
+                    self.holders, self.deleted = None, []
+                    self.ready_fence()
+                    self.old_receipt()
+                    change()
+                    self.power = power
+                    error = self.run_phase("fence")
+                    if power == "running":
+                        self.assertIsNone(error, self.stdout)
+                        self.assertIn(("deploy-failed", "demo", "fence-receipt-untrusted-" + short), self.alerts)
+                        self.assert_fresh()
+                        continue
+                    self.refused(error, "fence-receipts-invalid")
+                    self.assertIn("receipts/demo/" + short + " may be the newest one and cannot be checked", error.guidance)
+                    self.assertIn("ph-power", error.guidance)
+                    self.assertFalse([e for e in self.log if e[0] in ("start", "deallocate", "command", "sas", "write")], self.log)
+                    self.assertFalse(self.tag_writes())
+                    self.assertNotIn("FENCE MANIFEST", self.stdout)
+
+    def test_a_blob_that_a_host_wrote_never_blocks_a_fence(self):
+        """Issue 139: an unreadable blob is ignored when its run, the time of its write or a newer fence disproves it."""
+        for name, written, run in (("no such run", "2026-11-30T11:00:01Z", None),
+                                   ("a failed fence job", "2026-11-30T11:00:01Z", {"conclusion": "failure"}),
+                                   ("written after a real fence job", "2026-11-30T11:30:00Z", {}),
+                                   ("older than the newest trusted fence", "2026-11-30T10:20:00Z", {})):
+            with self.subTest(name):
+                self.setup_world()
+                self.holders, self.deleted = None, []
+                self.ready_fence()
+                self.old_receipt()
+                self.records[self.FORGED] = {}
+                self.receipt_versions[self.FORGED] = [(written, None)]
+                if run is not None:
+                    self.fence_run("9", "1", "2026-11-30T10:20:00+00:00" if "older" in name else "2026-11-30T11:00:00+00:00", **run)
+                self.power = "deallocated"
+                self.assertIsNone(self.run_phase("fence"), self.stdout)
+                self.assert_forged_ignored()
+                self.assert_reprinted()
 
 
 # ---------------------------------------------------------------- D. restore, authorize, release-source, cutover, decommission
@@ -1751,6 +1802,15 @@ class RestoreAuthorizeTests(MoveTestCase):
             self.commit(move.fence_path("primary"), move._fence_manifest(self.records[short], "receipts/primary/" + short))
             self.kit["last-restore"] = self.evidence(backup_id=backup["backup_id"], blob=backup["blob"])
             self.assertIsNone(self.run_phase("authorize"), self.stdout)
+        with self.subTest("a receipt that cannot be checked refuses, issue 139"):
+            self.setup_world()
+            self.ready_authorize()
+            self.failing.add("runs-unreadable")
+            error = self.run_phase("authorize")
+            self.refused(error, "fence-receipts-invalid")
+            self.assertIn("cannot be checked", error.guidance)
+            self.assertNotIn("ph-power", error.guidance)
+            self.assertFalse([e for e in self.log if e[0] in ("vm_show", "start", "command", "tags")], self.log)
         with self.subTest("a hand-edited manifest refuses"):
             self.setup_world()
             self.ready_authorize()
@@ -2569,11 +2629,11 @@ class DecommissionTests(TeardownBase, unittest.TestCase):
                 self.setUp()
                 change()
                 error = self.decommission()
-                self.assert_closed(error, "move-manifest-invalid")
+                # Issue 139: invalid content that a real fence run wrote refuses as a receipt that cannot be checked.
+                invalid = name in ("another run", "no vm_guid", "skipped in the receipt")
+                self.assert_closed(error, "fence-receipts-invalid" if invalid else "move-manifest-invalid")
                 self.assertFalse([e for e in self.log if e[0] == "vm_show"])
-                # PR15: a receipt whose content no longer matches its name, keys or kind is untrusted and alerted.
-                expected = ["fence-receipt-untrusted-" + receipt] if name in ("another run", "no vm_guid", "skipped in the receipt") else []
-                self.assertEqual(self.untrusted(), expected)
+                self.assertEqual(self.untrusted(), [])
         with self.subTest("skipped fence"):
             self.setUp()
             self.commit(move.fence_path("demo"), mw.skipped_manifest("demo", "sample"))
