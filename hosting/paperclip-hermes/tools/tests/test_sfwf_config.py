@@ -109,6 +109,26 @@ class ConfigTests(FakeAPITestCase):
                 config.load("config/host-demo.tfvars.json")
             self.assertNotIsInstance(caught.exception, config.ConfigMissing)
 
+    def test_a_run_reads_on_main_whether_its_target_is_fenced_now(self):
+        with mock.patch.object(config.time, "sleep"):
+            config.refuse_fenced("demo", creates=True)
+            self.assertEqual(self.calls[-1][1], "/repos/example-org/example-instance/contents/config/targets/demo.json")  # no ref: the default branch
+            self.value["status"] = "fenced"
+            for creates in (False, True):
+                with self.subTest(creates=creates), self.assertRaisesRegex(context.WorkflowError, "target-fenced"):
+                    config.refuse_fenced("demo", creates=creates)
+            with mock.patch.dict(os.environ, SF_WORKFLOW="ph-move.yml", GITHUB_JOB="decommission"):
+                config.refuse_fenced("demo")  # the last backup before the destroy
+            # An outage is asked three times. It never keeps a server off, and no VM is created on a guess.
+            for code, reads in ((503, 3), (404, 1)):
+                with self.subTest(code=code):
+                    self.respond = lambda *args: (code, {})
+                    self.calls.clear()
+                    config.refuse_fenced("demo")
+                    self.assertEqual(len(self.calls), reads)
+                    with self.assertRaisesRegex(context.WorkflowError, "main-unreadable"):
+                        config.refuse_fenced("demo", creates=True)
+
     def test_host_keys(self):
         for key in ("subscription_resource_id", "resource_group_name", "location"):
             for value in (None, 4, "", "bad/value"):

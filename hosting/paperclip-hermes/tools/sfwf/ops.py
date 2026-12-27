@@ -1829,6 +1829,7 @@ def power(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             return run
         raise context.WorkflowError("invalid-request", "no VM")
     if action == "start":
+        config.refuse_fenced(target)  # before the first host command: a fenced VM can already run
         run.duty("authorization", run.decide)
         if not opscheck.allowed(run.mode, "start"):
             run.failed = True

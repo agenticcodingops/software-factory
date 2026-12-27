@@ -3114,6 +3114,14 @@ class ResizeTests(DeployTestCase):
             self.assertEqual(self.steps()[:3], ["start", "health", "pre-upgrade"])  # no size change before the backup
             self.assertEqual((self.power, self.vm["vm_size"]), ("deallocated", B4))
 
+    def test_an_old_run_starts_no_vm_that_main_calls_fenced_now(self):
+        self.world()
+        self.power, self.main_status = "deallocated", "fenced"
+        error = self.run_deploy()
+        self.refused(error, "target-fenced")
+        self.assertIn("ph-power action=stop", str(error))
+        self.assertEqual((self.power, self.vm["vm_size"], self.steps()), ("deallocated", B2, ["deallocate"]))
+
     def test_the_run_waits_until_azure_shows_that_the_vm_runs(self):
         def slow(looks):
             def state(target):

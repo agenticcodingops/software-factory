@@ -1,6 +1,8 @@
 """Read caller configuration exclusively through the contents API at a trusted SHA."""
 
+import os
 import re
+import time
 import urllib.error
 import urllib.parse
 import uuid
@@ -42,7 +44,6 @@ def instance():
 
 
 def target(name=None):
-    import os
     name = name or os.environ.get("SF_TARGET", "")
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
         raise ConfigError("invalid target")
@@ -59,6 +60,46 @@ def inactive(name, status):
     known = isinstance(status, str) and re.fullmatch(r"[a-z-]{1,30}", status)
     return context.WorkflowError("refused", "target-not-active", "the status in " + path + " on main is "
                                  + (status if known else "missing or unknown") + ". This workflow acts only on an active target")
+
+
+def status_on_main(name):
+    """The status of the target on the default branch as it is now, or None when GitHub does not give it.
+
+    Every other read of this file is at the commit of the run. A run that waited for its approval, or a re-run, still
+    sees the old status there. No ref in the URL means the default branch.
+    https://docs.github.com/en/rest/repos/contents#get-repository-content
+    """
+    for wait in (0, 5, 15):
+        time.sleep(wait)
+        try:
+            return context.github(context.repo_path() + "/contents/config/targets/" + name + ".json", raw=True).get("status")
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return None
+        except OSError:
+            pass
+        except Exception:
+            return None
+    return None
+
+
+def refuse_fenced(name, *, creates=False):
+    """Refuse to start or to create the VM of a target that main calls fenced now, also when this run began before.
+
+    When main cannot be read, a start goes on: the commit of the run says active, a server must not stay off because GitHub
+    does not answer, and the lock in Azure still holds a fenced server. A new VM has no such lock and nothing is off
+    without it, so its creation refuses.
+    """
+    if (os.environ.get("SF_WORKFLOW"), os.environ.get("GITHUB_JOB")) == ("ph-move.yml", "decommission"):
+        return  # starts the fenced source once, for its last backup before the destroy
+    status = status_on_main(name)
+    if status == "fenced":
+        raise inactive(name, status)
+    if status is None and creates:
+        raise context.WorkflowError("refused", "main-unreadable", "GitHub did not give config/targets/" + name + ".json on main, so this "
+                                    "run cannot tell whether the server must stay off. No VM was created. Run it again")
+    if status is None:
+        print("target status on main: not readable; the start goes on, because the commit of this run says that the target is active")
 
 
 def active_targets():
