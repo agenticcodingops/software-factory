@@ -157,7 +157,10 @@ def _saved_plan(working_dir, variables, *, target, identity, side="target", spec
         if speculative:
             args.append("-refresh=false")
         auth = dict(target=target, identity=identity, side=side)
-        tf(working_dir, "init", "-input=false", **auth)
+        # This setting selects a module source, which init must know. The default needs no option.
+        # https://developer.hashicorp.com/terraform/language/modules/configuration
+        webhook = ["-var=budget_webhook=false"] if variables.get("budget_webhook") is False else []
+        tf(working_dir, "init", "-input=false", *webhook, **auth)
         tf(working_dir, *args, **auth)
         data = json.loads(tf(working_dir, "show", "-json", str(path), **auth))
         return HostPlan(path, data, variables, Path(working_dir), directory)

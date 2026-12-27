@@ -190,7 +190,7 @@ What stays open:
 **Option A** has code for every part and offline tests. [Limits](../site/limits.md) lists what is switched off. Know these conditions before you start:
 
 - GitHub Enterprise ([$21 per user a month](https://github.com/pricing), with a 30-day trial), because required reviewers on a private repository [need it](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments). The agents need a second GitHub account. It [takes a second seat](https://docs.github.com/en/billing/reference/github-license-users) if it joins the same organization.
-- The Owner role on each Azure subscription, and the Entra Application Administrator role until the webhook is optional.
+- The Owner role on each Azure subscription, and the Entra Application Administrator role for the budget webhook, which is optional after v0.11.0.
 - By default it is not a 24/7 service. It stops after 8 hours by default and after 14 at most, and nothing starts it again. The setting [`always_on`](../operator/first-deploy.md#run-the-server-24-hours-a-day) removes this daily stop, but it is not supported yet. The stop after 30 days without a renewal and all cost stops stay.
 - A new subscription has no cost forecast at first, and some types, such as Azure for Students, [cannot pass the cost checks](https://learn.microsoft.com/en-us/azure/cost-management-billing/costs/understand-cost-mgt-data).
 

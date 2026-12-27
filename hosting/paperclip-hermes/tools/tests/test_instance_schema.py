@@ -349,7 +349,9 @@ BAD += [("host.tfvars", *case) for case in (
     ("shutdown_time", "22:00", "tf:host:Shutdown must be"), ("backup_time", "2560", "tf:host:Shutdown must be"),
     ("shutdown_time", "2400", "deploy.install_settings"), ("timezone", "Europe/Lodnon", "tf:host:timezone must be"),
     ("tags", {"expires": "never"}, "tf:host:Protocol tags"), ("tags", {"team": ["a"]}, "tf:host:tags"),
-    ("parked", "maybe", "tf:host:bool"), ("always_on", "maybe", "tf:host:bool"), ("billing_month_verified", 2, "tf:host:bool"), ("override_cost", "maybe", "tf:host:bool"),
+    ("parked", "maybe", "tf:host:bool"), ("always_on", "maybe", "tf:host:bool"), ("budget_webhook", "maybe", "tf:host:bool"),
+    ("alert_application", ABSENT, "tf:host:alert_application is required"), ("alert_application", None, "tf:host:alert_application is required"),
+    ("billing_month_verified", 2, "tf:host:bool"), ("override_cost", "maybe", "tf:host:bool"),
     ("name", "pilot host", "VM lookup"), ("name", "", "VM lookup"), ("pilot_monthly_cap", 0, "ph-cost-guard"),
     ("deallocator_role_id", role("example"), "bootstrap.deallocator_role"), ("deallocator_role_id", guid(3), "bootstrap.deallocator_role"),
     ("tenant_id", "example.com", "alert-app.py"), ("alert_application/monitor_application_id", "Azure Monitor", "alert-app.py"),
@@ -379,7 +381,8 @@ GOOD = [
     ("host.tfvars", "allowed_vm_sizes", ["Standard_B2as_v2", "Standard_B4as_v2"]),
     ("host.tfvars", "name", "Pilot_1.a"), ("host.tfvars", "tenant_id", guid(2).upper()), ("instance.tfvars", "pilot_monthly_cap", 40),
     ("instance.tfvars", "location", "UK South"),
-    ("host.tfvars", "tags", {"team": "a"}), ("host.tfvars", "parked", True), ("host.tfvars", "always_on", True), ("host.tfvars", "always_on", False), ("host.tfvars", "alert_application/note", "x"),
+    ("host.tfvars", "tags", {"team": "a"}), ("host.tfvars", "parked", True), ("host.tfvars", "always_on", True), ("host.tfvars", "always_on", False),
+    ("host.tfvars", "budget_webhook", True), ("host.tfvars", "budget_webhook", False), ("host.tfvars", "alert_application/note", "x"),
     ("bootstrap", "unknown_key", True), ("bootstrap", "backends/tailnet/container_name", "tfstate"), ("bootstrap", "reviewer", ABSENT)]
 
 
@@ -416,6 +419,15 @@ class SchemaAgainstReadersTests(unittest.TestCase):
         for (name, stack, _), refusal in zip(jobs, self.plans([job[1:] for job in jobs])):
             with self.subTest(case=name, stack=stack):
                 self.assertIsNone(refusal)
+
+    def test_a_host_without_the_budget_webhook_needs_no_application(self):
+        files = changed(self.files, "host.tfvars", "alert_application", ABSENT)
+        files["host.tfvars"]["budget_webhook"] = False
+        self.assertEqual(self.errors(files), [])
+        self.assertEqual(self.plans([("host", terraform_values("host", files))]), [None])
+        for value in (True, "true"):
+            with self.subTest(always_on=value):
+                self.assertTrue(self.errors(changed(files, "host.tfvars", "always_on", value)))
 
     def test_bad_examples_fail_the_schema_and_the_named_reader(self):
         jobs = []

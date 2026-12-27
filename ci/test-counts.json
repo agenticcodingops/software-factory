@@ -2,7 +2,7 @@
   "ci-tests": {"floor": 276, "must_run": []},
   "risk-map": {"floor": 27, "must_run": []},
   "sf-required": {"floor": 30, "must_run": []},
-  "tools": {"floor": 1824, "must_run": []},
+  "tools": {"floor": 1830, "must_run": []},
   "journal-compat": {
     "floor": 6,
     "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]
@@ -17,8 +17,9 @@
     ]
   },
   "bats-ci": {"floor": 23, "must_run": []},
-  "bats-bootstrap": {"floor": 231, "must_run": []},
-  "terraform-host": {"floor": 44, "must_run": []},
+  "bats-bootstrap": {"floor": 232, "must_run": []},
+  "terraform-host": {"floor": 47, "must_run": []},
+  "terraform-host-no-webhook": {"floor": 11, "must_run": []},
   "terraform-tailnet": {"floor": 14, "must_run": []},
   "terraform-trust": {"floor": 32, "must_run": []},
   "renovate": {"floor": 106, "must_run": []}
