@@ -56,6 +56,18 @@ run "billing_month_and_override_budget" {
     error_message = "Every threshold of both budgets still sends its mail."
   }
 }
+# The bootstrap applies only this resource group before the first deploy.
+run "subscription_scope" {
+  command = plan
+  variables {
+    rg_managed_by = "host"
+    headroom      = 50
+  }
+  assert {
+    condition     = output.guardrails.rg_budget.amount == 35 && output.guardrails.logic_app == null
+    error_message = "A host that owns its resource group can leave out the webhook too."
+  }
+}
 
 override_resource {
   target          = module.guardrails.module.action_group["email"].azapi_resource.this
