@@ -1243,7 +1243,7 @@ def _authorize(job):
         result = deploy._run(t, "sf-upgrade", ["sfctl", "upgrade", sha, "--run-id", run + "-" + attempt])
         alerts.from_kit_stderr(t, result.stderr, key=sha)
         deploy.check_health(job, failed=bool(result.exit_code))
-    job.line(deploy.port_scan(deploy.public_ip(t, vm)))
+    deploy.scan_host(job, vm)
     journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
     if (journal.get("operation") != "upgrade" or journal.get("phase") != "healthy-awaiting-handoff"
             or journal.get("candidate_sha") != sha):
