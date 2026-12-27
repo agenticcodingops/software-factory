@@ -422,7 +422,10 @@ class SwitchTests(VaultMoveTestCase):
         self.assertEqual(self.switch(), 2, self.stdout)
         self.assertEqual(self.log, [("source-list", "mint", v.SOURCE_ACCOUNT, "backups/"), ("source-list", "mint", v.SOURCE_ACCOUNT, "receipts/"),
                                     ("state-download", "deploy", "target", "examplestate", "host-" + TARGET + ".tfstate"),
-                                    ("state-download", "deploy", "vault", "examplestate", "tailnet.tfstate")])
+                                    ("state-download", "deploy", "vault", "examplestate", "tailnet.tfstate"),
+                                    ("account", "show", v.SOURCE_ACCOUNT, "backups", v.ARCHIVE),
+                                    ("blob-show", "backups", v.ARCHIVE, "mint", None),
+                                    ("github", "/repos/" + v.w.SOURCE + v.KIT_CONTROL + v.w.OLD)])
         self.assertIn("SWITCH VALIDATED barrier_at=" + v.BARRIER_AT + " objects=2", self.stdout)
         self.assertEqual(self.alerts, {})
 
@@ -536,6 +539,45 @@ class SwitchTests(VaultMoveTestCase):
             self.refused(self.switch(), "vault-move-state-changed")
             self.assertIn("STATE CHANGED host-other serial=3 copied=1", self.stdout)
             self.assertNotIn("host-gone", str(self.log))
+
+    def test_switch_needs_an_archive_that_verify_can_restore(self):
+        # Issue 93: a restore refuses a kit without restore-activate, so after such a switch verify could never finish.
+        cases = {
+            "an older kit": (lambda: self.kits.update({v.w.OLD: self.kits[v.w.OLD].replace("restore-activate", "other")}),
+                             "vault-move-no-restorable-archive"),
+            "a commit that the source does not have": (lambda: self.kits.clear(), "vault-move-no-restorable-archive"),
+            "a kit that did not know its commit": (lambda: self.blob_props["metadata"].update(kit_commit="unknown"),
+                                                   "vault-move-no-restorable-archive"),
+            "unreadable metadata": (lambda: self.failing.add("blob-show"), "archive-kit-unavailable"),
+            "GitHub does not answer": (lambda: self.failing.add("kit-control"), "archive-kit-unavailable"),
+        }
+        for name, (change, reason) in cases.items():
+            with self.subTest(name):
+                self.setup_world()
+                self.use_phase("switch")
+                self.fenced()
+                self.moved()
+                change()
+                self.refused(self.switch(), reason)
+                self.assertNotIn("SWITCH VALIDATED", self.stdout)
+        with self.subTest("one newer archive is enough, and each commit is read once"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            older = ["backups/paperclip-hermes-20261128T10000" + n + "Z-" + n * 32 + ".tar.age" for n in "45"]
+            mapping = self.files["config/migration/map.json"]
+            for n, name in enumerate(older):
+                self.source.append(v.listed(name, "2026-11-29T11:0" + str(n) + ":00+00:00", '"0x3"'))
+                mapping["entries"][name], mapping["source_etags"][name] = "backups/migrated/" + str(n) * 64 + ".age", '"0x3"'
+            self.commit("config/migration/map.json", mapping)
+            self.kits["d" * 40] = "an older kit"
+            commits = {name: "d" * 40 for name in older}
+            with mock.patch.object(azure, "blob_properties", side_effect=lambda t, a, c, name, **kw: (
+                    {"metadata": {"kit_commit": commits.get(name, v.w.OLD)}})) as read:
+                self.assertEqual(self.switch(), 4, self.stdout)
+            self.assertEqual([call.args[3] for call in read.call_args_list], [older[1], older[0], v.ARCHIVE])
+            self.assertEqual([e[1].rsplit("=", 1)[1] for e in self.log if e[0] == "github"], ["d" * 40, v.w.OLD])
 
     def test_switch_ignores_body_time(self):
         body = dict(self.backup(v.w.NOW), completed_at="2026-11-29T18:00:00+00:00")

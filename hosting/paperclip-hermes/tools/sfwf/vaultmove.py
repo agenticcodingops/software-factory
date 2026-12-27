@@ -7,6 +7,7 @@ https://learn.microsoft.com/en-us/cli/azure/storage/blob#az-storage-blob-list
 https://docs.github.com/en/rest/repos/contents#get-repository-content
 """
 
+import base64
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -14,6 +15,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+import urllib.error
 import urllib.parse
 
 from . import alerts, azure, config, context, deploy, envelope, ops, receipts, restore, runcmd, selfref, timeguard
@@ -385,9 +387,45 @@ def source_state_changes(target, receipt):
         raise invalid() from None
 
 
+KIT_CONTROL = "hosting/paperclip-hermes/kit/kit-control.py"
+NO_RESTORABLE = ("no copied archive comes from a kit that can activate a restore (restore-activate, v0.10.0 or later), so "
+                 "phase=verify could never finish; nothing was pushed (README Vault migration, step 7)")
+
+
+def activates(source, sha):
+    """True when the kit at this commit reports restore-activate, which restore._restore requires; 404 is an unknown commit.
+    https://docs.github.com/en/rest/repos/contents#get-repository-content
+    """
+    try:
+        value = context.github("/repos/" + source + "/contents/" + KIT_CONTROL + "?" + urllib.parse.urlencode({"ref": sha}))
+        return b"restore-activate" in base64.b64decode(value["content"])
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            return False
+        raise
+
+
+def require_restorable(target, account, archives):
+    """phase=verify needs one copied archive that a restore accepts, and after the switch it is too late to make one."""
+    known = {}
+    try:
+        source = selfref.verify()["workflow_repository"]
+        for name in archives:
+            sha = (azure.blob_properties(target, account, "backups", name, identity="mint")["metadata"] or {}).get("kit_commit")
+            if not isinstance(sha, str) or not re.fullmatch(restore.SHA, sha):
+                continue  # the kit writes "unknown" when it does not know its commit
+            if sha not in known:
+                known[sha] = activates(source, sha)
+            if known[sha]:
+                return
+    except Exception:
+        raise deploy.refused("archive-kit-unavailable", "re-run ph-vault-move phase=switch") from None
+    raise deploy.refused("vault-move-no-restorable-archive", NO_RESTORABLE)
+
+
 def switch():
     """Job switch (production, mint and deploy, source selection): validate, re-list the source, compare the source
-    Terraform states with the verified copy, push nothing itself."""
+    Terraform states with the verified copy, require an archive that verify can restore, push nothing itself."""
     t = os.environ.get("SF_TARGET", "")
     config.target(t)
     read_inputs(t, "switch", drill=False)
@@ -410,6 +448,8 @@ def switch():
         for line in changed:
             print(line)
         raise deploy.refused("vault-move-state-changed", STATE_RECOVERY)
+    newest = sorted(objects, key=lambda item: item[1], reverse=True)
+    require_restorable(t, vault["account"], [name for name, _, _ in newest if name.startswith("backups/")])
     print("SWITCH VALIDATED barrier_at=" + barrier_at.isoformat() + " objects=" + str(len(objects)))
     return len(objects)
 
