@@ -61,7 +61,7 @@ def guide_json(heading, fill=True, source=GUIDE):
     """The first JSON example after a heading or a sentence of the install guide or BY_HAND, with its placeholders filled in."""
     text = source.split(heading, 1)[1].split("```json\n", 1)[1].split("```", 1)[0]
     for name, value in {"<prefix>": "example", "<region>": "uksouth", "<state-account>": "examplestate", "<target>": "pilot",
-                        "<tailnet-login>": "octocat@github", "<fixture-repository>": "example/fixture", "<hermes-model>": "gpt-5-mini",
+                        "<tailnet-login>": "octocat@github", "<fixture-repository>": "example/fixture", "<hermes-model>": "gpt-6.1-terra",
                         "<source-repo>": "agenticcodingops/software-factory", "<release-sha>": SHA, "<target-rg>": "rg-example-pilot",
                         "<target-subscription-id>": guid(1), "<target-tenant-id>": guid(2), "<an inbox you read>": "operator@example.com",
                         "<deallocator_role_id from config/receipts/trust-deallocator-roles.json>": role(guid(1)),

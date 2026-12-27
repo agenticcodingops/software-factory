@@ -28,6 +28,10 @@ Azure OpenAI or Anthropic, the host refuses a rollback to them until you
 [go back to OpenAI](first-deploy.md#change-the-provider-of-hermes), steps 3 and 4. It refuses an upgrade to them too. Before
 such an upgrade, also do step 5: v0.10.1 and older releases do not remove the old key from the files of Hermes.
 
+**Does Hermes use `gpt-5-mini` from OpenAI?** This was the example up to v0.11.0. OpenAI shut the model down on
+11 December 2026, and an upgrade keeps your old setting. Change `hermes_model` before step 1, for example to `gpt-6.1-terra`:
+see [Change a host setting later](first-deploy.md#change-a-host-setting-later). Azure OpenAI still has `gpt-5-mini`.
+
 **Do not turn off the [budget webhook](first-install.md#install-without-the-budget-webhook) before step 7 is done**, if you come from
 v0.11.0 or older. These releases do not know `budget_webhook`, and they need the line `alert_application` in
 `config/host-<target>.tfvars.json`. Without that line, a rollback to them stops before it starts

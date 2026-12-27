@@ -711,13 +711,13 @@ class HermesTests(unittest.TestCase):
                          ('env_passthrough: []', 'env_passthrough: [OPENAI_API_KEY]'),
                          ('base_url: https://api.openai.com/v1', 'base_url: https://proxy.example'),
                          ('provider: openai', 'provider: openrouter'),
-                         ('  default: gpt-5-mini', '  default: gpt-5-mini\n  api_mode: chat_completions'),
+                         ('  default: gpt-6.1-terra', '  default: gpt-6.1-terra\n  api_mode: chat_completions'),
                          ('adopt_external_logins: false', 'adopt_external_logins: true'),
                          ('adopt_external_logins: false', 'adopt_external_logins: 0'),
                          ('adopt_external_logins: false', 'adopt_external_logins: false\n  other: false'),
                          ('  adopt_external_logins: false', '  {}'),
                          ('  cwd: /workspace', '  cwd: /workspace\n  docker_image: attacker'),
-                         ('  default: gpt-5-mini', '  default: gpt-5-mini\n  api_key_env: OTHER'),
+                         ('  default: gpt-6.1-terra', '  default: gpt-6.1-terra\n  api_key_env: OTHER'),
                          ('trusted_proxies: []', 'trusted_proxies: []\n  oauth: {client_id: x}')]:
             with self.subTest(change=new):
                 self.assertIn(old, template)
