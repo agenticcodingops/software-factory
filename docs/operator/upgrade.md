@@ -246,6 +246,20 @@ Do this within the 24 hours.
    ```
 
    Expected: `PR <number> <url>`. [Review and merge](first-install.md#review-and-merge) it.
+6. Only if you have a server with `"status": "fenced"` whose VM still exists ([Restore](restore.md#cases-1-and-2-make-a-replacement-server),
+   step 2): move its four workflows too. An upgrade never does this. After step 8, Azure does not trust their old release any more. Then
+   `ph-power` cannot stop that server, and `ph-ops` cannot tell you that it runs. `<old-target>` is the name of that server:
+
+   ```sh
+   gh run view <run-id> --repo <org>/<instance-repo> --log | grep -o 'SF_HANDOFF_MANIFEST={.*}' | tail -n 1 \
+     | sed 's/^[^{]*//; s/"target":"<target>"/"target":"<old-target>"/' > "$HOME/handoff-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/handoff-<old-target>.json"
+   python3 hosting/paperclip-hermes/tools/sf-handoff.py handoff --repo <org>/<instance-repo> --manifest "$HOME/handoff-<old-target>.json" --apply
+   ```
+
+   Expected: the same lines as in item 4, with the branch `sf/ops-ref-<old-target>-<new-sha>`. No workflow can check this pull request, because
+   the server is fenced. Check yourself that it changes only one `uses:` line of `target-<old-target>` in each of the four files,
+   to `<new-sha>`. Then [review and merge](first-install.md#review-and-merge) it. Nobody has tried this item on a real installation yet.
 
 From now on `ph-power` can start the server again. Until step 7 is done, that run still ends red, because the backup that it takes is refused.
 
