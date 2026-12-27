@@ -25,6 +25,12 @@ on:
         description: Time limit for the tests of each side, at most 45
         type: number
         default: 15
+      fail-on-not-judged:
+        description: >-
+          Fail the job with the result unproven when a changed test file has no runner, or when no test was selected. Turn it
+          on when the check is required: a required check sees whether the job passed, not its outputs
+        type: boolean
+        default: false
       setup:
         description: >-
           Bash commands that install what the tests need. They run in a checkout of the head commit on both sides, so they
@@ -66,6 +72,7 @@ env:
   SF_RISK_MAP: ${{ inputs.risk-map }}
   SF_ADAPTERS: ${{ inputs.adapters }}
   SF_TIMEOUT: ${{ inputs.timeout-minutes }}
+  SF_FAIL_ON_NOT_JUDGED: ${{ inputs.fail-on-not-judged }}
 
 jobs:
   # Runs no code of the change, so its outputs can be trusted.

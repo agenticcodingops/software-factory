@@ -181,14 +181,18 @@ found something about a test:
 - `unproven`: a selected test did not run, or could not start. Tests with one shared reason are one line in the summary.
 
 It is green for `pass`, for `not-applicable`, and for `not-judged`: the change has no test that the job can run. `not-judged`
-is no proof, and the summary names the test files that the job has no runner for, such as the container tests in `kit/e2e`.
+is no proof. The summary names the test files that the job has no runner for, such as the container tests in `kit/e2e`, and the
+tests that the change deletes, moves or renames. A change with a good test and a test file without a runner is `pass`.
 The job is advice: `checks` does not need it, and a red result blocks no merge. The operator decides whether it becomes
-required. That takes three changes in [ci.yml](../.github/workflows/ci.yml): remove the `if:` of the `red-green` job, add the
-job to `needs` of `checks`, and test its result there, as for `bootstrap-tests`. With the `if:`, the job is skipped on other
+required. That takes four changes in [ci.yml](../.github/workflows/ci.yml): remove the `if:` of the `red-green` job, set its
+input `fail-on-not-judged: true`, add the job to `needs` of `checks`, and test its result there, as for `bootstrap-tests`. With the `if:`, the job is skipped on other
 events, and `checks` would then fail on `main`. Without it, the job reports `not-applicable` there and succeeds. See [Red,
 then green](../hosting/paperclip-hermes/tools/README.md#red-then-green) for the verdicts, the limits and [what to do about
-each result](../hosting/paperclip-hermes/tools/README.md#what-to-do-about-a-result). Before the job becomes required, decide
-what `not-judged` does: ADR 0002 says that such a change fails.
+each result](../hosting/paperclip-hermes/tools/README.md#what-to-do-about-a-result).
+
+`fail-on-not-judged` is off here. When it is on, the job is red for a change without a test that it can run, and for a changed test
+file without a runner, as ADR 0002 asks. `checks` sees only whether a job passed, so without the input it could not refuse them. See
+[strict mode](../hosting/paperclip-hermes/tools/README.md#strict-mode).
 
 ### Coverage floors
 

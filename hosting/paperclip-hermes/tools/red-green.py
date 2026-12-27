@@ -9,7 +9,8 @@ BASE, and again against the head. The risk map comes from BASE, so a change cann
 "head" run code of the change. The steps "plan" and "judge" only read git and the two results, and the workflow gives
 them machines of their own. README.md in this folder documents the inputs, the verdicts and the limits.
 
-Exit status of a judged run: 0 for pass, not-judged and not-applicable, else 1. 2 is a usage error.
+Exit status of a judged run: 0 for pass, not-judged and not-applicable, else 1. 2 is a usage error. With
+"--fail-on-not-judged true", a change of which something was not judged is unproven.
 """
 
 import argparse
@@ -65,6 +66,7 @@ DEFAULT_ADAPTERS = '[{"adapter":"unittest","globs":["**/tests/test_*.py"]},{"ada
 MAX_MINUTES = 45  # the jobs that run the tests stop after 60
 # Linux refuses an environment variable of 128 KiB or more, and the judge gets each result in one.
 MAX_RESULT = 120_000
+MAX_PATHS = 10  # the files that one line of the summary names. The JSON result has every file in "tests"
 # The verdict comes from these files. A change of one of them is judged by its own version of the gate.
 SELF = ("hosting/paperclip-hermes/tools/red-green.py", ".github/workflows/sf-red-green.yml", "risk-map/risk_map.py")
 # Names that usually hold tests. When no adapter takes such a file, the job lists it as not judged.
@@ -327,7 +329,8 @@ def is_support(path):
 def make_plan(options):
     """Decide everything that does not need a test run. The judge does it again, and does not trust the runners."""
     plan = {"base": None, "head": None, "tier": None, "mode": None, "result": None, "reason": None, "self_modified": False,
-            "files": [], "support": [], "unknown": [], "not_judged": [], "notes": []}
+            "files": [], "support": [], "unknown": [], "not_judged": [], "deleted_tests": [], "notes": [],
+            "strict": options.fail_on_not_judged == "true"}
     if options.event != "pull_request":
         if options.event == "pull_request_target":
             raise Problem("pull_request_target gives the code of a change more rights than it may have: use pull_request")
@@ -338,6 +341,8 @@ def make_plan(options):
             raise Problem(f"{name} must be a commit SHA of 40 hexadecimal digits")
     if not (math.isfinite(options.timeout) and 0 < options.timeout <= MAX_MINUTES):
         raise Problem(f"the timeout must be more than 0 and at most {MAX_MINUTES} minutes")
+    if options.fail_on_not_judged not in ("true", "false"):
+        raise Problem("fail-on-not-judged must be true or false")
     adapters = read_adapters(options.adapters)
     repository = options.repo
     head = plan["head"] = git(repository, "rev-parse", "--verify", options.head_sha + "^{commit}").strip()
@@ -392,9 +397,21 @@ def make_plan(options):
                 plan["not_judged"].append({"path": path, "reason": NO_RUNNER})
         elif is_support(path):
             plan["support"].append(path)
+    # A renamed or moved test is a deleted path and a new one. The new one can have a name that nothing here knows as a test.
+    plan["deleted_tests"] = sorted(
+        path for path, status in changed.items() if status == "D"
+        and (any(risk_map.matches_any(item["globs"], path) for item in adapters) or TEST_NAME.fullmatch(PurePosixPath(path).name)))
     if not plan["files"] and not plan["unknown"]:
-        why = (f"the job has no runner for the {plural(len(plan['not_judged']), 'test file')} of this change" if plan["not_judged"]
-               else "this change adds or edits no test file")
+        if plan["not_judged"]:
+            why = f"the job has no runner for the {plural(len(plan['not_judged']), 'test file')} of this change"
+        elif plan["deleted_tests"] or plan["support"]:
+            why = "this change adds or edits no file that the job knows as a test"
+        else:
+            why = "this change adds or edits no test file"
+        if plan["deleted_tests"]:
+            why += f", and it deletes, moves or renames {plural(len(plan['deleted_tests']), 'test file')}: see the list"
+        if plan["support"]:
+            why += f". It also changes {plural(len(plan['support']), 'other file')} in a test folder: see the list"
         plan.update(result="not-judged", reason=f"no test was selected: {why}. This is no proof. The change is {tier}, and a "
                                                 "reviewer must decide whether it needs a test that this job can run")
     return plan
@@ -732,8 +749,12 @@ class Problems:
                 files, tests = line["files"], sum(line["files"].values())
                 first = line["first"]
                 if tests > 1 or len(files) > 1:
-                    first = shown(next(iter(files))) + (f" and {plural(len(files) - 1, 'more file')}" if len(files) > 1 else "")
+                    first = shown(next(iter(files))) if len(files) == 1 else f"{len(files)} files"
                 line = f"{first} on {line['side']}: {line['cause']}" + (f" ({tests} tests, one reason)" if tests > 1 else "")
+                if len(files) > 1:
+                    line += ". The files: " + ", ".join(map(shown, list(files)[:MAX_PATHS]))
+                    if len(files) > MAX_PATHS:
+                        line += f" and {len(files) - MAX_PATHS} more, in the JSON file"
             lines.append(line)
         return lines
 
@@ -775,7 +796,7 @@ def judge(plan, results):
             return rows, problems, "fail", f"the change claims to be a refactor, but {red} of {selected} selected tests failed on base"
         return rows, problems, "fail", f"{verdicts.count('fail')} of {selected} selected tests did not pass on head"
     if problems or "unproven" in verdicts:
-        more = f" (and {len(problems) - 1} more)" if len(problems) > 1 else ""
+        more = f" (and {plural(len(problems) - 1, 'more reason')})" if len(problems) > 1 else ""
         return rows, problems, "unproven", (problems or ["a test has no usable result"])[0] + more
     if "proof" not in verdicts:
         return rows, problems, "fail", "no test failed on base: the selected tests also pass without the change"
@@ -786,8 +807,14 @@ def judge(plan, results):
 
 
 def report(plan, rows, problems, result, reason):
-    if plan["not_judged"] and result != "not-judged":
-        reason += f". {plural(len(plan['not_judged']), 'changed test file')} not judged: see the list"
+    if result != "not-judged":  # else the reason names them already
+        if plan["not_judged"]:
+            reason += f". {plural(len(plan['not_judged']), 'changed test file')} not judged: see the list"
+        if plan["deleted_tests"]:
+            reason += f". {plural(len(plan['deleted_tests']), 'test file')} deleted, moved or renamed: see the list"
+    if plan["strict"] and (result == "not-judged" or result == "pass" and plan["not_judged"]):
+        result, reason = "unproven", f"fail-on-not-judged is on, and something was not judged: {reason}"
+        problems = [f"{shown(item['path'])}: {item['reason']}" for item in plan["not_judged"]] or ["no test was selected"]
     def count(test):
         return sum(1 for row in rows if test(row))
     return {
@@ -801,7 +828,7 @@ def report(plan, rows, problems, result, reason):
                               or {row["baseline_outcome"], row["head_outcome"]} & {"unproven", None}),
             "not_discriminating": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "passed"),
             "skipped": count(lambda row: row["baseline_outcome"] == row["head_outcome"] == "skipped")},
-        "tests": rows, "problems": problems, "not_judged": plan["not_judged"], "notes": plan["notes"],
+        "tests": rows, "problems": problems, "not_judged": plan["not_judged"], "deleted_tests": plan["deleted_tests"], "notes": plan["notes"],
         "support_files": plan["support"]}
 
 
@@ -809,8 +836,8 @@ def markdown(document):
     def plain(text):
         return re.sub(r"([<\[`])", r"\\\1", text)
 
-    def code(text):
-        return "`" + shown(text, 1000).replace("`", "'") + "`"
+    def code(text, limit=1000):
+        return "`" + shown(text, limit).replace("`", "'") + "`"
 
     def section(title, rows, side=None):
         lines = []
@@ -832,6 +859,9 @@ def markdown(document):
     if skipped := document["not_judged"]:
         lines += ["", f"### Not judged: {len(skipped)}", "",
                   *(f"- {code(item['path'])}: {item['reason']}" for item in skipped[:200])]
+    if deleted := document["deleted_tests"]:
+        lines += ["", f"### Test files that are gone (deleted, moved or renamed): {len(deleted)}", "",
+                  *(f"- {code(path)}" for path in deleted[:200])]
     lines += section("Red on base", [row for row in tests if row["baseline_outcome"] in RED], "baseline_outcome")
     # A test that is unproven on the head is in the list of reasons, where one line can stand for many tests.
     lines += section("Not green on head", [row for row in tests if row["head_outcome"] in (*RED, "skipped")
@@ -839,9 +869,11 @@ def markdown(document):
     lines += section("Skipped on both sides", [row for row in tests if row["baseline_outcome"] == row["head_outcome"] == "skipped"][:200])
     if problems:
         lines += ["", f"### Unproven: {plural(counts['unproven'], 'test')}, {plural(len(problems), 'reason')}", "",
-                  *(f"- {code(text)}" for text in problems[:200])]
-    if tests and (support := document["support_files"]):
-        lines += ["", f"### Copied to the base, but not run as tests: {len(support)}", "", *(f"- {code(path)}" for path in support[:200])]
+                  *(f"- {code(text, 5000)}" for text in problems[:200])]  # room for MAX_PATHS paths
+    if support := document["support_files"]:
+        # Without a selected test, nothing was copied. The list matters then, too: one of them can be a renamed test.
+        title = "Copied to the base, but not run as tests" if tests else "Changed in a test folder, but not run as tests"
+        lines += ["", f"### {title}: {len(support)}", "", *(f"- {code(path)}" for path in support[:200])]
     quiet = [row for row in tests if row["baseline_outcome"] == row["head_outcome"] == "passed"]
     # GitHub drops a summary of more than 1 MiB. The JSON file always has the whole list.
     lines += section("Not discriminating (passed on both sides)", quiet[:200])
@@ -869,6 +901,8 @@ def parse_arguments(argv):
     add("--map", "SF_RISK_MAP", risk_map.DEFAULT_MAP, "risk map, read from the base commit")
     add("--adapters", "SF_ADAPTERS", DEFAULT_ADAPTERS, "JSON list of adapters; the first match wins")
     add("--timeout", "SF_TIMEOUT", "15", "minutes for each side", type=float)
+    add("--fail-on-not-judged", "SF_FAIL_ON_NOT_JUDGED", "false", "true or false: whether a change fails when a changed test "
+        "file has no runner, or when no test was selected")
     add("--title", "SF_TITLE", None, "title of the pull request")
     add("--event", "SF_EVENT", "pull_request", "name of the GitHub event")
     add("--workflow-ref", "SF_CALLER", None, "github.workflow_ref of the calling workflow")
@@ -886,7 +920,7 @@ def main(argv=None):
     except Problem as error:
         sha = options.head_sha if re.fullmatch(r"[0-9a-f]{40}", options.head_sha or "") else None
         plan = {"base": None, "head": sha, "mode": None, "tier": None, "self_modified": False, "notes": [], "support": [],
-                "not_judged": []}
+                "not_judged": [], "deleted_tests": [], "strict": False}
         rows, problems, result, reason = [], [str(error)], "unproven", str(error)
     if options.step == "plan":
         # The judge makes the same plan, and reports it. So a change that needs no run is no failure here.
@@ -922,6 +956,7 @@ def main(argv=None):
                     print(f"{side}: {error}", file=sys.stderr)
         rows, problems, result, reason = judge(plan, results)
     document = report(plan, rows, problems, result, reason)
+    result = document["result"]
     if options.output:
         Path(options.output).write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
     if options.github_output:

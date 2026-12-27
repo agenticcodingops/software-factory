@@ -157,6 +157,7 @@ CASES = {
     "bats retries": ({"src/tool.sh": "echo right\n", "tests/tool.bats": "BATS_TEST_RETRIES=2\n"
                       '@test "a" {\n  [ "$(bash src/tool.sh)" = right ]\n}\n'},),
     "java": ({**FIXED, CALC: unit(GOOD), "src/test/java/FooTest.java": "x\n"},),
+    "java, strict": ({**FIXED, CALC: unit(GOOD), "src/test/java/FooTest.java": "x\n"}, "--fail-on-not-judged=true"),
     "one bad file": ({**FIXED, "src/new.py": "", CALC: unit(GOOD), "tests/test_new.py": unit(VACUOUS, top="from src import calc, new")},),
     "own map": ({**FIXED, "risk-map.json": json.dumps({**MAP, "exclusions": [
         {"paths": ["**"], "evidence": ["red-green"], "reason": "This change exempts itself."}]})},),
@@ -372,7 +373,45 @@ class VerdictTests(RedGreenCase):
         self.assertIn("## Red-green: not-judged\n\nno test was selected", self.done.stdout)
         self.verdict(self.judge({CALC: unit(GOOD)}), "pass", "1 of 1")
         self.base = self.head
-        self.verdict(self.judge({CALC: None, "src/other.py": "VALUE = 2\n"}), "not-judged", "adds or edits no test file")
+        document = self.judge({CALC: None, "src/other.py": "VALUE = 2\n"})
+        self.verdict(document, "not-judged", "no test was selected: this change adds or edits no file that the job knows as a test, and "
+                                             "it deletes, moves or renames 1 test file: see the list. This is no proof")
+        self.assertEqual((document["deleted_tests"], document["support_files"]), ([CALC], []))
+        self.assertIn(f"### Test files that are gone (deleted, moved or renamed): 1\n\n- `{CALC}`", self.done.stdout)
+
+    def test_a_test_that_is_renamed_or_moved_out_of_the_known_names_is_named(self):
+        gone = f"### Test files that are gone (deleted, moved or renamed): 1\n\n- `{CALC}`"
+        self.base = self.commit({CALC: unit(GOOD), "e2e/foo_test.go": "x\n"})
+        for case, new, support, reason in (
+                ("rename", "tests/calc_checks.py", ["tests/calc_checks.py"], "It also changes 1 other file in a test folder: see the list"),
+                ("move", "src/calc_checks.py", [], "it deletes, moves or renames 1 test file: see the list"),
+                ("move to a folder without a runner", "e2e/test_calc.py", [], "the job has no runner for the 1 test file of this change, and "
+                                                                              "it deletes, moves or renames 1 test file: see the list")):
+            with self.subTest(case=case):
+                self.git("reset", "-q", "--hard", self.base)
+                document = self.judge({**FIXED, CALC: None, new: unit(GOOD)})
+                self.verdict(document, "not-judged", reason)
+                self.assertNotIn("adds or edits no test file", document["reason"])
+                self.assertEqual((document["deleted_tests"], document["support_files"]), ([CALC], support))
+                self.assertIn(gone, self.done.stdout)
+                if support:
+                    # Nothing ran, so nothing was copied.
+                    self.assertIn(f"### Changed in a test folder, but not run as tests: 1\n\n- `{new}`", self.done.stdout)
+                    self.assertNotIn("Copied to the base", self.done.stdout)
+                # A test that does run hides nothing of this.
+                document = self.judge({"tests/test_more.py": unit(GOOD)})
+                self.verdict(document, "pass", ". 1 test file deleted, moved or renamed: see the list")
+                self.assertIn(gone, self.done.stdout)
+        # Known by its name only: no adapter matches it.
+        self.git("reset", "-q", "--hard", self.base)
+        document = self.judge({**FIXED, "e2e/foo_test.go": None, "docs/a.md": None})
+        self.assertEqual(document["deleted_tests"], ["e2e/foo_test.go"])
+
+    def test_a_deleted_file_of_an_adapter_is_named_whatever_its_name_is(self):
+        self.base = self.commit({"checks/calc.py": unit(GOOD)})
+        document = self.judge({**FIXED, "checks/calc.py": None}, '--adapters=[{"adapter":"unittest","globs":["checks/*.py"]}]')
+        self.verdict(document, "not-judged", "it deletes, moves or renames 1 test file: see the list")
+        self.assertEqual(document["deleted_tests"], ["checks/calc.py"])
 
     def test_file_with_no_tests_is_unproven(self):
         self.verdict(self.judge({**FIXED, CALC: "VALUE = 1\n"}), "unproven", "no test ran")
@@ -394,10 +433,40 @@ class VerdictTests(RedGreenCase):
         self.verdict(document, "not-judged", "the job has no runner for the 1 test file of this change. This is no proof")
         self.assertEqual((document["not_judged"], document["counts"]["selected"]), ([{"path": path, "reason": load_tool().NO_RUNNER}], 0))
         self.assertIn(f"### Not judged: 1\n\n- `{path}`: no adapter of the calling workflow matches this file", self.done.stdout)
-        # It hides nothing about a test that did run.
+        # It hides nothing about a test that did run, also when the caller refuses what was not judged.
         self.verdict(self.judge({CALC: unit(VACUOUS)}), "fail", "no test failed on base")
         self.verdict(self.judge({CALC: unit("self.fail()")}), "fail", "did not pass on head")
         self.assertEqual(len(json.loads((self.folder / "result.json").read_text(encoding="utf-8"))["not_judged"]), 1)
+
+    def test_a_caller_can_refuse_what_was_not_judged(self):
+        strict = {"SF_FAIL_ON_NOT_JUDGED": "true"}
+        java = "src/test/java/FooTest.java"
+        prefix = "fail-on-not-judged is on, and something was not judged: "
+        for files, default, reason, problems in (
+                (FIXED, "not-judged", "no test was selected: this change adds or edits no test file", ["no test was selected"]),
+                ({**FIXED, java: "x\n"}, "not-judged", "no test was selected: the job has no runner for the 1 test file", [java]),
+                ({**FIXED, CALC: unit(GOOD), java: "x\n"}, "pass", "1 of 1 selected tests failed on base", [java])):
+            for environment, result, start in (({}, default, reason), ({"SF_FAIL_ON_NOT_JUDGED": "false"}, default, reason),
+                                               (strict, "unproven", prefix + reason)):
+                with self.subTest(files=sorted(files), environment=environment):
+                    self.git("reset", "-q", "--hard", self.base)
+                    document = self.judge(files, **environment)
+                    self.verdict(document, result, start)
+                    self.assertTrue(document["reason"].startswith(start))
+                    self.assertEqual(len(document["problems"]), len(problems) if environment == strict else 0)
+                    for text, problem in zip(document["problems"], problems):
+                        self.assertTrue(text.startswith(problem))
+                        self.assertIn(f"- `{problem}", self.done.stdout.partition("### Unproven")[2])
+        # What the job did judge, or need not judge, keeps its result.
+        for files, result, reason in ((CASES["fix"][0], "pass", "1 of 1"), (CASES["java"][0] | {CALC: unit(VACUOUS)}, "fail", "no test failed"),
+                                      ({"docs/a.md": "b\n"}, "not-applicable", "T0"), ({**FIXED, "flows/a.tftest.hcl": "x", CALC: unit(GOOD)}, "pass", "1 of 1")):
+            with self.subTest(result=result, files=sorted(files)):
+                self.git("reset", "-q", "--hard", self.base)
+                self.verdict(self.judge(files, **strict), result, reason)
+        self.assertEqual(self.tool(SF_EVENT="push", **strict).returncode, 0)
+        # A value that is not clear must not turn the rule off.
+        self.git("reset", "-q", "--hard", self.base)
+        self.verdict(self.case("fix", SF_FAIL_ON_NOT_JUDGED="True"), "unproven", "fail-on-not-judged must be true or false")
 
     def test_test_files_of_other_languages_are_not_judged(self):
         names = ["Foo.Tests/FooTests.cs", "app/FooSpec.kt", "spec/foo_spec.rb", "src/it/FooIT.java", "src/test/java/FooTest.java",
@@ -439,6 +508,32 @@ class VerdictTests(RedGreenCase):
                 self.assertTrue(document["problems"][0].endswith(" (3 tests, one reason)"))
                 self.assertIn("### Unproven: 3 tests, 1 reason\n", self.done.stdout)
                 self.assertNotRegex(self.done.stdout, r"test_[123]\b")
+
+    def test_a_reason_shared_by_files_names_the_files(self):
+        for count, tail in ((3, ""), (12, " and 2 more, in the JSON file")):
+            with self.subTest(count=count):
+                self.git("reset", "-q", "--hard", self.base)
+                paths = [f"tests/test_{number:02}.py" for number in range(count)]
+                document = self.judge({"src/new.py": "", **dict.fromkeys(paths, unit("pass", top="from src import new"))})
+                self.assertEqual((document["result"], len(document["problems"])), ("unproven", 1))
+                line = document["problems"][0]
+                self.assertTrue(line.startswith(f"{count} files on base: import failed: ImportError: cannot import name 'new' from "), line)
+                self.assertTrue(line.endswith(f" ({count} tests, one reason). The files: {', '.join(paths[:10])}{tail}"), line)
+                self.assertIn(f"- `{line}`", self.done.stdout)
+                self.assertEqual([row["file"] for row in document["tests"]], paths)
+
+    def test_long_paths_do_not_cut_the_list_of_files(self):
+        tool = load_tool()
+        problems = tool.Problems([])
+        paths = [f"{'x' * 250}{number}" for number in range(12)]
+        for path in paths:
+            problems.add_test("base", path, "test", "KeyError outside the test body", ("setUp at tests/base.py:3", "'x'"))
+        [line] = problems.text()
+        plan = {"base": None, "head": None, "mode": None, "tier": None, "self_modified": False, "notes": [], "support": [], "not_judged": [],
+                "deleted_tests": [], "strict": False}
+        text = tool.markdown(tool.report(plan, [], [line], "unproven", "x"))
+        self.assertTrue(line.startswith("12 files on base: KeyError outside the test body, in setUp at tests/base.py:3: 'x' (12 tests, one reason)"))
+        self.assertIn(", ".join(paths[:10]) + " and 2 more, in the JSON file`", text)
 
     def test_two_reasons_stay_two_lines(self):
         setup = "    def setUp(self):\n        if 'test_1' in self.id(): calc.NEW\n        calc.NEW\n"
@@ -1148,6 +1243,16 @@ class TrustTests(RedGreenCase):
                 self.assertIn("\nunproven\n", outputs)
         self.assertEqual(self.judged(packed(), good["head"])[0]["result"], "pass")
 
+    def test_the_judge_step_refuses_what_was_not_judged(self):
+        good = self.steps("java")
+        self.assertEqual(self.judged(**good)[0]["result"], "pass")
+        self.assertEqual(self.done.returncode, 0)
+        with mock.patch.object(self, "arguments", [*self.arguments, "--fail-on-not-judged=true"]):
+            document, outputs = self.judged(**good)
+        self.verdict(document, "unproven", "1 changed test file not judged: see the list")
+        self.assertEqual((self.done.returncode, document["counts"]["red"]), (1, 1))
+        self.assertRegex(outputs, r"\Aresult<<(\w+)\nunproven\n\1\n")
+
     def test_selected_tests_that_did_not_run_are_red(self):
         # The jobs were skipped, stopped or failed. The judge makes its own plan, so it knows that there were tests.
         self.steps()
@@ -1255,6 +1360,7 @@ class PlantedDefectTests(RedGreenCase):
         "the map comes from base": ("own map", "not-judged", 'classify(repository, base, options.map', 'classify(repository, head, options.map'),
         "the map must allow a refactor": ("refused refactor", "fail", "if claimed and allowed else", "if claimed else"),
         "a refactor must pass on base": ("false refactor", "fail", '"red": ("fail", "fail",', '"red": ("neutral", "fail",'),
+        "a caller can refuse what was not judged": ("java, strict", "unproven", 'if plan["strict"] and (', "if False and ("),
         "no run with more rights": ("privileged event", "unproven", 'if options.event == "pull_request_target":', "if False:"),
     }
 
@@ -1321,6 +1427,16 @@ class WorkflowTests(unittest.TestCase):
                     self.assertRegex(step["uses"], r"@[0-9a-f]{40}$")
                 if "red-green.py" in step.get("run", ""):
                     self.assertTrue(step["run"].startswith("python3 -I sf/hosting/paperclip-hermes/tools/red-green.py --step "))
+
+    def test_the_input_that_refuses_what_was_not_judged_is_off_and_reaches_the_tool(self):
+        data = self.workflow()
+        given = data["on"]["workflow_call"]["inputs"]["fail-on-not-judged"]
+        self.assertEqual((given["type"], given["default"]), ("boolean", "false"))
+        self.assertEqual(data["env"]["SF_FAIL_ON_NOT_JUDGED"], "${{ inputs.fail-on-not-judged }}")
+        # A job or step with a value of its own would win over it.
+        self.assertNotIn("SF_FAIL_ON_NOT_JUDGED", str(data["jobs"]))
+        with mock.patch.dict(os.environ, {"SF_FAIL_ON_NOT_JUDGED": "true"}):
+            self.assertEqual(load_tool().parse_arguments([]).fail_on_not_judged, "true")
 
     def test_pins_are_those_of_ci(self):
         self.workflow()
