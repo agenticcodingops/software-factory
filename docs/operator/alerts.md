@@ -20,8 +20,9 @@ public. Leave out your names, addresses, IDs and the content of your data.
 
 **If the server is fenced** (`"status": "fenced"` in `config/targets/<target>.json`), do not start it, whatever the table says.
 `dead-man`, `backup-failed` and `host-first-backup-failed` then stay open on purpose: the newest data can be only on the disk of that
-server. Before you delete that disk, read them and check that you have all the data that you need. `ph-ops` closes the other issues
-that ask for a server in use.
+server. `backup-verify-failed` with `No successful data backup receipts found` stays open too, if no workflow ever recorded a good
+backup before a stop of that server. Before you delete that disk, read them and check that you have all the data that you need. `ph-ops`
+closes the other issues that ask for a server in use.
 
 ## Do something soon
 
