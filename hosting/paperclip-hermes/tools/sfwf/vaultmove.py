@@ -24,7 +24,6 @@ MIGRATED = r"backups/migrated/[0-9a-f]{64}\.age"
 RECEIPT_PATH = "config/receipts/vault-move.json"
 MAP_PATH = receipts.MAP_PATH
 SWITCH_BRANCH = "sf/vault-switch"
-TRUNCATED = 5000  # az storage blob list returns at most 5000 results without --num-results (P-F)
 RETENTION = timedelta(days=30)  # the backups container's retention period (ADR "Backups and key custody")
 RECOVERY = ("sf-bootstrap.sh vault-move --phase barrier --apply", "sf-bootstrap.sh vault-move --phase backups --apply",
             "dispatch ph-vault-move phase=switch target={target}")
@@ -303,8 +302,6 @@ def source_listing(target, account):
             raise deploy.refused("source-listing-unavailable", "re-run ph-vault-move phase=switch") from None
         except Exception:
             raise deploy.refused("source-listing-unavailable", "re-run ph-vault-move phase=switch") from None
-        if len(items) >= TRUNCATED:
-            raise deploy.refused("source-listing-truncated", "the source listing may be truncated (follow-up: --num-results in blob_list)")
         for item in items:
             try:
                 name = item["name"]

@@ -426,6 +426,19 @@ class SwitchTests(VaultMoveTestCase):
         self.assertIn("SWITCH VALIDATED barrier_at=" + v.BARRIER_AT + " objects=2", self.stdout)
         self.assertEqual(self.alerts, {})
 
+    def test_switch_accepts_a_listing_of_more_than_5000_objects(self):
+        # Issue 93: azure.blob_list asks for every blob, so a long listing is a complete one.
+        names = ["receipts/" + TARGET + "/start-" + str(n) + "-1.json" for n in range(1000, 6001)]
+        mapping = self.files["config/migration/map.json"]
+        for name in names:
+            self.source.append(v.listed(name, "2026-11-29T10:00:00+00:00", '"0x3"'))
+            mapping["entries"][name], mapping["source_etags"][name] = name, '"0x3"'
+        self.commit("config/migration/map.json", mapping)
+        self.assertEqual(self.switch(), len(names) + 2, self.stdout)
+        with self.subTest("the last object is still checked"):
+            self.source[-1]["properties"]["etag"] = '"0x4"'
+            self.refused(self.switch(), "post-barrier-write")
+
     def test_switch_refuses_post_barrier_creation_time(self):
         late = "receipts/" + TARGET + "/stop-60-1.json"
         self.source.append(v.listed(late, "2026-11-29T13:00:00+00:00", '"0x9"'))
@@ -540,8 +553,6 @@ class SwitchTests(VaultMoveTestCase):
             return apply
         receipt, mapping = "config/receipts/vault-move.json", "config/migration/map.json"
         cases = {
-            "truncated listing": (lambda: setattr(self, "source", [v.listed("backups/b-" + str(i) + ".age", "2026-11-29T10:00:00+00:00", '"0x1"')
-                                                                   for i in range(vaultmove.TRUNCATED)]), "source-listing-truncated"),
             "listing failure": (lambda: self.failing.add("source-list"), "source-listing-unavailable"),
             "unmapped object": (lambda: self.source.append(v.listed("receipts/" + TARGET + "/stop-62-1.json", "2026-11-29T11:00:00+00:00", '"0x6"')),
                                 "source-uncopied"),
