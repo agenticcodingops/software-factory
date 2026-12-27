@@ -195,11 +195,32 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
 
     def test_alerts_of_old_backups_are_closed_only_when_all_receipts_are_read(self):
         self.assertIsNotNone(self.verify())
-        (call,) = [v[1] for v in self.log if v[0] == "expire"]
+        call = next(v[1] for v in self.log if v[0] == "expire")
         self.assertEqual(call[:4], ("backup-verify-failed", "primary", "[0-9a-f]{32}", {self.backup()["backup_id"]}))
         self.log.clear();self.records.append(("start-invalid.json",{}))
         self.assertIsNone(self.verify())
         self.assertFalse([v for v in self.log if v[0] == "expire"])
+
+    def test_an_old_day_or_stop_closes_its_alert(self):
+        def issue(number, key):
+            return {"number": number, "state": "open", "user": {"login": "github-actions[bot]"},
+                    "body": f"<!-- sf-alert kind=backup-verify-failed target=primary key={key} -->\ntext"}
+        def day(age):
+            return "day-" + (self.now - timedelta(days=age)).date().isoformat()
+        self.records.append(("stop-90-1.json", dict(target="primary", vm_id=RESOURCE, initialized=True, stop_operation_id="90-1",
+                                                    stopped_at=(self.now - timedelta(days=46)).isoformat())))
+        issues = [issue(1, day(46)), issue(2, day(45)), issue(3, day(1)), issue(4, "stop-80-1"), issue(5, "stop-90-1"), issue(6, "ops")]
+        for unreadable in (True, False):
+            records = self.records + [("start-invalid.json", {})] * unreadable
+            with (self.subTest(unreadable=unreadable), mock.patch.object(ops.Notifications, "expire", REAL_EXPIRE),
+                  mock.patch.object(ops, "read_receipts", return_value=records),
+                  mock.patch.object(alerts, "_issues", return_value=issues), mock.patch.object(alerts, "_patch") as patch):
+                self.verify()
+                closed = {call.args[0]: call.args[1] for call in patch.call_args_list}
+                self.assertEqual(sorted(closed), [] if unreadable else [1, 4])
+        self.assertIn("Closed: this day is older than the 45 days", closed[1]["body"])
+        self.assertIn("Closed: this stop is older than the records", closed[4]["body"])
+        self.assertTrue(all(value["state"] == "closed" for value in closed.values()))
 
     def test_size_change(self):
         previous=self.backup(backup_id="b"*32,completed_at=(self.now-timedelta(days=1)).isoformat(),blob="backups/paperclip-hermes-20261129T120000Z-abcd.tar.age")
