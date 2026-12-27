@@ -368,17 +368,21 @@ def require_resolved_upgrade_for_startup():
             r.fail('Recover the interrupted upgrade before changing service startup')
 
 
+def check_interrupted_backup(record):
+    if (record.get('kit_path') != str(KIT.resolve())
+            or not isinstance(record.get('previous_running'), list)
+            or any(service not in ('postgres', *r.SERVICES) for service in record['previous_running'])
+            or set(record.get('containers', {})) != set(record['previous_running'])):
+        r.fail('Interrupted backup inventory mismatch')
+
+
 def recover_service_operation():
     path = STATE / 'service-op.json'
     record = r.interrupted_operation(path)
     if record is None:
         return False
     if record['operation'] == 'backup':
-        if (record.get('kit_path') != str(KIT.resolve())
-                or not isinstance(record.get('previous_running'), list)
-                or any(service not in ('postgres', *r.SERVICES) for service in record['previous_running'])
-                or set(record.get('containers', {})) != set(record['previous_running'])):
-            r.fail('Interrupted backup inventory mismatch')
+        check_interrupted_backup(record)
         compose = r.Compose(KIT, record['project'])
         for service, container in record['containers'].items():
             if compose.container(service) != container:
@@ -392,11 +396,7 @@ def recover_service_operation():
         if ids:
             r.run(['docker', 'rm', '--force', '--volumes', *ids])
         try:
-            if record.get('stage') is not None:
-                stage = Path(record['stage'])
-                if stage.exists():
-                    r.private_directory(stage)
-                    shutil.rmtree(stage)
+            r.remove_interrupted_stage(record)
         except BaseException:
             print('ops-alert: interrupted backup plaintext cleanup failed', file=sys.stderr)
             # Cleanup cannot skip the required restart once one-offs are gone.
@@ -959,14 +959,28 @@ def restore_check():
 
 def restore_clear():
     # The operator deleted the restored project: its records must not refuse the next restore, or stand for its data.
-    # Safe to repeat; after a crash between the two steps, the record that is left still refuses.
-    r.require_no_service_operation()
+    # Safe to repeat; after a crash between two steps, the record that is left still refuses.
+    path = STATE / 'service-op.json'
+    if not path.exists() or json.loads(r.read_private(path)).get('operation') != 'backup':
+        r.require_no_service_operation()
+    # Issue 201: sfctl recover needs the containers of an interrupted backup. With the whole project gone there is no
+    # service left to start, so only its private staging and its open records remain.
+    interrupted = r.interrupted_operation(path)
+    if interrupted is not None:
+        check_interrupted_backup(interrupted)
+        if interrupted['project'] != r.PROJECT:
+            r.fail('The interrupted backup belongs to another Compose project; nothing was cleared')
     path = STATE / 'last-op.json'
     last = json.loads(r.read_private(path)) if path.exists() else {}
     if last.get('operation') == 'upgrade' and last.get('phase') not in RESOLVED_PHASES:
         r.fail('Recover the interrupted upgrade before clearing a restore')
     if r.project_exists(r.PROJECT):
         r.fail('The project ' + r.PROJECT + ' still has containers, volumes or networks; nothing was cleared')
+    if interrupted is not None:
+        r.remove_interrupted_stage(interrupted)
+        r.fail_last_operation('backup')
+        r.atomic_json(STATE / 'service-op.json', {**interrupted, 'phase': 'complete'})
+        print('The interrupted backup is closed as failed; its private staging is deleted.', file=sys.stderr)
     r.remove_activation_copies()
     r.drop_restore_evidence()
     if last.get('operation') == 'restore':

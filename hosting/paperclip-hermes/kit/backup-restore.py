@@ -1132,6 +1132,20 @@ def interrupted_operation(path):
     return record
 
 
+def remove_interrupted_stage(record):
+    if record.get('stage') is not None and Path(record['stage']).exists():
+        private_directory(record['stage'])
+        shutil.rmtree(record['stage'])
+
+
+def fail_last_operation(operation):
+    # The interrupted run left its own outcome open.
+    path = STATE_DIR / 'last-op.json'
+    last = json.loads(read_private(path)) if path.exists() else {}
+    if last.get('operation') == operation and last.get('phase') != 'failed':
+        atomic_json(path, {**last, 'phase': 'failed', 'completed_at': utc()})
+
+
 def recover_restore(record):
     # An interrupted off-site restore is abandoned, never replayed. Every step can be repeated, and the journal is
     # complete only after the last one.
@@ -1147,9 +1161,7 @@ def recover_restore(record):
     if ids:
         run(['docker', 'container', 'stop', '--time', '90', *ids])
         run(['docker', 'container', 'rm', '--volumes', *ids])
-    if record.get('stage') is not None and Path(record['stage']).exists():
-        private_directory(record['stage'])
-        shutil.rmtree(record['stage'])
+    remove_interrupted_stage(record)
     if activated:
         reverse_secrets()
     # The target was empty when this restore took it. After an import without --activate it stays for inspection.
@@ -1161,10 +1173,7 @@ def recover_restore(record):
         drop_cleanup_record()
     if not unchanged:
         drop_restore_evidence()
-    path = STATE_DIR / 'last-op.json'
-    last = json.loads(read_private(path)) if path.exists() else {}
-    if last.get('operation') == 'restore' and last.get('phase') != 'failed':
-        atomic_json(path, {**last, 'phase': 'failed', 'completed_at': utc()})
+    fail_last_operation('restore')
     atomic_json(STATE_DIR / 'service-op.json', {**record, 'phase': 'complete'})
     print('Interrupted restore removed before its import; no application data was changed.' if unchanged else
           'Interrupted restore fenced; inspect retained volumes and use a fresh project to restore again.')

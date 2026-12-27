@@ -399,7 +399,8 @@ key, Hermes does not answer until you set a new one in [step 7](#7-check-and-put
    ```
 
    `service-op` must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
-   `sudo /opt/software-factory/current/sfctl recover` and look again. If `last-op` shows `"operation": "upgrade"`, its
+   `sudo /opt/software-factory/current/sfctl recover` and look again. If `recover` fails, item 1 of
+   [part 5](#5-delete-the-present-application-data) says if you can go on. If `last-op` shows `"operation": "upgrade"`, its
    phase must be `complete`, `rolled-back` or `prepare-failed`. With `healthy-awaiting-handoff`,
    [finalize the upgrade](live-checks.md#c5-finalize-the-upgrade) first. With anything else, stop and report.
 5. **On the server**, compare the kit. The restore needs exactly the same kit files as the server that made the backup:
@@ -533,8 +534,12 @@ good and you have the copy of part 2.
 
 1. **On the server**, look at the state once more with `sudo /opt/software-factory/current/sfctl status`. `service-op`
    must be `null` or show `"phase": "complete"`. If it shows `"phase": "running"`, run
-   `sudo /opt/software-factory/current/sfctl recover` **now**: an interrupted backup cannot be recovered after its
-   containers are deleted, and the kit then refuses every restore. If `recover` fails, delete nothing, stop and report.
+   `sudo /opt/software-factory/current/sfctl recover`. If that fails, you can go on only if both are true:
+   - `service-op` shows `"operation": "backup"`;
+   - the message is `Expected exactly one container for ...`, `Interrupted backup container generation changed` or
+     `Command failed: docker ...`: the containers of that backup are gone, or a service cannot start.
+
+   Item 3 then closes that backup. In every other case, delete nothing, stop and report.
 2. **On the server**, delete the containers, volumes and networks of the project. Run the lines one at a time:
 
    ```sh

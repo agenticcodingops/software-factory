@@ -497,7 +497,9 @@ Other commands:
   then. It changes nothing. `ph-restore` asks before it continues after an import.
 - `restore-clear`: after you deleted a restored project, removes the records of that restore
   (`last-restore.json` and a restore in `last-op.json`), so that `ph-restore` accepts the host
-  again. It refuses while the project has a container, volume or network. It deletes no
+  again. It also closes an interrupted backup of that project, which `recover` cannot settle
+  without the containers: it deletes the private staging directory of that backup and marks the
+  backup as failed. It refuses while the project has a container, volume or network. It deletes no
   application data. Use it only as described in "Clear a restore".
 - `set-hostname <fqdn>`: validates and updates the MagicDNS FQDN, then recreates services.
 - `messaging off|on`: sets or removes the restore fence. Enabling individual
@@ -1580,7 +1582,7 @@ The next commands delete the restored data of the project `paperclip-hermes` on 
 host. Use them only on a host that you are restoring, never on one whose data you need:
 
 ~~~sh
-sudo ./sfctl status      # service-op must not be running; last-op shows the restore
+sudo ./sfctl status      # service-op must not show a running restore; last-op shows the restore
 sudo docker ps --all --filter label=com.docker.compose.project=paperclip-hermes
 # After a failed or cut-off restore the list is empty. After a complete one it shows the
 # running applications: the next line removes them.
@@ -1594,6 +1596,12 @@ sudo ./sfctl restore-clear
 the restore. Do not skip it: without it `ph-restore` still refuses the host with
 `host-restored`. If the restore was made without `--activate`, also delete its `--target`
 directory: it holds the restored secrets, and a new restore needs an empty target.
+
+A **backup** that was cut off shows `operation: backup`, `phase: running` under `service-op`.
+Run `sudo ./sfctl recover` first: it starts the same containers again. If it fails because a
+container is gone or a service cannot become healthy, nothing can be backed up or restored
+until you delete the project with the commands above. Then `restore-clear` closes that backup too.
+Those commands delete the present data, so first check a backup that you can restore.
 
 A kit up to release 0.9.0 has no `restore-clear`. Such a kit also records a
 `restore.sh --verify-only` run as a complete restore. When `sudo ./sfctl status` shows

@@ -3576,6 +3576,84 @@ def test_restore_clear_keeps_every_other_journal(activated_host):
     assert host.read('last-op') == upgrade and not host.read('last-restore')
 
 
+def interrupted_backup(host, **changes):
+    """Issue 201: the host after a killed backup whose project the operator then deleted."""
+    stage = host.root / 'work/paperclip-hermes-recovery-old'
+    stage.mkdir(mode=0o700)
+    (stage / 'database.dump').write_text('plaintext')
+    r.atomic_json(host.state / 'last-op.json', {'protocol': 1, 'operation': 'backup', 'phase': 'running'})
+    r.atomic_json(host.state / 'last-restore.json', {'protocol': 1})
+    r.atomic_json(host.state / 'service-op.json', {
+        'protocol': 1, 'operation': 'backup', 'phase': 'running', 'run_id': 'b' * 32, 'kit_commit': 'a' * 40,
+        'kit_path': str(host.kit), 'project': r.PROJECT, 'previous_running': ['paperclip'],
+        'containers': {'paperclip': 'gone'}, 'stage': str(stage), **changes})
+    return stage
+
+
+def clear_interrupted_backup(host):
+    with patch.object(c, 'KIT', host.kit), patch.object(r, 'kit_commit', return_value='a' * 40):
+        return host.sfctl('restore-clear')
+
+
+def test_restore_clear_closes_the_backup_of_a_deleted_project_when_killed_at_any_change(activated_host):
+    for die_at in range(1, 20):
+        host = activated_host(str(die_at))
+        stage = interrupted_backup(host)
+        with pytest.raises(r.RecoveryError, match='Recover the interrupted backup/restore'):
+            host.restore()
+        child = os.fork()
+        if child == 0:
+            try:
+                host.changes, host.die_at = 0, die_at
+                with patch.multiple(r, atomic_json=host.step(r.atomic_json), drop_restore_evidence=host.step(r.drop_restore_evidence)), \
+                     patch.object(shutil, 'rmtree', host.step(shutil.rmtree)):
+                    clear_interrupted_backup(host)
+            finally:
+                os._exit(0)
+        killed = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 73
+        if host.read('service-op')['phase'] == 'complete':  # closed only after everything else
+            assert not stage.exists() and host.read('last-op')['phase'] == 'failed', die_at
+        assert clear_interrupted_backup(host) == {'restore': 'cleared'}
+        assert not stage.exists() and not host.read('last-restore'), die_at
+        assert (host.read('last-op')['phase'], host.read('service-op')['phase']) == ('failed', 'complete'), die_at
+        host.restore()
+        host.assert_restored()
+        if not killed:
+            break
+    assert not killed and die_at == 5
+
+
+def test_restore_clear_changes_nothing_when_an_interrupted_backup_is_not_proven_gone(activated_host):
+    def left(name):
+        return lambda host, stage: (host.root / 'docker' / name).write_text('2026-11-30T10:00:00Z')
+
+    def linked(host, stage):
+        stage.rename(host.root / 'elsewhere')
+        stage.symlink_to(host.root / 'elsewhere')
+
+    def upgrading(host, stage):
+        r.atomic_json(host.state / 'last-op.json', {'protocol': 1, 'operation': 'upgrade', 'phase': 'installing'})
+
+    cases = [
+        ({}, left('container'), 'nothing was cleared'), ({}, left('volume'), 'nothing was cleared'),
+        ({}, left('network'), 'nothing was cleared'), ({}, upgrading, 'interrupted upgrade'),
+        ({}, linked, 'root-owned directory'), ({}, lambda host, stage: stage.chmod(0o755), 'root-owned directory'),
+        ({'project': 'drill'}, None, 'another Compose project'), ({'kit_path': '/other'}, None, 'inventory mismatch'),
+        ({'containers': {}}, None, 'inventory mismatch'), ({'kit_commit': 'c' * 40}, None, 'operation identity'),
+        ({'run_id': 'short'}, None, 'operation identity'), ({'stage': '/data/other'}, None, 'staging identity'),
+        ({'operation': 'restore'}, None, 'Recover the interrupted')]
+    for number, (changes, prepare, message) in enumerate(cases):
+        host = activated_host(str(number))
+        stage = interrupted_backup(host, **changes)
+        if prepare:
+            prepare(host, stage)
+        records = {path.name: path.read_text() for path in host.state.iterdir()}
+        with pytest.raises(r.RecoveryError, match=message):
+            clear_interrupted_backup(host)
+        assert {path.name: path.read_text() for path in host.state.iterdir()} == records, number
+        assert (stage / 'database.dump').read_text() == 'plaintext', number
+
+
 @pytest.mark.parametrize('record', [
     None, {'protocol': 1}, {'protocol': 1, 'activated': False}, {'protocol': 1, 'activated': True},
     {'protocol': 1, 'activated': True, 'volumes_sha256': None}, {'protocol': 1, 'activated': False, 'volumes_sha256': 'same'}])
