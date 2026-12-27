@@ -16,8 +16,9 @@ def register_push_resolver(callback):
 def resolve(name):
     if not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", name):
         raise config.ConfigError("invalid target name")
-    if config.target(name).get("status") != "active":
-        raise config.ConfigError("inactive target")
+    status = config.target(name).get("status")
+    if status != "active":
+        raise config.inactive(name, status)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
         stream.write("target=" + name + "\n")
     return name

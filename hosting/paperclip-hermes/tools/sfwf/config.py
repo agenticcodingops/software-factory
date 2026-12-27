@@ -49,6 +49,18 @@ def target(name=None):
     return load("config/targets/" + name + ".json")
 
 
+def inactive(name, status):
+    """The refusal of a run for a target whose status is not active. It says what the operator can do."""
+    path = "config/targets/" + name + ".json"
+    if status == "fenced":
+        return context.WorkflowError("refused", "target-fenced", path + " on main says fenced: this server must stay off, so this "
+                                     "workflow does not act on it. If the server runs, stop it with ph-power action=stop. To use it "
+                                     "again: docs/operator/restore.md, \"Go back to the old server\"")
+    known = isinstance(status, str) and re.fullmatch(r"[a-z-]{1,30}", status)
+    return context.WorkflowError("refused", "target-not-active", "the status in " + path + " on main is "
+                                 + (status if known else "missing or unknown") + ". This workflow acts only on an active target")
+
+
 def active_targets():
     names = instance().get("targets")
     if not isinstance(names, dict):

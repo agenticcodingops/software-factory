@@ -616,7 +616,7 @@ class PushResolutionTestCase(unittest.TestCase):
             "target plus instance-wide": (["config/targets/beta.json", "config/instance.tfvars.json"], "push-targets-ambiguous"),
             "empty": ([], "push-files-incomplete"),
             "unknown target": (["config/targets/zeta.json"], "workflow request failed"),
-            "inactive target": (["config/targets/parked.json"], "workflow request failed"),
+            "inactive target": (["config/targets/parked.json"], "refused: target-not-active: "),
         }
         for name, (paths, message) in refused.items():
             with self.subTest(name):

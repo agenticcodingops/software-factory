@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from test_sfwf_stdlib import TOOLS
-from sfwf import config, resolve
+from sfwf import config, context, resolve
 
 
 class ResolveTests(unittest.TestCase):
@@ -19,8 +19,12 @@ class ResolveTests(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(config.ConfigError):
                     resolve.resolve(name)
             read.return_value = {"status": "removed"}
-            with self.assertRaises(config.ConfigError):
+            with self.assertRaisesRegex(context.WorkflowError, "^refused: target-not-active: .*config/targets/demo.json on main is removed"):
                 resolve.resolve("demo")
+            read.return_value = {"status": "fenced"}
+            with self.assertRaisesRegex(context.WorkflowError, "^refused: target-fenced: .*must stay off.*ph-power action=stop"):
+                resolve.resolve("demo")
+            self.assertEqual(Path(directory + "/output").read_text(), "target=demo\n")
         resolve.register_push_resolver(lambda: "push-result")
         self.assertEqual(resolve.push(), "push-result")
         resolve.register_push_resolver(None)
