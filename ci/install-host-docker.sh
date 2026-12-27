@@ -29,7 +29,9 @@ printf 'Types: deb\nURIs: https://download.docker.com/linux/ubuntu\nSuites: nobl
   "$(dpkg --print-architecture)" >/etc/apt/sources.list.d/docker.sources
 apt-get update -qq
 DEBIAN_FRONTEND=noninteractive apt-get -o Dpkg::Options::=--force-confold install -y --allow-downgrades "${packages[@]}"
-# This failed in 2 of 40 runs on 2026-12-27 without a visible reason, so show what systemd and Docker say.
+# Docker's unit allows 3 starts in 60 seconds. On a runner that has just booted, the package install can use the last one,
+# and then systemd refuses this restart. So set the counter back first.
+systemctl reset-failed docker.service docker.socket
 if ! systemctl restart docker.service; then
   systemctl --no-pager --full status docker.service docker.socket containerd.service || true
   journalctl --no-pager --lines=80 --unit=docker.service --unit=docker.socket --unit=containerd.service
