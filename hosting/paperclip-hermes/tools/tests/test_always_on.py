@@ -289,6 +289,7 @@ class CatchUpTests(AlwaysOnFixture, unittest.TestCase):
                 with mock.patch.object(runcmd, "RunCommand", side_effect=command):
                     self.assertIsNone(self.run_ops())
                 self.assertEqual([v[:3] for v in self.alerts("dead-man", "backup-failed")], [("backup-failed", "primary", "ops")])
+                self.assertRegex(self.alerts("backup-failed")[0][4], ops.FAILED_AT)
                 self.assertLessEqual(len(self.backups_taken()), 1)
                 self.assertNotIn(("deallocate",), self.log)
 

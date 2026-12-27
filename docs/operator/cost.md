@@ -164,7 +164,7 @@ With `always_on`, each stop in this table also opens the issue `host-off: <targe
 **"Yes" is not a guarantee.** If the backup fails, or the server does not answer, the workflow stops the VM all the same.
 Nothing is deleted: the data stays on the disk, but the newest changes are in no backup. The run is then red. After a failed
 backup you also see the issue `backup-failed: <target>`. Start the server with `ph-power`: this takes a new backup. If the
-run is green, close the issue. If not, report it.
+run is green, the next `ph-ops` run closes the issue. If not, report it.
 
 `ph-cost-guard` compares the real cost with 80 % and 100 % of the first budget and 85 % and 100 % of the second. It
 acts some days early, because Azure reports cost late (`thresholds` in
@@ -244,7 +244,8 @@ Read the text of the issue. There are three kinds.
 2. Open **Cost analysis** for the subscription in the Azure portal. Group by resource group. See what costs the most:
    it may be something else than this server.
 3. Remove or stop what you do not need there.
-4. Wait. The issue closes itself after a daily run with a low enough forecast, or in the next billing period.
+4. Wait. The issue closes itself after a daily run with a low enough forecast, or in the next billing period. It also closes when
+   the target has no VM any more. This does not say that the cost is low: a disk that is still there costs money.
 5. Raise `monthly_credit` only if the subscription really has more credit or, without a credit, if you accept a
    higher total. It is in `config/instance.tfvars.json` and in
    `config/host-<target>.tfvars.json`: change both in one pull request.

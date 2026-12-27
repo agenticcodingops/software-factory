@@ -1026,6 +1026,15 @@ notification text. Recipient-unproven requires a reason. Kit stderr generates
 fixed text to avoid echoing possible host secrets. KINDS lists all 44 protocol
 notification kinds, including display-only merge-gate-missing.
 
+The text of `backup-failed` holds the time of the failure (`Failed at ...`). `ph-ops` closes the issue when the receipts have a
+data backup of the same `vm_id` that completed after that time, and the failure is not older than the VM. Apart from the
+marker, this time is the only thing that a workflow reads from the text of an alert, and it only closes that one issue. A time that
+is missing or wrong keeps it open.
+
+A key with a day, a stop or a backup ID closes with its own text when its record is too old to be read, but only in a run that could
+read all receipts. For `dead-man` and a stop, there must also be a later backup. `ph-cost-guard` closes the cost alerts of a target
+that has no VM, but not when Azure did not answer.
+
 `memory-kill` comes from the key `memory` of `sfctl status`, which older kits do not have. `ph-ops` opens it while a count of
 the last 7 days is above 0, and closes it when all three are 0 or when the VM is gone. Like every alert it is one issue without
 comments: a new count rewrites the text, the same count writes nothing, and an issue closed by hand opens again. The count alone

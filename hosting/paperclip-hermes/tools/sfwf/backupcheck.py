@@ -206,6 +206,13 @@ def verify(target=None, *, clock=None):
         if run.receipts_valid:
             run.notifications.expire("backup-verify-failed", target, "[0-9a-f]{32}", {backup["backup_id"] for backup in backups},
                                      "Closed: this backup is older than the 45 days that the weekly check reads.")
+            window_days = {"day-"+(oldest_day+timedelta(days=age)).isoformat() for age in range(46)}
+            run.notifications.expire("backup-verify-failed", target, "day-[0-9]{4}-[0-9]{2}-[0-9]{2}", window_days,
+                                     "Closed: this day is older than the 45 days that the weekly check reads. "
+                                     "This does not mean that a backup of that day was found.")
+            run.notifications.expire("backup-verify-failed", target, "stop-[A-Za-z0-9_-]+", {"stop-"+v["stop_operation_id"] for v in stops},
+                                     "Closed: this stop is older than the records that the weekly check reads. "
+                                     "This does not mean that a backup before that stop was found.")
     def guarded_check():
         try:
             # One validated vault session for the whole metadata/header loop.
