@@ -840,9 +840,9 @@ it with `delegation_probe=true`).
     committed host input, so the alert can appear before that run. Azure refuses
     to delete the source role while an assignment uses it, and a rebuild after the
     destroy would name a deleted role. When the alert appears and every repointed
-    active host has had a successful ph-deploy, run step 9 again. Then stop. The
-    alert says to destroy the old (source) trust, but this release cannot do that:
-    `terraform destroy` of that stack stops at the plan and deletes nothing.
+    active host has had a successful ph-deploy, run step 9 again. Then stop:
+    this release cannot retire the old vault. `terraform destroy` of the old
+    (source) trust stack stops at the plan and deletes nothing.
     These resources in `terraform/modules/trust/main.tf` have `prevent_destroy`:
     `azurerm_role_definition.target`, `terraform_data.trust_home` and, when the
     targets are in another tenant than the vault,

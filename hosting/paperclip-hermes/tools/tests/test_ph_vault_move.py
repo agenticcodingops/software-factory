@@ -1110,6 +1110,9 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
                     # Review: the alert reads only the committed host input, so it asks for the ph-deploy first.
                     self.assertIn("Confirm a successful ph-deploy for each repointed active host",
                                   self.alerted("old-trust-destroy")[0][1][4])
+                    # Issue 93: prevent_destroy stops the destroy, so the alert must not ask for it or for the flag.
+                    self.assertIn("keep the old trust, leave this issue open and do not set vault_move.old_trust_destroyed.",
+                                  self.alerted("old-trust-destroy")[0][1][4])
                 if line:
                     self.assertIn(line, run.lines)
                 if name == "fencing":
