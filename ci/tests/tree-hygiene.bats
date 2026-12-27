@@ -28,3 +28,22 @@ setup() {
   run python3 "$checker"
   [ "$status" -eq 0 ]
 }
+
+@test 'tree guard rejects a relative link to a missing file or heading' {
+  mkdir docs
+  printf '# Two words: `a_b`\n\n## Same\n\n## Same\n\n```sh\n# Only code\n```\n' > docs/page.md
+  printf '%s\n' '[a](docs/page.md#two-words-a_b) [b](docs/page.md#same-1) [c](docs) `[d](no.md)`' '[e]: docs/page.md' \
+    '[f](https://example.com/no.md)' > README.md
+  git add .
+  run python3 "$checker"
+  [ "$status" -eq 0 ]
+  for link in docs/no.md docs/page.md#only-code docs/page.md#same-2 '#nowhere'; do
+    printf '# Title\n\n[x](%s)\n' "$link" > README.md
+    run python3 "$checker"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"README.md:3: link to a file or heading that does not exist: $link"* ]]
+  done
+  printf '[x]: docs/no.md\n' > README.md
+  run python3 "$checker"
+  [ "$status" -eq 1 ]
+}
