@@ -263,9 +263,10 @@ command argument, an issue or a workflow input.
    11 December 2026. Before you install, look for the name in your provider's list:
    [OpenAI](https://developers.openai.com/api/docs/deprecations),
    [Azure OpenAI](https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule) or
-   [Anthropic](https://platform.claude.com/docs/en/about-claude/model-deprecations). If the shutdown date has passed or
-   is near, take the replacement that the list names. Compare the prices first. To change the model later, see
-   [Change a host setting later](first-deploy.md#change-a-host-setting-later).
+   [Anthropic](https://platform.claude.com/docs/en/about-claude/model-deprecations). OpenAI lists only models that it
+   retires, so it is good if yours is not in the list. If the date has passed or is near, take the replacement that the
+   list names, but for Azure OpenAI only a name that starts with `gpt-5`. Compare the prices first. To change the model
+   later, see [Change a host setting later](first-deploy.md#change-a-host-setting-later).
 
 ### Local tools
 
