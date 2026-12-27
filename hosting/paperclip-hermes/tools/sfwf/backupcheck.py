@@ -16,6 +16,7 @@ import tempfile
 
 from . import azure, context, ops, timeguard
 
+# kit_modified is not required: a backup of v0.11.0 or earlier does not have it.
 METADATA = frozenset("kit_commit image_digests image_count schema schema_count recipient_fp target vm_id backup_id completed_at reason".split())
 
 

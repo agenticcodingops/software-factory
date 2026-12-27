@@ -5,7 +5,7 @@
   "type": "object",
   "required": [
     "name", "resource_group_name", "subscription_resource_id", "location", "ssh_public_key", "deallocator_role_id",
-    "operator_email", "tenant_id", "alert_application", "headroom", "monthly_credit"
+    "operator_email", "tenant_id", "headroom", "monthly_credit"
   ],
   "properties": {
     "$schema": {
@@ -58,9 +58,15 @@
       "type": "string",
       "allOf": [{"$ref": "#/definitions/guid"}]
     },
+    "budget_webhook": {
+      "description": "Set to false if you cannot get the Entra role Application Administrator. The budgets then only send mails: no Azure budget stops the server, and a stop because of cost depends on GitHub Actions alone. always_on needs true.",
+      "type": "boolean",
+      "default": true
+    },
     "alert_application": {
-      "description": "The Entra app of the budget webhook, as alert-app.py prints it.",
-      "type": "object",
+      "description": "The Entra app of the budget webhook, as alert-app.py prints it. Required unless budget_webhook is false.",
+      "type": ["object", "null"],
+      "default": null,
       "required": ["object_id", "identifier_uri", "monitor_application_id"],
       "properties": {
         "object_id": {"$ref": "#/definitions/guid"},
@@ -124,7 +130,7 @@
       "default": "2200"
     },
     "always_on": {
-      "description": "Set to true to run this host 24 hours a day. The daily stop, the 14-hour limit and daily_run_hours then no longer stop it. It still stops when it expires, at the cost limits and when you stop it. It still makes its nightly backup 45 minutes before shutdown_time. It needs operator_email and alert_application in this file. A drill target ignores it.",
+      "description": "Set to true to run this host 24 hours a day. The daily stop, the 14-hour limit and daily_run_hours then no longer stop it. It still stops when it expires, at the cost limits and when you stop it. It still makes its nightly backup 45 minutes before shutdown_time. It needs operator_email and alert_application in this file, and budget_webhook must not be false. A drill target ignores it.",
       "type": "boolean",
       "default": false
     },
@@ -263,6 +269,9 @@
       "default": {}
     }
   },
+  "if": {"required": ["budget_webhook"], "properties": {"budget_webhook": {"const": false}}},
+  "then": {"properties": {"always_on": {"enum": [false]}}},
+  "else": {"required": ["alert_application"], "properties": {"alert_application": {"type": "object"}}},
   "definitions": {
     "guid": {
       "type": "string",

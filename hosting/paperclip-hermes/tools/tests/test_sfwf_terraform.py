@@ -464,6 +464,15 @@ class TerraformTests(unittest.TestCase):
             self.assertIn("-backend-config=" + key + "=" + value, call)
         self.assertFalse(any("cached-fixture" in arg or "cached-token" in arg for arg in call))
 
+    def test_only_a_host_without_the_budget_webhook_gives_init_an_option(self):
+        for value, expected in ((False, 1), (True, 0), (None, 0)):
+            with self.subTest(value=value):
+                self.log.write_text("")
+                variables = {"bootstrap_custom_data": CUSTOM, "protocol_tags": {}} | ({} if value is None else {"budget_webhook": value})
+                terraform._saved_plan(self.root, variables, target="demo", identity="deploy").close()
+                init = next(call for call in self.calls() if "init" in call)
+                self.assertEqual(init.count("-var=budget_webhook=false"), expected)
+
     def test_terraform_requires_explicit_valid_identity_and_side(self):
         for identity, side in ((None, "target"), ("", "target"), ("unknown", "vault"), ("deploy", "other")):
             with self.subTest(identity=identity, side=side), self.assertRaises(context.WorkflowError):

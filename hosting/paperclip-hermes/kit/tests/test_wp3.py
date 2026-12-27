@@ -16,6 +16,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -119,11 +120,14 @@ def test_metadata_and_durable_receipts(tmp_path, reason):
     archive.write_bytes(secrets.token_bytes(64))
     args = SimpleNamespace(reason=reason, canary=reason=='canary', target='fixture', vm_id='fixture-vm', stop_operation_id='stop-1')
     with patch.object(r, 'STATE_DIR', tmp_path / 'status'), patch.object(r, 'upload', return_value={'version': 'v1'}) as upload:
-        receipt = r.publish_backup(args, 'age1'+secrets.token_hex(29), r.sas_url(delegation()), archive, 'unique.age', {'paperclip_schema': {'applied': [1]}})
+        receipt = r.publish_backup(args, 'age1'+secrets.token_hex(29), r.sas_url(delegation()), archive, 'unique.age', 
+                                   None if reason == 'canary' else {'paperclip_schema': {'applied': [1]}, 'kit_modified': reason == 'final'})
     assert receipt == json.loads((tmp_path/('status/last-canary.json' if reason=='canary' else 'status/last-backup.json')).read_text())
     assert (tmp_path/('status/last-canary.json' if reason=='canary' else 'status/last-backup.json')).stat().st_mode & 0o777 == 0o600
     metadata = upload.call_args_list[0].args[3]
     assert set(metadata) >= {'kit_commit', 'image_digests', 'schema', 'recipient_fp', 'target', 'vm_id', 'backup_id', 'completed_at', 'reason'}
+    # Issue 199: what the manifest in the archive says, readable without the backup key. A canary has no manifest.
+    assert metadata['kit_modified'] == receipt['kit_modified'] == ('true' if reason == 'final' else 'false')
     assert receipt['sha256'] == r.digest(archive)
     assert receipt['data_backup'] == (reason != 'canary')
     assert upload.call_args_list[1].args[2].startswith('receipts/fixture/')
@@ -1059,13 +1063,107 @@ def test_join_valid_evidence_uses_file_key_and_serve(tmp_path):
     assert run.call_args.args[0] == ['tailscale', 'status', '--json']
 
 
-def test_restore_verify_only_checks_without_creating_project(tmp_path):
-    args=SimpleNamespace(fenced=True,identity=tmp_path/'key',archive=tmp_path/'archive',work_dir=tmp_path,verify_only=True)
-    with patch.object(r,'private_file'),patch.object(r,'run'),patch.object(r,'unpack_bundle') as unpack,patch.object(r,'restore_target') as target,patch.object(r,'Compose') as compose:
-        r.restore(args)
-    unpack.assert_called_once()
-    target.assert_not_called()
-    compose.assert_not_called()
+def verify_only(root, changed=(), without=(), manifest=None, prepare=None, target='restored', **state):
+    """A real verify-only run of main() on a host with a project, records and the journal of a cut-off backup.
+
+    Returns its error and its output, after the check that it left the host as it was."""
+    kit, payload = root / 'kit', root / 'payload'
+    for path in (root, payload, kit, kit / '.secrets'):
+        path.mkdir(mode=0o700)
+    for name, path in r.kit_files(KIT, r.CONFIG).items():
+        (kit / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, kit / name)
+    for name in r.PAYLOADS:
+        (payload / name).write_text('data')
+    with tarfile.open(payload / 'config.tar', 'w') as archive:
+        for name, data in {**{name: path.read_bytes() for name, path in r.kit_files(KIT, r.CONFIG).items()},
+                           **{'.secrets/' + name: b'secret' for name in r.SECRET_FILES}}.items():
+            if name not in without:
+                data += b' ' if name in changed else b''
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                archive.addfile(info, io.BytesIO(data))
+    (payload / 'manifest.json').write_text(json.dumps({
+        'format': 1, 'started_at': NOW.isoformat(), 'completed_at': NOW.isoformat(), 'kit_commit': 'a' * 40, 'kit_modified': bool(changed),
+        'images': {'postgres': {}, 'paperclip': {}}, 'image_pins': r.image_pins(KIT), 'paperclip_schema': {'applied': [1]},
+        'files': {name: r.digest(payload / name) for name in r.PAYLOADS}, **(manifest or {})}))
+    with tarfile.open(root / 'bundle', 'w') as archive:
+        for name in sorted(r.PAYLOADS | {'manifest.json'}):
+            archive.add(payload / name, arcname=name)
+    key, records, work = Path('/run') / ('wp3-test-' + secrets.token_hex(8)), root / 'state', root / 'work'
+    work.mkdir(mode=0o700)
+    for name, operation in (('service-op', 'backup'), ('last-op', 'backup'), ('last-restore', 'restore')):
+        r.atomic_json(records / (name + '.json'), {'protocol': 1, 'operation': operation, 'phase': 'running'})
+    for path in (key, root / 'archive'):
+        path.write_text('one use')
+        path.chmod(0o600)
+    if prepare:
+        prepare(root)
+
+    def run(args, **kwargs):
+        assert args[0] == 'age', args  # above all no docker command
+        kwargs['output'].write((root / 'bundle').read_bytes())
+        return ''
+
+    def files():
+        return {str(path): path.read_bytes() if path.is_file() else None for path in (key, *sorted(root.rglob('*')))}
+
+    before, error, umask = files(), None, os.umask(0o077)
+    argv = ['restore', '--fenced', '--staged', '--verify-only', '--archive', str(root / 'archive'), '--identity', str(key),
+            '--target', str(root / target), '--work-dir', str(work)]
+    try:
+        with patch.multiple(r, **{'KIT': kit, 'STATE_DIR': records, 'STAGED_DIR': root, 'locked': contextlib.nullcontext, 'run': run,
+                                  'kit_commit': lambda *args: 'a' * 40, 'validate_config': MagicMock(), **state}), \
+             patch.object(r, 'Compose') as compose, patch.object(r.signal, 'signal'), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            compose.return_value.services.return_value = ['postgres', 'paperclip']
+            try:
+                r.main(argv)
+            except r.RecoveryError as failure:
+                error = str(failure)
+        assert not compose.called or [str(item) for item in compose.return_value.mock_calls] == ['call.services()']
+        assert files() == before
+    finally:
+        os.umask(umask)
+        key.unlink(missing_ok=True)
+    return error, output.getvalue()
+
+
+@pytest.fixture
+def root_home():
+    # /tmp is no safe parent for a restore target.
+    with tempfile.TemporaryDirectory(dir='/root') as directory:
+        yield Path(directory)
+
+
+def test_restore_verify_only_checks_without_creating_project(root_home):
+    for name, prepare in (('new', None), ('empty', lambda root: (root / 'restored').mkdir(mode=0o700))):
+        error, output = verify_only(root_home / name, prepare=prepare)
+        assert error is None
+        assert output == 'Verified recovery bundle hashes and manifest\nThis kit can restore this backup\n'
+
+
+def test_restore_verify_only_refuses_what_a_restore_would_refuse_later(root_home):
+    def used(root):  # an earlier restore without --activate
+        (root / 'restored/.secrets').mkdir(parents=True, mode=0o700)
+        (root / 'restored').chmod(0o700)
+
+    for number, (options, message) in enumerate((
+            # Issue 199: the same commit, but somebody changed the kit files on the host that made the backup.
+            ({'changed': ['Caddyfile']}, 'different kit code (kit commit ' + 'a' * 40 + ', with local changes)'),
+            ({'without': ['.secrets/github-token']}, 'lacks the kit secrets'),
+            ({'manifest': {'image_pins': ['other']}}, 'image pins differ'),
+            ({'manifest': {'images': {'hermes': {}}}}, 'profile selection differs'),
+            ({'validate_config': MagicMock(side_effect=r.RecoveryError('invalid setting'))}, 'invalid setting'),
+            ({'kit_modified': lambda: True}, 'unmodified kit'), ({'kit_modified': lambda: 'unknown'}, 'unmodified kit'),
+            ({'kit_commit': lambda *args: 'unknown'}, 'known commit'),
+            ({'prepare': used}, 'new or empty directory'),
+            ({'prepare': lambda root: (root / 'restored').symlink_to(root / 'work')}, 'root-owned directory'),
+            ({'prepare': lambda root: root.chmod(0o777)}, 'Every parent of the restore target'),
+            ({'prepare': lambda root: (root / 'kit/.secrets').chmod(0o755)}, 'root-owned directory'),
+            ({'target': 'kit/restored'}, 'outside the installed kit'), ({'target': 'work'}, 'and the target'))):
+        error, output = verify_only(root_home / str(number), **options)
+        assert error is not None and message in error and output == '', (number, error)
 
 
 def test_staged_restore_identity_removed_even_on_failure(tmp_path):
@@ -1186,8 +1284,8 @@ def test_sfctl_public_delivery_recipient_does_not_print_identity(tmp_path,capsys
 
 
 def test_verify_staging_refuses_kit_directory():
-    args=SimpleNamespace(fenced=True,identity=Path('/run/key'),verify_only=True,work_dir=KIT/'container')
-    with patch.object(r,'private_file'),patch.object(r,'run') as run,pytest.raises(r.RecoveryError,match='outside the kit'):
+    args=SimpleNamespace(fenced=True,identity=Path('/run/key'),verify_only=True,work_dir=KIT/'container',target=Path('/run/restored'))
+    with patch.object(r,'private_file'),patch.object(r,'private_directory'),patch.object(r,'kit_commit',return_value='a'*40),patch.object(r,'run') as run,pytest.raises(r.RecoveryError,match='outside the kit'):
         r.restore(args)
     run.assert_not_called()
 
@@ -3574,6 +3672,84 @@ def test_restore_clear_keeps_every_other_journal(activated_host):
     (host.state / 'service-op.json').unlink()
     host.sfctl('restore-clear')
     assert host.read('last-op') == upgrade and not host.read('last-restore')
+
+
+def interrupted_backup(host, **changes):
+    """Issue 201: the host after a killed backup whose project the operator then deleted."""
+    stage = host.root / 'work/paperclip-hermes-recovery-old'
+    stage.mkdir(mode=0o700)
+    (stage / 'database.dump').write_text('plaintext')
+    r.atomic_json(host.state / 'last-op.json', {'protocol': 1, 'operation': 'backup', 'phase': 'running'})
+    r.atomic_json(host.state / 'last-restore.json', {'protocol': 1})
+    r.atomic_json(host.state / 'service-op.json', {
+        'protocol': 1, 'operation': 'backup', 'phase': 'running', 'run_id': 'b' * 32, 'kit_commit': 'a' * 40,
+        'kit_path': str(host.kit), 'project': r.PROJECT, 'previous_running': ['paperclip'],
+        'containers': {'paperclip': 'gone'}, 'stage': str(stage), **changes})
+    return stage
+
+
+def clear_interrupted_backup(host):
+    with patch.object(c, 'KIT', host.kit), patch.object(r, 'kit_commit', return_value='a' * 40):
+        return host.sfctl('restore-clear')
+
+
+def test_restore_clear_closes_the_backup_of_a_deleted_project_when_killed_at_any_change(activated_host):
+    for die_at in range(1, 20):
+        host = activated_host(str(die_at))
+        stage = interrupted_backup(host)
+        with pytest.raises(r.RecoveryError, match='Recover the interrupted backup/restore'):
+            host.restore()
+        child = os.fork()
+        if child == 0:
+            try:
+                host.changes, host.die_at = 0, die_at
+                with patch.multiple(r, atomic_json=host.step(r.atomic_json), drop_restore_evidence=host.step(r.drop_restore_evidence)), \
+                     patch.object(shutil, 'rmtree', host.step(shutil.rmtree)):
+                    clear_interrupted_backup(host)
+            finally:
+                os._exit(0)
+        killed = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1]) == 73
+        if host.read('service-op')['phase'] == 'complete':  # closed only after everything else
+            assert not stage.exists() and host.read('last-op')['phase'] == 'failed', die_at
+        assert clear_interrupted_backup(host) == {'restore': 'cleared'}
+        assert not stage.exists() and not host.read('last-restore'), die_at
+        assert (host.read('last-op')['phase'], host.read('service-op')['phase']) == ('failed', 'complete'), die_at
+        host.restore()
+        host.assert_restored()
+        if not killed:
+            break
+    assert not killed and die_at == 5
+
+
+def test_restore_clear_changes_nothing_when_an_interrupted_backup_is_not_proven_gone(activated_host):
+    def left(name):
+        return lambda host, stage: (host.root / 'docker' / name).write_text('2026-11-30T10:00:00Z')
+
+    def linked(host, stage):
+        stage.rename(host.root / 'elsewhere')
+        stage.symlink_to(host.root / 'elsewhere')
+
+    def upgrading(host, stage):
+        r.atomic_json(host.state / 'last-op.json', {'protocol': 1, 'operation': 'upgrade', 'phase': 'installing'})
+
+    cases = [
+        ({}, left('container'), 'nothing was cleared'), ({}, left('volume'), 'nothing was cleared'),
+        ({}, left('network'), 'nothing was cleared'), ({}, upgrading, 'interrupted upgrade'),
+        ({}, linked, 'root-owned directory'), ({}, lambda host, stage: stage.chmod(0o755), 'root-owned directory'),
+        ({'project': 'drill'}, None, 'another Compose project'), ({'kit_path': '/other'}, None, 'inventory mismatch'),
+        ({'containers': {}}, None, 'inventory mismatch'), ({'kit_commit': 'c' * 40}, None, 'operation identity'),
+        ({'run_id': 'short'}, None, 'operation identity'), ({'stage': '/data/other'}, None, 'staging identity'),
+        ({'operation': 'restore'}, None, 'Recover the interrupted')]
+    for number, (changes, prepare, message) in enumerate(cases):
+        host = activated_host(str(number))
+        stage = interrupted_backup(host, **changes)
+        if prepare:
+            prepare(host, stage)
+        records = {path.name: path.read_text() for path in host.state.iterdir()}
+        with pytest.raises(r.RecoveryError, match=message):
+            clear_interrupted_backup(host)
+        assert {path.name: path.read_text() for path in host.state.iterdir()} == records, number
+        assert (stage / 'database.dump').read_text() == 'plaintext', number
 
 
 @pytest.mark.parametrize('record', [

@@ -248,7 +248,8 @@ drill deletes no application data. The applications stop only for the short back
 2. Do parts 1, 3 and 4 of
    [Restore a backup on a running server](restore.md#restore-a-backup-on-a-running-server), and **stop after part 4**.
 
-   Expected: `Verified recovery bundle hashes and manifest`.
+   Expected: `Verified recovery bundle hashes and manifest`, and then `This kit can restore this backup`. If the second
+   line is missing, part 4 says what to do.
 
    **If a part fails, do not try it again yet.** Write down the step and the message. Then do steps 3 and 4 anyway, and
    report. The server keeps its data and goes on as before. Put no real data on it until the drill has passed.
@@ -270,7 +271,7 @@ drill deletes no application data. The applications stop only for the short back
 The full restore, parts 5 to 7, deletes the present data. The best time to try it is now, while the server holds only
 test data. It is your choice.
 
-> **Report back (restore drill):** the `name` of the backup, the line from step 2 or the step and message that failed, that
+> **Report back (restore drill):** the `name` of the backup, the lines from step 2 or the step and message that failed, that
 > all three workflows are `active` again, and how long it took.
 
 ## Live test (c): install, finalize, upgrade, rollback

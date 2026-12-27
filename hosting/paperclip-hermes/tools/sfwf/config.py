@@ -235,6 +235,15 @@ def always_on(name):
         return False
 
 
+WEBHOOK_OFF = ("budget_webhook is false: no Azure budget stops the server, the budgets only send mails. A stop because of cost then "
+               "depends on GitHub Actions alone")
+
+
+def webhook_variables(values):
+    """The values of a host file with budget_webhook as a bool: only a JSON false turns the webhook off."""
+    return dict(values, budget_webhook=values["budget_webhook"] is not False) if "budget_webhook" in values else dict(values)
+
+
 def host_variables(values, name, instance, entry):
     """The values of a host file as input of the host stack: a present always_on becomes the decision above.
 
@@ -242,13 +251,14 @@ def host_variables(values, name, instance, entry):
     that the tools still treat as a daily-stop host.
     https://developer.hashicorp.com/terraform/language/expressions/types#type-conversion
     """
-    return dict(values, always_on=always_on_value(values, name, instance, entry)) if "always_on" in values else dict(values)
+    values = webhook_variables(values)
+    return dict(values, always_on=always_on_value(values, name, instance, entry)) if "always_on" in values else values
 
 
 def load_host_variables(name):
     """host_variables at the trusted SHA. Every workflow that plans or applies the host stack starts here."""
     values = load("config/host-" + name + ".tfvars.json")
-    return host_variables(values, name, instance(), target(name)) if "always_on" in values else values
+    return host_variables(values, name, instance(), target(name)) if "always_on" in values else webhook_variables(values)
 
 
 # The sizes that this host can run on: AMD x64 with a SCSI disk controller and at least 8 GiB, without a local disk. The host
@@ -337,6 +347,9 @@ def always_on_refusal(values, name):
     """
     if values.get("always_on") is not True:
         return None
+    if values.get("budget_webhook") is False:
+        return ("always_on needs the budget webhook: remove budget_webhook or always_on from config/host-" + name + ".tfvars.json. "
+                "Only the webhook still stops this server when GitHub Actions does not run")
     email, application = values.get("operator_email"), values.get("alert_application")
     missing = [] if isinstance(email, str) and re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", email) else ["operator_email"]
     for key in ("object_id", "identifier_uri", "monitor_application_id"):

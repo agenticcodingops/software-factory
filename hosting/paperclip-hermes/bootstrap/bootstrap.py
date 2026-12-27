@@ -49,7 +49,7 @@ RETRY = (6, 5)
 ROLE_WAIT = (49, 15)
 # A new feature needs "a few minutes": https://learn.microsoft.com/en-us/azure/virtual-machines/linux/disks-enable-host-based-encryption-cli
 FEATURE_WAIT = (61, 15)
-HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "always_on", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
+HOST_VARIABLES = {"name", "resource_group_name", "subscription_resource_id", "location", "rg_managed_by", "ssh_public_key", "bootstrap_custom_data", "protocol_tags", "apps", "vm_size", "shutdown_time", "always_on", "backup_time", "timezone", "allow_disk_destroy", "parked", "tags", "deallocator_role_id", "operator_email", "tenant_id", "budget_webhook", "alert_application", "pilot_monthly_cap", "headroom", "override_cost", "monthly_credit", "billing_month_verified"}
 # Settings of the host file that only the workflows read. The private file keeps them, Terraform does not get them.
 HOST_SETTINGS = {"allowed_vm_sizes"}
 # Union of reusable job permissions (workflow_policy C6), checked by ops tests.
@@ -91,6 +91,18 @@ CHILD_ENV = {"PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "XDG_CONFIG_HOM
 NO_COST_DATA = {"AzureForStudents_2018-01-01", "DreamSpark_2015-02-01", "Sponsored_2016-01-01"}
 CHECK_NUMBERS = ("hours", "monthly_credit", "headroom", "pilot_monthly_cap")
 CHECK_OPTIONS = ("prefix", "state_account", "currency", "vm_size", *CHECK_NUMBERS)
+# The workflow_refs of a first install. The ops refs follow at the handoff (docs/operator/first-deploy.md, step B6).
+FIRST_REFS = {"plan": {"phPlanR1": "ph-plan.yml", "phTailnetImportR1": "ph-tailnet-import.yml"},
+              **{identity: {"phDeployR1": "ph-deploy.yml", "phTeardownR1": "ph-teardown.yml"} for identity in ("deploy", "mint")}}
+# What to say about a setting of the host file that settings does not know.
+IN_INSTANCE = "set it in config/instance.tfvars.json, then run this command again"
+HOST_FILL = {"ssh_public_key": "the one line of the .pub file of a key pair for this server, never the private key",
+             "deallocator_role_id": "trust --apply writes it to " + TRUST_DEALLOCATOR_ROLES + ". Run that first, then this command again",
+             "operator_email": "an inbox that you read. Azure sends the budget mails to it",
+             "alert_application": "the line that tools/alert-app.py prints. You do not need it with budget_webhook false",
+             "headroom": IN_INSTANCE, "monthly_credit": IN_INSTANCE, "shutdown_time": IN_INSTANCE,
+             "pilot_monthly_cap": "the most that the server may cost in a month: docs/operator/cost.md",
+             "timezone": "your time zone, for example Europe/London, or UTC"}
 OUTPUT_FAILED = False
 
 
@@ -333,6 +345,15 @@ def subset(expected, actual):
             remaining.pop(found)
         return True
     return expected == actual
+
+
+def leaves(value, path=()):
+    """(path, value) of every value in nested objects. An empty object inside another one counts as a value."""
+    if isinstance(value, dict) and (value or not path):
+        for key, item in value.items():
+            yield from leaves(item, (*path, key))
+    else:
+        yield path, value
 
 
 LOGIN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?")
@@ -1877,7 +1898,7 @@ class Bootstrap:
                 f"Host deallocator_role_id {role} is not an SF VM Deallocator custom role; refusing to let deploy assign it")
         return role
 
-    def backend(self, stack, value, migrate=False):
+    def backend(self, stack, value, migrate=False, options=()):
         for key in ("storage_account_name", "resource_group_name", "subscription_id", "tenant_id", "key"):
             require(value.get(key), f"Missing backend {key}")
         # Backend config has only non-secret IDs, no access keys or SAS.
@@ -1886,7 +1907,7 @@ class Bootstrap:
         hcl = "\n".join(f"{key} = {json.dumps(val)}" for key, val in value.items() if key != "container_name")
         hcl += '\ncontainer_name = "tfstate"\nuse_oidc = false\nuse_azuread_auth = true\n'
         return self.tf(stack, "init", "-migrate-state" if migrate else "-reconfigure", "-force-copy" if migrate else "-input=false",
-                       "-lockfile=readonly", "-backend-config=/dev/stdin", data=hcl.encode(), change=True)
+                       "-lockfile=readonly", "-backend-config=/dev/stdin", *options, data=hcl.encode(), change=True)
 
     def check_region(self, subscription, location):
         """Refuse, before anything is created, a region without a paired region: the state and the backups use Standard_GRS."""
@@ -1991,6 +2012,7 @@ class Bootstrap:
                 "--hours: a server runs at most 14 hours a day, or 24 with always_on")
         # Any day does: only the answer counts here, not the amount. docs/operator/cost.md sets override_cost for a server with always_on.
         always_on = numbers["hours"] == 24
+        require(not (always_on and self.a.no_budget_webhook), "--no-budget-webhook: a server that runs 24 hours a day needs the budget webhook")
         settings = {**numbers, "billing_period_start_day": 1, "override_cost": always_on}
         start, end, credit, budget = ops.cost_settings(None, _utcnow(), lambda _target, name, default=None: settings.get(name, default))
         results, sku = [], {}
@@ -2128,11 +2150,140 @@ class Bootstrap:
         point("Budget", budget_fits, f"no price for {size} in {location}. Compare --location and --currency with Azure's price list, or run check again")
         for status, label, text in results:
             progress(f"{status}: {label}: {text}")
+        if self.a.no_budget_webhook:
+            progress("NOTICE " + sfconfig.WEBHOOK_OFF)
         count = {status: sum(result[0] == status for result in results) for status in ("OK", "FAILED", "NOT KNOWN")}
         progress(f"CHECK: {count['OK']} OK, {count['FAILED']} FAILED, {count['NOT KNOWN']} NOT KNOWN. NOT KNOWN is not OK: read the line. Nothing was changed")
         require(not count["FAILED"], "At least one point of the check failed. Do what its line says, then run check again before you go on")
 
+    def settings(self):
+        """Write the settings that the bootstrap knows already: of the instance, or with --target of one host after trust.
+
+        A value that is there is never replaced. One that differs refuses before anything is written.
+        """
+        require(not (self.a.target and (self.a.vault_subscription or self.a.subscription)),
+                "settings takes --target alone (after trust), or the two subscriptions without --target (before trust)")
+        files, fill, account = self.host_settings(self.a.target) if self.a.target else self.instance_settings()
+        lines, differs, changed = [], [], []
+        for name, current, known in files:
+            before = len(lines)
+            for path, value in leaves(known):
+                node = current
+                for key in path[:-1]:
+                    node = node.setdefault(key, {})
+                    require(isinstance(node, dict), f"{name}: {key} must be an object")
+                label, key = f"{name}: {'.'.join(path)}", path[-1]
+                if key not in node:
+                    node[key] = value
+                    lines.append(f"{label} = {json.dumps(value)}")
+                elif node[key] != value:
+                    differs.append(f"{label} is {json.dumps(node[key])}, expected {json.dumps(value)}")
+            if len(lines) > before:
+                changed.append((name, current))
+        create = False
+        if account:
+            old = next((v.get("value") for v in self.clearance_variables() if v["name"] == "SF_RECEIPT_ACCOUNT"), None)
+            create = old is None
+            if create:
+                lines.append(f"repository variable SF_RECEIPT_ACCOUNT = {json.dumps(account)}")
+            elif old != account:
+                differs.append(f"repository variable SF_RECEIPT_ACCOUNT is {json.dumps(old)}, expected {json.dumps(account)}")
+        require(not differs, "Nothing was written, because a value that is there differs from the one that the bootstrap knows: " + "; ".join(differs)
+                + ". Find out which one is right and correct it by hand. If cost-query.json is from an earlier billing period, delete it. "
+                "Then run the same command again")
+        for line in lines:
+            progress("SET " + line)
+        for line in fill:
+            progress("FILL IN " + line)
+        if self.a.apply:
+            for name, value in changed:
+                self.save(name, json.dumps(value, indent=2) + "\n", plain=True)
+        if create:
+            # Create, never update: a value that another writer added after the read above is not replaced.
+            # https://docs.github.com/en/rest/actions/variables#create-a-repository-variable
+            variables = f"repos/{self.repo()}/actions/variables"
+            self.gh(variables, "POST", {"name": "SF_RECEIPT_ACCOUNT", "value": account})
+            if self.a.apply:
+                require(self.gh(f"{variables}/SF_RECEIPT_ACCOUNT").get("value") == account, "Variable readback mismatch")
+        if not lines:
+            progress("Nothing to write: this command has no value to add")
+        elif not self.a.apply:
+            progress("DRY-RUN: nothing was written. Add --apply to write the SET lines")
+
+    def instance_settings(self):
+        """workflow_refs and vault_mode until trust has used them, and the cost query of the current billing period."""
+        from datetime import timedelta
+        from sfwf import ops
+        name = "config/instance.tfvars.json"
+        variables, known, fill = self.load(name, {}), {}, []
+        require(variables, f"{name} is missing: run init first")
+        vault, target, mode = self.a.vault_subscription, self.a.subscription, None
+        if vault and target:
+            require(GUID.fullmatch(vault) and GUID.fullmatch(target), "--vault-subscription and --subscription must be subscription IDs in lowercase")
+            mode = "same-subscription" if vault == target else "separate-subscription"
+        if variables.get("targets"):
+            progress(f"KEEP {name}: trust has used workflow_refs and vault_mode, so this command does not change them")
+            current = variables.get("vault_mode", "separate-subscription")
+            # Only a notice: another target can have another subscription, and --vault-mode can replace the value for one run.
+            if mode and current != mode:
+                progress(f"NOTICE {name}: vault_mode is {json.dumps(current)}, but these two subscriptions need {json.dumps(mode)}. "
+                         f"Change it by hand, or add --vault-mode {mode} to every trust command for them")
+        else:
+            source, sha = self.config.get("source_repo"), self.config.get("release_sha")
+            require(source and sha, "bootstrap.json has no source_repo or no release_sha: run init first")
+            known["workflow_refs"] = {identity: {key: f"{source}/.github/workflows/{file}@{sha}" for key, file in entries.items()}
+                                      for identity, entries in FIRST_REFS.items()}
+            list(credential_entries(known["workflow_refs"]))  # Refuses a malformed ref.
+            if mode:
+                known["vault_mode"] = mode
+                if vault == target:
+                    progress("NOTICE both subscriptions are the same, so the vault goes into the subscription of the host and vault_mode "
+                             "must be same-subscription. If you want two subscriptions, correct the IDs")
+                    # init wrote the value of the template. It is not a choice of the operator, so it counts as not set.
+                    if variables.get("vault_mode") == "separate-subscription":
+                        del variables["vault_mode"]
+            else:
+                fill.append(f"{name}: vault_mode: not compared. Add --vault-subscription and --subscription to this command")
+        files, day = [(name, variables, known)], variables.get("billing_period_start_day")
+        if day is None:
+            fill.append(f"{name}: billing_period_start_day: the first day of your billing period. Then run this command again, for cost-query.json")
+        else:
+            require(type(day) is int and 1 <= day <= 28, f"{name}: billing_period_start_day must be a whole number from 1 to 28")
+            # Only the dates count here, so every amount is 1.
+            start, end, _, _ = ops.cost_settings(None, _utcnow(), lambda _target, key, default=None:
+                                                 {"billing_period_start_day": day, "override_cost": False}.get(key, 1))
+            files.append(("cost-query.json", self.load("cost-query.json", {}),
+                          dict(ops.forecast_body(start, end - timedelta(seconds=1)), includeFreshPartialCost=False)))
+        return files, fill, None
+
+    def host_settings(self, target):
+        """The host file with every value that must equal one that trust or the operator wrote, and the receipt account."""
+        require(re.fullmatch(r"[a-z0-9][a-z0-9-]{0,30}", target), "Invalid target name")
+        entry, variables = self.load(f"config/targets/{target}.json", {}), self.load("config/instance.tfvars.json", {})
+        require(entry.get("status") == "active" and entry.get("is_drill") is not True,
+                f"config/targets/{target}.json names no active host: run trust --apply for this target first (docs/operator/first-install.md step A8)")
+        name = f"config/host-{target}.tfvars.json"
+        current, stop = self.load(name, {}), variables.get("shutdown_time")
+        known = {"$schema": "../schemas/host.tfvars.schema.json", "name": target,
+                 **{key: entry.get(key) for key in ("resource_group_name", "subscription_resource_id", "location", "rg_managed_by")},
+                 "deallocator_role_id": self.load(TRUST_DEALLOCATOR_ROLES, {}).get(variables.get("state_account_name"), {}).get("deallocator_role_id"),
+                 "tenant_id": entry.get("tenant"), **{key: variables.get(key) for key in ("headroom", "monthly_credit", "timezone", "shutdown_time")}}
+        # These two need not equal anything, so a value that is there stays. The nightly backup starts 45 minutes before the stop.
+        if "pilot_monthly_cap" not in current:
+            known["pilot_monthly_cap"] = variables.get("pilot_monthly_cap")
+        if "backup_time" not in current and isinstance(stop, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3])[0-5][0-9]", stop):
+            known["backup_time"] = "{:02}{:02}".format(*divmod((int(stop[:2]) * 60 + int(stop[2:]) - 45) % 1440, 60))
+        known = {key: value for key, value in known.items() if value is not None}
+        fill = [f"{name}: {key}: {text}" for key, text in HOST_FILL.items() if key not in known and key not in current
+                and (key != "alert_application" or current.get("budget_webhook") is not False)]
+        # The rule of sfwf/config.py: the receipts are in the source vault until the switch of a vault move.
+        prefix, move = variables.get("prefix"), variables.get("vault_move") or {}
+        self.check_account_names(prefix, variables.get("state_account_name"))
+        account = move["destination"]["account"] if move.get("state") == "switched" else prefix + "backups"
+        return [(name, current, known)], fill, account
+
     def trust(self):
+        from sfwf import config as sfconfig
         private = self.load("config/instance.tfvars.json", {})
         # Drill targets are config only (6.11): never federated, never a foreign tenant. Refuse before any Azure call.
         name = self.a.target or self.config.get("target")
@@ -2283,9 +2434,13 @@ class Bootstrap:
         # the deallocator's permissions: a built-in Owner or User Access Administrator ID in a host input would
         # otherwise become assignable by the deploy identity. A decommissioned host has no guardrail assignment left
         # and is skipped, as the vault switch and the old-trust gate skip it: its role may already be deleted.
+        hosts = {name: self.load(f"config/host-{name}.tfvars.json", {}) for name in targets
+                 if self.load(f"config/targets/{name}.json", {}).get("status", "active") != "decommissioned"}
+        for name, values in hosts.items():
+            if values.get("budget_webhook") is False:
+                progress(f"NOTICE {name}: {sfconfig.WEBHOOK_OFF}")
         roles = sorted({self.deallocator_role(role, targets) for role in
-                        (self.load(f"config/host-{name}.tfvars.json", {}).get("deallocator_role_id") for name in targets
-                         if self.load(f"config/targets/{name}.json", {}).get("status", "active") != "decommissioned")
+                        (values.get("deallocator_role_id") for values in hosts.values())
                         if isinstance(role, str) and role.startswith("/subscriptions/")})
         if roles:
             variables["host_deallocator_role_ids"] = roles
@@ -2310,9 +2465,11 @@ class Bootstrap:
                     self.save(f"config/host-{target}.tfvars.json", host_vars)
                 else:
                     progress("DRY-RUN: record trust deallocator_role_id in private host inputs before host RG initialization")
-                self.backend("host", host_backend)
+                stack_vars = self.host_stack_vars(host_vars, target, private)
+                # This setting selects a module source, so init needs it too.
+                self.backend("host", host_backend, options=["-var=budget_webhook=false"] if stack_vars.get("budget_webhook") is False else [])
                 self.tf("host", "apply", "-input=false", "-auto-approve", "-target=module.host.module.workload_rg[0]",
-                        variables=self.host_stack_vars(host_vars, target, private), change=True)
+                        variables=stack_vars, change=True)
                 if self.a.apply:
                     require(self.az("group", "show", "--name", self.cfg("resource_group"), "--subscription", sub).get("name") == self.cfg("resource_group"),
                             "Host RG creation readback failed")
@@ -4176,7 +4333,7 @@ class Bootstrap:
 
 def parser():
     p = argparse.ArgumentParser(description="Operator bootstrap; dry-run unless --apply. Private config stays outside this checkout.")
-    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "actions-policies", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup", "check"])
+    p.add_argument("mode", nargs="?", choices=["init", "trust", "target", "age-key", "vault-move", "tailscale", "actions-policies", "rulesets", "gate-clear", "restore-assist", "oidc-probe", "cleanup", "check", "settings"])
     action = p.add_mutually_exclusive_group()
     action.add_argument("--apply", action="store_true")
     action.add_argument("--dry-run", action="store_true")
@@ -4185,6 +4342,8 @@ def parser():
         p.add_argument("--" + name)
     for name in CHECK_OPTIONS:
         p.add_argument("--" + name.replace("_", "-"), type=float if name in CHECK_NUMBERS else str, help="check mode")
+    p.add_argument("--no-budget-webhook", action="store_true",
+                   help="check mode: you plan budget_webhook false, because you cannot get the Entra role Application Administrator")
     p.add_argument("--drill", metavar="NAME", help="target mode: register the config-only drill target NAME")
     p.add_argument("--vault-mode", choices=["separate-subscription", "same-subscription"])
     p.add_argument("--scope", choices=["resource-group", "subscription"], help="resource-group by default; preserve existing target ownership when omitted")
@@ -4210,6 +4369,7 @@ def main():
     require(args.solo_operator is None or args.mode == "rulesets", "--solo-operator applies to rulesets mode only")
     require(args.mode == "check" or all(getattr(args, name) is None for name in CHECK_OPTIONS),
             ", ".join("--" + name.replace("_", "-") for name in CHECK_OPTIONS) + " apply to check mode only")
+    require(args.mode == "check" or not args.no_budget_webhook, "--no-budget-webhook applies to check mode only")
     require(args.mode != "check" or not args.apply, "check only reads: leave out --apply")
     require((args.attempts is None or args.attempts >= 1) and (args.retry_delay is None or 0 <= args.retry_delay <= 30), "Invalid retry bounds")
     app = Bootstrap(args)

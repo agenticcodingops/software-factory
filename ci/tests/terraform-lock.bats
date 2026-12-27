@@ -6,7 +6,7 @@ setup() {
   git init -q
   mkdir -p bin ci hosting/paperclip-hermes/tools
   cp "$BATS_TEST_DIRNAME/../count_tests.py" ci/
-  echo '{"terraform-host": {"floor": 1, "must_run": []}}' > ci/test-counts.json
+  echo '{"terraform-host": {"floor": 1, "must_run": []}, "terraform-host-no-webhook": {"floor": 1, "must_run": []}}' > ci/test-counts.json
   cp "$BATS_TEST_DIRNAME/../../hosting/paperclip-hermes/tools/check-mock-plans.py" hosting/paperclip-hermes/tools/
   cp "$BATS_TEST_DIRNAME/../../hosting/paperclip-hermes/tools/check-budget-alerts.py" hosting/paperclip-hermes/tools/
   cp "$BATS_TEST_DIRNAME/../../hosting/paperclip-hermes/tools/policy-lint.py" hosting/paperclip-hermes/tools/
