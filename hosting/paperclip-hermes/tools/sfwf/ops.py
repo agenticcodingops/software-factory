@@ -998,9 +998,13 @@ def runtime_threshold(run):
 
 
 def observe_stop(run, starts, stops):
-    """Record that the VM is off when no workflow recorded the stop. Else its last start would count as running for ever."""
-    if run.power == "deallocated" and starts and (not stops or max(timeguard.instant(v["started_at"]) for v in starts) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
-        observed = dict(target=run.target, vm_id=run.vm["id"], stop_operation_id="observed-" + operation(),
+    """Record that the VM is off or gone when no workflow recorded the stop. Else its last start would count as running for ever.
+
+    The time is that of this run. Nobody knows when the VM really stopped, and a guess could hide a day without a backup.
+    """
+    newest = max(starts, key=lambda v: timeguard.instant(v["started_at"]), default=None)
+    if (run.vm is None or run.power == "deallocated") and newest and (not stops or timeguard.instant(newest["started_at"]) > max(timeguard.instant(v["stopped_at"]) for v in stops)):
+        observed = dict(target=run.target, vm_id=run.vm["id"] if run.vm else newest["vm_id"], stop_operation_id="observed-" + operation(),
                         stopped_at=run.now().isoformat(), initialized=False, mode=run.mode)
         run.save_receipt("stop", observed["stop_operation_id"], observed)
         stops.append(observed)
@@ -1781,8 +1785,7 @@ def fenced_ops(run):
         run.lines.append("fenced: the server is " + ("off" if run.vm else "gone") + ", as it must be")
         run.duty("alerts of a server that runs", lambda: close(FENCED_OFF_CLOSES))
         run.duty("fenced alert", lambda: run.clear("fenced-running"))
-        if run.vm:
-            run.duty("stop observation", record_stop)
+        run.duty("stop observation", record_stop)
     elif run.vm_observed and run.power != "deallocating":
         run.duty("fenced alert", lambda: run.finding("fenced-running",
             "This server is fenced: its status in config/targets/" + run.target + ".json is fenced, so another server does its work, or "
