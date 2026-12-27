@@ -188,11 +188,12 @@ def parser():
     restore.add_argument('--project', type=project, default='paperclip-hermes')
     restore.add_argument('--hostname', help='Destination MagicDNS FQDN; other secret values are preserved')
     restore.add_argument('--work-dir', type=Path, default=Path('/var/tmp'))
-    restore.add_argument('--verify-only', action='store_true')
+    restore.add_argument('--verify-only', action='store_true',
+                         help='Check the archive and whether this kit can restore it; change nothing')
     restore.add_argument('--activate', action='store_true',
                          help='Install the restored secrets into this kit, start the services from it and empty --target '
                               '(only for the managed project ' + PROJECT + ')')
-    restore.add_argument('--staged', action='store_true', help='Require an ephemeral identity in /run; destroy it afterwards')
+    restore.add_argument('--staged', action='store_true', help='Require an ephemeral identity in /run; destroy it after a restore')
     # Restore evidence (ph-move): the restore job's claim of which backup this is, recorded in last-restore.json
     # after a successful restore. All three or none; the archive itself does not carry them.
     restore.add_argument('--backup-id', type=evidence_value(EVIDENCE_BACKUP_ID, 'backup ID'),
@@ -1132,6 +1133,20 @@ def interrupted_operation(path):
     return record
 
 
+def remove_interrupted_stage(record):
+    if record.get('stage') is not None and Path(record['stage']).exists():
+        private_directory(record['stage'])
+        shutil.rmtree(record['stage'])
+
+
+def fail_last_operation(operation):
+    # The interrupted run left its own outcome open.
+    path = STATE_DIR / 'last-op.json'
+    last = json.loads(read_private(path)) if path.exists() else {}
+    if last.get('operation') == operation and last.get('phase') != 'failed':
+        atomic_json(path, {**last, 'phase': 'failed', 'completed_at': utc()})
+
+
 def recover_restore(record):
     # An interrupted off-site restore is abandoned, never replayed. Every step can be repeated, and the journal is
     # complete only after the last one.
@@ -1147,9 +1162,7 @@ def recover_restore(record):
     if ids:
         run(['docker', 'container', 'stop', '--time', '90', *ids])
         run(['docker', 'container', 'rm', '--volumes', *ids])
-    if record.get('stage') is not None and Path(record['stage']).exists():
-        private_directory(record['stage'])
-        shutil.rmtree(record['stage'])
+    remove_interrupted_stage(record)
     if activated:
         reverse_secrets()
     # The target was empty when this restore took it. After an import without --activate it stays for inspection.
@@ -1161,10 +1174,7 @@ def recover_restore(record):
         drop_cleanup_record()
     if not unchanged:
         drop_restore_evidence()
-    path = STATE_DIR / 'last-op.json'
-    last = json.loads(read_private(path)) if path.exists() else {}
-    if last.get('operation') == 'restore' and last.get('phase') != 'failed':
-        atomic_json(path, {**last, 'phase': 'failed', 'completed_at': utc()})
+    fail_last_operation('restore')
     atomic_json(STATE_DIR / 'service-op.json', {**record, 'phase': 'complete'})
     print('Interrupted restore removed before its import; no application data was changed.' if unchanged else
           'Interrupted restore fenced; inspect retained volumes and use a fresh project to restore again.')
@@ -1364,8 +1374,10 @@ def publish_backup(args, public_key, container, archive, name, record=None):
     # receipt contain bounded identifiers, comfortably below Azure's 8 KiB cap.
     compact_digest = lambda value: hashlib.sha256(
         json.dumps(value, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    # As the manifest in the archive says it. Text, like every blob metadata value.
+    modified = kit_modified() if record is None else record.get('kit_modified', 'unknown')
     metadata = {
-        'kit_commit': kit_commit(), 'image_digests': compact_digest(pins),
+        'kit_commit': kit_commit(), 'kit_modified': str(modified).lower(), 'image_digests': compact_digest(pins),
         'image_count': len(pins), 'schema': compact_digest(schema),
         'schema_count': len(schema.get('applied', [])),
         'recipient_fp': hashlib.sha256(public_key.encode()).hexdigest(),
@@ -1529,9 +1541,10 @@ def restore_config(archive, destination, commit='unknown', modified=False):
         write_private(destination / '.secrets' / name, data, 0o644 if name.endswith('.pub') else 0o600)
 
 
-def restore_target(path):
+def restore_target(path, create=True):
     # A new root-only directory, or an existing empty one, reached only through
     # root-owned parents that nobody else can write (no swap of the path).
+    # create=False makes the same checks and leaves the disk as it is.
     target = Path(path).absolute()
     if not target.name:
         fail('Restore target must be a new directory')
@@ -1540,11 +1553,14 @@ def restore_target(path):
         info = directory.lstat()
         if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             fail('Every parent of the restore target must be root-owned and not group/other-writable')
-    try:
-        target.mkdir(mode=0o700)
+    if create:
+        try:
+            target.mkdir(mode=0o700)
+            return target
+        except FileExistsError:
+            pass
+    elif not os.path.lexists(target):
         return target
-    except FileExistsError:
-        pass
     # Checked outside the handler, so a refusal carries no exception context.
     private_directory(target)
     if any(target.iterdir()):
@@ -1727,41 +1743,65 @@ def check_restore(args):
     if not args.fenced:
         fail('Restore requires --fenced before any operation')
     private_file(args.identity)
-    activate = getattr(args, 'activate', False)
+    activate, verify_only = getattr(args, 'activate', False), getattr(args, 'verify_only', False)
     if activate:
         # Issue 127: the restored code must be this kit's, so this kit can run it with the restored secrets.
-        if getattr(args, 'verify_only', False):
+        if verify_only:
             fail('A verify-only run activates nothing')
         # sfctl manages only this project: the secrets of another one would replace those of a live installation.
         if args.project != PROJECT:
             fail('--activate restores only the managed project ' + PROJECT)
+    # Issue 199: a verify-only run must find this too, because the operator deletes the present data after it.
+    if activate or verify_only:
         if kit_commit() == 'unknown' or kit_modified() is not False:
             fail('--activate requires an unmodified kit at a known commit')
         private_directory(KIT / '.secrets')
-    if getattr(args, 'verify_only', False):
-        return
     # Restored files in .secrets-previous, for example, would pass for the secrets that a failed activation puts back.
     target, kit = Path(args.target).absolute(), KIT.resolve()
     target = target.parent.resolve() / target.name
     if target == kit or kit in target.parents:
         fail('Restore target must be outside the installed kit')
+    if verify_only:
+        return
     # Never restore into a project which has previous durable state.
     if project_exists(args.project):
         fail('Restore requires a fresh Compose project (no containers, volumes or networks)')
+
+
+def prepare_restore(args, stage, target):
+    # Everything that can refuse an archive before the import. It writes only to the private stage and the target.
+    with open(stage / 'bundle.tar', 'xb') as stream:
+        run(['age', '--decrypt', '--identity', args.identity.resolve(), args.archive.resolve()], output=stream)
+    record = unpack_bundle(stage / 'bundle.tar', stage)
+    restore_config(stage / 'config.tar', target, record.get('kit_commit', 'unknown'),
+                   record.get('kit_modified') is True)
+    if image_pins(target) != record.get('image_pins'):
+        fail('Restored image pins differ from the manifest')
+    if args.hostname and not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net', args.hostname):
+        fail('Use the destination MagicDNS FQDN ending .ts.net')
+    env_file = target / '.secrets/compose.env'
+    env_file.write_text(restored_settings(env_file.read_text(), args.hostname))
+    validate_config(target)
+    # The destination was empty when the first Compose object was
+    # constructed. Load the restored profile selection before create.
+    compose = Compose(target, args.project)
+    if set(compose.services()) != set(record['images']):
+        fail('Restored profile selection differs from the backup')
+    return record, compose
 
 
 def restore(args):
     check_restore(args)
     activate = getattr(args, 'activate', False)
     if getattr(args, 'verify_only', False):
-        work = args.work_dir.resolve()
-        if work == KIT or KIT in work.parents:
-            fail('Verification staging must be outside the kit')
+        target, work = restore_target(args.target, create=False), args.work_dir.resolve()
+        if work == KIT or KIT in work.parents or work == target:
+            fail('Verification staging must be outside the kit and the target')
         with staging(work) as stage:
-            with (stage / 'bundle.tar').open('xb') as stream:
-                run(['age', '--decrypt', '--identity', args.identity.resolve(), args.archive.resolve()], output=stream)
-            unpack_bundle(stage / 'bundle.tar', stage)
-            print('Verified recovery bundle hashes and manifest')
+            # The same checks as a real restore, with a target that is deleted together with the stage.
+            (stage / 'kit').mkdir(mode=0o700)
+            prepare_restore(args, stage, stage / 'kit')
+            print('Verified recovery bundle hashes and manifest\nThis kit can restore this backup')
         return
     # No restore is unresolved here, so these are leftovers. Every restore removes them first: this one may reuse the
     # recorded target, and a later cleanup must not find its files there.
@@ -1782,23 +1822,7 @@ def restore(args):
             # Before the first plaintext: after a crash, the journal names the target and stage that recovery removes.
             service_operation(args, compose, stage=stage, step='prepare', target=str(target),
                               installed_kit=str(KIT.resolve()) if activate else None)
-            with open(stage / 'bundle.tar', 'xb') as stream:
-                run(['age', '--decrypt', '--identity', args.identity.resolve(), args.archive.resolve()], output=stream)
-            record = unpack_bundle(stage / 'bundle.tar', stage)
-            restore_config(stage / 'config.tar', target, record.get('kit_commit', 'unknown'),
-                           record.get('kit_modified') is True)
-            if image_pins(target) != record.get('image_pins'):
-                fail('Restored image pins differ from the manifest')
-            if args.hostname and not re.fullmatch(r'[a-z0-9-]+\.[a-z0-9.-]+\.ts\.net', args.hostname):
-                fail('Use the destination MagicDNS FQDN ending .ts.net')
-            env_file = target / '.secrets/compose.env'
-            env_file.write_text(restored_settings(env_file.read_text(), args.hostname))
-            validate_config(target)
-            # The destination was empty when the first Compose object was
-            # constructed. Load the restored profile selection before create.
-            compose = Compose(target, args.project)
-            if set(compose.services()) != set(record['images']):
-                fail('Restored profile selection differs from the backup')
+            record, compose = prepare_restore(args, stage, target)
             # A prepared host's mount marker belongs to this host, never the backup.
             if (KIT / '.secrets/bootstrap-mount').exists():
                 shutil.copyfile(KIT / '.secrets/bootstrap-mount', target / '.secrets/bootstrap-mount')
@@ -1947,12 +1971,13 @@ def interrupted(signum, frame):
 @contextmanager
 def staged_inputs(args):
     # --staged consumes the one-use identity whatever happens, and with it the archive only that identity opens.
+    # Only a verify-only run keeps them, for the restore that follows it.
     if args.staged and Path('/run') not in args.identity.resolve().parents:
         fail('Staged restore identity must be in /run')
     try:
         yield
     finally:
-        if args.staged:
+        if args.staged and not args.verify_only:
             args.identity.unlink(missing_ok=True)
             if args.archive.parent.resolve() == STAGED_DIR.resolve():
                 args.archive.unlink(missing_ok=True)
@@ -2017,10 +2042,13 @@ def main(argv=None):
                 return
             with staged_inputs(args):
                 # Running the restore again first removes what an interrupted one left, like sfctl recover.
-                unresolved = None if args.verify_only else interrupted_operation(STATE_DIR / 'service-op.json')
-                if unresolved is not None and unresolved['operation'] == 'restore':
-                    recover_restore(unresolved)
-                require_no_service_operation()
+                # A verify-only run changes nothing, so an open journal does not stop it: the operator may need this
+                # answer before the deletion that lets sfctl restore-clear close the journal (issue 201).
+                if not args.verify_only:
+                    unresolved = interrupted_operation(STATE_DIR / 'service-op.json')
+                    if unresolved is not None and unresolved['operation'] == 'restore':
+                        recover_restore(unresolved)
+                    require_no_service_operation()
                 check_restore(args)
                 journaled(args, evidence)
         elif args.command == 'rollback-point':
