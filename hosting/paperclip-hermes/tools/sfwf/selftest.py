@@ -77,7 +77,9 @@ class Transport:
             vm = [r for r in terraform.state_resources(state) if terraform._vm_resource(r)]
             variables = config.load_host_variables(self.target)
             if "allowed_vm_sizes" in variables:
-                variables = deploy.sized(variables, azure.vm_show(self.target))
+                # The size in the state, not azure.vm_show: that needs a host job, and this job has none.
+                size = azure.live_size((vm[0]["values"].get("body") or {}).get("properties") or {}) if vm else None
+                variables = deploy.sized(variables, size)
             variables = dict(variables, billing_month_verified=True, allow_disk_destroy=False,
                              source_repository=selfref.verify()["workflow_repository"])
             if vm:

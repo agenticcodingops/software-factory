@@ -122,12 +122,13 @@ class SelftestTestCase(World, unittest.TestCase):
 
     def test_host_plan_keeps_the_live_size(self):
         values = {"vm_size": "Standard_B2as_v2", "allowed_vm_sizes": ["Standard_B2as_v2", "Standard_B4as_v2"]}
-        state = json.dumps(w.host_state.state(w.host_state.vm("recorded", tags={}), w.host_state.invariants("recorded")))
-        for live, expected in ((dict(vm_size="Standard_B4as_v2"), "Standard_B4as_v2"), (None, "Standard_B2as_v2")):
-            with self.subTest(live), mock.patch.object(deploy, "host_stack", return_value=mock.MagicMock()), \
-                    mock.patch.object(selftest.terraform, "tf", return_value=state), \
+        body = {"properties": {"hardwareProfile": {"vmSize": "Standard_B4as_v2"}}}
+        vm = [w.host_state.vm("recorded", tags={}, body=body), w.host_state.invariants("recorded")]
+        for resources, expected in ((vm, "Standard_B4as_v2"), ([], "Standard_B2as_v2")):
+            with self.subTest(expected), mock.patch.object(deploy, "host_stack", return_value=mock.MagicMock()), \
+                    mock.patch.object(selftest.terraform, "tf", return_value=json.dumps(w.host_state.state(*resources))), \
                     mock.patch.object(config, "load_host_variables", return_value=dict(values)), \
-                    mock.patch.object(selftest.azure, "vm_show", return_value=live), \
+                    mock.patch.object(selftest.azure, "vm_show", side_effect=AssertionError("the production job is no host job")), \
                     mock.patch.object(selftest, "_speculative") as plan:
                 selftest.Transport(w.TARGET).host_plan()
                 self.assertEqual(plan.call_args.args[1]["vm_size"], expected)
