@@ -422,9 +422,25 @@ class SwitchTests(VaultMoveTestCase):
         self.assertEqual(self.switch(), 2, self.stdout)
         self.assertEqual(self.log, [("source-list", "mint", v.SOURCE_ACCOUNT, "backups/"), ("source-list", "mint", v.SOURCE_ACCOUNT, "receipts/"),
                                     ("state-download", "deploy", "target", "examplestate", "host-" + TARGET + ".tfstate"),
-                                    ("state-download", "deploy", "vault", "examplestate", "tailnet.tfstate")])
+                                    ("state-download", "deploy", "vault", "examplestate", "tailnet.tfstate"),
+                                    ("account", "show", v.SOURCE_ACCOUNT, "backups", v.ARCHIVE),
+                                    ("blob-show", "backups", v.ARCHIVE, "mint", None),
+                                    ("github", "/repos/" + v.w.SOURCE + v.KIT_CONTROL + v.w.OLD)])
         self.assertIn("SWITCH VALIDATED barrier_at=" + v.BARRIER_AT + " objects=2", self.stdout)
         self.assertEqual(self.alerts, {})
+
+    def test_switch_accepts_a_listing_of_more_than_5000_objects(self):
+        # Issue 93: azure.blob_list asks for every blob, so a long listing is a complete one.
+        names = ["receipts/" + TARGET + "/start-" + str(n) + "-1.json" for n in range(1000, 6001)]
+        mapping = self.files["config/migration/map.json"]
+        for name in names:
+            self.source.append(v.listed(name, "2026-11-29T10:00:00+00:00", '"0x3"'))
+            mapping["entries"][name], mapping["source_etags"][name] = name, '"0x3"'
+        self.commit("config/migration/map.json", mapping)
+        self.assertEqual(self.switch(), len(names) + 2, self.stdout)
+        with self.subTest("the last object is still checked"):
+            self.source[-1]["properties"]["etag"] = '"0x4"'
+            self.refused(self.switch(), "post-barrier-write")
 
     def test_switch_refuses_post_barrier_creation_time(self):
         late = "receipts/" + TARGET + "/stop-60-1.json"
@@ -524,6 +540,47 @@ class SwitchTests(VaultMoveTestCase):
             self.assertIn("STATE CHANGED host-other serial=3 copied=1", self.stdout)
             self.assertNotIn("host-gone", str(self.log))
 
+    def test_switch_needs_an_archive_that_verify_can_restore(self):
+        # Issue 93: a restore refuses a kit without restore-activate, so after such a switch verify could never finish.
+        cases = {
+            "an older kit": (lambda: self.kits.update({v.w.OLD: self.kits[v.w.OLD].replace("restore-activate", "other")}),
+                             "vault-move-no-restorable-archive"),
+            "a commit that the source does not have": (lambda: self.kits.clear(), "vault-move-no-restorable-archive"),
+            "a kit that did not know its commit": (lambda: self.blob_props["metadata"].update(kit_commit="unknown"),
+                                                   "vault-move-no-restorable-archive"),
+            "only a canary, which holds no data": (lambda: self.blob_props["metadata"].update(reason="canary"),
+                                                   "vault-move-no-restorable-archive"),
+            "unreadable metadata": (lambda: self.failing.add("blob-show"), "archive-kit-unavailable"),
+            "GitHub does not answer": (lambda: self.failing.add("kit-control"), "archive-kit-unavailable"),
+        }
+        for name, (change, reason) in cases.items():
+            with self.subTest(name):
+                self.setup_world()
+                self.use_phase("switch")
+                self.fenced()
+                self.moved()
+                change()
+                self.refused(self.switch(), reason)
+                self.assertNotIn("SWITCH VALIDATED", self.stdout)
+        with self.subTest("one newer archive is enough, and each commit is read once"):
+            self.setup_world()
+            self.use_phase("switch")
+            self.fenced()
+            self.moved()
+            older = ["backups/paperclip-hermes-20261128T10000" + n + "Z-" + n * 32 + ".tar.age" for n in "45"]
+            mapping = self.files["config/migration/map.json"]
+            for n, name in enumerate(older):
+                self.source.append(v.listed(name, "2026-11-29T11:0" + str(n) + ":00+00:00", '"0x3"'))
+                mapping["entries"][name], mapping["source_etags"][name] = "backups/migrated/" + str(n) * 64 + ".age", '"0x3"'
+            self.commit("config/migration/map.json", mapping)
+            self.kits["d" * 40] = "an older kit"
+            commits = {name: "d" * 40 for name in older}
+            with mock.patch.object(azure, "blob_properties", side_effect=lambda t, a, c, name, **kw: (
+                    {"metadata": {"kit_commit": commits.get(name, v.w.OLD)}})) as read:
+                self.assertEqual(self.switch(), 4, self.stdout)
+            self.assertEqual([call.args[3] for call in read.call_args_list], [older[1], older[0], v.ARCHIVE])
+            self.assertEqual([e[1].rsplit("=", 1)[1] for e in self.log if e[0] == "github"], ["d" * 40, v.w.OLD])
+
     def test_switch_ignores_body_time(self):
         body = dict(self.backup(v.w.NOW), completed_at="2026-11-29T18:00:00+00:00")
         self.records["backup-50-1-" + "2" * 32 + ".json"] = body
@@ -540,8 +597,6 @@ class SwitchTests(VaultMoveTestCase):
             return apply
         receipt, mapping = "config/receipts/vault-move.json", "config/migration/map.json"
         cases = {
-            "truncated listing": (lambda: setattr(self, "source", [v.listed("backups/b-" + str(i) + ".age", "2026-11-29T10:00:00+00:00", '"0x1"')
-                                                                   for i in range(vaultmove.TRUNCATED)]), "source-listing-truncated"),
             "listing failure": (lambda: self.failing.add("source-list"), "source-listing-unavailable"),
             "unmapped object": (lambda: self.source.append(v.listed("receipts/" + TARGET + "/stop-62-1.json", "2026-11-29T11:00:00+00:00", '"0x6"')),
                                 "source-uncopied"),
@@ -881,6 +936,19 @@ class VerifyTests(VaultMoveTestCase):
         self.assertEqual(self.kit["last-restore"]["blob"], v.MIGRATED)
         self.assertIn("VERIFY MANIFEST config/receipts/vault-move-verify-" + TARGET + ".json", self.stdout)
 
+    def test_verify_restores_only_the_version_that_it_checked(self):
+        # Issue 93: the sha256 of the receipt was compared with one version; another version would restore unchecked bytes.
+        real = vaultmove.check_inventory
+
+        def replaced(*args):
+            version = real(*args)
+            self.blob_props["versionId"] = "2026-11-30T11:00:00.1234567Z"
+            return version
+        with mock.patch.object(vaultmove, "check_inventory", side_effect=replaced):
+            self.refused(self.verify(), "blob-metadata-invalid")
+        self.assertFalse([e for e in self.log if e[0] in ("start", "tags", "command")], self.log)
+        self.assertNotIn("VERIFY MANIFEST", self.stdout)
+
     def test_ph_restore_reads_an_older_archive_under_its_migrated_name(self):
         # Issue 93: the operator dispatches the name that the receipts give; only the reads from the vault use the new one.
         def ready():
@@ -1042,6 +1110,9 @@ class AfterSwitchOpsTests(Fixture, unittest.TestCase):
                     # Review: the alert reads only the committed host input, so it asks for the ph-deploy first.
                     self.assertIn("Confirm a successful ph-deploy for each repointed active host",
                                   self.alerted("old-trust-destroy")[0][1][4])
+                    # Issue 93: prevent_destroy stops the destroy, so the alert must not ask for it or for the flag.
+                    self.assertIn("keep the old trust, leave this issue open and do not set vault_move.old_trust_destroyed.",
+                                  self.alerted("old-trust-destroy")[0][1][4])
                 if line:
                     self.assertIn(line, run.lines)
                 if name == "fencing":
@@ -1197,6 +1268,23 @@ class RunOrderDocsTests(unittest.TestCase):
                 self.assertIn("holds `deploy` on both sides only for this lineage and serial read", step)
                 self.assertIn("because `plan` has no `ph-vault-move` federation", step)
                 self.assertIn("one deploy principal per side", step)
+
+
+    def test_destination_directory_and_old_trust_steps(self):
+        """Issue 93: trust overwrites the configuration of its directory, and prevent_destroy stops a destroy of the old trust."""
+        steps = [" ".join(item.split()) for item in self.steps(self.DOCS[0])]
+        (first,) = [item for item in steps if item.startswith("1. ") and "fill `vault_move.destination`" in item]
+        self.assertIn("If a target there has `rg_managed_by` `trust`, which is the default, or no `rg_managed_by`, stop here", first)
+        self.assertIn("make a separate instance directory for the destination", first)
+        self.assertIn("`trust` command with `--instance-dir` naming the copy", first)
+        (last,) = [item for item in steps if item.startswith("10. Old trust:")]
+        self.assertIn("do not set `vault_move.old_trust_destroyed` to `true`", last)
+        module = (TOOLS.parent / "terraform" / "modules" / "trust" / "main.tf").read_text()
+        protected = [match for block in re.split(r"\n(?=resource )", module) if "prevent_destroy = true" in block
+                     for match in re.findall(r'\Aresource "(\w+)" "(\w+)"', block)]
+        self.assertEqual(len(protected), module.count("prevent_destroy = true"))
+        for kind, name in protected:
+            self.assertIn("`" + kind + "." + name + "`", last)
 
 
 class EntryPointTests(unittest.TestCase):
