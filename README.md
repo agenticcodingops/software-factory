@@ -46,6 +46,7 @@ The cost is our calculation from list prices for both applications in UK South, 
 
 **Company data:** you choose the region of the database, the files and the backups. The contract with the AI provider decides
 where the prompts are processed and whether they are used for training. This project does not make you compliant with GDPR.
+[Company data and AI providers](docs/site/company-data.md) compares the providers and lists the weak points and your own tasks.
 
 [ADR 0003](docs/adr/0003-hosting-options.md) has the recommendation, the calculations, the terms with their sources, and what
 is decided and what is only proposed. Azure is the only cloud with automation today. There is no date for AWS.
@@ -68,6 +69,7 @@ Status of this tree, including commits after the last release. [version.txt](ver
 | Deny-list of identifiers that must not appear in the public tree | Implemented | [deny-list/](deny-list/README.md) |
 | Risk map: the risk tier of each path, and a checker that classes a change. It reports and blocks no merge | Implemented | [risk-map/](risk-map/README.md), [risk-map.json](risk-map.json) |
 | Reusable check `sf-required`: one required status that a skipped or missing job cannot satisfy. Tested by a self-test workflow; this repository still uses its own `checks` status | Implemented | [gates/required/](gates/required/README.md), [.github/workflows/sf-required.yml](.github/workflows/sf-required.yml) |
+| Reusable check `test-count-guard`: fails a test suite that ran no tests, too few tests, or skipped a must-run test. Unit-tested here; no other repository has used it yet | Implemented | [docs/test-count-guard.md](docs/test-count-guard.md), [ci/count_tests.py](ci/count_tests.py) |
 | Renovate presets and the upstream release-notes gate | Implemented | [renovate/](renovate/README.md), [.github/workflows/release-notes-gate.yml](.github/workflows/release-notes-gate.yml) |
 | Terraform modules (using Azure Verified Modules) and the `trust`, `host` and `tailnet` stacks | Pilot: mock-provider tests only, never applied from this repository | [hosting/paperclip-hermes/terraform/](hosting/paperclip-hermes/terraform/README.md) |
 | Operator bootstrap and OIDC probe | Pilot: Bats tests with fail-closed cloud CLI stubs | [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |

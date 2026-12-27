@@ -4,7 +4,9 @@ setup() {
   script="$BATS_TEST_DIRNAME/../check-terraform.sh"
   cd "$BATS_TEST_TMPDIR" || return
   git init -q
-  mkdir -p bin hosting/paperclip-hermes/tools
+  mkdir -p bin ci hosting/paperclip-hermes/tools
+  cp "$BATS_TEST_DIRNAME/../count_tests.py" ci/
+  echo '{"terraform-host": {"floor": 1, "must_run": []}}' > ci/test-counts.json
   cp "$BATS_TEST_DIRNAME/../../hosting/paperclip-hermes/tools/check-mock-plans.py" hosting/paperclip-hermes/tools/
   cp "$BATS_TEST_DIRNAME/../../hosting/paperclip-hermes/tools/check-budget-alerts.py" hosting/paperclip-hermes/tools/
   cp "$BATS_TEST_DIRNAME/../../hosting/paperclip-hermes/tools/policy-lint.py" hosting/paperclip-hermes/tools/
@@ -16,6 +18,11 @@ echo "$*" >> "$CALLS"
 if [[ "$*" == *'test -json -verbose'* ]]; then
   echo '{"type":"test_plan","test_plan":{"resource_changes":[]}}'
   echo '{"type":"test_summary","@message":"Success! Mock test fixture."}'
+  for argument; do
+    if [[ $argument == -junit-xml=* ]]; then
+      echo "<testsuites><testsuite>${CASES-<testcase classname='host' name='one'/>}</testsuite></testsuites>" > "${argument#*=}"
+    fi
+  done
 fi
 if [[ "$*" == *'providers lock'* && "${DRIFT:-}" == yes ]]; then
   echo 'new platform hash' >> hosting/paperclip-hermes/terraform/stacks/host/.terraform.lock.hcl
@@ -60,6 +67,14 @@ lock() {
   grep -q -e 'validate' "$CALLS"
   grep -q -e 'test' "$CALLS"
   grep -q -e 'providers lock -platform=linux_amd64 -platform=windows_amd64' "$CALLS"
+}
+
+@test 'a stack whose tests did not run fails' {
+  stack
+  lock
+  CASES='' run bash "$script"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *'terraform-host: no tests ran'* ]]
 }
 
 @test 'regenerated platform hash drift fails' {
