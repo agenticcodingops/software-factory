@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 
 from . import azure, context, ops, timeguard
 
@@ -101,12 +102,28 @@ def caught_up(day, stamps, hours):
 def backed_up_before(target, storage_account):
     """True when the vault has the receipt of a good backup of this target, of any age: receipts have no lifecycle.
 
-    The name is enough. A workflow writes backup-<stop>-<backup id>.json only after a good data backup before a stop. The
-    kit's own <backup id>.json can also be of a canary, which holds no data.
+    A workflow writes backup-<stop>-<backup id>.json only after a good data backup before a stop, so its name is enough. The
+    kit's own <backup id>.json is also there for a nightly backup, but it can be of a canary, which holds no data: read it.
     """
     prefix = "receipts/" + target + "/"
-    return any(re.fullmatch(re.escape(prefix) + r"backup-[A-Za-z0-9_-]+-[0-9a-f]{32}\.json", item.get("name", ""))
-               for item in azure.blob_list(target, storage_account, "backups", prefix, identity="ops"))
+    listed = {item.get("name", "").removeprefix(prefix): item for item in
+              azure.blob_list(target, storage_account, "backups", prefix, identity="ops")}
+    if any(re.fullmatch(r"backup-[A-Za-z0-9_-]+-[0-9a-f]{32}\.json", name) for name in listed):
+        return True
+    end = time.monotonic() + ops.RECEIPT_SECONDS
+    for name, item in listed.items():
+        size = item.get("properties", {}).get("contentLength")
+        if not re.fullmatch(r"[0-9a-f]{32}\.json", name) or type(size) is not int or size > ops.RECEIPT_BYTES:
+            continue
+        if time.monotonic() >= end:
+            raise context.WorkflowError("ops-failed", "receipt download time used up")
+        try:
+            value = ops.download_receipt(target, storage_account, prefix + name)
+        except ValueError:
+            continue
+        if value.get("target") == target and value.get("success") is True and value.get("data_backup") is True:
+            return True
+    return False
 
 
 def verify(target=None, *, clock=None):

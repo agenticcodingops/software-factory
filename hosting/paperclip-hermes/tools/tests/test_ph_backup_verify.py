@@ -41,14 +41,17 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
         self.downloads=[];self.properties={"properties":{"contentLength":100},"metadata":self.metadata}
         self.props=self.patch(mock.patch.object(azure,"blob_properties",side_effect=lambda *a,**k:copy.deepcopy(self.properties)))
         self.patch(mock.patch.object(azure,"az",side_effect=self.download))
-        self.old_receipts=[]  # names of receipts from before the horizon of ops.read_receipts
+        self.old_receipts={}  # receipts from before the horizon of ops.read_receipts
         self.patch(mock.patch.object(azure,"blob_list",side_effect=lambda t,a,c,prefix,**k:[
-            {"name":prefix+name} for name in self.old_receipts] if prefix=="receipts/primary/" else [
+            {"name":prefix+name,"properties":{"contentLength":len(json.dumps(value))}} for name,value in self.old_receipts.items()] if prefix=="receipts/primary/" else [
             {"name":v["blob"],"properties":{"creationTime":v["completed_at"]}}
             for n,v in self.records if "blob" in v]))
         self.records=[(self.backup()["backup_id"]+".json",self.backup())]
 
     def download(self,*args,**kw):
+        name=args[args.index("--name")+1]
+        if name.startswith("receipts/primary/"):
+            Path(args[args.index("--file")+1]).write_text(json.dumps(self.old_receipts[name.removeprefix("receipts/primary/")]));return
         self.downloads.append((args,kw));self.assertIn("--start-range",args);self.assertIn("--end-range",args)
         self.assertEqual(args[args.index("--start-range")+1],"0");self.assertEqual(args[args.index("--end-range")+1],"63")
         Path(args[args.index("--file")+1]).write_bytes(self.header)
@@ -172,7 +175,7 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
     def test_a_fenced_target_checks_its_backups_until_the_lifecycle_deletes_them(self):
         self.patch(mock.patch.object(config,"target",return_value={"status":"fenced"}))
         self.header=b"plain";self.assertIsNone(self.verify())  # a backup that exists is still checked
-        self.old_receipts=["backup-90-1-"+"b"*32+".json"]
+        self.old_receipts={"backup-90-1-"+"b"*32+".json":{}}
         self.log.clear();self.records=[];self.assertIsNotNone(self.verify())
         self.assertFalse(self.alert_kinds());self.assertIn("fenced: no backup from the last 45 days is left",self.status_text())
         self.assertNotIn("ops",[v[1][2] for v in self.log if v[0]=="resolve"])
@@ -181,12 +184,20 @@ class BackupVerifyTests(Fixture,unittest.TestCase):
     def test_a_fenced_target_that_never_had_a_good_backup_keeps_its_finding(self):
         self.patch(mock.patch.object(config,"target",return_value={"status":"fenced"}))
         self.records=[]
-        # The last two are a backup that failed, and a receipt of the kit, which can be of a canary.
-        for names in ([],["stop-90-1.json","backup-failed-90-1-1.json","b"*32+".json"]):
-            with self.subTest(names=names):
-                self.old_receipts=names;self.log.clear()
+        kit="b"*32+".json"
+        for case,receipts in {"none":{},"failed":{"stop-90-1.json":{},"backup-failed-90-1-1.json":{}},"canary":{kit:self.backup(data_backup=False)},
+                              "other target":{kit:self.backup(target="other")},"too large":{kit:self.backup(size="9"*ops.RECEIPT_BYTES)},
+                              "no object":{kit:[]}}.items():
+            with self.subTest(case=case):
+                self.old_receipts=receipts;self.log.clear()
                 self.assertIsNone(self.verify())
                 self.assertIn("No successful data backup receipts found",self.status_text());self.assertIn("backup-verify-failed",self.alert_kinds())
+
+    def test_a_fenced_target_with_only_an_old_nightly_backup_had_a_good_one(self):
+        self.patch(mock.patch.object(config,"target",return_value={"status":"fenced"}))
+        self.records=[];self.old_receipts={"a"*32+".json":self.backup(data_backup=False),"b"*32+".json":self.backup()}
+        self.assertIsNotNone(self.verify())
+        self.assertFalse(self.alert_kinds());self.assertIn("fenced: no backup from the last 45 days is left",self.status_text())
 
     def test_each_metadata_key_required(self):
         for key in backupcheck.METADATA:

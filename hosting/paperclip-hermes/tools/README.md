@@ -601,7 +601,8 @@ workflows share one concurrency group, and the maintenance tag is renewed before
 - When GitHub does not give the file in three tries, a start goes on: a server in use must not stay off because of an outage, and the lock
   in Azure still holds a fenced VM. An apply that creates a VM refuses with `main-unreadable`: no lock protects a new VM.
 - `ph-ops` sends no command to the host and does not stop it (`ops.fenced_ops`). It opens `fenced-running` when the VM is not off.
-- `ph-backup-verify` accepts that no backup is left only if `receipts/<t>/` has a `backup-*` receipt, of any age (`backupcheck.backed_up_before`).
+- `ph-backup-verify` accepts that no backup is left only if `receipts/<t>/` has the receipt of a good data backup, of any age
+  (`backupcheck.backed_up_before`).
 
 ### Restore and teardown
 

@@ -163,6 +163,7 @@ def write_receipt(target, kind, key, record):
 # A hung download costs 120 s and a horizon can hold over 200 receipts, but the host job has 285 minutes and
 # ph-backup-verify has 30. After this many seconds, the receipts not read yet count as unreadable.
 RECEIPT_SECONDS = 20 * 60
+RECEIPT_BYTES = 65536
 
 # deallocate() reads the power state ten times, 30 s apart. A hung read costs minutes instead, so after this many
 # seconds no further read begins and the stop receipt or the alert is still written within the job.
@@ -179,6 +180,21 @@ def _newest_first(item):
         return _listed_at(item)
     except (KeyError, ValueError, TypeError, AttributeError):
         return datetime.min.replace(tzinfo=timezone.utc)
+
+
+def download_receipt(target, storage_account, name):
+    """One receipt as a dictionary. ValueError when it is too large or no JSON object."""
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "receipt.json"
+        azure.az("storage", "blob", "download", "--account-name", storage_account,
+                 "--container-name", "backups", "--name", name, "--file", str(path),
+                 "--auth-mode", "login", target=target, identity="ops", side="vault")
+        if path.stat().st_size > RECEIPT_BYTES:
+            raise ValueError("oversized receipt")
+        value = json.loads(path.read_bytes())
+    if not isinstance(value, dict):
+        raise ValueError("invalid receipt")
+    return value
 
 
 def read_receipts(target, *, now=None, days=47):
@@ -222,21 +238,11 @@ def read_receipts(target, *, now=None, days=47):
                 if created < now - horizon:
                     continue
                 size = props["contentLength"]
-                if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= 65536:
+                if created > now + timedelta(minutes=5) or type(size) is not int or not 0 <= size <= RECEIPT_BYTES:
                     raise ValueError("invalid listing")
                 if time.monotonic() >= end:
                     raise ValueError("receipt download time used up")
-                with tempfile.TemporaryDirectory() as directory:
-                    path = Path(directory) / "receipt.json"
-                    azure.az("storage", "blob", "download", "--account-name", storage_account,
-                             "--container-name", "backups", "--name", stored, "--file", str(path),
-                             "--auth-mode", "login", target=target, identity="ops", side="vault")
-                    if path.stat().st_size > 65536:
-                        raise ValueError("oversized receipt")
-                    value = json.loads(path.read_bytes())
-                if not isinstance(value, dict):
-                    raise ValueError("invalid receipt")
-                result.append((short, value))
+                result.append((short, download_receipt(target, storage_account, stored)))
             except Exception:
                 # Preserve unreadable start/stop/backup evidence as an invalid record;
                 # one corrupt WORM object must not disable the rest of the duty.
