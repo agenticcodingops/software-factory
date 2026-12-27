@@ -253,6 +253,7 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertIn(("deallocate",),self.log)
         self.assertTrue(any(n.endswith("backup-failed-100-1-1.json") for n,v in self.writes))
         self.assertIn("backup-failed",self.alert_kinds())
+        self.assertRegex(next(v[1][4] for v in self.log if v[0]=="alert" and v[1][0]=="backup-failed"),ops.FAILED_AT)
         self.fail_command=None;self.power_state="running";self.log.clear();self.writes=[];self.records=[]
         self.run_ops(deadline=self.now+timedelta(minutes=139))
         self.assertFalse(self.commands());self.assertIn(("deallocate",),self.log)
@@ -1187,6 +1188,22 @@ class Round3OpsTests(Fixture, unittest.TestCase):
         with mock.patch.object(azure,"start_time",side_effect=RuntimeError):ops.dead_man(run)
         self.assertTrue(any(v[0]=="alert" and v[1][2]=="stop-good" for v in self.log))
 
+    def test_a_stop_that_is_too_old_to_read_needs_a_later_stop_with_a_backup(self):
+        def stopped(op, days):
+            return ("stop-" + op + ".json", dict(target="primary", vm_id=RESOURCE, stop_operation_id=op, initialized=True,
+                                                 stopped_at=(self.now - timedelta(days=days)).isoformat()))
+        backup = self.backup(pre_stop="true", stop_operation_id="90-1", completed_at=(self.now - timedelta(days=3)).isoformat())
+        covered = [stopped("90-1", 3), stopped("91-1", 1), (backup["backup_id"] + ".json", backup)]
+        for name, records, keep in (("a later backup", covered, {"stop-90-1", "stop-91-1"}), ("no backup", covered[:2], None),
+                                    ("a receipt that cannot be read", covered + [("stop-bad.json", {})], None)):
+            with self.subTest(name):
+                self.log.clear()
+                self.records = records
+                run = ops.Run("primary", "ph-ops.yml", lambda: self.now, self.sleep)
+                run.vm, run.power = self.vm, "deallocated"
+                ops.dead_man(run)
+                self.assertEqual([v[1][3] for v in self.log if v[0] == "expire"], [] if keep is None else [keep])
+
     def test_r3_stale_running_recovers_before_stop(self):
         self.started = self.now-timedelta(hours=15)
         self.kit["last-op"] = {"operation":"backup", "phase":"running"}
@@ -1488,6 +1505,44 @@ class ReceiptAlertAPITests(FakeAPITestCase):
         self.assertEqual((writes(3),issues[0]["state"]),(["PATCH"],"open"))
         self.assertEqual((writes(0),issues[0]["state"]),(["PATCH"],"closed"))
         self.assertEqual(writes(0),[])
+
+    def test_only_a_newer_backup_of_this_vm_closes_backup_failed(self):
+        issues=[]
+        def respond(method,path,body):
+            if method=="GET":return 200,copy.deepcopy(issues)
+            if method=="POST":
+                issues.append(dict(body,number=1,user={"login":"github-actions[bot]"}));return 201,issues[0]
+            issues[0].update(body);return 200,issues[0]
+        self.respond=respond
+        failed=NOW-timedelta(hours=4)
+        def fail(at):
+            ops.backup_failed(ops.Run("primary","ph-power.yml",lambda:at),"Pre-stop data backup failed; deallocation will continue.")
+        def check(backup,created=NOW-timedelta(days=2)):
+            """The state of the issue after a ph-ops run that read this backup."""
+            run=ops.Run("primary","ph-ops.yml",lambda:NOW,always_on_cache=False,power="deallocated")
+            run.vm={"id":RESOURCE,"timeCreated":created.isoformat()}
+            backups=[dict(target="primary",vm_id=RESOURCE,completed_at=at.isoformat(),backup_id=uuid.uuid4().hex) for at in (failed-timedelta(days=1),backup)]
+            with (mock.patch.object(ops.Run,"groups",return_value=(backups,[],[])),mock.patch.object(ops,"configured",return_value=24),
+                  mock.patch.object(ops.receipts,"migration_map",return_value=None)):
+                ops.dead_man(run)
+            return issues[0]["state"]
+        hour=timedelta(hours=1)
+        fail(failed)
+        text=issues[0]["body"]
+        self.assertEqual(check(failed-hour),"open")
+        self.assertEqual(check(failed),"open")
+        self.assertEqual(check(failed+hour,created=failed+hour/2),"open")  # the failure is of an earlier VM with the same ID
+        for unknown in (text.replace("Failed at ","At "),text.replace("+00:00",""),text.replace("2026","9")):
+            issues[0]["body"]=unknown
+            self.assertEqual(check(failed+hour),"open")
+        issues[0]["body"]=text
+        fail(failed+2*hour)  # the same failure again: its time is new
+        self.assertEqual(check(failed+hour),"open")
+        self.assertEqual(check(failed+3*hour),"closed")
+        self.assertIn("Closed: this server has a newer data backup, from 2026-11-30T11:00:00+00:00.",issues[0]["body"])
+        self.calls.clear()
+        self.assertEqual(check(failed+3*hour),"closed")
+        self.assertNotIn("PATCH",[method for method,*_ in self.calls])
 
     def test_r3_notifications_reopen_canonical_before_closing_duplicate(self):
         marker=alerts._marker("dead-man","primary","runtime")

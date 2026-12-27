@@ -258,7 +258,8 @@ From now on `ph-power` can start the server again. Until step 7 is done, that ru
    [C5](live-checks.md#c5-finalize-the-upgrade).
 2. Read the tags again as in step 1. Expected: `sf-approved-sha` is `<new-sha>`, and there is no `sf-recovery-sha`.
 3. Make a new backup now: dispatch [`ph-power` with `action=start`](first-deploy.md#b6-hand-off-the-ops-callers-owner-trust-step), also when the
-   server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, close it. An issue `dead-man`
+   server is on. Expected: the run is green. If an issue `backup-failed` is open from the hours before, the next `ph-ops` run closes it. If its text has no
+   `Failed at` time (v0.11.0 or earlier wrote it), close it yourself after the green run. An issue `dead-man`
    closes after the next time a workflow stops the server.
 4. If your server has both applications, this step should also switch on the memory limits of the new release: each application may use
    at most 70 % of the memory of the server. If one needs more, Linux stops a process of that application, for example a build. This

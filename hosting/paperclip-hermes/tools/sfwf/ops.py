@@ -311,6 +311,9 @@ def receipt_groups(records, *, target, vm_id=None, now, invalid=None):
     return list(backups.values()), starts, stops
 
 
+FAILED_AT = re.compile(r"Failed at ([0-9T:+-]+)\.")
+
+
 class Notifications:
     """Cache existing notifications; their state never decides a duty.
 
@@ -349,15 +352,30 @@ class Notifications:
             if issue.get("state") != "closed":
                 self._patch(issue, dict(state="closed", body=alerts.DUPLICATE))
 
-    def resolve(self, kind, target, key):
+    def resolve(self, kind, target, key, text="Resolved by the workflow's authoritative state check."):
         marker, matches = self._matches(kind, target, key)
         if marker in self._created:
-            alerts.resolve(kind, target, key)
+            alerts.resolve(kind, target, key, text)
             self._created.remove(marker)
         for index, issue in enumerate(matches):
             if issue.get("state") != "closed":
                 self._patch(issue, dict(state="closed", title=kind+": "+target, labels=["ops-alert"],
-                    body=marker+"\nResolved by the workflow's authoritative state check." if index == 0 else alerts.DUPLICATE))
+                    body=marker+"\n"+text if index == 0 else alerts.DUPLICATE))
+
+    def overtake(self, kind, target, key, begin, end, text):
+        """Close the open alert when its text says that it failed from begin on and before end (see backup_failed).
+
+        A text without a readable time keeps it open. An alert that this run opened is not in the snapshot.
+        """
+        marker, matches = self._matches(kind, target, key)
+        for issue in matches:
+            found = FAILED_AT.search(issue.get("body") or "")
+            try:
+                over = found is not None and begin <= timeguard.instant(found[1]) < end
+            except ValueError:
+                over = False
+            if over and issue.get("state") != "closed":
+                self._patch(issue, dict(state="closed", title=kind+": "+target, body=marker+"\n"+text, labels=["ops-alert"]))
 
     def expire(self, kind, target, pattern, keep, text):
         """Close the open alerts of kind whose key matches pattern and is not in keep: nothing checks those keys again."""
@@ -465,8 +483,8 @@ class Run:
             self.failed = True
         self.notifications.open(kind, self.target, key, kind + ": " + self.target, text, **kwargs)
 
-    def clear(self, kind, key="ops"):
-        self.notifications.resolve(kind, self.target, key)
+    def clear(self, kind, key="ops", **kwargs):
+        self.notifications.resolve(kind, self.target, key, **kwargs)
 
     def transport(self):
         self.transport_failed = True
@@ -679,6 +697,11 @@ def start_services(run):
         raise context.WorkflowError("start-failed", "host services did not start")
 
 
+def backup_failed(run, text):
+    """The time is for overtake. It also makes each text new, so a second failure always rewrites the issue."""
+    run.finding("backup-failed", text + " Failed at " + run.now().isoformat(timespec="seconds") + ".")
+
+
 def nightly(run):
     if not host_initialized(run.state) or run.mode != "normal" or run.transport_failed:
         run.lines.append("nightly backup: skipped: host state or mode")
@@ -686,8 +709,11 @@ def nightly(run):
     result = run.long("sf-backup-nightly", ["backup.sh", "--reason", "nightly", "--target", run.target, "--vm-id", run.vm["id"]])
     if result is None or result.exit_code:
         run.failed = True
-        run.finding("host-first-backup-failed" if run.proof == "restore" else "backup-failed",
-                    "Data backup failed; re-run approved ph-restore phase=restore or arrange operator action.")
+        text = "Data backup failed; re-run approved ph-restore phase=restore or arrange operator action."
+        if run.proof == "restore":
+            run.finding("host-first-backup-failed", text)
+        else:
+            backup_failed(run, text)
         return False
     if run.receipt_cache is not None:
         def remember_backup():
@@ -723,7 +749,7 @@ def catch_up(run):
         run.transport()
     except Exception:
         run.failed = True
-        run.finding("backup-failed", "Data backup failed; inspect the private host journal.")
+        backup_failed(run, "Data backup failed; inspect the private host journal.")
     return False
 
 
@@ -900,7 +926,7 @@ def stop(run, reason="pre-stop"):
                 run.transport()
             run.failed = True
             # Alert or receipt failure must not prevent the ARM stop either.
-            run.duty("backup failure notification", lambda: run.finding("backup-failed", "Pre-stop data backup failed; deallocation will continue."))
+            run.duty("backup failure notification", lambda: backup_failed(run, "Pre-stop data backup failed; deallocation will continue."))
             run.duty("backup failure receipt", lambda: write_receipt(run.target, "backup-failed", f"{op}-{attempt}",
                 dict(target=run.target, vm_id=run.vm["id"], stop_operation_id=op, success=False)))
             break
@@ -1013,6 +1039,15 @@ def dead_man(run, *, may_catch_up=False):
             run.clear("dead-man", key)
     if run.receipts_valid:
         run.clear("dead-man", "receipts")
+        if latest is not None and latest > now - timedelta(days=47):
+            # The receipt of a stop is read for at least 47 days. After that, the loop above does not see its alert any more.
+            run.notifications.expire("dead-man", run.target, "stop-[A-Za-z0-9_-]+", {"stop-" + s["stop_operation_id"] for s in stops},
+                                     "Closed: this stop is older than the records that ph-ops reads, and there is a later backup.")
+    newest = max((timeguard.instant(b["completed_at"]) for b in backups), default=None)
+    if newest is not None:
+        # A new VM can have the same vm_id, so a failure from before this VM was created stays open.
+        run.notifications.overtake("backup-failed", run.target, "ops", timeguard.instant(run.vm["timeCreated"]), newest,
+                                   "Closed: this server has a newer data backup, from " + newest.isoformat(timespec="seconds") + ".")
     return result
 
 
@@ -2096,6 +2131,10 @@ def cost_guard(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.clear("cost-forecast")
     run.duty("host observation", run.begin)
     if run.vm is None and run.vm_observed:
+        for kind in ("cost-forecast", "cost-authz"):
+            for key in ("ops", "ph-ops"):
+                run.duty("cost alert resolution", lambda kind=kind, key=key: run.clear(kind, key,
+                    text="Closed: this target has no VM, so the cost check has nothing to stop. The cost was not read."))
         run.finish()
         return run
     run.duty("cost evaluation", evaluate)
