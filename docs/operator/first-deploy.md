@@ -784,7 +784,8 @@ real Azure server**. Use it only with data that you can lose. Before we call it 
 - a backup every night, and how long the apps are away for it;
 - one reboot for an update;
 - one renewal of the backup credential, which lasts 7 days;
-- one backup that is missed on purpose, and the new one that `ph-ops` then takes.
+- one backup that is missed on purpose, and the new one that `ph-ops` then takes
+  ([the steps](live-checks.md#miss-one-nightly-backup-on-purpose)).
 
 **Do not use it on a subscription with Visual Studio credit.** Microsoft
 [can suspend a VM there](https://azure.microsoft.com/en-us/pricing/member-offers/credit-for-visual-studio-subscribers/) that
