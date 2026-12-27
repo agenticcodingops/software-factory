@@ -703,12 +703,21 @@ Prerequisites: an instance `ph-vault-move.yml` caller with workflow refs for it
 entry per target at a release that contains the vault move (the barrier dispatches
 it with `delegation_probe=true`).
 
-1. Rerun the ordinary full `trust` command with `--vault-subscription` naming the
-   destination subscription and `--apply`, so the destination vault exists with its
-   normal workflow roles. Fill `vault_move.destination` in
+1. Make a separate instance directory for the destination: a private copy of the
+   instance directory. In the copy, set a new `prefix` and a new
+   `state_account_name` in `config/instance.tfvars.json`. Rerun the ordinary full
+   `trust` command with `--instance-dir` naming the copy, `--vault-subscription`
+   naming the destination subscription and `--apply`, so the destination vault
+   exists with its normal workflow roles. Do not run it in the directory of the
+   running instance: `trust` writes the vault that it creates into
+   `bootstrap.json`, `config/instance.tfvars.json` and `config/targets/<t>.json`, so
+   the configuration would name the new vault without a move. Use the copy only
+   for the destination `trust`; every later step uses the directory of the running
+   instance. There, fill `vault_move.destination` in
    `config/instance.tfvars.json` (account, container `backups`, subscription,
    tenant, state account, staging account and the real client IDs of `plan`, `ops`,
-   `deploy`, `restore` and `mint`) with `state` still `none`, through review. The
+   `deploy`, `restore` and `mint`, which are under `client_ids.vault` in
+   `config/targets/<t>.json` of the copy) with `state` still `none`, through review. The
    destination must be in the same tenant as the source and as every active
    target: switch refuses `vault-move-target-tenant` for a target in another
    tenant, whose target-side identities belong to the source trust (a follow-up).
@@ -724,8 +733,9 @@ it with `delegation_probe=true`).
    that trust's own deallocator role and the roles its condition accepts. Each
    host's guardrail assignment keeps the source trust's deallocator role until
    the repoint in step 10, and the destination deploy identity can delete it
-   only if the destination trust accepted it. Merge the receipt with the
-   destination block; switch refuses `vault-move-deallocator-role` while an
+   only if the destination trust accepted it. Add the destination's entry from the
+   receipt in the copy to the receipt of the running instance, and merge it with
+   the destination block; switch refuses `vault-move-deallocator-role` while an
    active host's role is not accepted by the destination trust's entry (the
    source trust's list in `config/instance.tfvars.json` does not count).
 2. `sf-bootstrap.sh vault-move --phase prepare --apply`. It refuses while a
@@ -823,9 +833,18 @@ it with `delegation_probe=true`).
     committed host input, so the alert can appear before that run. Azure refuses
     to delete the source role while an assignment uses it, and a rebuild after the
     destroy would name a deleted role. When the alert appears and every repointed
-    active host has had a successful ph-deploy, run step 9 again, destroy the
-    old (source) trust stack under the Owner's login, then set
-    `vault_move.old_trust_destroyed` to `true` through review.
+    active host has had a successful ph-deploy, run step 9 again. Then stop. The
+    alert says to destroy the old (source) trust, but this release cannot do that:
+    `terraform destroy` of that stack stops at the plan and deletes nothing.
+    These resources in `terraform/modules/trust/main.tf` have `prevent_destroy`:
+    `azurerm_role_definition.target`, `terraform_data.trust_home` and, when the
+    targets are in another tenant than the vault,
+    `azurerm_resource_group.target_identities`. Do not remove this protection: the
+    same stack owns the resource group of each target with `rg_managed_by`
+    `trust`, so the destroy would include the group of a running host. Keep the
+    old trust, leave the alert open and do not set
+    `vault_move.old_trust_destroyed` to `true`. The old vault still costs money.
+    Issue #93 tracks a way to remove only the old vault.
 
 ### The barrier stage machine
 

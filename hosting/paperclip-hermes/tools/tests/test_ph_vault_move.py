@@ -1265,6 +1265,22 @@ class RunOrderDocsTests(unittest.TestCase):
                 self.assertIn("one deploy principal per side", step)
 
 
+    def test_destination_directory_and_old_trust_steps(self):
+        """Issue 93: trust overwrites the configuration of its directory, and prevent_destroy stops a destroy of the old trust."""
+        steps = [" ".join(item.split()) for item in self.steps(self.DOCS[0])]
+        (first,) = [item for item in steps if item.startswith("1. ") and "fill `vault_move.destination`" in item]
+        self.assertIn("Make a separate instance directory for the destination", first)
+        self.assertIn("`trust` command with `--instance-dir` naming the copy", first)
+        (last,) = [item for item in steps if item.startswith("10. Old trust:")]
+        self.assertIn("do not set `vault_move.old_trust_destroyed` to `true`", last)
+        module = (TOOLS.parent / "terraform" / "modules" / "trust" / "main.tf").read_text()
+        protected = [match for block in re.split(r"\n(?=resource )", module) if "prevent_destroy = true" in block
+                     for match in re.findall(r'\Aresource "(\w+)" "(\w+)"', block)]
+        self.assertEqual(len(protected), module.count("prevent_destroy = true"))
+        for kind, name in protected:
+            self.assertIn("`" + kind + "." + name + "`", last)
+
+
 class EntryPointTests(unittest.TestCase):
     def test_workflow_entry_points(self):
         cli = load_cli()
