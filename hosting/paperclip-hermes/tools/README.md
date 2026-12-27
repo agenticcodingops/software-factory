@@ -672,7 +672,10 @@ disk is the only disk left, and write a park receipt. When the run stops after t
 checks and writes the receipt from the pending record. It does so only when Azure's Activity
 Log is readable, shows the deletion of the parked VM and shows no VM created, started or changed since the record. The
 disk must have been last in use more than 30 minutes ago, and at most 2 minutes after that deletion; otherwise it refuses `park-receipt-incomplete` and writes nothing
-(`teardown.unproven_park`). Until that receipt exists, a destroy refuses the backup of an older park. `mode=destroy`: typed
+(`teardown.unproven_park`). When the apply itself stopped after Azure deleted the VM, the state still lists the rest. The
+next `mode=park` then first makes the same checks, plans again and deletes the rest (`teardown.finish_park`). That plan may
+delete only the addresses and resource IDs in `deletes` of the pending record (parks by v0.11.0 or earlier recorded none),
+and plan-guard runs without `--override-replace`, so it may not delete a VM. Until that receipt exists, a destroy refuses the backup of an older park. `mode=destroy`: typed
 `confirm_destroy=DESTROY <t>`, a fresh (under 24 h) final backup or the park's
 `backup_receipt` whose blob hash is re-verified, an authorization record, an
 open `disk-unprotected` marker, a zero-delete preparatory apply of the merged
