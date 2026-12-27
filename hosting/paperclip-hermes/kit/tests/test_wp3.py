@@ -4462,6 +4462,62 @@ def test_bootstrap_does_not_repeat_another_apt_failure(tmp_path):
     assert len(calls) == 1
 
 
+# Issue 237: bootstrap.sh creates the link of the backup timer when no host agent did.
+def run_bootstrap_end(tmp_path, prepare_only='no', age=True):
+    """Run bootstrap.sh from configure-host to the start of the applications, with /opt moved below tmp_path."""
+    text = (KIT / 'bootstrap.sh').read_text()
+    function = re.search(r'(?ms)^link_current\(\) \{\n.*?^\}\n', text).group()
+    end = re.search(r'(?ms)^if \[\[ \$prepare_only == yes \]\]; then\n    python3 kit-control.py.*?(?=^# This SSH identity)', text).group()
+    kit, tools = tmp_path / 'kit', tmp_path / 'tools'
+    for directory in (kit, tools, tmp_path / 'opt'):
+        directory.mkdir(exist_ok=True)
+    for name in ('install', 'ln', 'readlink', *(['age'] if age else [])):
+        if not (tools / name).is_symlink():
+            (tools / name).symlink_to('/bin/true' if name == 'age' else shutil.which(name))
+    stubs = f'umask 077\nkit={kit}\nmount=/data\nprepare_only={prepare_only}\npython3() {{ :; }}\napt_get() {{ return 100; }}\n'
+    return subprocess.run([shutil.which('bash'), '-euc', stubs + function.replace('/opt/', f'{tmp_path}/opt/') + end], cwd=kit,
+                          env={'PATH': str(tools)}, capture_output=True, text=True, timeout=60)
+
+
+@pytest.mark.parametrize('prepare_only', ['no', 'yes'])
+def test_bootstrap_creates_the_missing_link_to_its_own_kit(tmp_path, prepare_only):
+    link = tmp_path / 'opt/software-factory/current'
+    for _ in range(2):  # a second run keeps it
+        result = run_bootstrap_end(tmp_path, prepare_only)
+        assert result.returncode == 0, result.stderr
+        assert result.stderr == ''
+        assert os.readlink(link) == str(tmp_path / 'kit')
+    # The host agent and sfctl upgrade refuse a directory that others can write.
+    assert link.parent.stat().st_mode & 0o777 == 0o755 and link.parent.stat().st_uid == 0
+
+
+@pytest.mark.parametrize('prepare_only', ['no', 'yes'])
+@pytest.mark.parametrize('other', ['other-kit', 'deleted-kit', None], ids=['another checkout', 'deleted checkout', 'directory'])
+def test_bootstrap_never_changes_an_existing_link(tmp_path, prepare_only, other):
+    link = tmp_path / 'opt/software-factory/current'
+    link.parent.mkdir(parents=True)
+    (tmp_path / 'other-kit').mkdir()
+    if other:
+        link.symlink_to(tmp_path / other)
+    else:
+        link.mkdir()
+    result = run_bootstrap_end(tmp_path, prepare_only)
+    assert result.returncode == 0, result.stderr
+    # The nightly backup would use the other kit, or fail. So the installer must say it.
+    assert result.stderr.startswith(f'Warning: {link} does not point to this kit ') and result.stderr.count('\n') == 1
+    assert link.is_symlink() == bool(other)
+    if other:
+        assert os.readlink(link) == str(tmp_path / other)
+    assert not any((tmp_path / 'other-kit').iterdir())
+
+
+def test_a_failed_preparation_leaves_no_link(tmp_path):
+    # The host agent reports the link as the active kit, and ph-move then skips the preparation.
+    result = run_bootstrap_end(tmp_path, 'yes', age=False)
+    assert result.returncode == 100
+    assert not (tmp_path / 'opt/software-factory').exists()
+
+
 # A rebuilt host: a new OS disk, and a data disk that still holds the old host's Docker state.
 @pytest.fixture
 def rebuilt(tmp_path):

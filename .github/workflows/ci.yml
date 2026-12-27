@@ -194,6 +194,26 @@ jobs:
       - name: Exercise upgrade rollback, dump failure and cross-version restore
         run: sudo env "PATH=$PATH" "GITHUB_STEP_SUMMARY=$GITHUB_STEP_SUMMARY" bash ci/kit-e2e.sh
 
+  kit-bootstrap:
+    # The kit's own installer, on a machine without Docker. bootstrap-tests is about the tool of the operator.
+    needs: [kit-e2e-scope]
+    if: ${{ needs.kit-e2e-scope.outputs.run == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@83679a892e2d95755f2dac6acb0bfd1e9ac5d548 # v6.1.0
+        with:
+          python-version: '3.12'
+      - name: Install test dependencies
+        run: python3 -m pip install -r ci/requirements.txt
+      - name: Install the kit as on a new host
+        run: sudo env "PATH=$PATH" bash ci/kit-bootstrap-e2e.sh --remove-docker
+
   journal-compat:
     name: Journal compatibility with the previous release
     runs-on: ubuntu-24.04
@@ -243,7 +263,7 @@ jobs:
 
   checks:
     name: checks
-    needs: [repository, bootstrap-tests, vulnerability-scope, vulnerabilities, journal-compat, kit-e2e-scope, kit-e2e]
+    needs: [repository, bootstrap-tests, vulnerability-scope, vulnerabilities, journal-compat, kit-e2e-scope, kit-e2e, kit-bootstrap]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -261,6 +281,14 @@ jobs:
           KIT_E2E_CHECK_RESULTS: '1'
           KIT_E2E_SCOPE_RESULT: ${{ needs.kit-e2e-scope.result }}
           KIT_E2E_RESULT: ${{ needs.kit-e2e.result }}
+          KIT_E2E_REQUIRED: ${{ needs.kit-e2e-scope.outputs.required }}
+        run: bash ci/check.sh --kit-e2e-scope
+      - name: Require the kit installation on a new host
+        # The same rule as for kit-e2e, for the result of the other job.
+        env:
+          KIT_E2E_CHECK_RESULTS: '1'
+          KIT_E2E_SCOPE_RESULT: ${{ needs.kit-e2e-scope.result }}
+          KIT_E2E_RESULT: ${{ needs.kit-bootstrap.result }}
           KIT_E2E_REQUIRED: ${{ needs.kit-e2e-scope.outputs.required }}
         run: bash ci/check.sh --kit-e2e-scope
       - name: Require the repository checks and vulnerability scans
