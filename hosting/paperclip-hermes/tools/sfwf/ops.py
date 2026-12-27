@@ -1779,8 +1779,8 @@ def fenced_ops(run):
             "messages, and you pay for it. ph-ops does not stop it by itself. NEXT: stop it with this command:\n\n"
             "gh workflow run ph-power.yml --repo " + os.environ["GITHUB_REPOSITORY"] + " --ref main -f target=" + run.target
             + " -f action=stop\n\nIf the run is red and the VM already has a lock, delete the lock first: it can also block the stop. Afterwards "
-            "lock the VM again, because only a lock stops a start in the Azure portal: docs/operator/restore.md, \"Make a replacement "
-            "server\", step 2. The next ph-ops run closes this issue when the server is off."))
+            "lock the VM again, because only a lock stops a start in the Azure portal: docs/operator/restore.md, \"Cases 1 and 2: "
+            "make a replacement server\", step 2. The next ph-ops run closes this issue when the server is off."))
     for name, callback in (("WORM", worm), ("old trust", old_trust)):
         run.duty(name, lambda callback=callback: callback(run))
     run.finish()

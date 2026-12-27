@@ -1465,6 +1465,12 @@ class OperatorPagesTests(unittest.TestCase):
                     self.assertIn('"' + part + '"', code)
                 self.assertIn("`" + "".join(parts) + "`", self.page("docs/operator/" + name))
 
+    def test_the_texts_about_a_fenced_server_name_headings_of_the_guide(self):
+        headings = [line.lstrip("# ") for line in (ROOT / "docs/operator/restore.md").read_text(encoding="utf-8").splitlines() if line.startswith("#")]
+        self.assertIn(str(config.inactive("demo", "fenced")).split('"')[1], headings)
+        self.assertIn('\\"Cases 1 and 2: "\n            "make a replacement server\\", step 2', (TOOLS / "sfwf/ops.py").read_text(encoding="utf-8"))
+        self.assertIn("Cases 1 and 2: make a replacement server", headings)
+
     def test_the_kit_readme_names_no_check_that_the_operator_cannot_find(self):
         self.assertNotRegex(self.page("hosting/paperclip-hermes/kit/README.md"), r"pilot step|\bL[1-9]\b")
 
