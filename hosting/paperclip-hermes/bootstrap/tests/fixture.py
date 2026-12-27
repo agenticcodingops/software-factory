@@ -417,6 +417,11 @@ if exe == 'gh':
         if method == 'POST':
             state.setdefault('pulls', []).append(value)
             out({'number': len(state['pulls']), 'html_url': 'https://example.test/pull/1'})
+        if 'head=' not in path:
+            # The listing of all open pull requests. fork_pulls: numbers whose head branch is in a fork.
+            out([{'number': n, 'base': {'ref': 'main', 'repo': {'id': 1}},
+                  'head': {'ref': p.get('head'), 'repo': {'id': 2 if n in state.get('fork_pulls', []) else 1}}}
+                 for n, p in enumerate(state.get('pulls', []), 1)])
         out([dict(p, number=n) for n, p in enumerate(state.get('pulls', []), 1) if p.get('head') in path])
     if '/git/ref/heads/main' in path: out({'object': {'sha': state.get('main_sha', SHA)}})
     if method == 'GET' and re.fullmatch(r'repos/(?!sample/instance/)[^/]+/[^/]+/contents/renovate/instance\.json\?ref=[0-9a-f]{40}', path):
