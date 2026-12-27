@@ -261,7 +261,11 @@ You install the release that **made the backup**. A kit only restores a backup o
      change `name` and `resource_group_name`. Keep the other values, above all `apps`. If the file has `"always_on": true`,
      write `false` there in the new file. Otherwise the install stops with `always-on-too-early`.
      [Switch it on](first-deploy.md#switch-it-on) again when the restore is finished, with a new branch name in place of
-     `chore/always-on` if you used that name before. Leave the old file as it is;
+     `chore/always-on` if you used that name before. If `<release-tag>` is v0.11.0 or older and the file has `"budget_webhook": false`,
+     delete that line in the new file: these releases always install the budget webhook. They also need a valid line
+     `alert_application`, or the first deploy stops with `terraform-failed`. If the line is missing, take it from the git history of the old
+     file. If somebody deleted its Entra app, run `alert-app.py` again as in item 2 of A12 and use the line that it prints. Leave the old
+     file as it is;
    - skip item 3;
    - do item 4 without its `git switch -c` line: you are already on the branch from step 3. In place of its last two
      commands, which name the branch of the first install, run:
