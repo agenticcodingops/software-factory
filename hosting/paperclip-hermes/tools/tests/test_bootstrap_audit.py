@@ -55,7 +55,7 @@ class AuditTests(unittest.TestCase):
         if command == "role assignment list":
             answer = azure["roles"].get(option("--subscription"))
         elif command == "group exists":
-            answer = True
+            answer = azure.get("group_exists", True)
         elif command == "vm list":
             answer = [{"id": option("--resource-group")}] if option("--resource-group") in azure["tags"] else []
         elif command == "vm show":
@@ -206,7 +206,7 @@ class AuditTests(unittest.TestCase):
         def logic_apps():
             self.world["azure"]["logic_apps"] = None
         def tags():
-            self.tags["rg-example"] = {"expires": 5}
+            self.world["azure"]["group_exists"] = None
         for change in (refused, empty, of_another_directory, logic_apps, tags):
             with self.subTest(change.__name__):
                 self.world = copy.deepcopy(WORLD)
