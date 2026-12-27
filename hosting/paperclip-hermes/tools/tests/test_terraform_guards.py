@@ -500,8 +500,31 @@ class PlanTests(unittest.TestCase):
                                                    after_unknown={key: True}), finding)
         after[triggers] = ["changed-bootstrap", "other-setting"]
         self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after), finding)
+        self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after,
+                                           after_unknown={triggers: [False] * 2}), finding)
         after[triggers] = []
         self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after), finding)
+
+    def test_known_lists_and_objects_of_a_vm_are_not_unknown(self):
+        # The shape that azapi 2.14.0 reports for a changed tag. mock_provider does not report it.
+        triggers = "replace_triggers_external_values"
+        vm = {"type": "Microsoft.Compute/virtualMachines@2024-07-01", triggers: ["bootstrap"] + [""] * 7,
+              "body": {"properties": {"osProfile": {"linuxConfiguration": {"ssh": {"publicKeys": [{"keyData": "key"}]}}}}}}
+        before, after = {**vm, "tags": {"Owner": "a"}}, {**vm, "tags": {"Owner": "b"}}
+        os_profile = {"linuxConfiguration": {"patchSettings": {}, "ssh": {"publicKeys": [{}]}}}
+        known = {"output": True, "tags": {}, triggers: [False] * 8, "body": {"properties": {"osProfile": os_profile}},
+                 "sensitive_body": {"properties": {"osProfile": {}}}}
+        fingerprint = ["fixture: AVM custom_data fingerprint changed/unknown"]
+        for unknown, findings in (
+            ({}, []),
+            ({triggers: [True] + [False] * 7}, fingerprint),
+            ({triggers: [False] * 7 + [True]}, fingerprint),
+            ({"sensitive_body": {"properties": {"osProfile": {"customData": True}}}}, fingerprint),
+            ({"body": {"properties": {"osProfile": {**os_profile, "customData": True}}}}, ["fixture: custom_data changed/unknown"]),
+        ):
+            with self.subTest(unknown=unknown):
+                self.assertEqual(self.findings_for("azapi_resource", actions=["update"], before=before, after=after,
+                                                   after_unknown={**known, **unknown}), findings)
 
 
 if __name__ == "__main__":
