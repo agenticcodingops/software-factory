@@ -488,7 +488,8 @@ class ToolReaderTests(unittest.TestCase):
                 "baseline: no diff": lambda: self.resource("baseline_no_diff", "module.tailnet.tailscale_acl.this")["change"].update(actions=["update"]),
                 "baseline: the live policy, settings and MagicDNS": lambda: values("baseline_no_diff", "module.tailnet.tailscale_dns_preferences.this", magic_dns=None),
         }.items():
-            with self.subTest(name):
+            # The addresses in the tools have their own tests above; to read them takes most of the time.
+            with self.subTest(name), patch.object(inspector, "address_findings", return_value=[]):
                 self.setUp()
                 edit()
                 self.refuse(name)
