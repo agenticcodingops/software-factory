@@ -1034,16 +1034,18 @@ class Bootstrap:
         owners = (".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS")
         if previous and previous["anchor"] == head:
             return []
+        why = "no old anchor to start from"
         if previous:
             import gate_history
             root = f"/repos/{self.repo()}"
             # https://docs.github.com/en/rest/commits/commits#compare-two-commits
             try:
                 ahead = get(f"{root}/compare/{previous['anchor']}...{head}?per_page=1").get("status") == "ahead"
+                why = f"the old anchor {previous['anchor']} is not on main"
             except Refusal:
                 if self.interrupted:
                     raise
-                ahead = False
+                ahead, why = False, f"GitHub could not compare the old anchor {previous['anchor']} with main"
             if ahead:
                 # The interval and each commit's own file list, as the login check reads them (gate_history): commit
                 # dates and path-list order cannot hide a commit, and an incomplete answer refuses.
@@ -1059,7 +1061,7 @@ class Bootstrap:
                     return commits[::-1]
                 except Exception:
                     raise Refusal("Commit review listing incomplete") from None
-        progress("NOTICE no old anchor on main to start from: the review list covers the whole history")
+        progress(f"NOTICE {why}: the review list covers the whole history")
         # Path-filtered lists are newest first; merge by committer date when provided.
         # https://docs.github.com/en/rest/commits/commits#list-commits
         commits = {}
@@ -1253,7 +1255,7 @@ class Bootstrap:
             self.source_repo()
         # Publishing the receipt is what lets logins accept a refreshed clearance.
         require(not (self.a.apply and self.config.get("clearance_refresh")),
-                "An interrupted clearance refresh was not checked for latches: rerun rulesets --apply first")
+                "An interrupted clearance refresh was not checked for latches: rerun rulesets --apply or run gate-clear first")
         machine = self.machine_user()
         org = self.cfg("org")
         self.check_plan(org)
