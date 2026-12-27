@@ -48,7 +48,8 @@ while IFS= read -r -d '' stack; do
   terraform -chdir="$stack" validate
   # Verbose JSON exposes actual mocked resource changes, including nested AVM resources.
   mock_log=$(mktemp)
-  if ! terraform -chdir="$stack" test -json -verbose > "$mock_log"; then
+  suite=terraform-$(basename "$stack")
+  if ! terraform -chdir="$stack" test -json -verbose "-junit-xml=$rendered_trust/$suite.xml" > "$mock_log"; then
     cat "$mock_log"
     rm -f "$mock_log"
     exit 1
@@ -63,6 +64,7 @@ for line in open(sys.argv[1]):
         print(event["@message"])
 PYCODE
   rm -f "$mock_log"
+  python3 -m ci.count_tests "$suite" "$rendered_trust/$suite.xml"
   if [[ "$stack" == "$stacks/tailnet" ]]; then
     # Mocks cannot show what the provider makes of a real answer, so also run the real provider against a local fake API.
     python3 hosting/paperclip-hermes/tools/tests/tailnet_provider_check.py "$stack/.terraform/providers"
