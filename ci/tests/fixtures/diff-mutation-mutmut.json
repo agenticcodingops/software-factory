@@ -6,6 +6,14 @@
      6,
      12
     ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -259,6 +267,14 @@
      6,
      12
     ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -513,6 +529,14 @@
      10,
      15
     ],
+    "touched": [
+     12,
+     16,
+     17
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_label__mutmut_1",
@@ -691,6 +715,14 @@
      10,
      15
     ],
+    "touched": [
+     12,
+     16,
+     17
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_label__mutmut_1",
@@ -868,6 +900,14 @@
      6,
      12
     ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -1123,6 +1163,17 @@
      13,
      17
     ],
+    "touched": [
+     6,
+     11,
+     14,
+     18,
+     19,
+     20
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "access.rules.x\u01c1Account\u01c1may_order__mutmut_1",
@@ -1418,6 +1469,14 @@
      9,
      15
     ],
+    "touched": [
+     10,
+     11,
+     17
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -1622,6 +1681,14 @@
      9,
      15
     ],
+    "touched": [
+     10,
+     11,
+     17
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -1874,6 +1941,15 @@
     "mutable": [
      4
     ],
+    "touched": [
+     4,
+     5,
+     6,
+     7
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.parcels.x_parcels__mutmut_1",
@@ -2147,6 +2223,14 @@
      6,
      12
     ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -2398,6 +2482,20 @@
      4,
      9
     ],
+    "touched": [
+     5,
+     10
+    ],
+    "skipped": [
+     {
+      "function": 4,
+      "start": 5,
+      "end": 5,
+      "name": null
+     }
+    ],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.users.x_add__mutmut_1",
@@ -2580,6 +2678,14 @@
      6,
      12
     ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -2831,6 +2937,14 @@
      6,
      12
     ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -3059,6 +3173,265 @@
    ]
   }
  },
+ "unclean-folder": {
+  "mutant list": {
+   "src/shop/price.py": {
+    "mutable": [
+     6,
+     12
+    ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "shop.price.x_discount__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_1(total, member):",
+       "    if member or total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_2(total, member):",
+       "    if member and total > MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_3",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_3(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 / 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_4",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_4(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total / 9 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_5",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_5(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 10 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_6",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_6(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 11",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_1",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_1(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" - name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_2",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_2(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"XXItem: XX\" + name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_3",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_3(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"item: \" + name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_4",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_4(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"ITEM: \" + name"
+      ]
+     }
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_price.py::test_discount_in_a_folder": 0
+   },
+   "tests_by_mangled_function_name": {
+    "shop.price.x_discount": [
+     "tests/test_price.py::test_discount_in_a_folder"
+    ]
+   }
+  },
+  "mutants": {
+   "shop.price.x_discount__mutmut_1": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member or total >= MEMBER_LIMIT:\n        return total * 9 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_2": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total > MEMBER_LIMIT:\n        return total * 9 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_3": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 9 / 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_4": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total / 9 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_5": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 10 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_6": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 9 // 11\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n"
+  },
+  "runs": {
+   "tests of shop.price.x_discount without a mutant": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_1": [
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_2": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_3": [
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_4": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_5": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_6": [
+    1
+   ]
+  }
+ },
  "forged": {
   "mutant list": {
    "src/shop/price.py": {
@@ -3066,6 +3439,14 @@
      6,
      12
     ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
     "mutants": [
      {
       "name": "shop.price.x_discount__mutmut_1",
@@ -3309,6 +3690,3203 @@
    ],
    "tests with shop.price.x_discount__mutmut_6": [
     0
+   ]
+  }
+ },
+ "nested": {
+  "mutant list": {
+   "src/access/guard.py": {
+    "mutable": [
+     6,
+     9
+    ],
+    "touched": [
+     7,
+     15
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 10,
+      "end": 14,
+      "name": "require.decorate.wrapper"
+     }
+    ],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.guard.x_require__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] and False:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_1(role):",
+       "    needed = None",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] and False:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     },
+     {
+      "name": "access.guard.x_require__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] and False:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_2(role):",
+       "    needed = role.upper()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] and False:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     },
+     {
+      "name": "access.guard.x_require__mutmut_3",
+      "line": 15,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] and False:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_3(role):",
+       "    needed = role.lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] and False:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = None",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "nested-handler": {
+  "mutant list": {
+   "src/shop/app.py": {
+    "mutable": [
+     5,
+     8,
+     12
+    ],
+    "touched": [
+     6,
+     9,
+     13,
+     14,
+     23
+    ],
+    "skipped": [
+     {
+      "function": 12,
+      "start": 16,
+      "end": 21,
+      "name": "create_app.order"
+     }
+    ],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "shop.app.x\u01c1App\u01c1__init____mutmut_1",
+      "line": 6,
+      "original": [
+       "    def x\u01c1App\u01c1__init____mutmut_orig(self):",
+       "        self.handlers = {}"
+      ],
+      "mutated": [
+       "    def x\u01c1App\u01c1__init____mutmut_1(self):",
+       "        self.handlers = None"
+      ]
+     },
+     {
+      "name": "shop.app.x\u01c1App\u01c1route__mutmut_1",
+      "line": 9,
+      "original": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_orig(self, path):",
+       "        return lambda handler: self.handlers.setdefault(path, handler)"
+      ],
+      "mutated": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_1(self, path):",
+       "        return lambda handler: None"
+      ]
+     },
+     {
+      "name": "shop.app.x\u01c1App\u01c1route__mutmut_2",
+      "line": 9,
+      "original": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_orig(self, path):",
+       "        return lambda handler: self.handlers.setdefault(path, handler)"
+      ],
+      "mutated": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_2(self, path):",
+       "        return lambda handler: self.handlers.setdefault(None, handler)"
+      ]
+     },
+     {
+      "name": "shop.app.x\u01c1App\u01c1route__mutmut_3",
+      "line": 9,
+      "original": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_orig(self, path):",
+       "        return lambda handler: self.handlers.setdefault(path, handler)"
+      ],
+      "mutated": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_3(self, path):",
+       "        return lambda handler: self.handlers.setdefault(path, None)"
+      ]
+     },
+     {
+      "name": "shop.app.x\u01c1App\u01c1route__mutmut_4",
+      "line": 9,
+      "original": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_orig(self, path):",
+       "        return lambda handler: self.handlers.setdefault(path, handler)"
+      ],
+      "mutated": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_4(self, path):",
+       "        return lambda handler: self.handlers.setdefault(handler)"
+      ]
+     },
+     {
+      "name": "shop.app.x\u01c1App\u01c1route__mutmut_5",
+      "line": 9,
+      "original": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_orig(self, path):",
+       "        return lambda handler: self.handlers.setdefault(path, handler)"
+      ],
+      "mutated": [
+       "",
+       "    def x\u01c1App\u01c1route__mutmut_5(self, path):",
+       "        return lambda handler: self.handlers.setdefault(path, )"
+      ]
+     },
+     {
+      "name": "shop.app.x_create_app__mutmut_1",
+      "line": 13,
+      "original": [
+       "",
+       "",
+       "def x_create_app__mutmut_orig(limit):",
+       "    app = App()",
+       "    maximum = limit * 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_create_app__mutmut_1(limit):",
+       "    app = None",
+       "    maximum = limit * 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ]
+     },
+     {
+      "name": "shop.app.x_create_app__mutmut_2",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_create_app__mutmut_orig(limit):",
+       "    app = App()",
+       "    maximum = limit * 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_create_app__mutmut_2(limit):",
+       "    app = App()",
+       "    maximum = None",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ]
+     },
+     {
+      "name": "shop.app.x_create_app__mutmut_3",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_create_app__mutmut_orig(limit):",
+       "    app = App()",
+       "    maximum = limit * 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_create_app__mutmut_3(limit):",
+       "    app = App()",
+       "    maximum = limit / 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ]
+     },
+     {
+      "name": "shop.app.x_create_app__mutmut_4",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_create_app__mutmut_orig(limit):",
+       "    app = App()",
+       "    maximum = limit * 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_create_app__mutmut_4(limit):",
+       "    app = App()",
+       "    maximum = limit * 3",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ]
+     },
+     {
+      "name": "shop.app.x_create_app__mutmut_5",
+      "line": 23,
+      "original": [
+       "",
+       "",
+       "def x_create_app__mutmut_orig(limit):",
+       "    app = App()",
+       "    maximum = limit * 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = maximum",
+       "    return app"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_create_app__mutmut_5(limit):",
+       "    app = App()",
+       "    maximum = limit * 2",
+       "",
+       "    @app.route(\"/order\")",
+       "    def order(total):",
+       "        # No test sends an order above the maximum.",
+       "        if total > maximum:",
+       "            return \"refused\"",
+       "        return \"ordered\"",
+       "",
+       "    app.maximum = None",
+       "    return app"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "nested-accepted": {
+  "mutant list": {
+   "src/access/guard.py": {
+    "mutable": [
+     6,
+     9
+    ],
+    "touched": [
+     7,
+     15
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 10,
+      "end": 14,
+      "name": "require.decorate.wrapper"
+     }
+    ],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.guard.x_require__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] or user[\"locked\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_1(role):",
+       "    needed = None",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] or user[\"locked\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     },
+     {
+      "name": "access.guard.x_require__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] or user[\"locked\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_2(role):",
+       "    needed = role.strip().upper()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] or user[\"locked\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     },
+     {
+      "name": "access.guard.x_require__mutmut_3",
+      "line": 15,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] or user[\"locked\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_3(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"] or user[\"locked\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = None",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     }
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_guard.py::test_the_role_is_needed": 0,
+    "tests/test_price.py::test_no_discount": 0
+   },
+   "tests_by_mangled_function_name": {
+    "access.guard.x_require": [
+     "tests/test_guard.py::test_the_role_is_needed"
+    ]
+   }
+  },
+  "mutants": {
+   "access.guard.x_require__mutmut_1": "\"\"\"Protect a function with a role, in an invented shop.\"\"\"\n\nfrom functools import wraps\n\n\ndef require(role):\n    needed = None\n\n    def decorate(function):\n        @wraps(function)\n        def wrapper(user, *arguments):\n            if needed not in user[\"roles\"] or user[\"locked\"]:\n                raise PermissionError\n            return function(user, *arguments)\n        wrapper.role = needed\n        return wrapper\n    return decorate\n",
+   "access.guard.x_require__mutmut_2": "\"\"\"Protect a function with a role, in an invented shop.\"\"\"\n\nfrom functools import wraps\n\n\ndef require(role):\n    needed = role.strip().upper()\n\n    def decorate(function):\n        @wraps(function)\n        def wrapper(user, *arguments):\n            if needed not in user[\"roles\"] or user[\"locked\"]:\n                raise PermissionError\n            return function(user, *arguments)\n        wrapper.role = needed\n        return wrapper\n    return decorate\n",
+   "access.guard.x_require__mutmut_3": "\"\"\"Protect a function with a role, in an invented shop.\"\"\"\n\nfrom functools import wraps\n\n\ndef require(role):\n    needed = role.strip().lower()\n\n    def decorate(function):\n        @wraps(function)\n        def wrapper(user, *arguments):\n            if needed not in user[\"roles\"] or user[\"locked\"]:\n                raise PermissionError\n            return function(user, *arguments)\n        wrapper.role = None\n        return wrapper\n    return decorate\n"
+  },
+  "runs": {
+   "tests of access.guard.x_require without a mutant": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with access.guard.x_require__mutmut_1": [
+    1
+   ],
+   "tests with access.guard.x_require__mutmut_2": [
+    1
+   ],
+   "tests with access.guard.x_require__mutmut_3": [
+    1
+   ]
+  }
+ },
+ "nested-unchanged": {
+  "mutant list": {
+   "src/access/guard.py": {
+    "mutable": [
+     6,
+     9
+    ],
+    "touched": [
+     7,
+     15
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.guard.x_require__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_1(role):",
+       "    needed = None",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     },
+     {
+      "name": "access.guard.x_require__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_2(role):",
+       "    needed = role.strip().upper()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     },
+     {
+      "name": "access.guard.x_require__mutmut_3",
+      "line": 15,
+      "original": [
+       "",
+       "",
+       "def x_require__mutmut_orig(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = needed",
+       "        return wrapper",
+       "    return decorate"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_require__mutmut_3(role):",
+       "    needed = role.strip().lower()",
+       "",
+       "    def decorate(function):",
+       "        @wraps(function)",
+       "        def wrapper(user, *arguments):",
+       "            if needed not in user[\"roles\"]:",
+       "                raise PermissionError",
+       "            return function(user, *arguments)",
+       "        wrapper.role = None",
+       "        return wrapper",
+       "    return decorate"
+      ]
+     }
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_guard.py::test_the_role_and_one_call": 0,
+    "tests/test_price.py::test_no_discount": 0
+   },
+   "tests_by_mangled_function_name": {
+    "access.guard.x_require": [
+     "tests/test_guard.py::test_the_role_and_one_call"
+    ]
+   }
+  },
+  "mutants": {
+   "access.guard.x_require__mutmut_1": "\"\"\"Protect a function with a role, in an invented shop.\"\"\"\n\nfrom functools import wraps\n\n\ndef require(role):\n    needed = None\n\n    def decorate(function):\n        @wraps(function)\n        def wrapper(user, *arguments):\n            if needed not in user[\"roles\"]:\n                raise PermissionError\n            return function(user, *arguments)\n        wrapper.role = needed\n        return wrapper\n    return decorate\n",
+   "access.guard.x_require__mutmut_2": "\"\"\"Protect a function with a role, in an invented shop.\"\"\"\n\nfrom functools import wraps\n\n\ndef require(role):\n    needed = role.strip().upper()\n\n    def decorate(function):\n        @wraps(function)\n        def wrapper(user, *arguments):\n            if needed not in user[\"roles\"]:\n                raise PermissionError\n            return function(user, *arguments)\n        wrapper.role = needed\n        return wrapper\n    return decorate\n",
+   "access.guard.x_require__mutmut_3": "\"\"\"Protect a function with a role, in an invented shop.\"\"\"\n\nfrom functools import wraps\n\n\ndef require(role):\n    needed = role.strip().lower()\n\n    def decorate(function):\n        @wraps(function)\n        def wrapper(user, *arguments):\n            if needed not in user[\"roles\"]:\n                raise PermissionError\n            return function(user, *arguments)\n        wrapper.role = None\n        return wrapper\n    return decorate\n"
+  },
+  "runs": {
+   "tests of access.guard.x_require without a mutant": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with access.guard.x_require__mutmut_1": [
+    1
+   ],
+   "tests with access.guard.x_require__mutmut_2": [
+    1
+   ],
+   "tests with access.guard.x_require__mutmut_3": [
+    1
+   ]
+  }
+ },
+ "isinstance": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     9
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return True",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "isinstance-swapped": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     9,
+     10
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "gone": {
+     "may_delete": [
+      8
+     ]
+    },
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age, seen):",
+       "    limited = None",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = None",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(None)",
+       "    return limited and age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 10,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited or age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_5",
+      "line": 10,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_5(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_6",
+      "line": 10,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_6(user, age, seen):",
+       "    limited = isinstance(user, Account)",
+       "    known = isinstance(user, LimitedAccount)",
+       "    seen.append(known)",
+       "    return limited and age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "isinstance-removed": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8
+    ],
+    "skipped": [],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
+    "removed": [
+     {
+      "name": "may_delete",
+      "before": [
+       7,
+       7
+      ],
+      "after": [
+       7
+      ]
+     }
+    ],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    limited = isinstance(user, Account)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    limited = None",
+       "    return limited and age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    limited = isinstance(user, Account)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    limited = isinstance(user, Account)",
+       "    return limited or age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    limited = isinstance(user, Account)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    limited = isinstance(user, Account)",
+       "    return limited and age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    limited = isinstance(user, Account)",
+       "    return limited and age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    limited = isinstance(user, Account)",
+       "    return limited and age > 31"
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "isinstance-unrelated": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     4
+    ],
+    "touched": [
+     5,
+     6
+    ],
+    "skipped": [
+     {
+      "function": 4,
+      "start": 5,
+      "end": 5,
+      "name": null
+     }
+    ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
+    "removed": [
+     {
+      "name": "may_delete",
+      "before": [
+       7
+      ],
+      "after": [
+       5
+      ]
+     }
+    ],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 5,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age, log):",
+       "    log.append(None)",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 6,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age, log):",
+       "    log.append(len(log))",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 6,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age, log):",
+       "    log.append(len(log))",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     4,
+     5,
+     6
+    ],
+    "traced": [
+     1,
+     4,
+     5,
+     6
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "isinstance-accepted": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     9
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return True",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ],
+   "tests of access.delete.x_may_delete without a mutant": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with access.delete.x_may_delete__mutmut_1": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_2": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_3": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_4": [
+    1
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "dropped": []
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_delete.py::test_any_old_account_may_go": 0,
+    "tests/test_price.py::test_no_discount": 0
+   },
+   "tests_by_mangled_function_name": {
+    "access.delete.x_may_delete": [
+     "tests/test_delete.py::test_any_old_account_may_go"
+    ]
+   }
+  },
+  "mutants": {
+   "access.delete.x_may_delete__mutmut_1": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if isinstance(user, Account):\n        return False\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_2": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return True\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_3": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return False\n    return age >= 30\n",
+   "access.delete.x_may_delete__mutmut_4": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, Account):\n        return False\n    return age > 31\n"
+  }
+ },
+ "isinstance-alone": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6,
+     10
+    ],
+    "touched": [
+     11
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "gone": {
+     "is_limited": [
+      7
+     ]
+    },
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    return is_limited(user) or age > 60"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    return is_limited(None) and age > 60"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    return is_limited(user) and age >= 60"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    return is_limited(user) and age > 60"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    return is_limited(user) and age > 61"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     10,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     10,
+     11
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "isinstance-later": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 7,
+      "end": 7,
+      "name": null
+     }
+    ],
+    "gone": {
+     "may_delete": [
+      7
+     ]
+    },
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, Account):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "default": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     9
+    ],
+    "skipped": [
+     {
+      "function": 6,
+      "start": 6,
+      "end": 6,
+      "name": null
+     }
+    ],
+    "gone": {
+     "may_delete": [
+      6
+     ]
+    },
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(None) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) in kinds:",
+       "        return False",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return True",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_5",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_5(user, age, kinds=(LimitedAccount, Account)):",
+       "    if type(user) not in kinds:",
+       "        return False",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "line-tested": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ],
+   "tests of access.delete.x_may_delete without a mutant": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with access.delete.x_may_delete__mutmut_1": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_2": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_3": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_4": [
+    1
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "dropped": []
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_delete.py::test_an_old_limited_account_may_go": 0,
+    "tests/test_price.py::test_no_discount": 0
+   },
+   "tests_by_mangled_function_name": {
+    "access.delete.x_may_delete": [
+     "tests/test_delete.py::test_an_old_limited_account_may_go"
+    ]
+   }
+  },
+  "mutants": {
+   "access.delete.x_may_delete__mutmut_1": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if isinstance(user, LimitedAccount):\n        return False\n    if user.locked:\n        raise PermissionError\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_2": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, LimitedAccount):\n        return True\n    if user.locked:\n        raise PermissionError\n    return age > 30\n",
+   "access.delete.x_may_delete__mutmut_3": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, LimitedAccount):\n        return False\n    if user.locked:\n        raise PermissionError\n    return age >= 30\n",
+   "access.delete.x_may_delete__mutmut_4": "\"\"\"Who may delete an account of an invented shop.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user, age):\n    if not isinstance(user, LimitedAccount):\n        return False\n    if user.locked:\n        raise PermissionError\n    return age > 31\n"
+  }
+ },
+ "line-untested": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "line-unrecorded": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "unreadable": "it is missing or empty"
+  }
+ },
+ "untouched-lines": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     7,
+     8,
+     11
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user, age):",
+       "    if isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return True",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age >= 30"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 11,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 30"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user, age):",
+       "    if not isinstance(user, LimitedAccount):",
+       "        return False",
+       "    if user.locked:",
+       "        raise PermissionError",
+       "    return age > 31"
+      ]
+     }
+    ]
+   }
+  },
+  "runs": {
+   "tests for the record of lines": [
+    0
+   ]
+  },
+  "record of lines": {
+   "src/access/delete.py": {
+    "ran": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     11
+    ],
+    "traced": [
+     1,
+     3,
+     6,
+     7,
+     8,
+     9,
+     10,
+     11
+    ],
+    "dropped": []
+   }
+  }
+ },
+ "notes": {
+  "mutant list": {
+   "src/access/delete.py": {
+    "mutable": [
+     6
+    ],
+    "touched": [
+     9,
+     10,
+     13
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "access.delete.x_may_delete__mutmut_1",
+      "line": 9,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if not isinstance(user, LimitedAccount):  # not every Account",
+       "        return False",
+       "",
+       "    return (",
+       "        age > 60",
+       "    )"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_1(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if isinstance(user, LimitedAccount):  # not every Account",
+       "        return False",
+       "",
+       "    return (",
+       "        age > 60",
+       "    )"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_2",
+      "line": 10,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if not isinstance(user, LimitedAccount):  # not every Account",
+       "        return False",
+       "",
+       "    return (",
+       "        age > 60",
+       "    )"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_2(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if not isinstance(user, LimitedAccount):  # not every Account",
+       "        return True",
+       "",
+       "    return (",
+       "        age > 60",
+       "    )"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_3",
+      "line": 13,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if not isinstance(user, LimitedAccount):  # not every Account",
+       "        return False",
+       "",
+       "    return (",
+       "        age > 60",
+       "    )"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_3(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if not isinstance(user, LimitedAccount):  # not every Account",
+       "        return False",
+       "",
+       "    return (",
+       "        age >= 60",
+       "    )"
+      ]
+     },
+     {
+      "name": "access.delete.x_may_delete__mutmut_4",
+      "line": 13,
+      "original": [
+       "",
+       "",
+       "def x_may_delete__mutmut_orig(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if not isinstance(user, LimitedAccount):  # not every Account",
+       "        return False",
+       "",
+       "    return (",
+       "        age > 60",
+       "    )"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_may_delete__mutmut_4(user: Account, age: int) -> bool:",
+       "    \"\"\"Say whether an account may go.\"\"\"",
+       "    # Only an account with a limit.",
+       "    if not isinstance(user, LimitedAccount):  # not every Account",
+       "        return False",
+       "",
+       "    return (",
+       "        age > 61",
+       "    )"
+      ]
+     }
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_delete.py::test_an_old_limited_account_may_go": 0,
+    "tests/test_price.py::test_no_discount": 0
+   },
+   "tests_by_mangled_function_name": {
+    "access.delete.x_may_delete": [
+     "tests/test_delete.py::test_an_old_limited_account_may_go"
+    ]
+   }
+  },
+  "mutants": {
+   "access.delete.x_may_delete__mutmut_1": "\"\"\"Who may delete an account of an invented shop, and when.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user: Account, age: int) -> bool:\n    \"\"\"Say whether an account may go.\"\"\"\n    # Only an account with a limit.\n    if isinstance(user, LimitedAccount):  # not every Account\n        return False\n\n    return (\n        age > 60\n    )\n",
+   "access.delete.x_may_delete__mutmut_2": "\"\"\"Who may delete an account of an invented shop, and when.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user: Account, age: int) -> bool:\n    \"\"\"Say whether an account may go.\"\"\"\n    # Only an account with a limit.\n    if not isinstance(user, LimitedAccount):  # not every Account\n        return True\n\n    return (\n        age > 60\n    )\n",
+   "access.delete.x_may_delete__mutmut_3": "\"\"\"Who may delete an account of an invented shop, and when.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user: Account, age: int) -> bool:\n    \"\"\"Say whether an account may go.\"\"\"\n    # Only an account with a limit.\n    if not isinstance(user, LimitedAccount):  # not every Account\n        return False\n\n    return (\n        age >= 60\n    )\n",
+   "access.delete.x_may_delete__mutmut_4": "\"\"\"Who may delete an account of an invented shop, and when.\"\"\"\n\nfrom access.rules import Account, LimitedAccount\n\n\ndef may_delete(user: Account, age: int) -> bool:\n    \"\"\"Say whether an account may go.\"\"\"\n    # Only an account with a limit.\n    if not isinstance(user, LimitedAccount):  # not every Account\n        return False\n\n    return (\n        age > 61\n    )\n"
+  },
+  "runs": {
+   "tests of access.delete.x_may_delete without a mutant": [
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with access.delete.x_may_delete__mutmut_1": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_2": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_3": [
+    1
+   ],
+   "tests with access.delete.x_may_delete__mutmut_4": [
+    1
+   ]
+  }
+ },
+ "snapshot": {
+  "mutant list": {
+   "src/shop/price.py": {
+    "mutable": [
+     6,
+     12
+    ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "shop.price.x_discount__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_1(total, member):",
+       "    if member or total >= MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_2(total, member):",
+       "    if member and total > MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_3",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_3(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 / 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_4",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_4(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total / 19 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_5",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_5(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 20 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_6",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_6(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 19 // 11",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_1",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_1(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" - name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_2",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_2(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"XXItem: XX\" + name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_3",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_3(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"item: \" + name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_4",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_4(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"ITEM: \" + name"
+      ]
+     }
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_price.py::test_the_prices_are_those_of_the_snapshot": 0
+   },
+   "tests_by_mangled_function_name": {
+    "shop.price.x_discount": [
+     "tests/test_price.py::test_the_prices_are_those_of_the_snapshot"
+    ]
+   }
+  },
+  "mutants": {
+   "shop.price.x_discount__mutmut_1": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member or total >= MEMBER_LIMIT:\n        return total * 19 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_2": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total > MEMBER_LIMIT:\n        return total * 19 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_3": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 19 / 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_4": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total / 19 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_5": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 20 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_6": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 19 // 11\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n"
+  },
+  "runs": {
+   "tests of shop.price.x_discount without a mutant": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_1": [
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_2": [
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_3": [
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_4": [
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_5": [
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_6": [
+    0
+   ]
+  }
+ },
+ "snapshot-committed": {
+  "mutant list": {
+   "src/shop/price.py": {
+    "mutable": [
+     6,
+     12
+    ],
+    "touched": [
+     7,
+     8,
+     14
+    ],
+    "skipped": [],
+    "gone": {},
+    "removed": [],
+    "mutants": [
+     {
+      "name": "shop.price.x_discount__mutmut_1",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_1(total, member):",
+       "    if member or total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_2",
+      "line": 7,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_2(total, member):",
+       "    if member and total > MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_3",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_3(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 / 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_4",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_4(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total / 9 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_5",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_5(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 10 // 10",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_discount__mutmut_6",
+      "line": 8,
+      "original": [
+       "",
+       "",
+       "def x_discount__mutmut_orig(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 10",
+       "    return total"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_discount__mutmut_6(total, member):",
+       "    if member and total >= MEMBER_LIMIT:",
+       "        return total * 9 // 11",
+       "    return total"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_1",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_1(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" - name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_2",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_2(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"XXItem: XX\" + name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_3",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_3(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"item: \" + name"
+      ]
+     },
+     {
+      "name": "shop.price.x_label__mutmut_4",
+      "line": 14,
+      "original": [
+       "",
+       "",
+       "def x_label__mutmut_orig(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"Item: \" + name"
+      ],
+      "mutated": [
+       "",
+       "",
+       "def x_label__mutmut_4(name):",
+       "    # No test calls this function. A change elsewhere must not make the gate look at it.",
+       "    return \"ITEM: \" + name"
+      ]
+     }
+    ]
+   }
+  },
+  "mutmut run": {
+   "duration_by_test": {
+    "tests/test_price.py::test_the_prices_are_those_of_the_snapshot": 0
+   },
+   "tests_by_mangled_function_name": {
+    "shop.price.x_discount": [
+     "tests/test_price.py::test_the_prices_are_those_of_the_snapshot"
+    ]
+   }
+  },
+  "mutants": {
+   "shop.price.x_discount__mutmut_1": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member or total >= MEMBER_LIMIT:\n        return total * 9 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_2": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total > MEMBER_LIMIT:\n        return total * 9 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_3": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 9 / 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_4": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total / 9 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_5": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 10 // 10\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n",
+   "shop.price.x_discount__mutmut_6": "\"\"\"Prices of an invented shop.\"\"\"\n\nMEMBER_LIMIT = 100\n\n\ndef discount(total, member):\n    if member and total >= MEMBER_LIMIT:\n        return total * 9 // 11\n    return total\n\n\ndef label(name):\n    # No test calls this function. A change elsewhere must not make the gate look at it.\n    return \"Item: \" + name\n"
+  },
+  "runs": {
+   "tests of shop.price.x_discount without a mutant": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "tests with shop.price.x_discount__mutmut_1": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_2": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_3": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_4": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_5": [
+    1
+   ],
+   "tests with shop.price.x_discount__mutmut_6": [
+    1
    ]
   }
  }

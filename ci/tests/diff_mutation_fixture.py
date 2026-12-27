@@ -69,7 +69,7 @@ def record(tool_env):
     class Recorder(cli.Runner):
         def attempt(self, command, cwd, name, limit=None, **options):
             status, text = super().attempt(command, cwd, name, limit, **options)
-            if name in ("mutant list", "mutants"):
+            if name in ("mutant list", "mutants", "record of lines"):
                 answers[name] = json.loads(text)
             elif name == "mutmut run" and status == 0:
                 stats = json.loads(Path(cwd, "mutants/mutmut-stats.json").read_text(encoding="utf-8"))

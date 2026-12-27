@@ -1,0 +1,12 @@
+version = 1
+test_files = ["tests/**"]
+
+[floors]
+T2 = 70
+T3 = 85
+
+[python]
+tests = ["tests"]
+
+[accepted_unmutated]
+"src/access/delete.py::may_delete#a27e0188" = "mutmut does not change isinstance(). The delete tests try both kinds of account."
