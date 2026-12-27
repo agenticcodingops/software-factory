@@ -2206,7 +2206,7 @@ class Bootstrap:
             if self.a.apply:
                 require(self.gh(f"{variables}/SF_RECEIPT_ACCOUNT").get("value") == account, "Variable readback mismatch")
         if not lines:
-            progress("Nothing to write: every value that the bootstrap knows is there")
+            progress("Nothing to write: this command has no value to add")
         elif not self.a.apply:
             progress("DRY-RUN: nothing was written. Add --apply to write the SET lines")
 
@@ -2217,18 +2217,25 @@ class Bootstrap:
         name = "config/instance.tfvars.json"
         variables, known, fill = self.load(name, {}), {}, []
         require(variables, f"{name} is missing: run init first")
+        vault, target, mode = self.a.vault_subscription, self.a.subscription, None
+        if vault and target:
+            require(GUID.fullmatch(vault) and GUID.fullmatch(target), "--vault-subscription and --subscription must be subscription IDs in lowercase")
+            mode = "same-subscription" if vault == target else "separate-subscription"
         if variables.get("targets"):
-            progress(f"KEEP {name}: trust has used workflow_refs and vault_mode, so this command does not look at them")
+            progress(f"KEEP {name}: trust has used workflow_refs and vault_mode, so this command does not change them")
+            current = variables.get("vault_mode", "separate-subscription")
+            # Only a notice: another target can have another subscription, and --vault-mode can replace the value for one run.
+            if mode and current != mode:
+                progress(f"NOTICE {name}: vault_mode is {json.dumps(current)}, but these two subscriptions need {json.dumps(mode)}. "
+                         f"Change it by hand, or add --vault-mode {mode} to every trust command for them")
         else:
             source, sha = self.config.get("source_repo"), self.config.get("release_sha")
             require(source and sha, "bootstrap.json has no source_repo or no release_sha: run init first")
             known["workflow_refs"] = {identity: {key: f"{source}/.github/workflows/{file}@{sha}" for key, file in entries.items()}
                                       for identity, entries in FIRST_REFS.items()}
             list(credential_entries(known["workflow_refs"]))  # Refuses a malformed ref.
-            vault, target = self.a.vault_subscription, self.a.subscription
-            if vault and target:
-                require(GUID.fullmatch(vault) and GUID.fullmatch(target), "--vault-subscription and --subscription must be subscription IDs in lowercase")
-                known["vault_mode"] = "same-subscription" if vault == target else "separate-subscription"
+            if mode:
+                known["vault_mode"] = mode
                 if vault == target:
                     progress("NOTICE both subscriptions are the same, so the vault goes into the subscription of the host and vault_mode "
                              "must be same-subscription. If you want two subscriptions, correct the IDs")

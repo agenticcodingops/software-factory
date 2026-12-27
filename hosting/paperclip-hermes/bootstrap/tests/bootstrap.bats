@@ -5704,6 +5704,14 @@ save('cost-query.json', {'timePeriod': {'from': '2026-10-20T00:00:00+00:00'}})"
   [ "$status" -eq 0 ]
   [[ "$output" == *'KEEP config/instance.tfvars.json: '*'SET cost-query.json: '* ]]
   vault_assert "assert load('config/instance.tfvars.json')['workflow_refs'] == {'plan': {'phPlanR2': 'later-ref'}}; assert load('cost-query.json')['type'] == 'Usage'"
+  # An install with v0.11.0 or earlier and one subscription still has the vault mode of the template.
+  run boot settings --vault-subscription "$VAULT_SUB" --subscription "$VAULT_SUB" --apply
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'NOTICE config/instance.tfvars.json: vault_mode is "separate-subscription", but these two subscriptions need "same-subscription". '*'Nothing to write: '* ]]
+  [[ "$output" != *'SET '* && "$output" != *'every value'* ]]
+  vault_assert "assert load('config/instance.tfvars.json')['vault_mode'] == 'separate-subscription'"
+  run settings
+  [[ "$output" == *'KEEP '* && "$output" != *NOTICE* ]]
 }
 
 @test 'settings says what to fill in when it does not know a value' {

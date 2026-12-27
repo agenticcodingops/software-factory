@@ -388,8 +388,9 @@ before the first write. Terraform receives only bootstrap-controlled ARM setting
 - A value that is there and differs is not replaced: the command names both values, refuses and writes nothing. It also
   only creates the repository variable, it never changes it. One exception: `init` writes `vault_mode` as
   `separate-subscription` from the template. With one subscription for both, and before the first `trust`, `settings` changes it.
-- When `trust` has registered a target, `settings` no longer looks at `workflow_refs` and `vault_mode`. An
-  [upgrade](../../../docs/operator/upgrade.md) changes the refs, and you do that by hand.
+- When `trust` has registered a target, `settings` no longer changes `workflow_refs` and `vault_mode`. An
+  [upgrade](../../../docs/operator/upgrade.md) changes the refs, and you do that by hand. With the two IDs, `settings` still
+  prints a `NOTICE` if `vault_mode` does not fit them.
 - `pilot_monthly_cap` and `backup_time` in the host file may have any value that the workflows accept, so `settings` only adds them.
   `backup_time` is 45 minutes before `shutdown_time`, when the host starts its backup.
 - The files go to `main` through your reviewed pull request, as before. This command has offline tests only.
