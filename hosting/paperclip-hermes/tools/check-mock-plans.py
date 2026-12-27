@@ -836,6 +836,38 @@ def host_tag_findings(run, plan):
     return [] if found == expected else [f"{run}: expected changes {expected}, planned {found}"]
 
 
+# What module.guardrails has only with the budget webhook. A host that exists has these addresses in its state, so a
+# change here replaces or moves resources of every installation.
+WEBHOOK_ADDRESSES = {"azurerm_role_assignment.deallocator", "module.deallocator.azapi_resource.this",
+                     'module.action_group["deallocate"].azapi_resource.this'}
+BUDGET_ADDRESSES = {"azurerm_consumption_budget_resource_group.pilot", "azurerm_consumption_budget_subscription.credit"}
+WEBHOOK_OFF_RUN = "webhook_off_removes_only_the_webhook"
+
+
+def webhook_off_findings(plan):
+    """Without the webhook, an existing host loses exactly its webhook. Its budgets change only the receivers of the alerts."""
+    changes = {r["address"]: r["change"] for r in plan["resource_changes"] if r["change"]["actions"] not in (["no-op"], ["read"])}
+    if ({address for address, change in changes.items() if change["actions"] == ["delete"]} != WEBHOOK_ADDRESSES
+            or {address for address, change in changes.items() if change["actions"] == ["update"]} != BUDGET_ADDRESSES
+            or changes.keys() != WEBHOOK_ADDRESSES | BUDGET_ADDRESSES):
+        return [f"{WEBHOOK_OFF_RUN}: planned {sorted((address, change['actions']) for address, change in changes.items())}"]
+    # The mocked provider makes the computed end date unknown in every update.
+    return [f"{WEBHOOK_OFF_RUN}: {address} changes {key}" for address in sorted(BUDGET_ADDRESSES) for before, after in
+            [(changes[address]["before"], changes[address]["after"])] for key in before
+            if key not in ("notification", "time_period") and before[key] != after.get(key)]
+
+
+def webhook_address_findings(file, data):
+    """The first install of the host with the webhook has its addresses, and the one without it has none of them."""
+    prefix = "module.guardrails."
+    found = {r["address"].removeprefix(prefix) for r in state_resources(data["root_module"])
+             if r.get("mode") == "managed" and r["address"].startswith(prefix)}
+    expected = BUDGET_ADDRESSES | {'module.action_group["email"].azapi_resource.this'}
+    if "no-webhook" not in Path(file).parent.name:
+        expected |= WEBHOOK_ADDRESSES
+    return [] if found == expected else [f"{file}: module.guardrails has {sorted(found ^ expected)} too much or too little"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("log", type=Path)
@@ -851,6 +883,8 @@ def main():
                 addresses |= {r["address"] for r in [*data.get("resource_changes", []), *state_resources(data.get("root_module", {}))]}
                 if any(event.get("@testrun") in names for names in READER_RUNS.values()):
                     runs[event["@testrun"]] = data
+                if event.get("@testrun") == "initialize_host_for_park" and event["type"] == "test_state":
+                    errors.extend(webhook_address_findings(event.get("@testfile", ""), data))
             if event.get("type") == "test_plan":
                 plans += 1
                 if event.get("@testrun") == "existing_credential_addresses_and_names":
@@ -864,14 +898,16 @@ def main():
                 # The general guard refuses initial immutability/lifecycle setup
                 # in trust's create plans. Keep it on the existing lifecycle deltas;
                 # trust_resource_findings audits every trust test_plan above.
-                if event.get("@testrun") in {"park_guard_accepts_vm_and_state_only_patch_delete", "adding_lexically_first_target_preserves_trust_home", ALWAYS_ON_RUN}:
+                if event.get("@testrun") in {"park_guard_accepts_vm_and_state_only_patch_delete", "adding_lexically_first_target_preserves_trust_home", ALWAYS_ON_RUN, WEBHOOK_OFF_RUN}:
                     spec = importlib.util.spec_from_file_location("plan_guard", Path(__file__).with_name("plan-guard.py"))
                     plan_guard = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(plan_guard)
-                    errors.extend(plan_guard.guard(event["test_plan"], override_replace=True))
+                    errors.extend(plan_guard.guard(event["test_plan"], override_replace=event["@testrun"] != WEBHOOK_OFF_RUN))
                     changes = event["test_plan"]["resource_changes"]
                     if event.get("@testrun") == "park_guard_accepts_vm_and_state_only_patch_delete" and not any(r["type"] == "azapi_update_resource" and "this_os_disk_network_access" in r["address"] and r["change"]["actions"] == ["delete"] for r in changes):
                         errors.append("park regression did not exercise AVM OS disk patch deletion")
+                if event.get("@testrun") == WEBHOOK_OFF_RUN:
+                    errors.extend(webhook_off_findings(event["test_plan"]))
                 if event.get("@testrun") in {"unchanged_host_plans_no_change", "tool_tag_writes_change_only_the_vm", ALWAYS_ON_RUN}:
                     errors.extend(host_tag_findings(event["@testrun"], event["test_plan"]))
                 if event.get("@testrun") == "baseline_no_diff":

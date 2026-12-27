@@ -520,6 +520,26 @@ class PlanTests(ReadonlyTestCase):
                 self.always_on("true", **change)  # a daily-stop host
                 self.assertEqual(self.run_cli(), 0, self.output)
 
+    def test_the_plan_says_what_is_missing_without_the_budget_webhook(self):
+        original = self.value("config/host-a.tfvars.json")
+        for value, line, options in ((True, None, 0), (False, "a: " + config.WEBHOOK_OFF, 1),
+                                     ("false", "a: budget_webhook has no effect: write false without quotes; the webhook stays", 0)):
+            with self.subTest(value=value):
+                self.reset()
+                for ref in (BASE, HEAD):
+                    self.put(ref, "config/host-a.tfvars.json", dict(original, budget_webhook=value))
+                self.assertEqual(self.run_cli(), 0, self.output)
+                self.assertIs(self.host_variables()["budget_webhook"], value is not False)
+                self.assertEqual("budget_webhook" in self.output, line is not None)
+                self.assertIn(line or "", self.output)
+                inits = [r["argv"] for r in self.records("terraform") if Path(r["directory"]).name == "host" and r["argv"][0] == "init"]
+                self.assertEqual("-var=budget_webhook=false" in inits[-1], bool(options))
+        self.reset()
+        self.always_on(budget_webhook=False)
+        self.assertEqual(self.run_cli(), 1)
+        self.assertIn("always_on needs the budget webhook", self.output)
+        self.assertFalse([r for r in self.records("terraform") if Path(r["directory"]).name == "host"])
+
     def test_a_refused_host_setting_is_named(self):
         # Azure allows the parentheses. The operator must read why this product refuses them.
         target = self.value("config/targets/a.json")

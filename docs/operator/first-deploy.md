@@ -289,7 +289,7 @@ six hours, write a larger number. The usual reasons:
 | `prepare-failed` or `verification-failed` | the host could not install Docker, or could not download or check the kit. Often a download failed. Dispatch again once: the run repeats this step. If it fails again, report it, and run no command on the VM, for the same reason as for `agent-unavailable`. The people who fix it can find the cause as in [the notes on exit 7](../../hosting/paperclip-hermes/terraform/modules/host/bootstrap/README.md#machine-contract) |
 | `unsafe-host` | a system file on the host has the wrong owner or permissions. Do not dispatch again: report it |
 | `shutdown-window` | wait until more than 150 minutes before `shutdown_time`. This also holds with `always_on`: the server does not stop then, but its nightly backup starts 45 minutes before that time |
-| `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
+| `always-on-settings` | `always_on` is `true`, but `operator_email` or a value of `alert_application` is missing in `config/host-<target>.tfvars.json`, or still a placeholder, or `budget_webhook` is `false`. The text names it. Fill it in ([A12](first-install.md#a12-commit-the-instance-configuration)) in a pull request. Nothing in Azure changed |
 | `always-on-too-early` | `always_on` is `true`, but this server is not completely installed, or its ops callers are not on `main` ([B6](#b6-hand-off-the-ops-callers-owner-trust-step)). Until then no workflow can stop it, so it needs Azure's daily stop. Remove `always_on` in a pull request, finish the install and B6, then [switch it on](#switch-it-on). Nothing in Azure changed |
 | `resize-failed` | the size change did not work. Read the text: the server runs on the old size, or it is **off**. See [If the run stops with `resize-failed`](#if-the-run-stops-with-resize-failed) |
 | `vm-size-settings` | `vm_size` or `allowed_vm_sizes` in `config/host-<target>.tfvars.json` is wrong. Only sizes of the families Basv2, Dasv5 and Easv5 are allowed ([Change the size](#change-the-size)), and `allowed_vm_sizes` must be a list with at least one size. `ph-plan` refuses the same values. Correct it in a pull request. Nothing in Azure changed |
@@ -815,7 +815,8 @@ setting with `always-on-too-early`. Do the steps in this order.
 2. **Prepare.** Choose the [budget](cost.md#budget-for-a-server-that-runs-24-hours-a-day), and
    [set a GitHub usage alert](cost.md#set-a-github-usage-alert). Check that `operator_email` in
    `config/host-<target>.tfvars.json` is an inbox that you read, and that `alert_application` has its three values
-   ([A12](first-install.md#a12-commit-the-instance-configuration)). `ph-plan` and `ph-deploy` refuse `always_on` without them.
+   ([A12](first-install.md#a12-commit-the-instance-configuration)). `ph-plan` and `ph-deploy` refuse `always_on` without them, and with
+   `"budget_webhook": false`.
 3. **Start the server** with [`ph-power`](#b6-hand-off-the-ops-callers-owner-trust-step) if it is off. Otherwise the deploy in step
    5 turns it off again at its end.
 4. **Change the setting by pull request.** In `<instance-dir>`:

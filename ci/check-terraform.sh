@@ -25,6 +25,28 @@ fi
 snapshot=$(mktemp)
 rendered_trust=$(mktemp -d)
 trap 'rm -f "$snapshot"; rm -rf "$rendered_trust"' EXIT
+mock_test() {
+  local stack=$1 suite=$2
+  shift 2
+  # Verbose JSON exposes actual mocked resource changes, including nested AVM resources.
+  mock_log=$(mktemp)
+  if ! terraform -chdir="$stack" test -json -verbose "-junit-xml=$rendered_trust/$suite.xml" "$@" > "$mock_log"; then
+    cat "$mock_log"
+    rm -f "$mock_log"
+    exit 1
+  fi
+  python3 hosting/paperclip-hermes/tools/check-mock-plans.py "$mock_log"
+  python3 - "$mock_log" <<'PYCODE'
+import json
+import sys
+for line in open(sys.argv[1]):
+    event = json.loads(line)
+    if event.get("type") == "test_summary":
+        print(event["@message"])
+PYCODE
+  rm -f "$mock_log"
+  python3 -m ci.count_tests "$suite" "$rendered_trust/$suite.xml"
+}
 while IFS= read -r -d '' stack; do
   if ! find "$stack" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tf.json' \) -print -quit | read -r; then
     continue
@@ -46,25 +68,14 @@ while IFS= read -r -d '' stack; do
   fi
   terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly
   terraform -chdir="$stack" validate
-  # Verbose JSON exposes actual mocked resource changes, including nested AVM resources.
-  mock_log=$(mktemp)
-  suite=terraform-$(basename "$stack")
-  if ! terraform -chdir="$stack" test -json -verbose "-junit-xml=$rendered_trust/$suite.xml" > "$mock_log"; then
-    cat "$mock_log"
-    rm -f "$mock_log"
-    exit 1
+  mock_test "$stack" "terraform-$(basename "$stack")"
+  if [[ "$stack" == "$stacks/host" ]]; then
+    # The same host without the budget webhook. That setting selects a module source, so init needs it too.
+    terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly -var=budget_webhook=false -test-directory=tests-no-webhook
+    mock_test "$stack" terraform-host-no-webhook -var=budget_webhook=false -test-directory=tests-no-webhook
+    # Go back to the default source. Otherwise the next command stops with "Module source has changed".
+    terraform -chdir="$stack" init -backend=false -input=false -lockfile=readonly
   fi
-  python3 hosting/paperclip-hermes/tools/check-mock-plans.py "$mock_log"
-  python3 - "$mock_log" <<'PYCODE'
-import json
-import sys
-for line in open(sys.argv[1]):
-    event = json.loads(line)
-    if event.get("type") == "test_summary":
-        print(event["@message"])
-PYCODE
-  rm -f "$mock_log"
-  python3 -m ci.count_tests "$suite" "$rendered_trust/$suite.xml"
   if [[ "$stack" == "$stacks/tailnet" ]]; then
     # Mocks cannot show what the provider makes of a real answer, so also run the real provider against a local fake API.
     python3 hosting/paperclip-hermes/tools/tests/tailnet_provider_check.py "$stack/.terraform/providers"
