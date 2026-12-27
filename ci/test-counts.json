@@ -1,8 +1,8 @@
 {
-  "ci-tests": {"floor": 309, "must_run": []},
+  "ci-tests": {"floor": 310, "must_run": []},
   "risk-map": {"floor": 27, "must_run": []},
   "sf-required": {"floor": 30, "must_run": []},
-  "tools": {"floor": 1853, "must_run": []},
+  "tools": {"floor": 1876, "must_run": []},
   "journal-compat": {
     "floor": 6,
     "must_run": ["test_journal_compat.JournalCompatTestCase.test_previous_release_reads_new_journal"]
@@ -16,8 +16,8 @@
       "hosting.paperclip-hermes.kit.tests.test_runtime_scripts.HermesTests.test_bot_names_runs_hermes_as_its_own_user"
     ]
   },
-  "bats-ci": {"floor": 27, "must_run": []},
-  "bats-bootstrap": {"floor": 241, "must_run": []},
+  "bats-ci": {"floor": 28, "must_run": []},
+  "bats-bootstrap": {"floor": 242, "must_run": []},
   "terraform-host": {"floor": 47, "must_run": []},
   "terraform-host-no-webhook": {"floor": 11, "must_run": []},
   "terraform-tailnet": {"floor": 14, "must_run": []},

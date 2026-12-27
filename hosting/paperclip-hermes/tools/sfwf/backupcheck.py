@@ -15,7 +15,7 @@ import re
 import tempfile
 import time
 
-from . import azure, context, ops, timeguard
+from . import azure, context, ops, receipts, timeguard
 
 # kit_modified is not required: a backup of v0.11.0 or earlier does not have it.
 METADATA = frozenset("kit_commit image_digests image_count schema schema_count recipient_fp target vm_id backup_id completed_at reason".split())
@@ -146,6 +146,8 @@ def verify(target=None, *, clock=None):
         # Lifecycle applies to backups/, never to receipts/. Retention therefore
         # measures service timestamps of blobs that still exist, not old receipts.
         listed = azure.blob_list(target, storage_account, "backups", "backups/", identity="ops")
+        # A vault switch gave each older archive a new name; its receipt keeps the old one. Without a switch this is empty.
+        mapping = receipts.migration_map(target) or {}
         names = set()
         for blob in listed:
             name = blob.get("name", "")
@@ -161,7 +163,7 @@ def verify(target=None, *, clock=None):
         # lifecycle deletes a backup blob after 45 days, but its stop receipt
         # is still read for up to 47, and a receipt proves the backup happened.
         history = list(backups)
-        backups = [v for v in backups if v.get("blob") in names or
+        backups = [v for v in backups if mapping.get(v.get("blob"), v.get("blob")) in names or
                    run.now()-timeguard.instant(v["completed_at"]) <= timedelta(days=45)]
         days, previous = set(), None
         if not backups and run.receipts_valid and ops.fenced(target) and backed_up_before(target, storage_account):
@@ -181,6 +183,7 @@ def verify(target=None, *, clock=None):
                 if not re.fullmatch(r"backups/paperclip-hermes-[A-Za-z0-9_-]+-[0-9a-f]+\.tar\.age", name):
                     finding("Invalid backup blob name.", "name")
                     return
+                name = receipts.resolve(name, mapping)
                 props = azure.blob_properties(target, storage_account, "backups", name, identity="ops")
                 metadata = props.get("metadata") or {}
                 if any(k not in metadata or metadata[k] is None or metadata[k] == "" for k in METADATA):

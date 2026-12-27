@@ -13,7 +13,8 @@ test. Alongside it are Terraform modules, an operator bootstrap and GitHub Actio
 Azure deployment. That Azure code is tested only offline, with mock providers and stubbed
 cloud CLIs, and this repository contains no evidence of a live Azure deployment.
 
-**What you need** to install it on Azure: an organization on GitHub Enterprise where you are an owner,
+**What you need** to install it on Azure: an organization on GitHub Enterprise where you are an owner
+(your settings are in a private repository, and only with Enterprise can a deployment from one wait for your approval),
 an Azure subscription where you have the Owner role (two are recommended), the Application Administrator role
 in Microsoft Entra ID (after v0.11.0 you can [do without it](docs/operator/first-install.md#install-without-the-budget-webhook),
 with less protection against costs), a Tailscale network that you administer, a second GitHub account for the agents, and a Linux

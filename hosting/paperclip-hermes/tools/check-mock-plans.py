@@ -466,6 +466,7 @@ def host_reader_checks(runs):
     yield "first plan: custom_data", bool(invariants["custom_data"]) and invariants["custom_data"] == terraform._planned_input(first)
     yield "first plan: agent digest", terraform.azure.agent_digest(invariants["custom_data"]) == invariants["agent_sha256"]
     yield "host state: the VM's ID, type and tags", terraform._vm_resource(vm) and vm["values"]["id"].startswith("/subscriptions/") and isinstance(vm["values"]["tags"], dict)
+    yield "host state: the VM's size", bool(terraform.azure.live_size(vm["values"]["body"]["properties"]))
     yield "host state: the data disk's ID", disk.startswith("/subscriptions/")
     yield "host state: the VM holds no custom_data", accepted not in json.dumps(vm["values"])
     yield "host state: the accepted custom_data", terraform.stored_custom_data(host) == accepted

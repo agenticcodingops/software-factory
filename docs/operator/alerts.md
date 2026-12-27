@@ -68,7 +68,7 @@ closes the other issues that ask for a server in use.
 | `trust-drift` (the title is `Trust drift`) | Azure differs from the trust configuration on `main` | if a pull request that changes `config/instance.tfvars.json` is open after a trust run, merge it first. Otherwise run the `trust` command of [A8](first-install.md#a8-create-the-vault-and-identities-trust) with `--apply` | Yes, after the next daily run without a change |
 | `agent-unavailable` | the server did not answer the workflow | `ph-ops` tries again. If it stays for a day, start the server with `ph-power`. On a first install, see [B4](first-deploy.md#b4-when-the-run-stops) | Yes for the one from `ph-ops`. One from another workflow: by hand |
 | `host-uninitialized` | the server has no complete install and no backup yet | finish the install ([B4](first-deploy.md#b4-when-the-run-stops)) | Yes for the one from `ph-ops`. One from another workflow: by hand |
-| `selftest-failed` | a `ph-selftest` run found a fault | read the run and report it | By hand |
+| `selftest-failed` | a `ph-selftest` run found a fault. The text names the test | [Run the self-tests](live-checks.md#run-the-self-tests), the table at its end | By hand |
 
 ## Queue and cancelled runs
 
@@ -87,7 +87,7 @@ closes the other issues that ask for a server in use.
 | `host-first-backup-failed` | a restored server has no first backup yet | report it | By hand |
 | `teardown-failed` | a teardown stopped, or you must still delete the Tailscale device by hand | [Teardown](teardown.md) | By hand |
 | `decommission-unreachable` (the title is `Decommission requires approval`) | a server that you are removing cannot be reached | do what the text says | By hand |
-| `old-trust-destroy` | after a move of the vault, the old one can go | do what the text says | Yes |
+| `old-trust-destroy` | after a move of the vault, the old one is not needed any more, but this release cannot remove it | do what the text says, and leave the issue open | Yes, but not in this release |
 | `barrier-leak` | a move of the vault found files that it did not expect | stop the move and report it | By hand |
 
 ## Names that you do not get

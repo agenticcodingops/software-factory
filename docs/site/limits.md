@@ -43,7 +43,7 @@ These checks need a real deployment, so they are still open:
 - The live denial test P1 has not run. It checks that a workflow which is not approved gets no access. The ADR says that offline success cannot replace it ([ADR 0001, WP6 amendment](../adr/0001-azure-deployment.md#architecture)).
 - Tailscale: minting keys for an owned tag through a federated identity, creating federated identities through the API, and the read-only and settings scopes are unverified ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
 - Budgets: whether forecast alerts drive action groups, and whether `BillingMonth` works for the offer, are unverified ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
-- Paperclip image provenance and tag immutability are unconfirmed ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
+- Paperclip image provenance and tag immutability are unconfirmed: upstream signs its `master` images, not its release images ([ADR 0001, Risks](../adr/0001-azure-deployment.md#risks-and-open-questions)).
 
 The operator guide collects the checks that a first install can settle: [Live checks](../operator/live-checks.md) and [Alert drills](../operator/alert-drills.md).
 

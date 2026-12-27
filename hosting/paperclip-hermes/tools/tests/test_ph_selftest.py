@@ -4,12 +4,14 @@ Tests take an injected transport; the host job runs against the offline world
 (fixtures/deploy/world.py). selftest.now is patched; nothing leaves the process.
 """
 
+import contextlib
 from datetime import timedelta
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -122,15 +124,45 @@ class SelftestTestCase(World, unittest.TestCase):
 
     def test_host_plan_keeps_the_live_size(self):
         values = {"vm_size": "Standard_B2as_v2", "allowed_vm_sizes": ["Standard_B2as_v2", "Standard_B4as_v2"]}
-        state = json.dumps(w.host_state.state(w.host_state.vm("recorded", tags={}), w.host_state.invariants("recorded")))
-        for live, expected in ((dict(vm_size="Standard_B4as_v2"), "Standard_B4as_v2"), (None, "Standard_B2as_v2")):
-            with self.subTest(live), mock.patch.object(deploy, "host_stack", return_value=mock.MagicMock()), \
-                    mock.patch.object(selftest.terraform, "tf", return_value=state), \
+        body = {"properties": {"hardwareProfile": {"vmSize": "Standard_B4as_v2"}}}
+        vm = [w.host_state.vm("recorded", tags={}, body=body), w.host_state.invariants("recorded")]
+        for resources, expected in ((vm, "Standard_B4as_v2"), ([], "Standard_B2as_v2")):
+            with self.subTest(expected), mock.patch.object(deploy, "host_stack", return_value=mock.MagicMock()), \
+                    mock.patch.object(selftest.terraform, "tf", return_value=json.dumps(w.host_state.state(*resources))), \
                     mock.patch.object(config, "load_host_variables", return_value=dict(values)), \
-                    mock.patch.object(selftest.azure, "vm_show", return_value=live), \
+                    mock.patch.object(selftest.azure, "vm_show", side_effect=AssertionError("the production job is no host job")), \
                     mock.patch.object(selftest, "_speculative") as plan:
                 selftest.Transport(w.TARGET).host_plan()
                 self.assertEqual(plan.call_args.args[1]["vm_size"], expected)
+
+    def test_the_plan_of_self_tests_5_and_6_reads_the_live_tailnet(self):
+        for environment, refresh in (("plan", True), ("production", False)):
+            calls = []
+
+            def tf(directory, *args, **auth):
+                calls.append((args, auth["identity"]))
+                return json.dumps({"resource_changes": []})
+            directory = tempfile.TemporaryDirectory()
+            self.addCleanup(directory.cleanup)
+            with self.subTest(environment), mock.patch.object(selftest.terraform, "tf", tf), \
+                    mock.patch.object(deploy, "tailnet_variables", return_value=({}, "")), \
+                    mock.patch.object(deploy, "tailnet_environment", contextlib.nullcontext), \
+                    mock.patch.object(selftest.planmod, "tailnet_environment", contextlib.nullcontext), \
+                    mock.patch.object(selftest.planmod, "stack_copy", lambda stack: contextlib.nullcontext(Path(directory.name))), \
+                    mock.patch.object(selftest.planmod, "terraform_path"), mock.patch.object(selftest.planmod, "init"), \
+                    mock.patch.object(deploy, "_init"):
+                selftest.Transport(w.TARGET).tailnet_plan(issue_join_key=False, environment=environment)
+                ((args, identity),) = [call for call in calls if call[0][0] == "plan"]
+                self.assertEqual("-refresh=false" not in args, refresh, args)
+                self.assertIn("-lock=false", args)
+                self.assertEqual(identity, "plan" if refresh else "deploy")
+
+    def test_test7_does_not_say_that_azure_accepts_the_budget(self):
+        budget = {"type": "azurerm_consumption_budget_subscription", "change": {"after": {"time_grain": "BillingMonth"}}}
+        self.transport.host_plan = lambda: {"resource_changes": [budget]}
+        result, reason = selftest.test7(self.transport)
+        self.assertEqual(result, "pass")
+        self.assertIn("Azure was not asked", reason)
 
     def test_job_placement(self):
         self.assertEqual((selftest.HOST_TESTS, selftest.PRODUCTION_TESTS, selftest.PLAN_TESTS), ((1, 8, 9), (2, 4, 7), (3, 5, 6)))

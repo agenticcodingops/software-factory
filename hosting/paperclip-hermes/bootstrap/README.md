@@ -504,6 +504,21 @@ by themselves, also when they only read; `az rest` does not. So `check` uses `az
 [register by default](https://learn.microsoft.com/en-us/azure/azure-resource-manager/management/azure-services-resource-providers).
 The one exception, `az storage account list`, runs only after `az provider show` says that `Microsoft.Storage` is registered.
 
+### The audit after the setup
+
+`audit` finds what stayed behind ([how to use it](../../../docs/operator/live-checks.md#look-for-roles-and-tags-that-stayed-behind)). It
+only reads, needs only `Reader`, and refuses `--apply`. While another bootstrap command holds the local lock, it stops before it asks Azure.
+The exit code is 1 if a point is `FOUND` or `NOT KNOWN`.
+
+| Point | `FOUND` | Source of what is right |
+| --- | --- | --- |
+| Interrupted bootstrap runs | an entry in `assignments.json` or `locks.json` | both files are empty after each run |
+| Roles, for each subscription | in our resource groups: every other role assignment. Elsewhere: one for an identity of the trust, or one of a custom role of this instance | `role_assignment_ids` in `config/receipts/trust-deallocator-roles.json`: `trust --apply` writes there the ID of every role assignment in the Terraform state. A change of a role that Terraform knows shows up in the next `trust` |
+| The role of the budget webhook | no Logic App in the resource group has this principal | the Logic Apps in Azure |
+| Tags, for each target and the drill | a recovery window that ended, half of the recovery tags, a malformed value, or a date later than `tools/sfwf/timeguard.py` allows | the tag writers in `tools/sfwf/azure.py` |
+
+It does not read the Activity Log, so it does not say who wrote a tag. It has offline tests only.
+
 ## Deploy handoff
 
 `ph-deploy` (per target; `target` required on dispatch, resolved from the changed
@@ -703,12 +718,28 @@ Prerequisites: an instance `ph-vault-move.yml` caller with workflow refs for it
 entry per target at a release that contains the vault move (the barrier dispatches
 it with `delegation_probe=true`).
 
-1. Rerun the ordinary full `trust` command with `--vault-subscription` naming the
-   destination subscription and `--apply`, so the destination vault exists with its
-   normal workflow roles. Fill `vault_move.destination` in
+1. First read `targets` in `config/instance.tfvars.json`. If a target there has
+   `rg_managed_by` `trust`, which is the default, or no `rg_managed_by`, stop here:
+   this release cannot move that vault. The destination trust starts with an empty
+   Terraform state, so it would create the resource group of that target. But the
+   group exists already, with the running host in it: the apply would fail when a
+   part of the destination exists. Do not import the group, because then two trusts
+   would own it. Issue #93 tracks this case.
+   If every target has `host`, make a separate instance directory for the
+   destination: a private copy of the instance directory. In the copy, set a new `prefix` and a new
+   `state_account_name` in `config/instance.tfvars.json`. Rerun the ordinary full
+   `trust` command with `--instance-dir` naming the copy, `--vault-subscription`
+   naming the destination subscription and `--apply`, so the destination vault
+   exists with its normal workflow roles. Do not run it in the directory of the
+   running instance: `trust` writes the vault that it creates into
+   `bootstrap.json`, `config/instance.tfvars.json` and `config/targets/<t>.json`, so
+   the configuration would name the new vault without a move. Use the copy only
+   for the destination `trust`; every later step uses the directory of the running
+   instance. There, fill `vault_move.destination` in
    `config/instance.tfvars.json` (account, container `backups`, subscription,
    tenant, state account, staging account and the real client IDs of `plan`, `ops`,
-   `deploy`, `restore` and `mint`) with `state` still `none`, through review. The
+   `deploy`, `restore` and `mint`, which are under `client_ids.vault` in
+   `config/targets/<t>.json` of the copy) with `state` still `none`, through review. The
    destination must be in the same tenant as the source and as every active
    target: switch refuses `vault-move-target-tenant` for a target in another
    tenant, whose target-side identities belong to the source trust (a follow-up).
@@ -724,8 +755,9 @@ it with `delegation_probe=true`).
    that trust's own deallocator role and the roles its condition accepts. Each
    host's guardrail assignment keeps the source trust's deallocator role until
    the repoint in step 10, and the destination deploy identity can delete it
-   only if the destination trust accepted it. Merge the receipt with the
-   destination block; switch refuses `vault-move-deallocator-role` while an
+   only if the destination trust accepted it. Add the destination's entry from the
+   receipt in the copy to the receipt of the running instance, and merge it with
+   the destination block; switch refuses `vault-move-deallocator-role` while an
    active host's role is not accepted by the destination trust's entry (the
    source trust's list in `config/instance.tfvars.json` does not count).
 2. `sf-bootstrap.sh vault-move --phase prepare --apply`. It refuses while a
@@ -776,6 +808,10 @@ it with `delegation_probe=true`).
    paused, commit the new `config/receipts/vault-move.json`, then dispatch switch
    again. The check runs once per switch run; from then until the merge only
    the pause protects the states.
+   Switch also refuses `vault-move-no-restorable-archive` when no copied backup
+   with data comes from a kit of v0.10.0 or later: verify (step 8) could not restore
+   any of them. A canary holds no data and does not count. So take a good backup with such a kit before step 3. After the fence, new
+   backups go to the destination, and verify does not accept them.
    The switch job holds `deploy` on both sides only for this lineage and serial
    read, because `plan` has no `ph-vault-move` federation; the job stays in
    `production` and pinned to its workflow SHA. One trust has one deploy
@@ -819,9 +855,18 @@ it with `delegation_probe=true`).
     committed host input, so the alert can appear before that run. Azure refuses
     to delete the source role while an assignment uses it, and a rebuild after the
     destroy would name a deleted role. When the alert appears and every repointed
-    active host has had a successful ph-deploy, run step 9 again, destroy the
-    old (source) trust stack under the Owner's login, then set
-    `vault_move.old_trust_destroyed` to `true` through review.
+    active host has had a successful ph-deploy, run step 9 again. Then stop:
+    this release cannot retire the old vault. `terraform destroy` of the old
+    (source) trust stack stops at the plan and deletes nothing.
+    These resources in `terraform/modules/trust/main.tf` have `prevent_destroy`:
+    `azurerm_role_definition.target`, `terraform_data.trust_home` and, when the
+    targets are in another tenant than the vault,
+    `azurerm_resource_group.target_identities`. Do not remove this protection: the
+    same stack owns the resource group of each target with `rg_managed_by`
+    `trust`, so the destroy would include the group of a running host. Keep the
+    old trust, leave the alert open and do not set
+    `vault_move.old_trust_destroyed` to `true`. The old vault still costs money.
+    Issue #93 tracks a way to remove only the old vault.
 
 ### The barrier stage machine
 
@@ -953,6 +998,8 @@ Real move, in order:
    (`last-restore.json`, PR15) before its fence. The move restore runs the fence
    backup's own kit, so the fence refuses `restore-evidence-unsupported` before it
    changes messaging when the old host's `sfctl status` has no `last-restore` key.
+   That kit must also know `restore-activate`, else the fence refuses
+   `restore-activate-unsupported` at the same point.
 1. `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`.
    A real target may add at most one foreign tenant: a second refuses
    (`Multiple foreign target tenants require an Owner-reviewed root composition`).
@@ -984,10 +1031,11 @@ Real move, in order:
 5. `dispatch ph-move phase=authorize from_target=OLD to_target=NEW` (production),
    from a caller pinned at the old target's approved release. It refuses
    `move-manifest-invalid` unless the committed fence manifest names the newest
-   trusted fence receipt, and `move-restore-unproven` unless the new host's
-   `last-restore.json` names the fence backup on this VM; then rebuild the new
-   target (`ph-teardown mode=destroy`, prepare and restore again). Within 24 h of the
-   new target's `sf-approved-sha`, do the decision-4 Owner step for its four ops
+   trusted fence receipt, `fence-receipts-invalid` when a fence receipt cannot be
+   checked (see "Only trusted receipts count" below), and `move-restore-unproven`
+   unless the new host's `last-restore.json` names the fence backup on this VM;
+   then rebuild the new target (`ph-teardown mode=destroy`, prepare and restore
+   again). Within 24 h of the new target's `sf-approved-sha`, do the decision-4 Owner step for its four ops
    refs: `sf-bootstrap.sh oidc-probe --apply`, then
    `sf-bootstrap.sh trust --vault-subscription VAULT --target NEW --subscription NEW_SUBSCRIPTION --resource-group RG --location REGION --role-home-target HOME --apply`
    (it stages the callers), then `sf-handoff.py` with the manifest, review and
@@ -1065,13 +1113,26 @@ host is running or a start is logged. To retry:
 
 Only trusted receipts count: one whose oldest blob version is a complete fence
 record of the old target and whose run GitHub shows as a successful ph-move
-fence job. Hosts can write receipts (the backups SAS), so any other receipt is
-ignored, stays in the vault and raises a `deploy-failed` alert keyed
-`fence-receipt-untrusted-<name>`: investigate it as a possible host compromise.
-Two trusted receipts that disagree refuse `fence-receipts-invalid`: stop and
-investigate both receipts and their runs with the operator, since a real fence
-needs a running old host. A receipt for another destination refuses
+fence job. Hosts can write receipts (the backups SAS), so a receipt that is
+shown to be false or out of date is ignored, stays in the vault and raises a
+`deploy-failed` alert keyed `fence-receipt-untrusted-<name>`: investigate it as
+a possible host compromise. A receipt for another destination refuses
 `phase-finished`: finish or abort that move first.
+
+The fence, authorize and decommission refuse `fence-receipts-invalid` in two
+cases. The text of the refusal says which one it is:
+
+- **A receipt cannot be checked** ("may be the newest one and cannot be
+  checked"): its blob or its GitHub run is unreadable, or its content is invalid.
+  Dispatch the phase again, because GitHub or Azure may have been unreachable for
+  a moment. If it refuses again, investigate that receipt as a possible host
+  compromise. To continue without it, give up the earlier fences: do the steps of
+  "Retrying the move after an abort", with the hostname check before the old host
+  starts, and fence again. The fence ignores that receipt when the old host runs,
+  and every phase ignores it when a trusted fence is newer. After release-source
+  there is no abort: raise it with the operator.
+- **Two trusted receipts disagree**: stop and investigate both receipts and their
+  runs with the operator, since a real fence needs a running old host.
 
 Drill, in order. Drill targets are config only: they live in the vault
 subscription in `rg-<prefix>-drill`, never enter `trust` and never count as a

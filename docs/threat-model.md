@@ -144,7 +144,7 @@ In an instance repository, a gate lets agents merge only version bumps that it c
 | A plan of a pull request changes something, or signs in with values of the pull request (E) | It never applies. Its sign-in values come from the base branch | [test_ph_plan.py][plan]: `test_applies_nothing`, `test_credentials_from_trusted_base` |
 | State or a plan shows a secret (I) | No secret resources. The plan as JSON is not kept. Only the join key is in state: it works once, for one hour | [test_terraform_contract.py][contract]: `test_secret_resource_and_pem_rejections`; [test_sfwf_terraform.py][tf]: `test_guard_does_not_persist_sensitive_plan_json`, `test_tailnet_unknown_join_key_applied_then_encrypted` |
 | Terraform changes the tags that say which release is approved (T, E) | The guard and the module refuse it | [test_terraform_guards.py][guards]: `test_all_protocol_tags_changes_removals_and_unknown`; (plan) [host-negative.tftest.hcl][hostneg]: `reject_protocol_tag_injection` |
-| A temporary role stays after the bootstrap (E) | The bootstrap removes it, also after an error, and checks | [bootstrap.bats][bats]: `trust refuses unsafe storage, apply failure and drift with grant cleanup`. **Live: open**, audit in [issue 43][i43] |
+| A temporary role stays after the bootstrap (E) | The bootstrap removes it, also after an error, and checks | [bootstrap.bats][bats]: `trust refuses unsafe storage, apply failure and drift with grant cleanup`. The [audit command][audit] finds one that stayed: `audit accepts exactly the roles that trust --apply recorded, and changes nothing`. **Live: open**, audit in [issue 43][i43] |
 
 ## 7. Run command
 
@@ -227,7 +227,7 @@ there, but in the Paperclip container.
 | A tag of an image moves to other content (T) | Each image has a digest. The gate compares it with the registry | [test_scan_vulnerabilities.py][scan]: `test_compose_uses_all_digest_pins_and_rejects_unpinned_services`; [test_release_notes_gate.py][notes]: `test_digest_mismatch_and_registry_errors_fail_closed` |
 | A malicious new image comes in on its first day (T) | Renovate waits 3 days for container images, also when the date is missing | [check.cjs][renovate]: scenarios `young` and `missing`, for the Paperclip image only |
 | A malicious new action, Terraform version, provider or npm package comes in on its first day (T) | No waiting time ([Renovate README][renovate-readme]). For actions, a gate checks that the commit is that of the tag, and two reviews look at the change | **Open**: no control for the age, [issue 280][i280] |
-| The Paperclip image was not built from its public source (T) | None. The digest only fixes the bytes | **Open**: ADR risk 8, [issue 278][i278] |
+| The Paperclip image was not built from its public source (T) | None. The digest only fixes the bytes. Upstream signs its `master` images, not its release images (checked 2026-12-27) | **Open** until upstream signs releases: ADR risk 8, [issue 278][i278] |
 | An image or package has a known critical hole (E) | CI fails when a fix exists | [test_scan_vulnerabilities.py][scan]: `test_job_reports_all_scans_and_fails_only_on_critical_fixes` |
 | A changed kit archive is downloaded (T) | A checksum, a signed attestation, and a build that gives the same bytes again | [test_release_workflow.py][release]: `test_documented_commands_find_a_changed_or_other_archive`; (text) `test_the_tested_archive_is_attested` |
 | Code in the archive uses the release token (E) | It runs in a job that can only read | (text) [test_release_workflow.py][release]: `test_only_the_read_only_job_runs_the_archives_code` |
@@ -254,6 +254,7 @@ there, but in the Paperclip container.
 [agent]: ../hosting/paperclip-hermes/tools/tests/test_host_agent.py
 [approve]: ../hosting/paperclip-hermes/tools/tests/test_sf_approve.py
 [azure]: ../hosting/paperclip-hermes/tools/tests/test_sfwf_azure.py
+[audit]: operator/live-checks.md#look-for-roles-and-tags-that-stayed-behind
 [backup]: ../hosting/paperclip-hermes/kit/tests/test_backup_restore.py
 [bats]: ../hosting/paperclip-hermes/bootstrap/tests/bootstrap.bats
 [ci-rules]: ci.md#require-green-checks-before-a-merge
