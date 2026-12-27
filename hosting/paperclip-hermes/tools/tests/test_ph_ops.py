@@ -872,6 +872,15 @@ class OpsTests(Fixture, unittest.TestCase):
         self.assertFalse(self.alert_kinds())
         self.assertFalse({v[1][0] for v in self.log if v[0]=="resolve"}&{"stop-outstanding","fenced-running"})
 
+    def test_a_target_that_is_not_fenced_any_more_closes_the_alert_about_it(self):
+        closed=("resolve",("fenced-running","primary","ops"))
+        for vm in (self.vm,None):
+            with self.subTest(vm=vm is not None),mock.patch.object(azure,"vm_show",return_value=vm):
+                self.log.clear();self.assertIsNotNone(self.run_ops());self.assertIn(closed,self.log)
+        self.log.clear()
+        with mock.patch.object(config,"target",side_effect=config.ConfigError):self.run_ops()
+        self.assertNotIn(closed,self.log)  # nobody knows the status
+
     def test_an_unreadable_status_keeps_the_stop_that_is_due(self):
         self.started=self.now-timedelta(hours=15)
         with mock.patch.object(config,"target",side_effect=config.ConfigError):self.run_ops()
@@ -1149,7 +1158,7 @@ class MemoryTests(Fixture, unittest.TestCase):
         with mock.patch.object(azure, "vm_show", return_value=None):
             self.log.clear(); self.run_ops()
             self.assertEqual(self.seen(), ([], [], True))
-            with mock.patch.object(alerts, "resolve", side_effect=lambda kind, *args: self.assertNotEqual(kind, "memory-kill")):
+            with mock.patch.object(alerts, "resolve", side_effect=lambda kind, *args, **kw: self.assertNotEqual(kind, "memory-kill")):
                 self.assertIsNotNone(self.run_ops())  # GitHub refuses it: the run stays green
             self.assertIn("memory alert: notification unavailable", self.status_text())
         with mock.patch.object(azure, "vm_show", side_effect=RuntimeError):

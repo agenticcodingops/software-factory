@@ -1740,11 +1740,11 @@ def ignored_setting(run):
 
 
 def fenced(target):
-    """False also when the configuration cannot be read: a server in use must not lose the stop that is due."""
+    """None, which is no yes, when the configuration cannot be read: a server in use must not lose the stop that is due."""
     try:
         return config.target(target).get("status") == "fenced"
     except config.ConfigError:
-        return False
+        return None
 
 
 # The alerts that ask for a server in use. For a fenced target nothing checks them any more.
@@ -1805,7 +1805,8 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
     target = target or os.environ["SF_TARGET"]
     context.require_host(target)
     run = Run(target, "ph-ops.yml", clock or _utcnow, sleep, deadline)
-    if fenced(target):
+    off = fenced(target)
+    if off:
         return fenced_ops(run)
     try:
         run.begin()
@@ -1878,6 +1879,8 @@ def ops(target=None, *, clock=None, sleep=time.sleep, deadline=None):
             run.transport()
         run.failed = True
         run.lines.append("host observation: failed")
+    if off is False:
+        run.duty("fenced alert", lambda: run.clear("fenced-running", text="Closed: this target is not fenced any more."))
     run.finish()
     return run
 
