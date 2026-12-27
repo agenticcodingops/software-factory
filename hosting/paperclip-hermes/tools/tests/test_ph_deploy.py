@@ -495,10 +495,11 @@ class GuardTests(DeployTestCase):
                 self.assert_untouched()
 
     def test_turning_the_budget_webhook_off_needs_no_override_replace(self):
-        webhook = [{"address": "module.guardrails." + address, "type": kind, "change": {"actions": ["delete"], "before": {}, "after": None}}
-                   for address, kind in (("module.deallocator.azapi_resource.this", "azapi_resource"),
-                                         ('module.action_group["deallocate"].azapi_resource.this', "azapi_resource"),
-                                         ("azurerm_role_assignment.deallocator", "azurerm_role_assignment"))]
+        webhook = [{"address": "module.guardrails." + address, "type": kind, "change": {"actions": ["delete"], "before": before, "after": None}}
+                   for address, kind, before in (
+                       ("module.deallocator.azapi_resource.this", "azapi_resource", {"type": "Microsoft.Logic/workflows@2019-05-01"}),
+                       ('module.action_group["deallocate"].azapi_resource.this', "azapi_resource", {"type": "Microsoft.Insights/actionGroups@2023-01-01"}),
+                       ("azurerm_role_assignment.deallocator", "azurerm_role_assignment", {}))]
         self.host_values["budget_webhook"] = False
         plan = json.loads((FIXTURES / "plan-resume-existing-vm.json").read_text())
         plan["resource_changes"] += webhook

@@ -468,7 +468,8 @@ class TerraformTests(unittest.TestCase):
         for value, expected in ((False, 1), (True, 0), (None, 0)):
             with self.subTest(value=value):
                 self.log.write_text("")
-                terraform._saved_plan(self.root, {} if value is None else {"budget_webhook": value}, target="demo", identity="deploy").close()
+                variables = {"bootstrap_custom_data": CUSTOM, "protocol_tags": {}} | ({} if value is None else {"budget_webhook": value})
+                terraform._saved_plan(self.root, variables, target="demo", identity="deploy").close()
                 init = next(call for call in self.calls() if "init" in call)
                 self.assertEqual(init.count("-var=budget_webhook=false"), expected)
 
