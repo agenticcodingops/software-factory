@@ -611,7 +611,8 @@ if exe == 'az':
         action = args[2]
         if action == 'create':
             assignment = {'id': option('--scope') + '/providers/Microsoft.Authorization/roleAssignments/' + option('--name'),
-                          'principalId': option('--assignee-object-id'), 'roleDefinitionName': option('--role'), 'scope': option('--scope')}
+                          'principalId': option('--assignee-object-id'), 'roleDefinitionName': option('--role'), 'scope': option('--scope'),
+                          'roleDefinitionId': '/fixture/roleDefinitions/' + option('--role')}
             state['assignments'].append(assignment)
             write(DB, state)
             if os.environ.get('SIGNAL_GRANT'):
@@ -842,6 +843,9 @@ if exe == 'terraform':
         roles = [{'address': f'module.trust.azurerm_role_assignment.operator["{name}"]', 'type': 'azurerm_role_assignment',
                   'values': {'scope': f'/subscriptions/{VAULT_SUB}/resourceGroups/rg-example-vault/providers/Microsoft.Storage/storageAccounts/example{name}/blobServices/default/containers/{name}'}}
                  for name in ('state', 'backups', 'staging')]
+        for r in roles:
+            r['values']['id'] = r['values']['scope'] + '/providers/Microsoft.Authorization/roleAssignments/' + str(uuid.uuid5(uuid.NAMESPACE_DNS, r['address']))
+        roles[0]['values']['id'] += '|tenant-placeholder'
         out({'values': {'root_module': {'child_modules': [{'resources': roles}]}}})
     if command_args[:2] == ['state', 'list']:
         out('' if state.get('revoked') else 'module.trust.module.identities["ops"].azurerm_federated_identity_credential.this["github"]\nmodule.trust.azurerm_role_assignment.operator["state"]\nmodule.trust.azurerm_role_assignment.operator["backups"]\nmodule.trust.azurerm_role_assignment.operator["staging"]\nmodule.trust.azurerm_resource_group.vault\n', raw=True)
