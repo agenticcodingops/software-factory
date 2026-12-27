@@ -474,6 +474,53 @@ class LinesThatRanTests(unittest.TestCase):
         self.assertEqual(self.ran("try:\n    a\nexcept NameError: b = 1\n"), {1, 2})
         self.assertEqual(self.ran("if 0:\n    a\nelse: b = 1\n") & {3}, {3})
 
+    STOPS = """
+import contextlib
+def check(): raise ValueError
+class lock:
+    def __enter__(self): check()
+    def __exit__(self, *_): pass
+    async def __aenter__(self): check()
+    async def __aexit__(self, *_): pass
+def start(call):
+    with contextlib.suppress(ValueError):
+        result = call()
+        if hasattr(result, "send"):
+            result.send(None)
+"""
+
+    def ran_until_it_stops(self, code, call="start(f)", start="def f(user=None):\n    "):
+        """Return the numbers of the lines of the code that count as run. The code is the block of a function."""
+        lines = self.ran(self.STOPS + start + code + "\n", call)
+        return {line - self.STOPS.count("\n") - 1 for line in lines if line > self.STOPS.count("\n") + 1}
+
+    def test_only_the_first_statement_on_a_line_is_proven(self):
+        for code in ("with lock(): user.admin", "with lock() as a, a: user.admin", "with lock(): pass; user.admin", "class A(check()): b = user.admin",
+                     "check(); user.admin", "check(); user.name; user.admin", "check(); return user.admin", "check(); user.admin; pass",
+                     "check(); user.admin; global a", "check(); user.f(\n        user.admin)", "check(); user.f(\n        'admin')"):
+            with self.subTest(code=code):
+                self.assertEqual(self.ran_until_it_stops(code), set())
+        self.assertEqual(self.ran_until_it_stops("async with lock(): user.admin", start="async def f(user=None):\n    "), set())
+        for code, proven in (("match user:\n        case 1: user.admin", {1}), ("try: check()\n    except KeyError: user.admin", {1}),
+                             ("try: check(); user.admin\n    finally: user", {2}), ("for a in (): a\n    else: check(); user.admin", set())):
+            with self.subTest(code=code):
+                self.assertEqual(self.ran_until_it_stops(code), proven)
+
+    def test_a_later_line_proves_a_statement_after_other_code(self):
+        for code in ("with a: repr((\n        'b',\n        user))", "user; str(\n        user)", "if a: str(\n        user)", "for b in 'b': str(\n        user)"):
+            with self.subTest(code=code):
+                self.assertEqual(self.ran_until_it_stops(code, "import io; a = io.StringIO(); f()"), set(range(1, code.count("\n") + 2)))
+        self.assertEqual(self.ran("def f(a,\n      b=None): return str(\n    a)\n", "f(1)"), {1, 2, 3})
+        self.assertEqual(self.ran("def f(a,\n      b=None): return str(\n    a)\n"), set())
+        self.assertEqual(self.ran("def f(a,\n      b=None):\n    a; b\n", "f(1)"), {1, 2})  # the call is proven, "b" is not
+
+    def test_code_that_does_nothing_can_share_a_line(self):
+        for code in ("class A(ValueError): pass", "class A(ValueError): ...", "class A(ValueError): 'It is no error.'", "with a: pass", "user; pass",
+                     "user;", "user; b: int", "try: user\n    finally: user", "for b in ():\n        global c\n    else: user"):
+            with self.subTest(code=code):
+                self.assertEqual(self.ran_until_it_stops(code, "import io; a = io.StringIO(); f()"), set(range(1, code.count("\n") + 2)))
+        self.assertEqual(self.ran_until_it_stops("if user: pass"), set())  # nobody was there: before, this could be "if user: raise"
+
     def test_a_line_that_python_never_reports_goes_with_its_statement(self):
         text = "def f(a):\n    global b\n    b = g(\n        'one',\n        'two'\n        'three',\n        a\n    )\n    pass\n\ndef g(*a): pass\n"
         self.assertLessEqual({2, 3, 4, 5, 6, 7, 9}, self.ran(text, "f(1)"))
@@ -482,6 +529,13 @@ class LinesThatRanTests(unittest.TestCase):
     def test_a_part_of_a_statement_that_did_not_run_is_not_proven(self):
         text = "def f(a):\n    return (a.one\n            if a else\n            None.two)\n"
         self.assertEqual(self.ran(text.replace("a.one", "a"), "f(1)") & {2, 4}, {2})
+
+    def test_a_comprehension_over_nothing_shows_only_on_lines_of_its_own(self):
+        text = "def f(us):\n    return list(\n        u.admin\n        for u in us\n        if u.ok\n    )\n"
+        self.assertEqual(self.ran(text, "f([])") & {3, 4, 5}, {4})
+        self.assertEqual(self.ran(text.replace("list(", "[").replace("    )", "    ]"), "f([])") & {3, 4, 5}, {4})
+        # A limit that the guide names: the line ran, and nothing says that "u.admin" did not.
+        self.assertEqual(self.ran("def f(us):\n    return [u.admin for u in us if u.ok]\n", "f([])"), {1, 2})
 
     def test_code_that_python_drops_did_not_run(self):
         self.assertNotIn(3, self.ran("def f():\n    if False:\n        raise PermissionError\n    return 1\n", "f()"))

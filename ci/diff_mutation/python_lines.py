@@ -11,11 +11,13 @@ from collections import Counter
 from dataclasses import dataclass
 import difflib
 import io
+from itertools import pairwise
 import keyword
 import tokenize
 
 DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 VALUES = {"True", "False", "None"}  # keywords for Python, but a value for a reader
+FUNCTIONS = (ast.FunctionDef, ast.AsyncFunctionDef)
 BRANCHES = (ast.If, ast.For, ast.AsyncFor, ast.While, ast.ExceptHandler, ast.match_case)  # the block below may not run
 EMPTY = {"else", "try", "finally"}  # the lines below them hold the code
 SKIPPED = {tokenize.COMMENT, tokenize.NL, tokenize.INDENT, tokenize.DEDENT, tokenize.NEWLINE, tokenize.ENDMARKER}
@@ -121,6 +123,32 @@ def changed(before, after):
     return result
 
 
+def _idle(statement):
+    """Say whether a statement does nothing: "pass", a string or "..." alone, "global", or a type hint without a value."""
+    return (isinstance(statement, (ast.Pass, ast.Global, ast.Nonlocal))
+            or isinstance(statement, ast.Expr) and isinstance(statement.value, ast.Constant)
+            or isinstance(statement, ast.AnnAssign) and statement.value is None and bool(statement.simple))
+
+
+def _after_other_code(text, tree):
+    """Return the statements that start on a line after other code, which can stop or pass before it gets to them.
+
+    These are "b()" in "a(); b()", in "with a: b()" and in "def f(): b()". Before them, "try:", "else:" and "finally:" are no
+    code. A statement that does nothing is only named where its block may not run, as in "if a: pass".
+    """
+    source, found = io.StringIO(text).readlines(), []
+    for node in ast.walk(tree):
+        for name, block in ast.iter_fields(node):
+            if not isinstance(block, list) or not block or not isinstance(block[0], ast.stmt):
+                continue
+            first = block[0]
+            if (name == "body" and not isinstance(node, (ast.Try, ast.TryStar)) and (isinstance(node, (*FUNCTIONS, *BRANCHES)) or not _idle(first))
+                    and source[first.lineno - 1].encode("utf-8")[:first.col_offset].strip()):
+                found.append(first)
+            found += [after for before, after in pairwise(block) if before.end_lineno == after.lineno and not _idle(after)]
+    return found
+
+
 def run(text, recorded, traced, dropped):
     """Return the lines of a file that surely ran.
 
@@ -132,18 +160,18 @@ def run(text, recorded, traced, dropped):
         if recorded & statement.lines.keys():
             # Python reports no event for some lines of a longer statement, such as one with only a string.
             result |= {line for line in statement.lines if line in recorded or line not in traced}
-    source = io.StringIO(text).readlines()
     for node in ast.walk(tree):
         if isinstance(node, (ast.Global, ast.Nonlocal)):
             result.update(range(node.lineno, node.end_lineno + 1))  # Python never runs it, it only reads it
-        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, *BRANCHES)):
-            continue
-        first, last = node.body[0], node.body[-1].end_lineno
-        # "if a: b()" and "def f(): b()" are one line. It runs without b(), so its record proves nothing about b().
-        joined = source[first.lineno - 1].encode("utf-8")[:first.col_offset].strip()
-        if joined:
-            result.difference_update(range(first.lineno, last + 1))
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and (joined or recorded.isdisjoint(range(first.lineno, last + 1))):
+    later = _after_other_code(text, tree)
+    for statement in later:
+        # The record of its first line is that of the code before it. Only a later line of its own shows that it ran.
+        if recorded.isdisjoint(range(statement.lineno + 1, statement.end_lineno + 1)):
+            result.difference_update(range(statement.lineno, statement.end_lineno + 1))
+    for node in ast.walk(tree):
+        if isinstance(node, FUNCTIONS):
+            first = node.body[0]
             # An import runs the first lines of a function, with its defaults. Only a call runs the function.
-            result.difference_update(range(node.lineno, first.lineno))
+            if recorded.isdisjoint(range(first.lineno + (first in later), node.body[-1].end_lineno + 1)):
+                result.difference_update(range(node.lineno, first.lineno))
     return result - dropped

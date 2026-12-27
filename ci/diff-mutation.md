@@ -174,8 +174,9 @@ not sure about counts as not run:
 - **No record.** The tests failed in that run, or the data is missing or cannot be read, for example because a `conftest.py` ends pytest with
   `os._exit()`. All these lines then fail, and the report says that they count as not run, and why.
 - **A line that only an import runs:** the first lines of a function, with its defaults, count only when a test also calls the function.
-- **A block on the line of its condition,** such as `if user.locked: raise PermissionError`, or a function on one line. The record has only the
-  line, so it cannot show that the block ran. Put the block on a line of its own.
+- **A second statement on a line,** such as `if user.locked: raise PermissionError`, `with lock: user.admin`, `check(); user.admin` or a function
+  on one line. The record has only the line, so it proves only the first statement. Give each statement a line of its own. A later
+  line of the same statement does prove it, and a second statement that does nothing, as in `class Locked(Exception): pass`, needs no proof.
 - **Code that Python drops,** such as the block below `if False:`.
 
 These never count as a changed line: a comment, a blank line, a docstring, a type hint, a line with only brackets or with brackets after a
@@ -287,8 +288,9 @@ shop.price.x_refund__mutmut_1#c8467931
 - **mutmut works for each function.** One changed line selects every mutant of its function, so old gaps in that function count too.
 - **mutmut does not change every kind of code.** See [Parts without mutants](#parts-without-mutants).
 - **A line that the tests run is not a line that they check.** At T3, `return user.name` with a test that calls the function and asserts nothing about
-  the name is only listed. Read these lines in the review. A part of a line that did not run, such as the body of a comprehension over an empty
-  list, does not show in the record. A test in another process, such as `pytest -n` or a command that the test starts, runs
+  the name is only listed. Read these lines in the review. A part of an expression that did not run does not show in the record when it shares
+  its line with a part that ran: `user.admin` in `[user.admin for user in users]` with no users, the message of an `assert`, or what
+  follows a call that raised. On a line of its own, it does. A test in another process, such as `pytest -n` or a command that the test starts, runs
   no line for the gate, so its lines fail. The same can happen when another tracer takes over, such as `pytest --cov`.
 - **An entry for lines names no place.** It also covers the same statements when they come again, alone, in the same function.
   An entry for a removed call covers the same removal again, when the call came back in the same statement.
