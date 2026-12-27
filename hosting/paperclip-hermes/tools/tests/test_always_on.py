@@ -640,6 +640,12 @@ class ConfigTests(unittest.TestCase):
         with self.files(host={"always_on": True}, target=self.ENTRY), self.assertRaises(config.ConfigError):
             config.load_host_variables("primary")
 
+    def test_only_a_json_false_turns_the_budget_webhook_off(self):
+        for value, expected in ((False, False), (True, True), ("false", True), (0, True), (None, True)):
+            with self.subTest(value=value), self.files(host={"budget_webhook": value}):  # no other file is read
+                for result in (config.load_host_variables("primary"), config.host_variables({"budget_webhook": value}, "primary", {}, self.ENTRY)):
+                    self.assertIs(result["budget_webhook"], expected)
+
     def test_no_workflow_reads_the_host_file_for_terraform_in_another_way(self):
         readers = {"config.py", "ops.py", "monitor.py", "plan.py", "tailscale.py", "vaultmove.py"}  # plan.py normalizes; the others read one setting
         found, users = set(), set()
@@ -667,6 +673,9 @@ class ConfigTests(unittest.TestCase):
                     text = config.always_on_refusal(bad, "primary")
                     self.assertIn(key + " in config/host-primary.tfvars.json", text)
                     self.assertIsNone(config.always_on_refusal(dict(bad, always_on=False), "primary"))
+        self.assertIn("always_on needs the budget webhook", config.always_on_refusal(dict(good, budget_webhook=False), "primary"))
+        self.assertIsNone(config.always_on_refusal(dict(good, budget_webhook=False, always_on=False), "primary"))
+        self.assertIsNone(config.always_on_refusal(dict(good, budget_webhook=True), "primary"))
         for value in (None, "x", []):
             self.assertIn("alert_application.object_id, alert_application.identifier_uri, alert_application.monitor_application_id",
                           config.always_on_refusal(dict(good, alert_application=value), "primary"))

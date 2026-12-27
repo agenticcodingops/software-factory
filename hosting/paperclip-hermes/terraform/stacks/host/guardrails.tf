@@ -1,5 +1,7 @@
 module "guardrails" {
-  source   = "../../modules/guardrails"
+  # Another source, not count: count would give every existing resource a new address.
+  # https://developer.hashicorp.com/terraform/language/block/module#source
+  source   = var.budget_webhook ? "../../modules/guardrails" : "../../modules/guardrails-mail"
   name     = var.name
   location = var.location
   # This reference orders the guardrails after the resource group. depends_on = [module.host] would also delay the read of

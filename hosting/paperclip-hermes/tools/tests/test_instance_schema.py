@@ -41,6 +41,7 @@ TEMPLATE = ROOT / "templates/instance"
 SCHEMAS = {path.name.removesuffix(".schema.json"): json.loads(path.read_text(encoding="ascii"))
            for path in sorted((TEMPLATE / "schemas").iterdir())}
 GUIDE = (ROOT / "docs/operator/first-install.md").read_text(encoding="utf-8")
+BY_HAND = (TOOLS.parent / "bootstrap/README.md").read_text(encoding="utf-8").split("#### Settings by hand", 1)[1]
 TERRAFORM = TOOLS.parent / "terraform"
 NOW = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
 SHA = "a" * 40
@@ -49,16 +50,16 @@ RECIPIENT = "age1" + "q" * 58
 WORKFLOW_INPUTS = {"bootstrap_custom_data": None, "bootstrap_render_for_new_vm": True, "protocol_tags": {}, "allow_disk_destroy": False,
                    "source_repository": "agenticcodingops/software-factory"}
 ABSENT = object()
-HOST_EXAMPLE = "Create `<instance-dir>/config/host-<target>.tfvars.json`"
+REFS_EXAMPLE, COST_EXAMPLE, HOST_EXAMPLE = "`\"workflow_refs\": {}`", "Create `cost-query.json`", "create `config/host-<target>.tfvars.json`"
 
 
 def role(subscription):
     return f"/subscriptions/{subscription}/providers/Microsoft.Authorization/roleDefinitions/{guid(3)}"
 
 
-def guide_json(heading, fill=True):
-    """The first JSON example after a heading or a sentence of the install guide, with its placeholders filled in."""
-    text = GUIDE.split(heading, 1)[1].split("```json\n", 1)[1].split("```", 1)[0]
+def guide_json(heading, fill=True, source=GUIDE):
+    """The first JSON example after a heading or a sentence of the install guide or BY_HAND, with its placeholders filled in."""
+    text = source.split(heading, 1)[1].split("```json\n", 1)[1].split("```", 1)[0]
     for name, value in {"<prefix>": "example", "<region>": "uksouth", "<state-account>": "examplestate", "<target>": "pilot",
                         "<tailnet-login>": "octocat@github", "<fixture-repository>": "example/fixture", "<hermes-model>": "gpt-5-mini",
                         "<source-repo>": "agenticcodingops/software-factory", "<release-sha>": SHA, "<target-rg>": "rg-example-pilot",
@@ -66,13 +67,13 @@ def guide_json(heading, fill=True):
                         "<deallocator_role_id from config/receipts/trust-deallocator-roles.json>": role(guid(1)),
                         "<app-object-id>": guid(4), "<app-id>": guid(5), "<azns-app-id>": guid(6)}.items() if fill else ():
         text = text.replace(name, value)
-    return json.loads(text)
+    return json.loads("{" + text + "}" if text.lstrip().startswith('"') else text)
 
 
 def examples():
     """The four files of an instance after `trust` and `age-key`, from the template and the guide's own examples."""
-    host = guide_json(HOST_EXAMPLE)
-    instance = json.loads((TEMPLATE / "config/instance.tfvars.json").read_text()) | guide_json("### A5.")
+    host = guide_json(HOST_EXAMPLE, source=BY_HAND)
+    instance = json.loads((TEMPLATE / "config/instance.tfvars.json").read_text()) | guide_json("### A5.") | guide_json(REFS_EXAMPLE, source=BY_HAND)
     instance |= {"targets": {"pilot": {"subscription_resource_id": "/subscriptions/" + guid(1), "resource_group_name": "rg-example-pilot",
                                        "location": "uksouth", "rg_managed_by": "trust"}},
                  "role_home_target": "pilot", "vault_subscription_id": guid(8), "vault_tenant_id": guid(2), "target_tenant_id": guid(2),
@@ -349,7 +350,9 @@ BAD += [("host.tfvars", *case) for case in (
     ("shutdown_time", "22:00", "tf:host:Shutdown must be"), ("backup_time", "2560", "tf:host:Shutdown must be"),
     ("shutdown_time", "2400", "deploy.install_settings"), ("timezone", "Europe/Lodnon", "tf:host:timezone must be"),
     ("tags", {"expires": "never"}, "tf:host:Protocol tags"), ("tags", {"team": ["a"]}, "tf:host:tags"),
-    ("parked", "maybe", "tf:host:bool"), ("always_on", "maybe", "tf:host:bool"), ("billing_month_verified", 2, "tf:host:bool"), ("override_cost", "maybe", "tf:host:bool"),
+    ("parked", "maybe", "tf:host:bool"), ("always_on", "maybe", "tf:host:bool"), ("budget_webhook", "maybe", "tf:host:bool"),
+    ("alert_application", ABSENT, "tf:host:alert_application is required"), ("alert_application", None, "tf:host:alert_application is required"),
+    ("billing_month_verified", 2, "tf:host:bool"), ("override_cost", "maybe", "tf:host:bool"),
     ("name", "pilot host", "VM lookup"), ("name", "", "VM lookup"), ("pilot_monthly_cap", 0, "ph-cost-guard"),
     ("deallocator_role_id", role("example"), "bootstrap.deallocator_role"), ("deallocator_role_id", guid(3), "bootstrap.deallocator_role"),
     ("tenant_id", "example.com", "alert-app.py"), ("alert_application/monitor_application_id", "Azure Monitor", "alert-app.py"),
@@ -379,7 +382,8 @@ GOOD = [
     ("host.tfvars", "allowed_vm_sizes", ["Standard_B2as_v2", "Standard_B4as_v2"]),
     ("host.tfvars", "name", "Pilot_1.a"), ("host.tfvars", "tenant_id", guid(2).upper()), ("instance.tfvars", "pilot_monthly_cap", 40),
     ("instance.tfvars", "location", "UK South"),
-    ("host.tfvars", "tags", {"team": "a"}), ("host.tfvars", "parked", True), ("host.tfvars", "always_on", True), ("host.tfvars", "always_on", False), ("host.tfvars", "alert_application/note", "x"),
+    ("host.tfvars", "tags", {"team": "a"}), ("host.tfvars", "parked", True), ("host.tfvars", "always_on", True), ("host.tfvars", "always_on", False),
+    ("host.tfvars", "budget_webhook", True), ("host.tfvars", "budget_webhook", False), ("host.tfvars", "alert_application/note", "x"),
     ("bootstrap", "unknown_key", True), ("bootstrap", "backends/tailnet/container_name", "tfstate"), ("bootstrap", "reviewer", ABSENT)]
 
 
@@ -416,6 +420,15 @@ class SchemaAgainstReadersTests(unittest.TestCase):
         for (name, stack, _), refusal in zip(jobs, self.plans([job[1:] for job in jobs])):
             with self.subTest(case=name, stack=stack):
                 self.assertIsNone(refusal)
+
+    def test_a_host_without_the_budget_webhook_needs_no_application(self):
+        files = changed(self.files, "host.tfvars", "alert_application", ABSENT)
+        files["host.tfvars"]["budget_webhook"] = False
+        self.assertEqual(self.errors(files), [])
+        self.assertEqual(self.plans([("host", terraform_values("host", files))]), [None])
+        for value in (True, "true"):
+            with self.subTest(always_on=value):
+                self.assertTrue(self.errors(changed(files, "host.tfvars", "always_on", value)))
 
     def test_bad_examples_fail_the_schema_and_the_named_reader(self):
         jobs = []
@@ -492,8 +505,9 @@ class SchemaAgainstReadersTests(unittest.TestCase):
                     yield from placeholders(item, (*path, key))
             elif "<" in str(value):
                 yield "/".join(path), value
-        found = [(name, *item) for name, heading in (("instance.tfvars", "### A5."), ("host.tfvars", HOST_EXAMPLE))
-                 for item in placeholders(guide_json(heading, fill=False))]
+        found = [(name, *item) for name, heading, source in (("instance.tfvars", "### A5.", GUIDE), ("instance.tfvars", REFS_EXAMPLE, BY_HAND),
+                                                             ("host.tfvars", HOST_EXAMPLE, BY_HAND))
+                 for item in placeholders(guide_json(heading, fill=False, source=source))]
         self.assertGreater(len(found), 18)
         for case in found:
             with self.subTest(case=label(case)):
@@ -512,6 +526,47 @@ class SchemaAgainstReadersTests(unittest.TestCase):
         for status in ("fenced", "decommissioning", "decommissioned"):
             with self.subTest(status=status):
                 self.assertEqual(self.errors({"target": self.files["target"] | {"status": status}}), [])
+
+
+class SettingsTests(unittest.TestCase):
+    """`sf-bootstrap.sh settings` writes the same values as a person who follows "Settings by hand"."""
+
+    def test_settings_writes_what_the_examples_by_hand_say(self):
+        files = examples()
+        fresh = json.loads((TEMPLATE / "config/instance.tfvars.json").read_text()) | guide_json("### A5.")
+        alone = ("ssh_public_key", "operator_email", "alert_application", "pilot_monthly_cap", "timezone")
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+
+            def put(name, value):
+                (home / name).parent.mkdir(parents=True, exist_ok=True)
+                (home / name).write_text(json.dumps(value))
+
+            def settings(*options):
+                app = bootstrap.Bootstrap(bootstrap.parser().parse_args(["settings", "--apply", "--instance-dir", directory, *options]))
+                posted = []
+
+                def gh(path, method="GET", body=None):
+                    posted.extend([body] if body else [])
+                    return posted[0] if path.endswith("/SF_RECEIPT_ACCOUNT") else {"variables": [], "total_count": 0}
+                output = io.StringIO()
+                with mock.patch.object(app, "gh", gh), contextlib.redirect_stdout(output), \
+                        mock.patch.object(bootstrap, "_utcnow", return_value=datetime(2027, 1, 20, 9, tzinfo=timezone.utc)):
+                    app.settings()
+                return posted, output.getvalue()
+            put("bootstrap.json", files["bootstrap"])
+            put("config/instance.tfvars.json", fresh)
+            settings("--vault-subscription", guid(8), "--subscription", guid(1))
+            self.assertEqual(json.loads((home / "config/instance.tfvars.json").read_text()), fresh | guide_json(REFS_EXAMPLE, source=BY_HAND))
+            self.assertEqual(json.loads((home / "cost-query.json").read_text()), guide_json(COST_EXAMPLE, source=BY_HAND))
+            put("config/instance.tfvars.json", files["instance.tfvars"])
+            put("config/targets/pilot.json", files["instance.tfvars"]["targets"]["pilot"] | {"status": "active", "tenant": guid(2)})
+            put(bootstrap.TRUST_DEALLOCATOR_ROLES, {"examplestate": {"deallocator_role_id": role(guid(1))}})
+            posted, output = settings("--target", "pilot")
+            host = json.loads((home / "config/host-pilot.tfvars.json").read_text())
+            self.assertEqual(host, {key: value for key, value in files["host.tfvars"].items() if key not in alone})
+            self.assertEqual(sorted(re.findall(r"^FILL IN config/host-pilot.tfvars.json: (\w+): ", output, re.M)), sorted(alone))
+            self.assertEqual(posted, [{"name": "SF_RECEIPT_ACCOUNT", "value": "examplebackups"}])
 
 
 class SchemaSourceTests(unittest.TestCase):
@@ -637,7 +692,7 @@ class InstallGuideTests(unittest.TestCase):
                       " is the only copy of what Terraform has just created. ", "The recovery folder of the private directory holds an errored.tfstate file: ",
                       "Unfinished assignment ledger: run cleanup --apply before resuming", "Unrestored storage locks: run cleanup --apply before resuming",
                       " operation failed (diagnostics withheld; may contain secrets)", "A new Azure role does not work yet",
-                      "Azure gave no forecast", "Azure refused the forecast request", "Harmless probe did not wait for both reviewer gates"):
+                      "Azure gave no forecast", "Azure refused the forecast request", "Nothing was written, because a value that is there differs ", "Harmless probe did not wait for both reviewer gates"):
             with self.subTest(quote=quote):
                 self.assertIn(quote, self.PLAIN)
                 self.assertTrue(any(quote in text for text in texts))

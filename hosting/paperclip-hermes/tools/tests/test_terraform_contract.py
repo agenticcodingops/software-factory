@@ -1,6 +1,7 @@
 """Pin, renderer and mock-plan checks that complement Terraform's runtime assertions."""
 
 import contextlib
+import copy
 from datetime import datetime, timezone
 import importlib.util
 import io
@@ -510,8 +511,31 @@ class ToolReaderTests(unittest.TestCase):
 
 
 class MockPlanTests(unittest.TestCase):
+    def test_the_webhook_goes_alone_and_keeps_its_addresses(self):
+        budgets = [{"address": address, "change": {"actions": ["update"], "before": {"amount": 5, "notification": 1}, "after": {"amount": 5, "notification": 2}}}
+                   for address in sorted(inspector.BUDGET_ADDRESSES)]
+        webhook = [{"address": address, "change": {"actions": ["delete"]}} for address in sorted(inspector.WEBHOOK_ADDRESSES)]
+        mail = {"address": 'module.action_group["email"].azapi_resource.this', "change": {"actions": ["no-op"]}}
+        amount = copy.deepcopy(budgets)
+        amount[0]["change"]["after"]["amount"] = 6
+        self.assertEqual(inspector.webhook_off_findings({"resource_changes": [*budgets, *webhook, mail]}), [])
+        for name, changes in {"a part stays": [*budgets, *webhook[1:], mail], "a budget goes": [*budgets[1:], *webhook, mail],
+                              "the mails go": [*budgets, *webhook, dict(mail, change={"actions": ["delete"]})], "another amount": [*amount, *webhook, mail]}.items():
+            with self.subTest(name):
+                self.assertTrue(inspector.webhook_off_findings({"resource_changes": changes}))
+
+        def findings(folder, addresses):
+            resources = [{"mode": "managed", "address": "module.guardrails." + address} for address in addresses]
+            return inspector.webhook_address_findings(folder + "/host-lifecycle.tftest.hcl", {"root_module": {"resources": resources}})
+        without = {*inspector.BUDGET_ADDRESSES, mail["address"]}
+        self.assertEqual(findings("tests", without | inspector.WEBHOOK_ADDRESSES), [])
+        self.assertEqual(findings("tests-no-webhook", without), [])
+        self.assertTrue(findings("tests", without))
+        self.assertTrue(findings("tests-no-webhook", without | inspector.WEBHOOK_ADDRESSES))
+        self.assertTrue(findings("tests", without | {address.replace("deallocator", "deallocator[0]") for address in inspector.WEBHOOK_ADDRESSES}))
+
     def test_budget_payload_thresholds_respect_maintenance(self):
-        text = (BASE / "modules/guardrails/main.tf").read_text()
+        text = (BASE / "modules/guardrails/webhook.tf").read_text()
         ratio = re.search(r'threshold_ratio\s*=\s*"(.*)"', text)[1]
         expression = re.search(r'expression\s*=\s*"(@.*)"', text)[1]
         expression = expression.replace('${local.threshold_ratio}', ratio).replace('${var.name}', 'fixture').replace('${split("/", var.subscription_resource_id)[2]}', '00000000-0000-0000-0000-000000000000')

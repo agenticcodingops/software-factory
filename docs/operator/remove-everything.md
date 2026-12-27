@@ -284,6 +284,9 @@ identities. In the other order, Azure keeps the roles as
 
 ### 6. The app registration for the budget alert
 
+If you never ran `alert-app.py`, because you installed
+[without the budget webhook](first-install.md#install-without-the-budget-webhook), skip this step.
+
 You need the role Application Administrator, as in [A12](first-install.md#a12-commit-the-instance-configuration).
 
 1. Look at the app:
@@ -690,7 +693,9 @@ workflow can work with this target again.
    Expected: no VM. Four resources: the disk `<target>-data`, the Logic App `<target>-deallocator`, and the action groups
    `<target>-email` and `<target>-deallocate`. The disk is `Unattached`, with 64 GB. The budgets are `<target>-rg` for the
    group and `<target>-subscription` for the subscription. If there is a VM, or something else in the group, stop and report.
-4. Delete the two budgets, then the disk, then the other three resources, each with its line from item 3 as `<resource-id>`.
+   [Without the budget webhook](first-install.md#install-without-the-budget-webhook) there are only two resources, the disk and
+   `<target>-email`. Then skip item 5.
+4. Delete the two budgets, then the disk, then the other resources, each with its line from item 3 as `<resource-id>`.
    **Cannot be undone.**
 
    ```sh

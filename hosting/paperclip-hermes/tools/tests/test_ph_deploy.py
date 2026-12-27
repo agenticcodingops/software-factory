@@ -342,7 +342,8 @@ class GuardTests(DeployTestCase):
                     self.assertIs(item, expected)
 
     def test_always_on_guards(self):
-        for change, missing in (({"operator_email": ""}, "operator_email"), ({"alert_application": {}}, "alert_application.object_id")):
+        for change, missing in (({"operator_email": ""}, "operator_email"), ({"alert_application": {}}, "alert_application.object_id"),
+                                ({"budget_webhook": False}, "always_on needs the budget webhook")):
             with self.subTest(change):
                 self.always_on(**change)
                 refusal = self.run_deploy()
@@ -492,6 +493,25 @@ class GuardTests(DeployTestCase):
                 self.inputs["override_replace"] = True
                 self.refused(self.run_deploy(), "plan-refused")
                 self.assert_untouched()
+
+    def test_turning_the_budget_webhook_off_needs_no_override_replace(self):
+        webhook = [{"address": "module.guardrails." + address, "type": kind, "change": {"actions": ["delete"], "before": before, "after": None}}
+                   for address, kind, before in (
+                       ("module.deallocator.azapi_resource.this", "azapi_resource", {"type": "Microsoft.Logic/workflows@2019-05-01"}),
+                       ('module.action_group["deallocate"].azapi_resource.this', "azapi_resource", {"type": "Microsoft.Insights/actionGroups@2023-01-01"}),
+                       ("azurerm_role_assignment.deallocator", "azurerm_role_assignment", {}))]
+        self.host_values["budget_webhook"] = False
+        plan = json.loads((FIXTURES / "plan-resume-existing-vm.json").read_text())
+        plan["resource_changes"] += webhook
+        self.plan_override = [plan]  # the guard-5 plan only
+        self.ok(self.run_deploy())
+        self.assertIn("host plan: plan-guard passed", self.stdout)
+        with self.subTest("the server in the same plan"):
+            self.fresh()
+            self.plan_override = self.delete_plan()
+            self.plan_override["resource_changes"] += webhook
+            self.refused(self.run_deploy(), "plan-refused")
+            self.assert_untouched()
 
     def test_policy_lint_and_prerequisites_precede_host_plan(self):
         self.ok(self.run_deploy())

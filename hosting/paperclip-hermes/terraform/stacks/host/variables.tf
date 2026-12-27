@@ -127,9 +127,22 @@ variable "tenant_id" {
   description = "Target tenant from private config."
 }
 
+variable "budget_webhook" {
+  type        = bool
+  description = "Let the Azure budgets stop the VM through a webhook. It selects a module source, so terraform init needs the value too."
+  default     = true
+  nullable    = false
+  const       = true
+}
+
 variable "alert_application" {
   type        = object({ object_id = string, identifier_uri = string, monitor_application_id = string })
-  description = "Operator-provisioned secure webhook Entra app and Azure Monitor sender; no URL credential."
+  description = "Operator-provisioned secure webhook Entra app and Azure Monitor sender; no URL credential. Required with budget_webhook."
+  default     = null
+  validation {
+    condition     = !var.budget_webhook || var.alert_application != null
+    error_message = "alert_application is required, or set budget_webhook to false."
+  }
 }
 
 variable "pilot_monthly_cap" {
