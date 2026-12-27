@@ -44,6 +44,7 @@
         "CODE_OF_CONDUCT.md",
         "CONTRIBUTING.md",
         "PROVENANCE.md",
+        "docs/images/*.svg",
         "docs/**/*.md"
       ],
       "tier": "T0"

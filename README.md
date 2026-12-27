@@ -1,57 +1,109 @@
 # software-factory
 
-Software Factory is infrastructure to run, operate and govern AI agents in an environment that you control. The aim is
-that you decide who can reach the agents, which credentials they hold, which changes need an approval, and where the
-data and the backups are stored. The AI providers that you connect still receive the prompts of their agents. It is for
-people and teams who can look after a Linux server, or an Azure subscription with GitHub Enterprise, and who do not
-want to use a hosted service for this. It is a pilot: do not use it for production yet.
+Run AI agents on a server that you control, and let a person approve each deployment.
 
-This repository holds tooling and instructions for running Paperclip (an agent control plane) and
-Hermes (an agent gateway) with strict quality and security controls. Today it contains a hardened
-Docker Compose kit for one Ubuntu host. Its CI runs the kit's unit tests and a container end-to-end
-test. Alongside it are Terraform modules, an operator bootstrap and GitHub Actions workflows for an
-Azure deployment. That Azure code is tested only offline, with mock providers and stubbed
-cloud CLIs, and this repository contains no evidence of a live Azure deployment.
+This repository puts two programs from other projects on one Ubuntu server in your Azure subscription:
+[Paperclip](https://github.com/paperclipai/paperclip), which manages AI agents, and
+[Hermes](https://github.com/NousResearch/hermes-agent), an AI agent. It adds the server setup, private access, approvals,
+encrypted backups and the tests. To install it, you need Azure and GitHub Enterprise.
 
-**What you need** to install it on Azure: an organization on GitHub Enterprise where you are an owner
-(your settings are in a private repository, and only with Enterprise can a deployment from one wait for your approval),
-an Azure subscription where you have the Owner role (two are recommended), the Application Administrator role
-in Microsoft Entra ID (after v0.11.0 you can [do without it](docs/operator/first-install.md#install-without-the-budget-webhook),
-with less protection against costs), a Tailscale network that you administer, a second GitHub account for the agents, and a Linux
-shell such as WSL. Hermes also needs an API key. The exact list is in
-[Prerequisites](docs/operator/first-install.md#prerequisites).
+> [!WARNING]
+> **This is a pilot. Do not use it for production, or with data that you cannot lose.** CI runs the containers. The Azure
+> deployment is tested only offline, with mock providers and stubbed cloud CLIs. This repository contains no evidence of a
+> live Azure deployment.
 
-**Start here:** [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md).
+**[Get the release](#first-step-get-the-release)** · [Read the limits](#know-the-limits-first) ·
+[Install it on Azure](docs/operator/first-install.md)
 
-**First Azure install:** [step-by-step operator guide with live checks](docs/operator/first-install.md). It needs a release
-later than v0.9.0. Read the [limits](docs/site/limits.md) first.
+![A person approves each deployment in GitHub. GitHub Actions then deploys to one Ubuntu server in your Azure subscription. The server runs Paperclip with its PostgreSQL database, and Hermes with a sandbox for its commands. You open both through Tailscale, a private network. The server sends prompts to your AI provider, code changes to one GitHub repository and encrypted backups to your Azure storage. Other traffic to the internet is not blocked. Tested so far: CI runs the containers. The Azure deployment is tested offline only, never on a real server.](docs/images/overview.svg)
+
+## First step: get the release
+
+This downloads the latest release and checks that it is the one that GitHub recorded. It creates nothing in Azure or on
+GitHub. Use a Linux shell, such as WSL, with Git and [GitHub CLI](https://cli.github.com/) 2.81 or later, signed in with
+`gh auth login`.
+
+```sh
+RELEASE="$(gh release view --repo agenticcodingops/software-factory --json tagName --jq .tagName)" &&
+git -c advice.detachedHead=false clone --branch "$RELEASE" https://github.com/agenticcodingops/software-factory.git &&
+cd software-factory &&
+git rev-parse HEAD &&
+gh release verify "$RELEASE" --repo agenticcodingops/software-factory
+```
+
+**What you see:** a commit SHA, the same SHA again after `sha1:`, and `Release vX.Y.Z verified!` with the number of the release.
+The files of the release follow. If the two SHAs differ, or the command fails, stop.
+
+**Then check your accounts.** The command `sf-bootstrap.sh check` reads your GitHub organisation and your Azure subscriptions,
+and lists what would stop an install. It changes nothing. It needs twelve values from you: without them, it only stops with
+`REFUSED` and names them. So [run it with your values](docs/operator/first-install.md#check-before-you-create-anything). It has
+offline tests only: it was not tried with a real subscription.
+
+## What you need to install it on Azure
+
+- **GitHub Enterprise,** with an organisation where you are an owner. Your settings are in a private repository, and only with
+  Enterprise can a deployment from one wait for your approval.
+- **Azure:** a subscription where you have the Owner role. Two are recommended.
+- **Microsoft Entra ID:** the Application Administrator role. You can
+  [do without it](docs/operator/first-install.md#install-without-the-budget-webhook), with less protection against costs.
+- **Tailscale:** a network that you administer.
+- **A second GitHub account** for the agents, and an API key if you use Hermes.
+- **A Linux shell,** such as WSL.
+
+[Prerequisites](docs/operator/first-install.md#prerequisites) has the exact list. Then follow the
+[step-by-step install guide](docs/operator/first-install.md).
+
+## What you get
+
+- **Containers** (Implemented). They run Paperclip, its database, Hermes and a separate sandbox for the commands of Hermes.
+- **Private access** (Pilot). You open the applications through Tailscale. The design has no public inbound port.
+- **Approval** (Pilot). Each deployment waits in GitHub until a person approves it.
+- **Azure sign-in** (Pilot). GitHub Actions uses short-lived tokens (OIDC). The design stores no cloud secret.
+- **Backups** (Implemented, but the restore by workflow is switched off). An encrypted backup goes to your own Azure storage each
+  night while the server is on.
+- **Cost checks** (Pilot). By default the server stops every day, and a budget can stop it too.
+
+**Implemented** means that the code is here and CI exercises it. **Pilot** means tested only offline, never on a real server.
+The [status table](#status) lists every part.
+
+## Know the limits first
+
+- **No workflow can restore a backup yet.** A server that you park cannot come back, and a destroy is final.
+- **The AI providers that you connect receive the prompts of their agents.** The contract with each provider decides where the
+  prompts are processed and whether they are used for training.
+- **A misled agent can send out everything that its container holds,** because outbound traffic to the internet is open. The
+  coding agents of Paperclip run in its own container, not in the sandbox. Let the agents work only in one GitHub repository,
+  with nothing that you cannot lose.
+- **This project does not make you compliant with GDPR.** You choose the region of the database, the files and the backups. Read
+  [Company data and AI providers](docs/site/company-data.md) before company or personal data reaches the agents.
+
+[Limits](docs/site/limits.md) has the full list. The [threat model](docs/threat-model.md) says what is not defended against.
+
+## Where to go next
+
+| You want to | Read |
+| --- | --- |
+| Install it on Azure | [First install](docs/operator/first-install.md), then the [operator pages](docs/operator/README.md) |
+| See how the parts fit together | [How it works](docs/site/how-it-works.md) |
+| See how the server is built | [Paperclip and Hermes Compose kit](hosting/paperclip-hermes/kit/README.md). An install with only the kit is not supported yet |
+| Use only the checks, in your own repository | [One required status](gates/required/README.md), [test counts](docs/test-count-guard.md), [red, then green](hosting/paperclip-hermes/tools/README.md#red-then-green), [diff mutation](ci/diff-mutation.md) and the [risk map](risk-map/README.md) |
+| Change this repository | [Contributing](CONTRIBUTING.md) and [local checks](#local-checks) |
+| Report a vulnerability | [Security policy](SECURITY.md). Do not open an issue for it |
 
 ## Choose how to host it
 
 The agents always run in containers. You choose who operates the machine that runs them. None of the options is ready for
 production.
 
-| Option | Choose it when | Cost of the host | What works today |
-| --- | --- | --- | --- |
-| **A. Azure VM, operated by this project.** Terraform and GitHub Actions create, back up, stop and remove one VM | **The recommended way.** You have Azure and GitHub Enterprise, and you want approvals, scheduled backups and cost checks | About £40 a month at 8 hours a day, plus GitHub Enterprise at $21 a user | Pilot: tested offline only, never run on a real subscription |
-| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have such a machine and accept doing upgrades, backups and monitoring by hand | What your machine costs | Not supported yet, and planned for later. The kit is Implemented, but the guide, the test of the installer and a scheduled backup without Azure are missing |
-| **C. Managed containers,** such as Azure Container Apps | Your rules forbid virtual machines | About 3 to 4 times option A while the applications run | Not started, and not planned now. A one-day test comes after option A works |
+| Option | Choose it when | What works today |
+| --- | --- | --- |
+| **A. Azure VM, operated by this project.** Terraform and GitHub Actions create, back up, stop and remove one VM | **The recommended way.** You have Azure and GitHub Enterprise, and you want approvals, scheduled backups and cost checks | Pilot: tested offline only, never run on a real subscription |
+| **B. Your own machine, with only the kit.** One dedicated Ubuntu 24.04 machine at home, at a provider or in any cloud | You have such a machine and accept doing upgrades, backups and monitoring by hand | Not supported yet, and planned for later. The kit is Implemented, but the guide, the test of the installer and a scheduled backup without Azure are missing |
+| **C. Managed containers,** such as Azure Container Apps | Your rules forbid virtual machines | Not started, and not planned now. A one-day test comes after option A works |
 
-The cost is our calculation from list prices for both applications in UK South, read on 2026-12-25. It is not a bill.
-
-**Pay for the AI with a plan or with an API key.** This choice does not depend on the host:
-
-- **Heavy coding work:** Codex in Paperclip, on your own ChatGPT plan. OpenAI documents this for trusted private automation, one run at a time and not on public repositories. It still prefers an API key for automation.
-- **Claude Code in Paperclip:** on your own Claude plan, only for runs that you start and watch. For work without a person, use an API key or Anthropic's own scheduled tasks. In the UK, the EEA and Switzerland, Claude Pro, Max and Ultra are not for business use: take Claude Team, Claude Enterprise or an API key.
-- **Hermes:** an OpenAI API key. ChatGPT Pro and Business include a monthly API credit that can pay for it. After v0.10.1, also Azure OpenAI or an Anthropic API key, which the monthly API credit of a Claude plan can pay for. Both have offline tests only. Heavy work through Codex on a ChatGPT plan is decided, not built. We found no way that Anthropic allows for a Claude plan in Hermes.
-- One plan serves one person. No sign-in has been recorded on a real host yet.
-
-**Company data:** you choose the region of the database, the files and the backups. The contract with the AI provider decides
-where the prompts are processed and whether they are used for training. This project does not make you compliant with GDPR.
-[Company data and AI providers](docs/site/company-data.md) compares the providers and lists the weak points and your own tasks.
-
-[ADR 0003](docs/adr/0003-hosting-options.md) has the recommendation, the calculations, the terms with their sources, and what
-is decided and what is only proposed. Azure is the only cloud with automation today. There is no date for AWS.
+[ADR 0003](docs/adr/0003-hosting-options.md) has the reasons, the [cost of each option](docs/adr/0003-hosting-options.md#cost)
+and [how to sign in to the AI providers](docs/adr/0003-hosting-options.md#ai-sign-in), with a plan or with an API key. No sign-in
+has been recorded on a real host yet. Azure is the only cloud with automation today.
 
 ## Status
 
@@ -72,6 +124,8 @@ Status of this tree, including commits after the last release. [version.txt](ver
 | Risk map: the risk tier of each path, and a checker that classes a change. It reports and blocks no merge | Implemented | [risk-map/](risk-map/README.md), [risk-map.json](risk-map.json) |
 | Reusable check `sf-required`: one required status that a skipped or missing job cannot satisfy. Tested by a self-test workflow; this repository still uses its own `checks` status | Implemented | [gates/required/](gates/required/README.md), [.github/workflows/sf-required.yml](.github/workflows/sf-required.yml) |
 | Reusable check `test-count-guard`: fails a test suite that ran no tests, too few tests, or skipped a must-run test. Unit-tested here; no other repository has used it yet | Implemented | [docs/test-count-guard.md](docs/test-count-guard.md), [ci/count_tests.py](ci/count_tests.py) |
+| Reusable check `sf-red-green`: at least one changed test must fail on the old code, and all must pass on the new code. This repository runs it on its own pull requests as advice; it blocks no merge | Implemented | [hosting/paperclip-hermes/tools/](hosting/paperclip-hermes/tools/README.md#red-then-green), [.github/workflows/sf-red-green.yml](.github/workflows/sf-red-green.yml) |
+| Reusable check `sf-diff-mutation`: measures how well the tests check the Python code that a pull request changes. Tested by a self-test workflow; this repository does not run it on its own changes yet | Implemented | [ci/diff-mutation.md](ci/diff-mutation.md), [.github/workflows/sf-diff-mutation.yml](.github/workflows/sf-diff-mutation.yml) |
 | Renovate presets and the upstream release-notes gate | Implemented | [renovate/](renovate/README.md), [.github/workflows/release-notes-gate.yml](.github/workflows/release-notes-gate.yml) |
 | Terraform modules (using Azure Verified Modules) and the `trust`, `host` and `tailnet` stacks | Pilot: mock-provider tests only, never applied from this repository | [hosting/paperclip-hermes/terraform/](hosting/paperclip-hermes/terraform/README.md) |
 | Operator bootstrap and OIDC probe | Pilot: Bats tests with fail-closed cloud CLI stubs | [hosting/paperclip-hermes/bootstrap/](hosting/paperclip-hermes/bootstrap/README.md) |
