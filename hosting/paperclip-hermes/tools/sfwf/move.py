@@ -147,6 +147,8 @@ RETAKE = ("the final backup failed or left too little of the backup window; the 
           "second one cannot run on this start")
 FENCE_EVIDENCE = ("the source's kit records no restore evidence (sfctl status has no last-restore key): upgrade the "
                   "source to a release whose kit writes last-restore.json (PR15) before its fence; messaging was not changed")
+FENCE_ACTIVATE = ("the source's kit cannot activate a restore (sfctl status has no restore-activate key), so the destination would "
+                  "refuse its backup: upgrade the source to a later release before its fence; messaging was not changed")
 RESTORE_UNPROVEN = ("the destination's kit does not record a restore of the fence backup on this VM (last-restore.json); "
                     "rebuild the destination (ph-teardown mode=destroy, then prepare and restore again); nothing was published")
 ROTATION = "follow-up: rotate the Paperclip secrets and the messaging and bot tokens before a cutover after a skipped fence"
@@ -1020,6 +1022,8 @@ def _fence(job):
     # messaging changes; cleanup restores the source's power state.
     if not restore.evidence_capable(status_value):
         raise deploy.refused("restore-evidence-unsupported", FENCE_EVIDENCE)
+    if status_value.get("restore-activate") is not True:
+        raise deploy.refused("restore-activate-unsupported", FENCE_ACTIVATE)
     # Step 4: stop the application writers; cleanup deallocates a VM this job started. Messaging off also starts what a
     # pre-stop backup stopped, which the final backup needs. Never start-services: the source would send messages again.
     job.keep_stopped = True

@@ -10,6 +10,7 @@ import contextlib
 from datetime import timedelta
 import importlib.util
 import io
+import itertools
 import os
 from pathlib import Path
 import re
@@ -329,8 +330,8 @@ class MoveTestCase(World, unittest.TestCase):
         self.patch(mock.patch.object(move, "CUTOVER_HOST_COMMANDS", True))
         self.tags["sf-approved-sha"] = S
         self.holders = [("n1", mw.HOSTNAME, "demo"), ("n2", mw.HOSTNAME + "-next", "sample")]
-        # PR15 (issue 99): the source's kit records restore evidence, so its fence backup's kit does too.
-        self.kit["last-restore"] = None
+        # PR15 (issue 99): the source's kit records restore evidence, so its fence backup's kit does too. It also activates.
+        self.kit.update({"last-restore": None, "restore-activate": True})
 
     def ready_restore(self, drill=False):
         if drill:
@@ -867,18 +868,20 @@ class FenceTests(MoveTestCase):
         self.assertNotIn("FENCE MANIFEST", self.stdout)
         self.assertEqual(self.power, "deallocated")
 
-    def test_fence_refuses_kit_without_restore_evidence(self):
-        """PR15 (issue 99): the source's kit must record restore evidence before its fence backup is taken."""
-        for power in ("deallocated", "running"):
-            with self.subTest(power=power):
+    def test_fence_refuses_a_kit_whose_backup_the_destination_refuses(self):
+        """Issues 99 and 139: the source's kit records restore evidence and knows restore-activate before its fence backup."""
+        cases = (("last-restore", "restore-evidence-unsupported", move.FENCE_EVIDENCE),
+                 ("restore-activate", "restore-activate-unsupported", move.FENCE_ACTIVATE))
+        for (key, reason, guidance), power in itertools.product(cases, ("deallocated", "running")):
+            with self.subTest(key, power=power):
                 self.setup_world()
                 self.holders, self.deleted = None, []
                 self.ready_fence()
                 self.power = power
-                del self.kit["last-restore"]
+                del self.kit[key]
                 error = self.run_phase("fence")
-                self.refused(error, "restore-evidence-unsupported")
-                self.assertEqual(error.guidance, move.FENCE_EVIDENCE)
+                self.refused(error, reason)
+                self.assertEqual(error.guidance, guidance)
                 self.assertTrue(self.has("sfctl", "status"))
                 self.assertFalse(self.has("sfctl", "messaging"))
                 self.assertNotIn("sas", self.names())

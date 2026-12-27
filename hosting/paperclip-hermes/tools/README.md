@@ -999,7 +999,8 @@ Move evidence (PR15; issues 97, 98 and 99 stay open until the flag flip):
   on every non-drill path (proof `restore` or `backup`, the re-emission of a
   published SHA, and the final pass) unless the record names the fence backup on
   this VM after its creation. The fence refuses `restore-evidence-unsupported`
-  before messaging off when the source's kit lacks the key.
+  before messaging off when the source's kit lacks the key, and
+  `restore-activate-unsupported` when that kit lacks `restore-activate` (issue 139).
 
 The run order is in the bootstrap README, under
 [Moving a target](../bootstrap/README.md#moving-a-target).
