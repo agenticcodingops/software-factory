@@ -1369,8 +1369,8 @@ STATE_DIR = Path('/data/paperclip-hermes')
 
 
 def publish_backup(args, public_key, container, archive, name, record=None, still_stopped=lambda: None):
-    # Issue 168: still_stopped fails when a writer runs again. It comes before the receipt, because a stop counts as
-    # backed up as soon as its receipt exists. An archive without a receipt counts for nothing.
+    # Issue 168: still_stopped stops a writer that runs again, and fails when it cannot. It comes before the receipt,
+    # because a stop counts as backed up as soon as its receipt exists. An archive without a receipt counts for nothing.
     reason = 'canary' if getattr(args, 'canary', False) else getattr(args, 'reason', 'nightly')
     schema = (record or {}).get('paperclip_schema', {})
     pins = image_pins(KIT)
