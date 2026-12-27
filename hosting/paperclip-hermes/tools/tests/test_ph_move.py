@@ -1744,8 +1744,10 @@ class RestoreAuthorizeTests(MoveTestCase):
         health = self.command_index("sfctl", "health", start=upgrade)
         scan = self.index(lambda e: e[0] == "nmap")
         tag = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
-        address = self.index(lambda e: e[0] == "tags" and "sf-public-ip" in e[1])  # for the weekly scan of ph-ops
-        self.assert_order(sas, delivery, backup, upgrade, health, scan, address, tag)
+        self.assert_order(sas, delivery, backup, upgrade, health, scan, tag)
+        # A finalize stores it later: until then, the move can be given up and an older release must accept the server.
+        self.assertNotIn("sf-public-ip", self.tags)
+        self.assertEqual(self.kit["last-op"]["phase"], "healthy-awaiting-handoff")
         self.assertFalse(self.log[delivery][2]["canary"])
         self.assertEqual(self.protocol_writes(), [{"sf-approved-sha": S}])
         self.assertIn(("owner-trust-step", "demo", S), self.alerts)

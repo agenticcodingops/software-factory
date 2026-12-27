@@ -1244,6 +1244,8 @@ def _authorize(job):
         alerts.from_kit_stderr(t, result.stderr, key=sha)
         deploy.check_health(job, failed=bool(result.exit_code))
     deploy.scan_host(job, vm)
+    # Not deploy.store_address: the upgrade stays open until a finalize, and the operator can still give up the move and
+    # go back to an older release. ph-deploy finalize_handoff on this target stores the address.
     journal = (runcmd.kit_status(t) or {}).get("last-op") or {}
     if (journal.get("operation") != "upgrade" or journal.get("phase") != "healthy-awaiting-handoff"
             or journal.get("candidate_sha") != sha):

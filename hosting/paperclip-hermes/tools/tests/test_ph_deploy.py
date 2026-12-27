@@ -139,6 +139,20 @@ class DeployTestCase(World, unittest.TestCase):
     def until(self, hours):
         return (self.now + timedelta(hours=hours)).isoformat()
 
+    def without_address(self, old=None, *, fails=False):
+        """The server has no address tag, or an old one. fails: Azure refuses the write of this tag only."""
+        self.tags.pop("sf-public-ip", None)
+        self.tags.update({"sf-public-ip": old} if old else {})
+
+        def refuse():
+            if "sf-public-ip" in self.pending_tags:
+                raise context.WorkflowError("azure-error")
+        if fails:
+            self.hooks["tags"] = refuse
+
+    def address_writes(self):
+        return [i for i, e in enumerate(self.log) if e[0] == "tags" and "sf-public-ip" in e[1]]
+
 
 class InitSettingsTests(unittest.TestCase):
     """Issue 229: a refusal of deploy._init names the file and the setting that is wrong, and shows no value."""
@@ -1052,23 +1066,42 @@ class UpgradeTests(DeployTestCase):
         self.ok(self.run_deploy())
         self.assertEqual([entry[1] for entry in self.log if entry[0] == "nmap"], [SCAN_TOP, SCAN_LISTED])
 
-    def test_the_scanned_address_goes_to_a_tag_that_ph_ops_reads(self):
-        def refuse():
-            if "sf-public-ip" in self.pending_tags:
-                raise context.WorkflowError("azure-error")
-        for name, old, hooks, written in (("no tag yet", None, {}, True), ("another address", "203.0.113.99", {}, True),
-                                          ("the same address", w.IP, {}, False), ("the write fails", None, {"tags": refuse}, False)):
+    def test_an_upgrade_and_a_resume_leave_the_server_without_the_address(self):
+        """A release that does not know the tag refuses the server, so no tag while a rollback is possible."""
+        receipt = "port-scan-" + w.GUID + "-{}-1.json"
+        self.tags.pop("sf-public-ip")
+        self.interrupt_on("nmap")
+        with self.assertRaises(KeyboardInterrupt):
+            self.run_deploy()
+        for run, mode, before in (("201", "resume", None), ("200", "upgrade", self.fresh)):
+            with self.subTest(mode):
+                if before:
+                    before()
+                    self.tags.pop("sf-public-ip")
+                else:
+                    self.new_run(run)
+                self.ok(self.run_deploy())
+                self.assertIn("mode: " + mode, self.stdout)
+                self.at("nmap", SCAN_LISTED)
+                self.assertIn(receipt.format(run), self.records)
+                self.assertIn("sf-recovery-sha", self.tags)
+                self.assertEqual(self.address_writes(), [])
+                self.assertNotIn("sf-public-ip", self.tags)
+
+    def test_a_run_at_the_approved_release_stores_the_address(self):
+        for name, old, fails, written in (("no tag yet", None, False, True), ("another address", "203.0.113.99", False, True),
+                                          ("the same address", w.IP, False, False), ("the write fails", None, True, False)):
             with self.subTest(name):
                 self.fresh()
-                self.tags.pop("sf-public-ip")
-                self.tags.update({"sf-public-ip": old} if old else {})
-                self.hooks.update(hooks)
+                self.sha, self.deploy_pin = w.OLD, (w.OLD, "v0.1.0")
+                self.without_address(old, fails=fails)
                 self.ok(self.run_deploy())
-                writes = [i for i, e in enumerate(self.log) if e[0] == "tags" and "sf-public-ip" in e[1]]
-                self.assertEqual([self.log[i][1] for i in writes], [{"sf-public-ip": w.IP}] if written else [])
-                self.assertEqual(self.tags.get("sf-public-ip"), None if hooks else w.IP)
+                self.assertIn("mode: reapply", self.stdout)
+                self.assertEqual([self.log[i][1] for i in self.address_writes()], [{"sf-public-ip": w.IP}] if written else [])
+                self.assertEqual(self.tags.get("sf-public-ip"), None if fails else w.IP)
+                self.assertEqual("the address was not stored" in self.stdout, fails)
                 if written:
-                    self.assertLess(self.at("nmap", SCAN_LISTED), writes[0])
+                    self.assertLess(self.at("nmap", SCAN_LISTED), self.address_writes()[0])
 
     def test_a_complete_scan_leaves_the_receipt_that_ph_ops_looks_for(self):
         receipt = "port-scan-" + w.GUID + "-200-1.json"  # ops.last_scan: the prefix port-scan-<vmGuid>-
@@ -2330,6 +2363,29 @@ class InstallStateTests(DeployTestCase):
                 order = [self.at("command", "sfctl", "configure-install", start=start), self.at("command", "bash", start=start),
                          self.at("nmap", start=start), self.at("command", "backup.sh", "--reason", "nightly", start=start)]
                 self.assertEqual(order, sorted(order), self.log)
+
+    def test_a_first_install_stores_the_address_also_when_it_was_interrupted(self):
+        for stopped in (False, True):
+            with self.subTest(stopped=stopped):
+                self.fresh()
+                self.first_install_world()
+                if stopped:
+                    self.dies_in("store_address")
+                    self.assertIn("sf-approved-sha", self.tags)
+                    self.assertNotIn("sf-public-ip", self.tags)
+                    self.next_run()
+                self.ok(self.run_deploy())
+                self.assert_installed()
+                self.assertEqual(self.tags["sf-public-ip"], w.IP)
+                approved = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+                self.assertEqual([i > approved for i in self.address_writes()], [True])
+        with self.subTest("the write fails"):
+            self.fresh()
+            self.first_install_world()
+            self.without_address(fails=True)
+            self.ok(self.run_deploy())
+            self.assert_installed()
+            self.assertNotIn("sf-public-ip", self.tags)
 
     def test_resume_after_the_join_records_the_node_without_a_key(self):
         self.dies_at_hook("joined")
@@ -3732,6 +3788,18 @@ class ReauthorizeTests(DeployTestCase):
                 self.assertLess(self.at("command", "sfctl", "start-services"), self.at("command", "backup.sh"))
                 self.assertEqual(("sfctl", "messaging", "off") in self.commands(), messaging_off)
 
+    def test_the_address_is_stored_after_the_approval(self):
+        for fails in (False, True):
+            with self.subTest(fails=fails):
+                self.fresh()
+                self.restored_world()
+                self.without_address(fails=fails)
+                self.ok(self.run_deploy())
+                approved = self.index(lambda e: e[0] == "tags" and "sf-approved-sha" in e[1])
+                self.assertEqual([i > approved for i in self.address_writes()], [] if fails else [True])
+                self.assertEqual(self.tags.get("sf-public-ip"), None if fails else w.IP)
+                self.at("write", self.COMPLETE)
+
     def test_the_kits_messaging_refusal_is_recognised(self):
         kit = (ROOT / "hosting/paperclip-hermes/kit/kit-control.py").read_text(encoding="utf-8")
         self.assertIn("r.fail('" + deploy.MESSAGING_OFF, kit)
@@ -4174,6 +4242,41 @@ class HandoffStateTests(DeployTestCase):
             self.kit["last-op"] = w.journal("installing", candidate=w.NEW, previous=w.OLD)
             self.refused(self.run_deploy(), "finalize-unverified")
             self.absent("untag")
+
+    def test_finalize_stores_the_address_after_everything_that_a_rollback_needs_is_gone(self):
+        self.finalizable()
+        self.without_address()
+        self.ok(self.run_deploy())
+        self.assertEqual([self.log[i][1] for i in self.address_writes()], [{"sf-public-ip": w.IP}])
+        write = self.address_writes()[0]
+        self.assertLess(self.at("untag"), write)
+        self.assertLess(self.at("command", "sfctl", "complete-upgrade", w.NEW), write)
+        self.assertLess(self.at("resolve", "handoff-expired", "ops"), write)
+        self.absent("nmap")
+        for name, change in (("the upgrade is not completed", lambda: self.failing.add("complete-upgrade")),
+                             ("the host is not healthy", lambda: self.health.update(healthy=False))):
+            with self.subTest(name):
+                self.fresh()
+                self.finalizable()
+                self.without_address()
+                change()
+                self.assertIsNotNone(self.run_deploy())
+                self.assertEqual(self.address_writes(), [])
+
+    def test_finalize_is_green_when_the_address_cannot_be_stored(self):
+        for name, fails, ips in (("the write fails", True, None), ("Azure gives no address", False, [])):
+            with self.subTest(name):
+                self.fresh()
+                self.finalizable()
+                self.without_address(fails=fails)
+                self.ips = self.ips if ips is None else ips
+                self.ok(self.run_deploy())
+                self.assertNotIn("sf-public-ip", self.tags)
+                self.assertNotIn("sf-recovery-sha", self.tags)
+                self.assertEqual(self.kit["last-op"]["phase"], "complete")
+                self.assertIn("the address was not stored", self.stdout)
+                self.assertIn("finalize_handoff: complete", self.stdout)
+                self.assertEqual(self.alert_kinds(), [])
 
     def test_finalize_rerun_after_a_stop_between_untag_and_completion(self):
         self.finalizable()

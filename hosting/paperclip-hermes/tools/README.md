@@ -1085,9 +1085,12 @@ nothing. A newer `ok` or `postponed`, and a newer `unhealthy` on a host that is 
 `port-scan-open` with the key `ops` comes from `ops.port_scan`, the last step of a `ph-ops` run while the VM is on. The runner installs
 nmap and scans only when the newest receipt `port-scan-<vmGuid>-<run>-<attempt>` is 7 days old or missing, and at most for 25 minutes.
 Only a complete scan without an open port writes that receipt and closes the alert, so after every other result the next run scans
-again. `ph-deploy` does the same after its own scan. The address is the tag `sf-public-ip`, which only `ph-deploy` and `ph-move` write, after their own scan: the ops identity cannot read network
-resources, and an address from the host or from a receipt could be forged, because the backup credential of the host can create
-receipts. Forged receipts can stop this scan for as long as root on the host writes them, and Status then shows their date as the last
+again. `ph-deploy` does the same after its own scan. The address is the tag `sf-public-ip`. Only `ph-deploy` writes it
+(`deploy.store_address`), best effort: when an upgrade is finalized, at the end of a first install or a re-authorization, or in a run
+at the approved release. An upgrade, a resume and `ph-move phase=authorize` scan, but do not store the address, because a rollback is
+still possible then: `ph-deploy` up to v0.11.0 refuses a server that has the tag, and so does `ph-teardown mode=destroy` up to v0.12.0.
+The tag exists because the ops identity cannot read network resources, and an address from the host or from a receipt could be forged:
+the backup credential of the host can create receipts. Forged receipts can stop this scan for as long as root on the host writes them, and Status then shows their date as the last
 scan. The scans of `ph-deploy` and `ph-selftest` read no receipt. A scan that is not complete fails the run only when no receipt of the
 last 14 days exists and the VM is older than that; when the receipts cannot be read, it does not.
 

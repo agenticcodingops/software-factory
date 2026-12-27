@@ -102,8 +102,8 @@ If the whole resource group of that server is gone, `ph-ops` cannot see that the
 result in the line that starts with `port scan:`. Only `no open port` means that the scan was complete. After `did not run` or
 `NOT complete`, the next run tries again. `not due` shows the date of the last complete scan, which can be one of `ph-deploy`. If
 there is no record of a complete scan in the last 14 days, the `ph-ops` run is red after each scan that fails. If the line says
-that the address is not known, a scan starts only after the next `ph-deploy` run that scans the server, for example after a move
-to another subscription.
+that the address is not known, there is no scan yet. The address is stored when the upgrade is finalized, or by a `ph-deploy` run at
+the approved release. So [finalize the upgrade](upgrade.md#7-finalize). If it is finalized already, dispatch `ph-deploy` again.
 
 ## Names that you do not get
 

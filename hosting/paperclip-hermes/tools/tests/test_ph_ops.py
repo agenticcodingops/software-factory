@@ -1335,7 +1335,7 @@ class PortScanTests(Fixture, unittest.TestCase):
     def test_a_scan_does_not_start_when_it_cannot_run_or_would_delay_a_stop(self):
         def tag():
             del self.vm["tags"]["sf-public-ip"]
-        cases = {"no address": (tag, "the address is not known", {}),
+        cases = {"no address": (tag, "the address is not known; it is stored when the upgrade is finalized, or by a ph-deploy run at the approved release", {}),
                  "the server is off": (lambda: setattr(self, "power_state", "deallocated"), "the server is not on", {}),
                  "a stop is near": (lambda: setattr(self, "started", self.now - timedelta(hours=11, minutes=31)), "a stop or the end", {}),
                  "the job ends": (lambda: None, "a stop or the end", {"deadline": self.now + timedelta(minutes=29)})}

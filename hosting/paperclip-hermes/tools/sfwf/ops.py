@@ -1693,7 +1693,7 @@ def port_scan(run):
         run.lines.append("port scan: did not run: the server is not on (Azure says: " + str(run.power) + ")")
         return
     if address is None:
-        run.lines.append("port scan: did not run: the address is not known; the next ph-deploy run that scans the server stores it")
+        run.lines.append("port scan: did not run: the address is not known; it is stored when the upgrade is finalized, or by a ph-deploy run at the approved release")
         return
     try:
         last = last_scan(run)

@@ -1185,14 +1185,8 @@ def port_scan(ip, *options):
 
 
 def scan_host(job, vm):
-    """The port scan. ph-ops repeats it (ops.port_scan), so the address then goes to a tag and the date to a receipt, best effort."""
-    address = public_ip(job.target, vm)
-    job.line(port_scan(address))
-    if vm["tags"].get("sf-public-ip") != address:
-        try:
-            azure.set_public_ip(job.target, address)
-        except Exception:
-            job.line("port scan: the tag sf-public-ip was not written, so ph-ops cannot repeat the scan; the next ph-deploy run tries again")
+    """The port scan. ph-ops repeats it (ops.port_scan), so its date goes to a receipt, best effort. store_address has the address."""
+    job.line(port_scan(public_ip(job.target, vm)))
     try:
         # First the issue that ph-ops opened: with the receipt, its next scan is 7 days away.
         alerts.resolve("port-scan-open", job.target, "ops")
@@ -1200,6 +1194,21 @@ def scan_host(job, vm):
                      dict(target=job.target, vm_id=vm["id"], scanned_at=now().isoformat()), create_only=True)
     except Exception:
         job.line("port scan: its date was not stored, so ph-ops scans again in its next run")
+
+
+def store_address(job, vm):
+    """Write the address that ph-ops scans to the tag sf-public-ip, best effort.
+
+    Call it only when no rollback to an older release is possible any more, so never in upgrade, resume or ph-move
+    authorize. A release that does not know the tag plans to remove it. Then ph-deploy up to v0.11.0 stops with
+    plan-refused in every mode, also in a rollback, and ph-teardown destroy up to v0.12.0 stops with preparatory-plan-deletes.
+    """
+    try:
+        address = public_ip(job.target, vm)
+        if vm["tags"].get("sf-public-ip") != address:
+            azure.set_public_ip(job.target, address)
+    except Exception:
+        job.line("port scan: the address was not stored, so ph-ops may not repeat the scan; the next ph-deploy run at this release tries again")
 
 
 def tag_readback(target, expected):
@@ -1387,10 +1396,11 @@ def existing(job, opts, vm, names, directory, variables, source, tag):
             "dispatch ph-deploy again, or go back by hand: run on the host: sudo " + runcmd.KIT + "/sfctl rollback"))
     scan_host(job, vm)
     if mode == "reapply":
+        store_address(job, vm)  # decide: no recovery SHA and no open upgrade
         if (not any(key in tags for key in azure.RECOVERY_TAGS) and all(value == sha for value in entries.values())
                 and rolled_back_to(last, sha)):
             close_rollback_alerts(job, sha, last)  # a rollback stopped after its tag removal
-        job.line("re-apply at the approved SHA: no upgrade and no tag write")
+        job.line("re-apply at the approved SHA: no upgrade and no change of the approval tags")
         if REAUTHORIZE_RESTORED is True:
             names = record_names(t)
             guid = vm["vmId"]
@@ -1818,6 +1828,7 @@ def finalize(job, entries, approved, source):
     alerts.resolve("deploy-failed", t, "recovery-tags-" + approved)
     for kind in ("handoff-pending", "handoff-expiring", "handoff-expired"):
         alerts.resolve(kind, t, "ops")
+    store_address(job, job.vm)  # last: the recovery tags are gone and the journal is complete, so nothing can roll back
     job.line("finalize_handoff: complete")
 
 
@@ -2251,6 +2262,7 @@ def first_install(job, opts, vm, names, directory, variables, source, tag, path,
 
 def complete_install(job, vm, source, tag):
     """The last steps of a first install. The record comes last: without it, the next run repeats them (finish_install)."""
+    store_address(job, vm)
     renew_expiry(job)
     emit_manifest(job, job.sha, tag, source, (now() + timeguard.RECOVERY_CAP).isoformat())
     record_complete(job, vm)
@@ -2366,6 +2378,7 @@ def reauthorize(job, opts, vm, names, source, tag):
     azure.set_protocol_tags(t, {"sf-approved-sha": sha})
     tag_readback(t, {"sf-approved-sha": sha})
     job.line("tags: sf-approved-sha published for the restored VM")
+    store_address(job, vm)
     reauthorized(job, guid)
 
 
