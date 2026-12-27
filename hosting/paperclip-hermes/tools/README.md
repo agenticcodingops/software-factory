@@ -1077,8 +1077,9 @@ range changes nothing. The check is not a duty: it never fails the run, also whe
 
 `host-update` comes from the key `updates` of `sfctl status` in the same way. It opens for the results `failed` and `running` (older than one
 hour, so cut off), for `unhealthy` while the host is still unhealthy, and for every other result when the last complete run is more than 14 days
-old. The last rule needs a VM that has run for 2 hours: before that, or when the start is unknown, it changes nothing. A newer `ok` or
-`postponed`, and a newer `unhealthy` on a host that is healthy again, close it. Everything else changes nothing.
+old. While no run was complete, the 14 days count from the first run (`first_at`). A record without that time opens it at once, with a text
+that does not speak of 14 days. The last rule needs a VM that has run for 2 hours: before that, or when the start is unknown, it changes
+nothing. A newer `ok` or `postponed`, and a newer `unhealthy` on a host that is healthy again, close it. Everything else changes nothing.
 
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).

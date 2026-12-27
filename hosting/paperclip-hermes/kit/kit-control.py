@@ -1169,8 +1169,8 @@ def write_host_config(config):
 
 
 def update_status():
-    # The record of paperclip-hermes-update.service: how its last run ended, when, when a run was last complete, and how many
-    # packages it left out because they are held.
+    # The record of paperclip-hermes-update.service: how its last run ended, when, when a run was last complete, when the first run
+    # was, and how many packages it left out because they are held.
     try:
         record = json.loads(r.read_private(STATE / 'last-update.json'))
     except (r.RecoveryError, OSError, ValueError):
@@ -1179,7 +1179,7 @@ def update_status():
         docker = host_config().get('docker_updates', True)
     except (OSError, ValueError):
         docker = None  # status must still report
-    return {**{key: record.get(key) for key in ('result', 'at', 'current_at', 'held')}, 'docker': docker,
+    return {**{key: record.get(key) for key in ('result', 'at', 'current_at', 'first_at', 'held')}, 'docker': docker,
             'security_updates': security_updates(), 'reboot_waits': REBOOT_REQUIRED.exists()}
 
 

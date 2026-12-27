@@ -1043,12 +1043,24 @@ class UpdateTests(Fixture, unittest.TestCase):
         for result, age, current, health, problem in (
                 ("failed", 0, 0, self.health, "did not end well"), ("unhealthy", 0, 0, ill, "still not healthy"), ("unhealthy", 0, 0, self.health, ""),
                 ("running", 0, 0, ill, None), ("running", 2, 0, self.health, "was cut off"), ("postponed", 0, 24, self.health, ""),
-                ("postponed", 0, long, self.health, old), ("postponed", 0, None, self.health, old), ("postponed", long, long, self.health, old),
+                ("postponed", 0, long, self.health, old), ("postponed", long, long, self.health, old),
                 ("ok", 13 * 24, 13 * 24, self.health, ""), ("ok", long, long, self.health, old), ("unhealthy", long, long, self.health, old)):
             with self.subTest(result=result, age=age, current=current, problem=problem):
                 self.health = health
                 _, alerted, closed = self.observe(result, age, current)
                 self.assertEqual((len(alerted), closed), (1 if problem else 0, problem == ""))
+                if problem:
+                    self.assertIn(problem, alerted[0])
+
+    def test_without_a_complete_update_the_14_days_count_from_the_first_run(self):
+        def date(days):
+            return (self.now - timedelta(days=days)).isoformat()
+        never = "No update was complete on this server yet."  # an older record does not say when the first run was
+        for changes, problem in (({"first_at": date(1)}, None), ({"first_at": date(15)}, "No update worked in the last 14 days"),
+                                 ({"first_at": date(15), "current_at": date(1)}, None), ({}, never), ({"first_at": "free text"}, never)):
+            with self.subTest(changes=changes):
+                _, alerted, closed = self.observe("postponed", 0, None, **changes)
+                self.assertEqual((len(alerted), closed), (1 if problem else 0, problem is None))
                 if problem:
                     self.assertIn(problem, alerted[0])
 

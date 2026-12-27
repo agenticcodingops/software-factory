@@ -242,8 +242,8 @@ rollback. Its steps:
    started. When something changed, or the last run did not end well, the update runs `sfctl health` for up to 10 minutes.
 
 `/data/paperclip-hermes/last-update.json` has the result: `ok`, `postponed`, `running`, `failed` or `unhealthy`, the time of the last complete
-run (`current_at`: the packages were current, also when the health check failed then) and the number of packages that it left out because they
-are held (`held`). After a failure nothing goes back to the old version. A restart is safe: the next run does the same steps again. `sfctl
+run (`current_at`: the packages were current, also when the health check failed then), the time of the first run (`first_at`) and the number of
+packages that it left out because they are held (`held`). After a failure nothing goes back to the old version. A restart is safe: the next run does the same steps again. `sfctl
 status` shows the record under `updates`, with `reboot_waits` (Ubuntu asks for a reboot) and `security_updates` (Ubuntu's automatic updates are
 on). `health` shows `security_updates` too, but it does not make the host unhealthy. `configure-host`, and so `bootstrap.sh`, warns when they are
 off.

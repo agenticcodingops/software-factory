@@ -1618,6 +1618,7 @@ def updates(run):
     def word(key, yes, no):
         return yes if report.get(key) is True else no if report.get(key) is False else "unknown"
     last, current, held = date("at"), date("current_at"), report.get("held")
+    since = current or date("first_at")  # while no run was complete, the 14 days count from the first run
     result = report.get("result")
     if result not in ("ok", "postponed", "running", "failed", "unhealthy") or last is None:
         result = None
@@ -1639,7 +1640,7 @@ def updates(run):
         problem = "The health check failed after the update, and the server is still not healthy."
     elif result is None:
         return
-    elif current is None or run.now() - current > UPDATE_AGE:
+    elif since is None or run.now() - since > UPDATE_AGE:
         # Also after "ok": then the update does not run any more. A server that was off for long first gets time for it.
         try:
             started = known_start(run)
@@ -1647,7 +1648,7 @@ def updates(run):
             started = None
         if started is None or run.now() - started < UPDATE_START:
             return
-        problem = "No update worked in the last 14 days or longer."
+        problem = "No update worked in the last 14 days or longer." if since else "No update was complete on this server yet."
     else:
         problem = ""
     update_alert(run, problem and f"Docker and Tailscale on this server update by themselves. The last run was at {day(last)}. " + problem)
