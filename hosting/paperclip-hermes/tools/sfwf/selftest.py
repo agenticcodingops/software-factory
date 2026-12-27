@@ -33,6 +33,8 @@ from . import alerts, azure, config, context, deploy, envelope, ops, plan as pla
 FALLBACKS = {}
 HOST_TESTS, PRODUCTION_TESTS, PLAN_TESTS = (1, 8, 9), (2, 4, 7), (3, 5, 6)
 WORKFLOW = "ph-selftest.yml"
+# The Status section of each job. The jobs run side by side and an update replaces a whole section.
+SECTIONS = {"host": WORKFLOW, "production": "ph-selftest-production.yml", "plan": "ph-selftest-plan.yml"}
 KEY_ADDRESS = "module.tailnet.tailscale_tailnet_key.join[0]"
 X_MS_VERSION = "2023-11-03"
 
@@ -234,41 +236,43 @@ def evaluate(numbers, transport):
     return results
 
 
-def report(target, results, *, lines=None):
-    """Alerts per failed test; writes summary and Status unless lines is the host job's list."""
-    write = lines is None
-    lines = [] if lines is None else lines
+def report(target, results, job, *, lines=None):
+    """Alerts per failed test; prints the lines, and writes summary and Status unless lines is the host job's list."""
+    run, attempt, _ = context.stamp()
+    # The sections of the three jobs can come from different runs.
+    own = ["self-tests of the job " + job + ": run " + run + ", attempt " + attempt]
     for number, (result, reason) in sorted(results.items()):
-        lines.append("test " + str(number) + ": " + result + ": " + reason)
+        own.append("test " + str(number) + ": " + result + ": " + reason)
         if result == "fail":
             kind = "port-scan-open" if number == 9 and reason == "port-scan-open" else "selftest-failed"
             try:
                 alerts.open_or_update(kind, target, str(number), kind + ": " + target,
                                       "ph-selftest test " + str(number) + " failed: " + reason)
             except Exception:
-                lines.append("alert for test " + str(number) + " failed")
-    if not write:
-        return [number for number, (result, _) in results.items() if result == "fail"]
-    text = "\n".join(lines)
+                own.append("alert for test " + str(number) + " failed")
+    text = "\n".join(own)
     print(text)
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if summary:
-        with open(summary, "a", encoding="utf-8") as stream:
-            stream.write(planmod.redact(text) + "\n")
-    try:
-        status.update(WORKFLOW, target, planmod.redact(text))
-    except Exception:
-        print("Status section write failed")
+    if lines is None:
+        summary = os.environ.get("GITHUB_STEP_SUMMARY")
+        if summary:
+            with open(summary, "a", encoding="utf-8") as stream:
+                stream.write(planmod.redact(text) + "\n")
+        try:
+            status.update(SECTIONS[job], target, planmod.redact(text))
+        except Exception:
+            print("Status section write failed")
+    else:
+        lines.extend(own)  # deploy.Job.finish writes them
     return [number for number, (result, _) in results.items() if result == "fail"]
 
 
-def _hostless(numbers, transport=None):
+def _hostless(numbers, job, transport=None):
     target = os.environ.get("SF_TARGET", "")
     target_status = config.target(target).get("status")
     if target_status != "active":  # these two jobs do not need the resolve job
         raise config.inactive(target, target_status)
     results = evaluate(numbers, transport or Transport(target))
-    failed = report(target, results)
+    failed = report(target, results, job)
     flips = [number for number in failed if number in FALLBACKS]
     mandatory = any(number not in FALLBACKS for number in failed)
     with open(os.environ["GITHUB_OUTPUT"], "a", encoding="ascii") as stream:
@@ -277,11 +281,11 @@ def _hostless(numbers, transport=None):
 
 
 def production(transport=None):
-    return _hostless(PRODUCTION_TESTS, transport)
+    return _hostless(PRODUCTION_TESTS, "production", transport)
 
 
 def plan(transport=None):
-    return _hostless(PLAN_TESTS, transport)
+    return _hostless(PLAN_TESTS, "plan", transport)
 
 
 def host(transport=None):
@@ -298,7 +302,7 @@ def host(transport=None):
         deploy.prepare(job, vm)
         deploy.host_guard(job, vm, allow_restore=False)
         outcome.update(evaluate(HOST_TESTS, transport or Transport(t)))
-        failed = report(t, outcome, lines=job.lines)
+        failed = report(t, outcome, "host", lines=job.lines)
         if failed:
             raise context.WorkflowError("selftest-failed", "host tests " + " ".join(str(n) for n in failed))
     deploy.run_job(job, body)

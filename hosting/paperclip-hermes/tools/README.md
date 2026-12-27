@@ -1071,7 +1071,7 @@ old. The last rule needs a VM that has run for 2 hours: before that, or when the
 
 Status has one issue, re-pinned on every update with
 [pinIssue](https://docs.github.com/en/graphql/reference/mutations#pinissue).
-Each writer/target owns a full section delimited by
+Each writer/target owns a full section. ph-selftest has three writers, one for each job (`selftest.SECTIONS`). A section is delimited by
 `<!-- sf-status writer=<workflow> target=<name|all> -->` and
 `<!-- /sf-status -->`. Outside text is dropped; pin refusal is recorded in the
 body. Another writer's section is preserved as display data only when updates

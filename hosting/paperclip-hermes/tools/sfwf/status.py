@@ -5,7 +5,8 @@ import re
 from . import alerts, context
 
 MARKER = "<!-- sf-status -->"
-WRITERS = frozenset("ph-" + name + ".yml" for name in ("plan", "deploy", "ops", "power", "cost-guard", "backup-verify", "host-monitor", "restore", "move", "vault-move", "teardown", "tailnet-import", "rotate-age", "selftest")) | {"sf-merge-gate.yml"}
+WRITERS = frozenset("ph-" + name + ".yml" for name in ("plan", "deploy", "ops", "power", "cost-guard", "backup-verify", "host-monitor", "restore", "move", "vault-move", "teardown", "tailnet-import", "rotate-age", "selftest")) | {
+    "sf-merge-gate.yml", "ph-selftest-production.yml", "ph-selftest-plan.yml"}  # ph-selftest has one section for each job
 SECTION = re.compile(r"^<!-- sf-status writer=([a-z-]+\.yml) target=([a-z0-9-]+) -->\n", re.M)
 
 

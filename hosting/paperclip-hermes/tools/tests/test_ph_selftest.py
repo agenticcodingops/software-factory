@@ -22,7 +22,7 @@ ROOT = TOOLS.parents[2]
 sys.path.insert(0, str(TOOLS))
 sys.path.insert(0, str(TOOLS / "tests" / "fixtures" / "deploy"))
 
-from sfwf import config, context, envelope  # noqa: E402
+from sfwf import alerts, config, context, envelope, status  # noqa: E402
 import workflow_policy as policy  # noqa: E402
 
 # The base has no deploy module. Guarded so each named test reports its own failure there;
@@ -39,6 +39,7 @@ except ImportError:
             raise ImportError("sfwf.deploy is not on this tree")
 
 WORKFLOW = ROOT / ".github" / "workflows" / "ph-selftest.yml"
+STATUS_UPDATE = status.update  # the world replaces it
 READ_SAS = "sv=2023-11-03&sp=r&sig=selftest-read-secret"
 
 
@@ -197,6 +198,22 @@ class SelftestTestCase(World, unittest.TestCase):
         text = WORKFLOW.read_text()
         for word in ("sf-handoff", "sf-approve", "gh pr", "/pulls"):
             self.assertNotIn(word, text)
+
+    def test_the_results_of_all_three_jobs_stay_visible(self):
+        issue, github = {"number": 1, "node_id": "fixture", "body": ""}, context.github
+        pinned = {"data": {"pinIssue": {"issue": {"id": "fixture"}}}}
+        with mock.patch.object(status, "update", STATUS_UPDATE), mock.patch.object(status, "_matches", lambda: [issue]), \
+                mock.patch.object(alerts, "_patch", lambda number, values: issue.update(values)), \
+                mock.patch.object(context, "github", lambda path, *args, **kw: pinned if path == "/graphql" else github(path, *args, **kw)):
+            for run, job in (("150", self.host), ("151", lambda: self.run_deploy(lambda: selftest.production(Broken("error")))),
+                             ("152", lambda: self.run_deploy(lambda: selftest.plan(Broken("error"))))):
+                with mock.patch.dict(os.environ, GITHUB_RUN_ID=run):
+                    self.assertIsNone(job(), self.log)
+        for where, text in (("Status", issue["body"]), ("log", self.stdout), ("summary", self.summary())):
+            with self.subTest(where):
+                self.assertEqual([number for number in range(1, 10) if "\ntest " + str(number) + ": " not in text], [])
+                for job, run in (("host", "150"), ("production", "151"), ("plan", "152")):
+                    self.assertIn("self-tests of the job " + job + ": run " + run + ", attempt ", text)
 
     def test_uninitialized_host_refused(self):
         self.kit = {"last-op": None, "last-backup": None, "service-op": None}
